@@ -1,0 +1,1470 @@
+// Real World: New York City — the city itself is the level.
+//
+// The world is pulled from OpenStreetMap (the OSM API, with Overpass as
+// fallback — same live database), transformed server-side into compact local
+// meters, and stored as one snapshot per tile. The daily refresh re-pulls
+// every stale tile, so when a store closes or a building changes in the real
+// city, the game follows.
+//
+// The city is a grid, not a map: 600 m tiles in one shared meter space
+// anchored at Times Square, each fetched, cached and refreshed on its own.
+// The client streams tiles in around the player and drops the far ones, so
+// growing from the first Midtown slice to all five boroughs — and
+// eventually anywhere OpenStreetMap is good — is a matter of widening the region below,
+// not a rewrite. A tile owns what stands in its core (buildings by centroid,
+// places and props by position, parks clipped to the border) and carries its
+// roads a margin past the border, so streets, sidewalks and traffic run
+// across seams instead of stopping at them.
+
+import {
+defineAction,
+refreshData,
+refreshStatus,
+refreshStatusSchema,
+z,
+type ActionsModule,
+type Ctx,
+} from "./runtime";
+import { eq } from "drizzle-orm";
+import { knownPlace, nearestKnownPlaces, nearestKnownPlacesTo, type KnownPlace } from "./places";
+import * as schema from "./schema";
+import { getLiveCityData } from "./live";
+
+const WORLD_REFRESH = "world";
+
+/** The tile grid. game.ts carries the same numbers; the two must agree. */
+const ORIGIN = { lat: 40.758, lon: -73.9855 };
+const TILE_SIZE = 600;
+/** Grid lines sit half a tile off the origin, so Times Square is the middle
+ * of its tile instead of a seam. */
+const TILE_OFFSET = -300;
+/** Roads are carried this far past a tile's border for logic and routes.
+ * 190 m, not 80: bridge and viaduct elevation is solved per tile from the
+ * deck down to the at-grade intersections that anchor it, and a landing
+ * just past a seam must be visible to both tiles or the two halves of a
+ * deck disagree about how high they are where they meet. */
+const TILE_MARGIN = 190;
+/** This stage's region: all five boroughs plus Fort Lee across the George
+ * Washington Bridge — 3,744 possible 600 m tiles, fetched live only when
+ * somebody actually goes there. Coverage is tile-rows of spans
+ * ([tz, [[minTx, maxTx], ...]]) because New York is islands, bays and a
+ * mainland, not a rectangle. Rows were derived from OpenStreetMap's New
+ * York City boundary (relation 175905) and Fort Lee boundary (relation
+ * 170618), via Nominatim, with a 220 m margin so shorelines, piers,
+ * bridge landings and the first streets past a border are real too. */
+const REGION_ROWS: [number, [number, number][]][] = [[-30,[[9,11]]],[-29,[[9,14],[18,19]]],[-28,[[8,16],[18,20]]],[-27,[[8,21]]],[-26,[[8,22]]],[-25,[[7,25]]],[-24,[[7,28]]],[-23,[[6,31]]],[-22,[[6,34]]],[-21,[[1,3],[6,34]]],[-20,[[1,34]]],[-19,[[0,33]]],[-18,[[-1,33]]],[-17,[[-1,33]]],[-16,[[-1,32]]],[-15,[[-1,32]]],[-14,[[-1,31]]],[-13,[[0,30]]],[-12,[[2,29]]],[-11,[[1,29]]],[-10,[[1,30]]],[-9,[[0,31]]],[-8,[[0,31]]],[-7,[[-1,32]]],[-6,[[-1,33]]],[-5,[[-2,34]]],[-4,[[-3,35]]],[-3,[[-3,36]]],[-2,[[-4,38]]],[-1,[[-4,39]]],[0,[[-5,40]]],[1,[[-5,40]]],[2,[[-5,40]]],[3,[[-5,40]]],[4,[[-5,40]]],[5,[[-5,40]]],[6,[[-6,40]]],[7,[[-6,37]]],[8,[[-6,37]]],[9,[[-6,37]]],[10,[[-8,37]]],[11,[[-8,37]]],[12,[[-9,37]]],[13,[[-9,37]]],[14,[[-8,37]]],[15,[[-8,37]]],[16,[[-9,37]]],[17,[[-9,37]]],[18,[[-10,37]]],[19,[[-15,37]]],[20,[[-29,-26],[-19,37]]],[21,[[-30,35]]],[22,[[-30,35]]],[23,[[-31,35]]],[24,[[-31,34]]],[25,[[-31,32]]],[26,[[-31,32]]],[27,[[-31,34]]],[28,[[-31,35]]],[29,[[-31,35]]],[30,[[-31,35]]],[31,[[-32,35]]],[32,[[-32,33]]],[33,[[-32,33]]],[34,[[-32,33]]],[35,[[-32,33]]],[36,[[-33,33]]],[37,[[-36,33]]],[38,[[-37,33]]],[39,[[-38,32]]],[40,[[-38,32]]],[41,[[-38,32]]],[42,[[-37,32]]],[43,[[-37,25]]],[44,[[-38,23]]],[45,[[-39,21]]],[46,[[-39,-2],[2,19]]],[47,[[-39,-7],[5,16]]],[48,[[-39,-11],[7,13]]],[49,[[-39,-15],[9,13]]],[50,[[-38,-20],[11,12]]],[51,[[-38,-24]]],[52,[[-36,-29]]],[53,[[-34,-33]]]];
+function regionTiles(): { tx: number; tz: number }[] {
+  const out: { tx: number; tz: number }[] = [];
+  for (const [tz, spans] of REGION_ROWS) {
+    for (const [minTx, maxTx] of spans) {
+      for (let tx = minTx; tx <= maxTx; tx++) out.push({ tx, tz });
+    }
+  }
+  return out;
+}
+/** Payload recipe version. A stored tile from an older recipe (no
+ * motorways, bridge decks or house massing) is re-pulled on next approach
+ * instead of quietly keeping the old city. Version 3: the wider road
+ * margin elevation needs, bridge pylons no longer extruded as office
+ * buildings across their own decks, pier/boardwalk ways at grade, and the
+ * unnamed footway connectors that land bridge walkways. */
+const TILE_VERSION = 9; // + mapped parks and surface parking lots
+/** Where the player steps in: the Broadway pedestrian plaza. */
+const SPAWN = { lat: 40.7587, lon: -73.98535 };
+const SPAWN_TILE = { tx: 0, tz: 0 };
+
+interface Bounds {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+function tileBounds(tx: number, tz: number): Bounds {
+  return {
+    minX: TILE_OFFSET + tx * TILE_SIZE,
+    maxX: TILE_OFFSET + (tx + 1) * TILE_SIZE,
+    minZ: TILE_OFFSET + tz * TILE_SIZE,
+    maxZ: TILE_OFFSET + (tz + 1) * TILE_SIZE,
+  };
+}
+function tileId(tx: number, tz: number): string {
+  return `tile:${tx},${tz}`;
+}
+function inRegion(tx: number, tz: number): boolean {
+  const row = REGION_ROWS.find(([r]) => r === tz);
+  return !!row && row[1].some(([a, b]) => tx >= a && tx <= b);
+}
+
+const tileSchema = z.object({
+  areaId: z.string(),
+  tx: z.number(),
+  tz: z.number(),
+  /** Compact JSON payload; the client parses it into geometry. */
+  payload: z.string(),
+  source: z.string(),
+  osmTimestamp: z.string().nullable(),
+  fetchedAt: z.string(),
+});
+
+const worldResponse = z.object({
+  world: tileSchema.nullable(),
+  discoveries: z.array(z.string()),
+  status: refreshStatusSchema,
+});
+
+
+const progressSchema = z.object({
+  health: z.number().min(0).max(100),
+  lives: z.number().int().min(0).max(9),
+  score: z.number().int().min(0).max(100000000),
+  cash: z.number().int().min(0).max(1000000),
+  wanted: z.number().min(0).max(5),
+  achievements: z.array(z.string().max(120)).max(200),
+  unlocks: z.array(z.string().max(120)).max(200),
+  inventory: z.record(z.string().max(60), z.number().int().min(0).max(999)),
+  heldItem: z.string().max(60).nullable(),
+  stats: z.record(z.string().max(60), z.number().min(0).max(100000000)),
+});
+const defaultProgress = () => ({
+  health: 100, lives: 3, score: 0, cash: 80, wanted: 0,
+  achievements: [] as string[], unlocks: [] as string[],
+  inventory: {} as Record<string, number>, heldItem: null as string | null,
+  stats: {} as Record<string, number>,
+});
+const liveCitySchema = z.object({
+  fetchedAt: z.string(),
+  weather: z.object({
+    description: z.string(), temperature: z.number().nullable(), unit: z.string(),
+    airQualityIndex: z.number().nullable(), airQualityDescription: z.string().nullable(),
+    sunrise: z.string().nullable(), sunset: z.string().nullable(), alerts: z.array(z.string()),
+  }).nullable(),
+  tide: z.object({ feet: z.number(), observedAt: z.string(), station: z.string() }).nullable(),
+  citibike: z.array(z.object({
+    name: z.string(), bikes: z.number(), ebikes: z.number(), docks: z.number(),
+    renting: z.boolean(), returning: z.boolean(),
+  })),
+  citibikeAsOf: z.string().nullable(),
+  construction: z.array(z.object({
+    street: z.string(), from: z.string().nullable(), to: z.string().nullable(),
+    purpose: z.string().nullable(), starts: z.string().nullable(), ends: z.string().nullable(),
+    points: z.array(z.tuple([z.number(), z.number()])),
+  })),
+  events: z.array(z.object({
+    name: z.string(), type: z.string(), location: z.string(),
+    starts: z.string(), ends: z.string(), closure: z.string().nullable(),
+  })),
+  filmShoots: z.array(z.object({
+    category: z.string(), location: z.string(), starts: z.string(), ends: z.string(),
+  })),
+  sports: z.array(z.object({
+    title: z.string(), summary: z.string(), status: z.string().nullable(), startsAt: z.string().nullable(),
+  })),
+  holiday: z.string().nullable(),
+  season: z.string(),
+});
+
+export const Actions = {
+  getWorld: defineAction({
+    description:
+      "Returns the Times Square tile of the streamed OpenStreetMap world (fetching it live the first time), the landmarks found so far, and the map-data refresh status.",
+    request: z.object({}),
+    response: worldResponse,
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const tile = await ensureTile(ctx, SPAWN_TILE.tx, SPAWN_TILE.tz).catch(() => null);
+      const found = await db
+        .select()
+        .from(schema.discoveries)
+        .where(eq(schema.discoveries.playerId, ctx.playerId));
+      return {
+        world: tile,
+        discoveries: found.map((d) => d.landmark),
+        status: await refreshStatus(ctx, WORLD_REFRESH),
+      };
+    },
+  }),
+
+  getTile: defineAction({
+    description:
+      "Returns one 600 m tile of the streamed city by grid coordinate, from the stored OpenStreetMap snapshot or fetched live and cached the first time it is walked toward; null outside the current region.",
+    request: z.object({
+      tx: z.number().int().min(-70).max(70),
+      tz: z.number().int().min(-70).max(70),
+    }),
+    response: z.object({ tile: tileSchema.nullable() }),
+    async handler(ctx, args) {
+      if (!inRegion(args.tx, args.tz)) return { tile: null };
+      return { tile: await ensureTile(ctx, args.tx, args.tz).catch(() => null) };
+    },
+  }),
+
+  refreshWorld: defineAction({
+    description:
+      "Re-pulls live OpenStreetMap data and replaces the stored snapshots: only the tile at tx,tz plus its immediate neighbors when a center is given (the manual in-game re-pull), otherwise the oldest stored tiles in a bounded daily rotation (unvisited tiles are always fetched live on approach); a tile whose pull fails keeps its previous snapshot and is reported.",
+    request: z.object({
+      force: z.boolean().optional(),
+      tx: z.number().int().min(-70).max(70).optional(),
+      tz: z.number().int().min(-70).max(70).optional(),
+    }),
+    response: z.object({
+      status: refreshStatusSchema,
+      checked: z.number(),
+      updated: z.number(),
+      skipped: z.number(),
+      failures: z.array(z.string()),
+      /** True when only one area was pulled, and which tiles landed. */
+      area: z.boolean(),
+      tiles: z.array(z.object({ tx: z.number(), tz: z.number() })),
+    }),
+    async handler(ctx, args) {
+      const center =
+        args.tx != null && args.tz != null ? { tx: args.tx, tz: args.tz } : undefined;
+      if (!center && !ctx.internal) {
+        // The full-city rotation belongs to the daily scheduler. The one
+        // public exception is a brand-new database, where the loading
+        // screen's "Pull the city" has to be able to open the doors.
+        const stored = await ctx
+          .db<typeof schema>()
+          .select({ areaId: schema.worldSnapshots.areaId })
+          .from(schema.worldSnapshots)
+          .limit(1);
+        if (stored.length) {
+          throw new Error(
+            "The full city re-pulls itself daily. Use \u201cRe-pull this area\u201d for the neighborhood you are standing in.",
+          );
+        }
+      }
+      const { status, outcome } = await pullRegion(ctx, args.force ?? false, center);
+      ctx.invalidateQueries();
+      return {
+        status,
+        checked: outcome.checked,
+        updated: outcome.tiles.length,
+        skipped: outcome.skipped,
+        failures: outcome.failures,
+        area: !!center,
+        tiles: outcome.tiles.map(({ tx, tz }) => ({ tx, tz })),
+      };
+    },
+  }),
+
+  geocode: defineAction({
+    description:
+      "Resolves a typed address or place name to candidates in the world's meter space — curated known places from their own coordinates first, then OpenStreetMap Nominatim, then the nearest known places — each flagged for whether the mapped region covers it, so the player can teleport there.",
+    request: z.object({
+      query: z.string().trim().min(2).max(160),
+      /** Where the player stands, so a failed lookup can still offer the
+       * known places nearest them instead of a dead end. */
+      near: z.object({ x: z.number(), z: z.number() }).optional(),
+    }),
+    response: z.object({
+      results: z.array(
+        z.object({
+          label: z.string(),
+          detail: z.string(),
+          x: z.number(),
+          z: z.number(),
+          inCoverage: z.boolean(),
+        }),
+      ),
+      /** Why the list is empty or partial, in player words; null when fine. */
+      note: z.string().nullable(),
+    }),
+    async handler(_ctx, args) {
+      return geocodeAddress(args.query, args.near);
+    },
+  }),
+
+  markDiscovery: defineAction({
+    description: "Records that the player has walked to a named landmark in the world.",
+    request: z.object({ landmark: z.string().trim().min(1).max(140) }),
+    response: z.object({ discoveries: z.array(z.string()) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await db
+        .insert(schema.discoveries)
+        .values({ playerId: ctx.playerId, landmark: args.landmark })
+        .onConflictDoNothing();
+      const found = await db
+        .select()
+        .from(schema.discoveries)
+        .where(eq(schema.discoveries.playerId, ctx.playerId));
+      ctx.invalidateQueries();
+      return { discoveries: found.map((d) => d.landmark) };
+    },
+  }),
+
+  resetDiscoveries: defineAction({
+    description: "Clears the found-landmarks list so the exploration can start over.",
+    request: z.object({}),
+    response: z.object({ discoveries: z.array(z.string()) }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.discoveries).where(eq(schema.discoveries.playerId, ctx.playerId));
+      ctx.invalidateQueries();
+      return { discoveries: [] };
+    },
+  }),
+
+  getLiveCity: defineAction({
+    description: "Returns current New York weather, air quality, sunrise and sunset, Battery tide, nearby Citi Bike availability, construction permits, permitted events, film shoots and New York sports, with failed feeds omitted rather than simulated.",
+    request: z.object({ x: z.number().min(-40000).max(40000), z: z.number().min(-40000).max(40000) }),
+    response: liveCitySchema,
+    async handler(_ctx, args) {
+      return getLiveCityData(args.x, args.z);
+    },
+  }),
+
+  getProgress: defineAction({
+    description: "Returns the sandbox player's durable health, lives, score, cash, wanted level, achievements, unlocks, inventory and counters.",
+    request: z.object({}),
+    response: z.object({ progress: progressSchema }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const [row] = await db.select().from(schema.playerProgress).where(eq(schema.playerProgress.id, ctx.playerId));
+      if (!row) return { progress: defaultProgress() };
+      const parsed = progressSchema.safeParse(JSON.parse(row.payload));
+      return { progress: parsed.success ? parsed.data : defaultProgress() };
+    },
+  }),
+
+  saveProgress: defineAction({
+    description: "Saves the sandbox player's durable progress after gameplay changes it.",
+    request: z.object({ progress: progressSchema }),
+    response: z.object({ progress: progressSchema }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const row = { id: ctx.playerId, payload: JSON.stringify(args.progress), updatedAt: new Date() };
+      await db.insert(schema.playerProgress).values(row)
+        .onConflictDoUpdate({ target: schema.playerProgress.id, set: row });
+      return { progress: args.progress };
+    },
+  }),
+
+  resetGame: defineAction({
+    description: "Resets the sandbox completely, deleting player progress and landmark discoveries.",
+    request: z.object({}),
+    response: z.object({ progress: progressSchema, discoveries: z.array(z.string()) }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.playerProgress).where(eq(schema.playerProgress.id, ctx.playerId));
+      await db.delete(schema.discoveries).where(eq(schema.discoveries.playerId, ctx.playerId));
+      ctx.invalidateQueries();
+      return { progress: defaultProgress(), discoveries: [] };
+    },
+  }),
+} satisfies ActionsModule;
+
+// ---------------------------------------------------------------------------
+// Fetching and transforming the real city
+// ---------------------------------------------------------------------------
+
+interface LatLon {
+  lat: number;
+  lon: number;
+}
+interface RawElement {
+  id: number;
+  kind: "way" | "node";
+  tags: Record<string, string>;
+  pts: LatLon[];
+}
+
+interface Snapshot {
+  payload: string;
+  source: string;
+  osmTimestamp: string | null;
+  buildings: number;
+}
+
+interface TileRow {
+  areaId: string;
+  tx: number;
+  tz: number;
+  payload: string;
+  source: string;
+  osmTimestamp: string | null;
+  fetchedAt: string;
+}
+
+/** A tile from the store, or pulled live and stored the first time anyone
+ * walks toward it. Stale tiles are the daily refresh's job, never a reason
+ * to make a player wait at a border. */
+async function ensureTile(ctx: Ctx, tx: number, tz: number): Promise<TileRow | null> {
+  const db = ctx.db<typeof schema>();
+  const [row] = await db
+    .select()
+    .from(schema.worldSnapshots)
+    .where(eq(schema.worldSnapshots.areaId, tileId(tx, tz)));
+  if (row && row.payload.startsWith(`{"v":${TILE_VERSION},`)) {
+    return {
+      areaId: row.areaId,
+      tx,
+      tz,
+      payload: row.payload,
+      source: row.source,
+      osmTimestamp: row.osmTimestamp,
+      fetchedAt: row.fetchedAt.toISOString(),
+    };
+  }
+  const snapshot = await fetchTile(tx, tz, new AbortController().signal);
+  await saveTile(ctx, tx, tz, snapshot);
+  return {
+    areaId: tileId(tx, tz),
+    tx,
+    tz,
+    payload: snapshot.payload,
+    source: snapshot.source,
+    osmTimestamp: snapshot.osmTimestamp,
+    fetchedAt: new Date().toISOString(),
+  };
+}
+
+async function saveTile(ctx: Ctx, tx: number, tz: number, snapshot: Snapshot) {
+  const db = ctx.db<typeof schema>();
+  const row = {
+    areaId: tileId(tx, tz),
+    payload: snapshot.payload,
+    source: snapshot.source,
+    osmTimestamp: snapshot.osmTimestamp,
+    fetchedAt: new Date(),
+  };
+  await db
+    .insert(schema.worldSnapshots)
+    .values(row)
+    .onConflictDoUpdate({ target: schema.worldSnapshots.areaId, set: row });
+}
+
+/** One tile, live. The OSM API answers a 600 m tile in a few seconds, which
+ * is what streaming needs; Overpass is the slower fallback. */
+async function fetchTile(tx: number, tz: number, signal: AbortSignal): Promise<Snapshot> {
+  const core = tileBounds(tx, tz);
+  const bbox = bboxFor({
+    minX: core.minX - TILE_MARGIN,
+    maxX: core.maxX + TILE_MARGIN,
+    minZ: core.minZ - TILE_MARGIN,
+    maxZ: core.maxZ + TILE_MARGIN,
+  });
+  let elements: RawElement[] | null = null;
+  let source = "osm-api";
+  let osmTimestamp: string | null = null;
+  let osmError = "no answer";
+  for (let attempt = 0; attempt < 2 && !elements; attempt++) {
+    try {
+      elements = await fetchOsmApi(bbox, signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      osmError = error instanceof Error ? error.message : String(error);
+      if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 900));
+    }
+  }
+  if (!elements) {
+    try {
+      const result = await fetchOverpass(bbox, signal);
+      elements = result.elements;
+      osmTimestamp = result.osmTimestamp;
+      source = "overpass";
+    } catch (error) {
+      signal.throwIfAborted();
+      const overpassError = error instanceof Error ? error.message : String(error);
+      throw new Error(`OpenStreetMap API: ${osmError}; Overpass: ${overpassError}`);
+    }
+  }
+  const world = transform(tx, tz, elements);
+  // An empty tile is real geography, not a failure: the region's
+  // northwest corner (-3,-2) is Hudson River water with a ferry route
+  // and nothing to build. Rejecting it left that tile missing forever,
+  // and every re-pull inside twelve hours then tried only that one
+  // tile, failed it, and reported the whole city as unpullable. Only
+  // the Times Square tile coming back empty means the source failed.
+  if (tx === SPAWN_TILE.tx && tz === SPAWN_TILE.tz &&
+      !world.buildings.length && !world.roads.length) {
+    throw new Error("OpenStreetMap returned an empty Times Square tile");
+  }
+  return {
+    payload: JSON.stringify(world),
+    source,
+    osmTimestamp,
+    buildings: world.buildings.length,
+  };
+}
+
+/** The refresh pass. Five boroughs are 3,744 possible tiles, so nobody
+ * pre-downloads New York: a tile nobody has visited is pulled live the
+ * first time somebody goes there, and the daily job re-pulls the oldest
+ * stored tiles in a bounded rotation. A tile that fails keeps its previous snapshot and is named in
+ * the outcome; the pass only fails outright when nothing at all could be
+ * pulled and nothing was already current. A city that is already fresh
+ * is a success with zero updates, never "the source returned no data". */
+interface PullOutcome {
+  tiles: { tx: number; tz: number; snapshot: Snapshot }[];
+  checked: number;
+  skipped: number;
+  failures: string[];
+}
+async function pullRegion(ctx: Ctx, force: boolean, center?: { tx: number; tz: number }) {
+  const db = ctx.db<typeof schema>();
+  let outcome: PullOutcome = { tiles: [], checked: 0, skipped: 0, failures: [] };
+  try {
+    const status = await refreshData<PullOutcome>(ctx, WORLD_REFRESH, {
+      label: "the map data",
+      // A bounded daily rotation at a few seconds a tile, four at a time.
+      // This never blocks an ordinary page open — the page serves the store.
+      timeoutMs: center ? 240_000 : 570_000,
+      isEmpty: (data) => data.checked === 0,
+      fetch: async (signal) => {
+        const rows = await db.select().from(schema.worldSnapshots);
+        const current = (r: (typeof rows)[number]) =>
+          r.payload.startsWith(`{"v":${TILE_VERSION},`) &&
+          Date.now() - r.fetchedAt.getTime() < 20 * 60 * 60 * 1000;
+        let tiles: { tx: number; tz: number }[];
+        let wanted: { tx: number; tz: number }[];
+        let skipped = 0;
+        if (center) {
+          // A manual re-pull is one neighborhood: the tile the player is
+          // standing in plus its immediate neighbors, never a city.
+          tiles = regionTiles().filter(
+            (t) => Math.abs(t.tx - center.tx) <= 1 && Math.abs(t.tz - center.tz) <= 1,
+          );
+          tiles.sort((a, b) =>
+            (a.tx - center.tx) ** 2 + (a.tz - center.tz) ** 2 -
+            ((b.tx - center.tx) ** 2 + (b.tz - center.tz) ** 2));
+          const fresh = new Set(rows.filter(current).map((r) => r.areaId));
+          wanted = force ? tiles : tiles.filter(({ tx, tz }) => !fresh.has(tileId(tx, tz)));
+          skipped = tiles.length - wanted.length;
+        } else {
+          // The scheduled daily job: every stored tile that is stale or
+          // from an older recipe, oldest first, capped so one run is a
+          // polite OpenStreetMap citizen and always finishes. Tiles past
+          // the cap are first in line tomorrow; unvisited ground needs no
+          // refresh because its first pull is live.
+          const stored = rows.flatMap((r) => {
+            const m = /^tile:(-?\d+),(-?\d+)$/.exec(r.areaId);
+            if (!m) return [];
+            const tx = Number(m[1]);
+            const tz = Number(m[2]);
+            return inRegion(tx, tz) ? [{ tx, tz, row: r }] : [];
+          });
+          tiles = stored.map(({ tx, tz }) => ({ tx, tz }));
+          const stale = stored
+            .filter(({ row }) => force || !current(row))
+            .sort((a, b) => a.row.fetchedAt.getTime() - b.row.fetchedAt.getTime());
+          wanted = stale.slice(0, 288).map(({ tx, tz }) => ({ tx, tz }));
+          skipped = tiles.length - wanted.length;
+          if (!tiles.length) {
+            // A brand-new city: Times Square and its neighbors are enough
+            // to open the doors; the boroughs arrive as they are visited.
+            tiles = regionTiles().filter((t) => Math.abs(t.tx) <= 1 && Math.abs(t.tz) <= 1);
+            wanted = tiles;
+            skipped = 0;
+          }
+        }
+        outcome = { tiles: [], checked: tiles.length, skipped, failures: [] };
+        let next = 0;
+        const worker = async () => {
+          while (next < wanted.length) {
+            const { tx, tz } = wanted[next++] as { tx: number; tz: number };
+            signal.throwIfAborted();
+            try {
+              const snapshot = await fetchTile(tx, tz, signal);
+              // Saved the moment it lands: a pull that runs out of time
+              // keeps every tile it already fetched, and the next pass
+              // only owes the rest.
+              await saveTile(ctx, tx, tz, snapshot);
+              outcome.tiles.push({ tx, tz, snapshot });
+            } catch (error) {
+              signal.throwIfAborted();
+              outcome.failures.push(
+                `area ${tx},${tz}: ${error instanceof Error ? error.message : String(error)}`,
+              );
+            }
+            await new Promise((resolve) => setTimeout(resolve, 150));
+          }
+        };
+        await Promise.all([worker(), worker(), worker(), worker()]);
+        if (!outcome.tiles.length && outcome.failures.length) {
+          throw new Error(
+            `OpenStreetMap could not be pulled for any of ${wanted.length} areas (${outcome.failures[0]})`,
+          );
+        }
+        return outcome;
+      },
+      // Tiles save incrementally in the fetch above; nothing left to write.
+      save: async () => undefined,
+    });
+    return { status, outcome };
+  } catch (error) {
+    // refreshData records the failure in its own generic sentence; the
+    // player gets the actual reason.
+    if (outcome.failures.length && !outcome.tiles.length) {
+      throw new Error(
+        `OpenStreetMap could not be pulled (${outcome.failures[0]}). Your city is unchanged — try again in a minute.`,
+      );
+    }
+    throw error;
+  }
+}
+
+type Bbox = { south: number; west: number; north: number; east: number };
+
+const METERS_PER_LAT = 111_320;
+const METERS_PER_LON = 111_320 * Math.cos((ORIGIN.lat * Math.PI) / 180);
+
+function bboxFor(b: Bounds): Bbox {
+  return {
+    south: ORIGIN.lat - b.maxZ / METERS_PER_LAT,
+    north: ORIGIN.lat - b.minZ / METERS_PER_LAT,
+    west: ORIGIN.lon + b.minX / METERS_PER_LON,
+    east: ORIGIN.lon + b.maxX / METERS_PER_LON,
+  };
+}
+
+const USER_AGENT = "RealWorldNYC/1.0 (browser game; daily OpenStreetMap refresh)";
+
+/** Abort `signal` after `ms`, so a stuck Overpass queue leaves room for the fallback. */
+function withTimeout(signal: AbortSignal, ms: number): AbortSignal {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error("timed out")), ms);
+  signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
+  controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+  return controller.signal;
+}
+
+async function fetchOverpass(
+  bbox: Bbox,
+  signal: AbortSignal,
+): Promise<{ elements: RawElement[]; osmTimestamp: string | null }> {
+  const b = `${bbox.south},${bbox.west},${bbox.north},${bbox.east}`;
+  const query =
+    `[out:json][timeout:75];(` +
+    `way["building"](${b});` +
+    `way["building:part"](${b});` +
+    `way["highway"~"^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|residential|living_street|pedestrian|unclassified|service|footway|cycleway|path|steps)$"](${b});` +
+    `node["name"]["amenity"](${b});` +
+    `node["name"]["shop"](${b});` +
+    `node["name"]["tourism"](${b});` +
+    `node["name"]["leisure"](${b});` +
+    `node["name"]["office"](${b});` +
+    `node["name"]["healthcare"](${b});` +
+    `node["name"]["craft"](${b});` +
+    `node["name"]["railway"="station"](${b});` +
+    `node["name"]["historic"](${b});` +
+    `node["name"]["natural"](${b});` +
+    `node["name"]["man_made"](${b});` +
+    // Street furniture at its real mapped spot: signals, crossings,
+    // hydrants, trees, bus stops and subway entrances.
+    `node["highway"~"^(traffic_signals|crossing|street_lamp|bus_stop)$"](${b});` +
+    `node["emergency"="fire_hydrant"](${b});` +
+    `node["natural"="tree"](${b});` +
+    `node["railway"="subway_entrance"](${b});` +
+    // The furniture and features that make a mapped park itself: benches,
+    // fountains, statues, memorials, rocks, picnic tables, drinking water.
+    `node["amenity"~"^(bench|fountain|drinking_water|waste_basket)$"](${b});` +
+    `node["tourism"="artwork"](${b});` +
+    `node["historic"~"^(memorial|monument|castle|fort|ruins)$"](${b});` +
+    `node["natural"~"^(rock|stone|peak|spring)$"](${b});` +
+    `node["leisure"~"^(picnic_table|firepit)$"](${b});` +
+    `way["leisure"~"^(park|garden|pitch|playground|recreation_ground|stadium|golf_course|nature_reserve|dog_park|swimming_pool|track|ice_rink|miniature_golf|sports_centre|water_park|beach_resort)$"](${b});` +
+    `way["landuse"~"^(grass|forest|meadow|cemetery|recreation_ground|reservoir|basin|flowerbed|village_green|orchard|vineyard)$"](${b});` +
+    `way["natural"~"^(water|wood|grassland|beach|sand|wetland|scrub|heath|bare_rock|rock|stone)$"](${b});` +
+    `way["tourism"~"^(zoo|aquarium|theme_park)$"](${b});` +
+    `way["amenity"="fountain"](${b});` +
+    `way["amenity"="parking"](${b});` +
+    `way["aeroway"~"^(runway|taxiway)$"](${b});` +
+    `way["name"]["tourism"](${b});` +
+    `way["name"]["historic"](${b});` +
+    `way["name"]["man_made"~"^(bridge|lighthouse|tower)$"](${b});` +
+    `);out geom;`;
+  const url =
+    "https://lz4.overpass-api.de/api/interpreter?data=" + encodeURIComponent(query);
+  const res = await fetch(url, {
+    headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+    signal: withTimeout(signal, 60_000),
+  });
+  if (!res.ok) throw new Error(`Overpass answered ${res.status}`);
+  const data = (await res.json()) as {
+    osm3s?: { timestamp_osm_base?: string };
+    elements?: {
+      type: string;
+      id: number;
+      lat?: number;
+      lon?: number;
+      tags?: Record<string, string>;
+      geometry?: LatLon[];
+    }[];
+  };
+  if (!data.elements) throw new Error("Overpass returned a malformed answer");
+  return {
+    osmTimestamp: data.osm3s?.timestamp_osm_base ?? null,
+    elements: data.elements.map((e) => ({
+      id: e.id,
+      kind: e.type === "node" ? ("node" as const) : ("way" as const),
+      tags: e.tags ?? {},
+      pts: e.geometry ?? (e.lat != null && e.lon != null ? [{ lat: e.lat, lon: e.lon }] : []),
+    })),
+  };
+}
+
+async function fetchOsmApi(bbox: Bbox, signal: AbortSignal): Promise<RawElement[]> {
+  const url =
+    `https://api.openstreetmap.org/api/0.6/map.json?bbox=` +
+    `${bbox.west},${bbox.south},${bbox.east},${bbox.north}`;
+  const res = await fetch(url, {
+    headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+    signal: withTimeout(signal, 32_000),
+  });
+  if (!res.ok) throw new Error(`OpenStreetMap answered ${res.status}`);
+  const data = (await res.json()) as {
+    elements?: {
+      type: string;
+      id: number;
+      lat?: number;
+      lon?: number;
+      nodes?: number[];
+      tags?: Record<string, string>;
+    }[];
+  };
+  const elements = data.elements ?? [];
+  const nodes = new Map<number, LatLon>();
+  for (const e of elements) {
+    if (e.type === "node" && e.lat != null && e.lon != null) {
+      nodes.set(e.id, { lat: e.lat, lon: e.lon });
+    }
+  }
+  const out: RawElement[] = [];
+  for (const e of elements) {
+    const tags = e.tags ?? {};
+    if (e.type === "way" && (tags.building || tags["building:part"] || tags.highway || tags.aeroway || areaKind(tags) || (tags.name && (tags.tourism || tags.historic || tags.man_made)))) {
+      const pts = (e.nodes ?? [])
+        .map((id) => nodes.get(id))
+        .filter((p): p is LatLon => p != null);
+      if (pts.length >= 2) out.push({ id: e.id, kind: "way", tags, pts });
+    } else if (
+      e.type === "node" &&
+      e.lat != null &&
+      e.lon != null &&
+      (tags.name || propKind(tags))
+    ) {
+      out.push({ id: e.id, kind: "node", tags, pts: [{ lat: e.lat, lon: e.lon }] });
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Transform: lat/lon -> local meters (x east, z south, origin at area center)
+// ---------------------------------------------------------------------------
+
+const ROAD_WIDTHS: Record<string, number> = {
+  motorway: 14.5,
+  motorway_link: 7,
+  trunk: 15,
+  trunk_link: 7,
+  primary: 21,
+  primary_link: 7.5,
+  secondary: 17,
+  secondary_link: 7.5,
+  tertiary: 13,
+  tertiary_link: 7,
+  residential: 11.5,
+  living_street: 9,
+  unclassified: 10,
+  service: 6,
+  pedestrian: 9,
+  footway: 3.6,
+  cycleway: 3.2,
+  path: 3.4,
+  steps: 3,
+  runway: 45,
+  taxiway: 18,
+};
+
+/** Named nodes worth a sign in the world, by the tag that names their kind. */
+const POI_KEYS = ["amenity", "shop", "tourism", "leisure", "historic", "railway", "office", "healthcare", "craft"] as const;
+/** OSM subtype tags are the difference between a nail salon and a hair
+ * salon (shop=beauty + beauty=nails), a sushi counter and a pizzeria,
+ * a dentist and a clinic. Dropping them made the client guess. */
+function poiSubtype(tags: Record<string, string>): string | null {
+  const raw = tags.beauty ?? tags.cuisine ?? tags["healthcare:speciality"] ?? tags.sport ??
+    tags["shop:type"] ?? tags["amenity:type"] ?? tags.craft ?? tags.office;
+  return raw?.trim().toLowerCase().slice(0, 48) || null;
+}
+function poiKind(tags: Record<string, string>): string | null {
+  const strongAmenity = new Set(["restaurant","fast_food","cafe","bar","pub","pharmacy","bank","hospital","clinic","doctors","dentist","library","theatre","cinema","place_of_worship","school","college","university","kindergarten","post_office","fuel","police","fire_station","townhall","courthouse","community_centre","social_facility","nightclub","arts_centre","marketplace","veterinary"]);
+  if (tags.shop && !(tags.amenity && strongAmenity.has(tags.amenity))) return tags.shop;
+  if (tags.healthcare && !tags.amenity) return tags.healthcare;
+  const key = POI_KEYS.find((k) => tags[k]);
+  return key ? tags[key] ?? null : null;
+}
+const POI_SKIP = new Set([
+  "parking",
+  "parking_entrance",
+  "atm",
+  "waste_basket",
+  "bench",
+  "bicycle_parking",
+  "toilets",
+  "post_box",
+  "telephone",
+  "vending_machine",
+  "clock",
+  "fountain",
+  "drinking_water",
+  "recycling",
+  "loading_dock",
+  "taxi",
+  "car_rental",
+  "charging_station",
+]);
+
+function osmAddress(tags: Record<string,string>): string | null {
+  const a = [tags["addr:housenumber"], tags["addr:street"]].filter(Boolean).join(" ").trim();
+  return a.slice(0,64) || null;
+}
+function osmMinHeight(tags: Record<string,string>): number {
+  const h = Number.parseFloat(tags.min_height ?? "");
+  if (Number.isFinite(h) && h > 0) return Math.min(380,h);
+  const l = Number.parseFloat(tags["building:min_level"] ?? tags.min_level ?? "");
+  return Number.isFinite(l) && l > 0 ? Math.min(380,l*3.15) : 0;
+}
+/** Street furniture OpenStreetMap maps as nodes, kept at its real spot. */
+function propKind(tags: Record<string, string>): string | null {
+  if (tags.highway === "traffic_signals") return "traffic_signals";
+  if (tags.highway === "crossing") return "crossing";
+  if (tags.highway === "street_lamp") return "street_lamp";
+  if (tags.highway === "bus_stop") return "bus_stop";
+  if (tags.emergency === "fire_hydrant") return "hydrant";
+  if (tags.natural === "tree") return "tree";
+  if (tags.railway === "subway_entrance") return "subway_entrance";
+  if (["bench","fountain","drinking_water","waste_basket"].includes(tags.amenity ?? "")) return tags.amenity ?? null;
+  if (tags.tourism === "artwork") return "artwork";
+  if (["memorial","monument","castle","fort","ruins"].includes(tags.historic ?? "")) return tags.historic ?? null;
+  if (["rock","stone","peak","spring"].includes(tags.natural ?? "")) return tags.natural ?? null;
+  if (["picnic_table","firepit"].includes(tags.leisure ?? "")) return tags.leisure ?? null;
+  return null;
+}
+
+/** An OSM colour tag worth trusting: a hex value or a plain color word. */
+function osmColour(value: string | undefined): string | null {
+  if (!value) return null;
+  const v = value.trim().toLowerCase();
+  return /^#[0-9a-f]{3}([0-9a-f]{3})?$/.test(v) || /^[a-z]{3,20}$/.test(v) ? v : null;
+}
+
+/** The year a building went up, from its OSM start_date, when mapped. */
+function osmYear(value: string | undefined): number | null {
+  const year = Number.parseInt((value ?? "").slice(0, 4), 10);
+  return Number.isFinite(year) && year >= 1700 && year <= 2035 ? year : null;
+}
+
+/** Green and blue ground the map records, kept as the thing it actually
+ * is. Collapsing woods, lawns, gardens, cemeteries, pools and dog runs
+ * into one "park" is how Central Park became a flat green void: the client
+ * had no way to know where the trees, open lawn or water belonged. */
+function areaKind(tags: Record<string, string>): string | null {
+  if (tags.natural === "water" || tags.natural === "wetland" ||
+      tags.landuse === "reservoir" || tags.landuse === "basin") return "water";
+  if (tags.natural === "beach" || tags.natural === "sand") return "sand";
+  if (tags.leisure === "playground") return "playground";
+  if (tags.leisure === "pitch") return "pitch";
+  if (tags.leisure === "swimming_pool" || tags.leisure === "water_park") return "pool";
+  if (tags.leisure === "track") return "track";
+  if (tags.leisure === "ice_rink") return "rink";
+  if (tags.leisure === "dog_park") return "dog_park";
+  if (tags.leisure === "golf_course" || tags.leisure === "miniature_golf") return "golf";
+  if (tags.leisure === "garden" || tags.landuse === "flowerbed") return "garden";
+  if (tags.landuse === "cemetery") return "cemetery";
+  if (tags.natural === "wood" || tags.landuse === "forest" || tags.landuse === "orchard") return "wood";
+  if (tags.natural === "scrub" || tags.natural === "heath") return "scrub";
+  if (["bare_rock","rock","stone"].includes(tags.natural ?? "")) return "rock";
+  if (tags.landuse === "grass" || tags.landuse === "meadow" ||
+      tags.landuse === "village_green" || tags.natural === "grassland") return "lawn";
+  if (["zoo","aquarium","theme_park"].includes(tags.tourism ?? "")) return tags.tourism ?? "park";
+  if (tags.amenity === "fountain") return "fountain";
+  if (tags.amenity === "parking" && !["underground", "multi-storey", "rooftop", "covered"].includes(tags.parking ?? "")) return "parking";
+  if (["park","recreation_ground","nature_reserve","beach_resort","sports_centre"].includes(tags.leisure ?? "") ||
+      tags.landuse === "recreation_ground" || tags.landuse === "vineyard") return "park";
+  return null;
+}
+
+/** A mapped speed limit/** A mapped speed limit in m/s, when OpenStreetMap records one. */
+function osmSpeed(value: string | undefined): number | null {
+  if (!value) return null;
+  const n = Number.parseFloat(value);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const ms = /mph/i.test(value) ? n * 0.44704 : n / 3.6;
+  return Math.round(Math.min(36, Math.max(3, ms)) * 10) / 10;
+}
+
+type Pt = [number, number];
+
+function inBounds(x: number, z: number, b: Bounds): boolean {
+  return x >= b.minX && x < b.maxX && z >= b.minZ && z < b.maxZ;
+}
+
+/** Clip a polyline to a rectangle, keeping each surviving run whole so a
+ * street that leaves and re-enters a tile stays two honest pieces. */
+function clipLine(pts: Pt[], b: Bounds): Pt[][] {
+  const runs: Pt[][] = [];
+  let run: Pt[] = [];
+  const flush = () => {
+    if (run.length >= 2) runs.push(run);
+    run = [];
+  };
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const [ax, az] = pts[i] ?? [0, 0];
+    const [bx, bz] = pts[i + 1] ?? [0, 0];
+    // Liang-Barsky
+    let t0 = 0;
+    let t1 = 1;
+    const dx = bx - ax;
+    const dz = bz - az;
+    let ok = true;
+    for (const [p, q] of [
+      [-dx, ax - b.minX],
+      [dx, b.maxX - ax],
+      [-dz, az - b.minZ],
+      [dz, b.maxZ - az],
+    ] as [number, number][]) {
+      if (p === 0) {
+        if (q < 0) ok = false;
+        continue;
+      }
+      const r = q / p;
+      if (p < 0) t0 = Math.max(t0, r);
+      else t1 = Math.min(t1, r);
+      if (t0 > t1) ok = false;
+    }
+    if (!ok) {
+      flush();
+      continue;
+    }
+    const start: Pt = [ax + dx * t0, az + dz * t0];
+    const end: Pt = [ax + dx * t1, az + dz * t1];
+    const last = run[run.length - 1];
+    if (!last || Math.hypot(last[0] - start[0], last[1] - start[1]) > 0.01) {
+      flush();
+      run.push(start);
+    }
+    run.push(end);
+    if (t1 < 1) flush();
+  }
+  flush();
+  return runs;
+}
+
+/** Clip a polygon to a rectangle (Sutherland-Hodgman), so Central Park can
+ * be owned a tile at a time without any tile carrying the whole park. */
+function clipPolygon(pts: Pt[], b: Bounds): Pt[] {
+  const edges: { inside: (p: Pt) => boolean; cross: (a: Pt, c: Pt) => Pt }[] = [
+    {
+      inside: (p) => p[0] >= b.minX,
+      cross: (a, c) => [b.minX, a[1] + ((c[1] - a[1]) * (b.minX - a[0])) / (c[0] - a[0] || 1)],
+    },
+    {
+      inside: (p) => p[0] <= b.maxX,
+      cross: (a, c) => [b.maxX, a[1] + ((c[1] - a[1]) * (b.maxX - a[0])) / (c[0] - a[0] || 1)],
+    },
+    {
+      inside: (p) => p[1] >= b.minZ,
+      cross: (a, c) => [a[0] + ((c[0] - a[0]) * (b.minZ - a[1])) / (c[1] - a[1] || 1), b.minZ],
+    },
+    {
+      inside: (p) => p[1] <= b.maxZ,
+      cross: (a, c) => [a[0] + ((c[0] - a[0]) * (b.maxZ - a[1])) / (c[1] - a[1] || 1), b.maxZ],
+    },
+  ];
+  let out = pts;
+  for (const edge of edges) {
+    const next: Pt[] = [];
+    for (let i = 0; i < out.length; i++) {
+      const cur = out[i] ?? [0, 0];
+      const prev = out[(i + out.length - 1) % out.length] ?? cur;
+      if (edge.inside(cur)) {
+        if (!edge.inside(prev)) next.push(edge.cross(prev, cur));
+        next.push(cur);
+      } else if (edge.inside(prev)) {
+        next.push(edge.cross(prev, cur));
+      }
+    }
+    out = next;
+    if (!out.length) break;
+  }
+  return out;
+}
+
+function transform(tx: number, tz: number, elements: RawElement[]) {
+  const core = tileBounds(tx, tz);
+  const wide: Bounds = {
+    minX: core.minX - TILE_MARGIN,
+    maxX: core.maxX + TILE_MARGIN,
+    minZ: core.minZ - TILE_MARGIN,
+    maxZ: core.maxZ + TILE_MARGIN,
+  };
+  // One meter space for the whole grid, so tiles meet exactly.
+  const project = (p: LatLon): Pt => [
+    Math.round((p.lon - ORIGIN.lon) * METERS_PER_LON * 10) / 10,
+    Math.round(-(p.lat - ORIGIN.lat) * METERS_PER_LAT * 10) / 10,
+  ];
+  const flat = (pts: Pt[]) =>
+    pts.flatMap((p) => [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10]);
+  const centroid = (pts: Pt[]): Pt => [
+    pts.reduce((sum, p) => sum + p[0], 0) / Math.max(1, pts.length),
+    pts.reduce((sum, p) => sum + p[1], 0) / Math.max(1, pts.length),
+  ];
+
+  const buildings: {
+    id: number;
+    name: string | null;
+    kind: string;
+    height: number;
+    /** True when OSM maps no height/levels and the massing is a plain default. */
+    estimated: boolean;
+    /** Facade facts OSM records for some buildings; null when unmapped. */
+    colour: string | null;
+    material: string | null;
+    roofColour: string | null;
+    /** Year built (OSM start_date), when mapped — drives the facade era. */
+    year: number | null;
+    levels: number | null;
+    roofShape: string | null;
+    /** Mapped shop/amenity/office/use on the building way itself. */
+    use: string | null;
+    minHeight: number;
+    part: boolean;
+    architecture: string | null;
+    address: string | null;
+    pts: number[];
+  }[] = [];
+  const roads: {
+    /** The OpenStreetMap way, so the client can tell one street from its
+     * continuation in the next tile. */
+    id: number;
+    name: string | null;
+    cls: string;
+    width: number;
+    area: boolean;
+    /** 1 = one-way along the line, -1 = against it, 0 = two-way. */
+    oneway: number;
+    /** A mapped bridge/viaduct deck and its relative layer: the client
+     * turns these into real elevation, ramps and guardrails. */
+    bridge: boolean;
+    layer: number;
+    ref: string | null;
+    speed: number | null;
+    pts: number[];
+  }[] = [];
+  // The name on the sign in the neighborhood's own language, when OSM
+  // maps it — never invented from the English name.
+  const osmLocalName = (t: Record<string, string>) =>
+    (t["name:zh-Hant"] ?? t["name:zh"] ?? t["name:ko"] ?? t["name:ja"] ?? t["name:es"] ?? t["name:ru"] ?? t["name:el"] ?? t["name:it"])
+      ?.trim().slice(0, 48) || null;
+  const osmTraits = (t: Record<string, string>) => [
+    "cuisine","opening_hours","wheelchair","internet_access","outdoor_seating","takeaway","delivery",
+    "air_conditioning","level","floor","capacity","smoking","diet:vegetarian","diet:vegan","description",
+    "brand","operator","stars","rooms","building:architecture","architecture","roof:shape",
+  ].flatMap((k) => t[k] ? [`${k}:${t[k].slice(0, 64)}`] : []).slice(0, 12);
+  const places: { id: number; name: string; kind: string; sub: string | null; address: string | null; brand: string | null; localName: string | null; traits: string[]; x: number; z: number }[] = [];
+  const props: { id: number; kind: string; x: number; z: number; desc: string | null }[] = [];
+  const areas: { kind: string; name: string | null; sub: string | null; pts: number[] }[] = [];
+
+  // The unnamed footways that actually land a bridge walkway: a sidewalk
+  // or stair sharing a node with a bridge/layered pedestrian way rides
+  // along, so a promenade ends on a street instead of in the air. Ordinary
+  // mapped sidewalks still stay out — they would double every curb.
+  const deckPedNodes = new Set<string>();
+  for (const e of elements) {
+    const t = e.tags;
+    if (e.kind !== "way" || !["footway", "cycleway", "path", "steps", "pedestrian"].includes(t.highway ?? "")) continue;
+    if (!t.bridge && !(Number.parseInt(t.layer ?? "0", 10) > 0)) continue;
+    for (const pt of e.pts) deckPedNodes.add(`${pt.lat},${pt.lon}`);
+  }
+
+  // Mapped green ground, unclipped, so an unnamed path can prove it is a
+  // real park path rather than a sidewalk. Dropping every unnamed footway
+  // erased most of Central Park's path network (and Prospect Park's, and
+  // Flushing Meadows') while keeping the grass it runs through.
+  const greenKinds = new Set(["park","wood","lawn","garden","cemetery","golf","scrub","zoo","aquarium","theme_park","dog_park","playground","pitch","track","pool","rink"]);
+  const greenPolys = elements.flatMap((e) => {
+    const kind = e.kind === "way" ? areaKind(e.tags) : null;
+    if (!kind || !greenKinds.has(kind) || e.pts.length < 4) return [];
+    const pts = e.pts.map(project);
+    return [{ pts,
+      minX: Math.min(...pts.map((q) => q[0])), maxX: Math.max(...pts.map((q) => q[0])),
+      minZ: Math.min(...pts.map((q) => q[1])), maxZ: Math.max(...pts.map((q) => q[1])) }];
+  });
+  const inPolygon = (x: number, z: number, pts: Pt[]) => {
+    let inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const a = pts[i] ?? [0,0], b = pts[j] ?? [0,0];
+      if ((a[1] > z) !== (b[1] > z) && x < ((b[0]-a[0]) * (z-a[1])) / ((b[1]-a[1]) || 1e-9) + a[0]) inside = !inside;
+    }
+    return inside;
+  };
+  const onGreenGround = (pts: Pt[]) => pts.some(([x,z]) =>
+    greenPolys.some((g) => x >= g.minX-3 && x <= g.maxX+3 && z >= g.minZ-3 && z <= g.maxZ+3 && inPolygon(x,z,g.pts)));
+
+  const buildingKeys = new Set<string>();
+  for (const e of elements) {
+    const t = e.tags;
+    if (e.kind === "way" && (t.building || t["building:part"]) && e.pts.length >= 4 &&
+        // A bridge pylon or anchorage is mapped building=yes with a real
+        // height — extruding it put a 94 m office tower with windows
+        // across the Williamsburg Bridge deck. The client draws the real
+        // towers and cables; a canopy roof is not a building either.
+        !t["bridge:support"] && t.building !== "roof" && t["building:part"] !== "roof") {
+      // Drop the repeated closing point.
+      const pts = e.pts.slice();
+      const first = pts[0];
+      const last = pts[pts.length - 1];
+      if (first && last && first.lat === last.lat && first.lon === last.lon) pts.pop();
+      if (pts.length < 3) continue;
+      const projected = pts.map(project);
+      // The tile that holds the centroid owns the whole building, even when
+      // a tower straddles a seam — never half a building, never two.
+      const [cx, cz] = centroid(projected);
+      if (!inBounds(cx, cz, core)) continue;
+      let twiceArea = 0;
+      projected.forEach(([x, z], i) => {
+        const [nx, nz] = projected[(i + 1) % projected.length] ?? [x, z];
+        twiceArea += x * nz - nx * z;
+      });
+      const area = Math.abs(twiceArea) / 2;
+      // OSM occasionally carries the same footprint twice (outline plus
+      // part/import). Two coplanar facades are a flicker machine.
+      const buildingKey = `${Math.round(cx * 2)},${Math.round(cz * 2)}:${Math.round(area)}:${projected.length}:${osmMinHeight(t)}:${t.height ?? t["building:levels"] ?? ""}`;
+      if (buildingKeys.has(buildingKey)) continue;
+      buildingKeys.add(buildingKey);
+      const { height, estimated } = buildingHeight(t, area);
+      buildings.push({
+        id: e.id,
+        name: t.name ?? null,
+        kind: t.building ?? t["building:part"] ?? "yes",
+        height,
+        estimated,
+        colour: osmColour(t["building:colour"] ?? t.colour),
+        material: t["building:material"]?.trim().toLowerCase().slice(0, 24) || null,
+        roofColour: osmColour(t["roof:colour"]),
+        year: osmYear(t.start_date),
+        levels: Number.isFinite(Number.parseFloat(t["building:levels"] ?? ""))
+          ? Number.parseFloat(t["building:levels"] ?? "")
+          : null,
+        roofShape: t["roof:shape"]?.trim().toLowerCase().slice(0, 20) || null,
+        // The TKTS booth is building=yes, one level and glass, with
+        // shop=ticket on the way. Dropping that use left the client to
+        // guess from height alone — and it guessed a suburban ranch.
+        use: (t["building:use"] ?? t.shop ?? t.amenity ?? t.tourism ?? t.office ?? t.leisure)
+          ?.trim().toLowerCase().slice(0, 32) || null,
+        minHeight: osmMinHeight(t),
+        part: !!t["building:part"] && !t.building,
+        architecture: (t["building:architecture"] ?? t.architecture ?? t["roof:material"])?.trim().toLowerCase().slice(0,40) || null,
+        address: osmAddress(t),
+        pts: flat(projected),
+      });
+      const wayKind = poiKind(t);
+      if (t.name && wayKind && !POI_SKIP.has(wayKind) &&
+          !places.some((p) => p.name === t.name && Math.hypot(p.x - cx, p.z - cz) < 24)) {
+        places.push({ id: e.id, name: t.name, kind: wayKind, sub: poiSubtype(t), address: osmAddress(t), brand: t.brand ?? t.operator ?? null, localName: osmLocalName(t), traits: osmTraits(t), x: cx, z: cz });
+      }
+    } else if (e.kind === "way" && areaKind(t) && e.pts.length >= 4) {
+      const clipped = clipPolygon(e.pts.map(project), core);
+      if (clipped.length >= 3) {
+        areas.push({ kind: areaKind(t) ?? "park", name: t.name ?? null, sub: (t.sport ?? t.leisure ?? t.landuse ?? t.natural ?? t.tourism ?? t.amenity ?? null)?.slice(0, 40) ?? null, pts: flat(clipped) });
+      }
+    } else if (
+      e.kind === "way" &&
+      (t.highway || t.aeroway === "runway" || t.aeroway === "taxiway") &&
+      ROAD_WIDTHS[t.highway ?? t.aeroway ?? ""] &&
+      e.pts.length >= 2
+    ) {
+      const cls = t.highway ?? t.aeroway ?? "";
+      // Tunnels and indoor corridors are not surface streets; a bridge
+      // deck is. Ordinary mapped sidewalks would double every curb, so
+      // footways and paths ride along only when named or on a structure.
+      if (t.tunnel === "yes" || t.tunnel === "building_passage" || t.indoor === "yes") continue;
+      if (["footway", "cycleway", "path", "steps"].includes(cls) &&
+          !t.name && !t.bridge && !(Number.parseInt(t.layer ?? "0", 10) > 0) &&
+          !e.pts.some((pt) => deckPedNodes.has(`${pt.lat},${pt.lon}`)) &&
+          // A real mapped park path stays; a sidewalk or crossing still
+          // never doubles the curb the client already draws.
+          (["sidewalk","crossing","traffic_island"].includes(t.footway ?? "") ||
+            t.highway === "crossing" || !onGreenGround(e.pts.map(project)))) continue;
+      if (cls === "service" && (t.service === "driveway" || t.service === "parking_aisle") && !t.name) continue;
+      const lanes = Number.parseFloat(t.lanes ?? "");
+      const width =
+        Number.isFinite(lanes) && lanes >= 1
+          ? Math.min(28, Math.max(5.5, lanes * 3.4 + (cls.includes("motorway") || cls === "trunk" ? 3.4 : 2)))
+          : (ROAD_WIDTHS[cls] ?? 10);
+      const closed =
+        e.pts.length >= 4 &&
+        e.pts[0]?.lat === e.pts[e.pts.length - 1]?.lat &&
+        e.pts[0]?.lon === e.pts[e.pts.length - 1]?.lon;
+      const isArea = t.area === "yes" || (closed && cls === "pedestrian");
+      const projected = e.pts.map(project);
+      const base = {
+        id: e.id,
+        name: t.name ?? null,
+        cls,
+        width: Math.round(width * 10) / 10,
+        area: isArea,
+        oneway: t.oneway === "yes" || t.oneway === "1" || t.oneway === "true" ? 1 : t.oneway === "-1" ? -1 : 0,
+        // A pier or boardwalk is at the water, not a deck in the sky.
+        bridge: !!t.bridge && !["no", "pier", "boardwalk"].includes(t.bridge),
+        layer: ["pier", "boardwalk"].includes(t.bridge ?? "")
+          ? 0
+          : Math.max(-2, Math.min(6, Number.parseInt(t.layer ?? "0", 10) || 0)),
+        ref: t.ref?.slice(0, 24) ?? null,
+        speed: osmSpeed(t.maxspeed),
+      };
+      if (isArea) {
+        const [cx, cz] = centroid(projected);
+        if (inBounds(cx, cz, core)) roads.push({ ...base, pts: flat(projected) });
+      } else {
+        // Streets run a margin past the border so sidewalks, routes and
+        // street detection never see the seam; the client draws the core.
+        for (const run of clipLine(projected, wide)) {
+          roads.push({ ...base, pts: flat(run) });
+        }
+      }
+    } else if (e.kind === "way" && t.name && (t.tourism || t.historic || t.man_made || t.leisure === "stadium")) {
+      // The Cyclone, the Unisphere, a lighthouse: named structures that are
+      // not buildings still deserve their name and their landmark hunt.
+      const [x, z] = centroid(e.pts.map(project));
+      if (!inBounds(x, z, core)) continue;
+      if (places.some((q) => q.name === t.name && Math.hypot(q.x - x, q.z - z) < 30)) continue;
+      places.push({
+        id: e.id, name: t.name,
+        kind: t.tourism ?? t.historic ?? t.man_made ?? t.leisure ?? "landmark", sub: poiSubtype(t), address: osmAddress(t), brand: t.brand ?? t.operator ?? null, localName: osmLocalName(t), traits: osmTraits(t),
+        x: Math.round(x * 10) / 10, z: Math.round(z * 10) / 10,
+      });
+    } else if (e.kind === "node" && e.pts[0] && propKind(t)) {
+      const [x = 0, z = 0] = project(e.pts[0]);
+      if (!inBounds(x, z, core)) continue;
+      props.push({
+        id: e.id,
+        kind: propKind(t) ?? "",
+        x,
+        z,
+        // Subway entrances carry their lines here ("all B,D,F,M trains").
+        desc: (propKind(t) === "subway_entrance" ? t.description : t.name ?? t.description)?.slice(0, 90) ?? null,
+      });
+    } else if (e.kind === "node" && t.name && e.pts[0]) {
+      const kind = poiKind(t) ?? "";
+      const key = POI_KEYS.find((k) => t[k] === kind) ?? POI_KEYS.find((k) => t[k]);
+      if (!kind || !key) continue;
+      if (POI_SKIP.has(kind)) continue;
+      if (key === "railway" && kind !== "station") continue;
+      const [x = 0, z = 0] = project(e.pts[0]);
+      if (!inBounds(x, z, core)) continue;
+      // OSM sometimes maps the same business twice a few meters apart.
+      if (places.some((p) => p.name === t.name && Math.hypot(p.x - x, p.z - z) < 18)) continue;
+      places.push({ id: e.id, name: t.name, kind, sub: poiSubtype(t), address: osmAddress(t), brand: t.brand ?? t.operator ?? null, localName: osmLocalName(t), traits: osmTraits(t), x, z });
+    }
+  }
+
+  const [spawnX = 0, spawnZ = 0] = project(SPAWN);
+  return {
+    v: TILE_VERSION,
+    areaId: tileId(tx, tz),
+    tx,
+    tz,
+    label: "New York City",
+    center: ORIGIN,
+    spawn: { x: spawnX, z: spawnZ },
+    bounds: core,
+    buildings,
+    roads,
+    places,
+    props,
+    areas,
+  };
+}
+
+function buildingHeight(
+  tags: Record<string, string>,
+  footprintArea = 400,
+): { height: number; estimated: boolean } {
+  const raw = tags.height ?? tags["building:height"];
+  if (raw) {
+    let value = Number.parseFloat(raw);
+    if (Number.isFinite(value) && value > 0) {
+      if (/ft|feet|'/.test(raw)) value *= 0.3048;
+      return { height: Math.round(Math.min(390, Math.max(2.6, value)) * 10) / 10, estimated: false };
+    }
+  }
+  const levels = Number.parseFloat(tags["building:levels"] ?? "");
+  if (Number.isFinite(levels) && levels > 0) {
+    const roofLevels = Number.parseFloat(tags["roof:levels"] ?? "");
+    const extra = Number.isFinite(roofLevels) && roofLevels > 0 ? roofLevels * 2.4 : 0;
+    return {
+      height: Math.round(Math.min(390, levels * 3.15 + 1.2 + extra) * 10) / 10,
+      estimated: false,
+    };
+  }
+  // OSM maps the footprint but no height. Five boroughs are mostly not
+  // Midtown: a detached house in Tottenville and a rowhouse in Bed-Stuy
+  // must not come back as 17 m slabs. Kind and footprint pick plain,
+  // flagged massing; the page never presents it as a surveyed height.
+  const kind = tags.building ?? "";
+  const small = footprintArea < 220;
+  const medium = footprintArea < 650;
+  const fallback =
+    ["shed", "garage", "garages", "carport", "hut", "cabin", "bungalow"].includes(kind) ? 3.4
+    : ["detached", "house", "farm", "static_caravan"].includes(kind) ? (small ? 7.2 : 8.4)
+    : ["semidetached_house", "terrace", "townhouse"].includes(kind) ? 10.5
+    : kind === "residential" ? (small ? 8.5 : medium ? 13 : 18)
+    : kind === "apartments" ? (medium ? 15 : 21)
+    : ["retail", "supermarket", "kiosk"].includes(kind) ? (medium ? 6.5 : 8)
+    : ["industrial", "warehouse", "manufacture", "hangar"].includes(kind) ? 9.5
+    : ["school", "kindergarten", "college", "university"].includes(kind) ? 13
+    : ["church", "chapel", "cathedral", "mosque", "synagogue", "temple"].includes(kind) ? 15
+    : kind === "tower" ? 55
+    : kind === "hotel" || kind === "office" ? 34
+    : kind === "commercial" ? (medium ? 14 : 26)
+    : ["train_station", "library", "stadium", "hospital", "public", "civic"].includes(kind) ? 20
+    : kind === "parking" ? 12
+    : kind === "construction" ? 18
+    : small ? 8.5 : medium ? 13.5 : 19;
+  return { height: fallback, estimated: true };
+}
+
+// ---------------------------------------------------------------------------
+// Address teleport: Nominatim, the same OpenStreetMap database as the tiles
+// ---------------------------------------------------------------------------
+
+interface GeocodeHit {
+  label: string;
+  detail: string;
+  x: number;
+  z: number;
+  inCoverage: boolean;
+}
+
+/** One Nominatim search. The world is one meter space anchored at Times
+ * Square, so a hit anywhere on Earth already has coordinates here — when
+ * coverage grows past the five boroughs, teleport needs no new plumbing,
+ * only more tile rows. */
+async function nominatim(query: string, bounded: boolean): Promise<GeocodeHit[]> {
+  const params = new URLSearchParams({
+    q: query,
+    format: "jsonv2",
+    limit: "8",
+    addressdetails: "1",
+  });
+  if (bounded) {
+    // The five boroughs and the Fort Lee landing, so "Broadway" and
+    // "Main Street" mean the local ones first.
+    params.set("viewbox", "-74.275,40.93,-73.685,40.465");
+    params.set("bounded", "1");
+  }
+  const res = await fetch(`https://nominatim.openstreetmap.org/search?${params}`, {
+    headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+    signal: withTimeout(new AbortController().signal, 12_000),
+  });
+  if (!res.ok) throw new Error(`Nominatim answered ${res.status}`);
+  const data = (await res.json()) as {
+    lat: string;
+    lon: string;
+    name?: string;
+    display_name: string;
+    address?: Record<string, string>;
+  }[];
+  const hits: GeocodeHit[] = [];
+  for (const r of data) {
+    const lat = Number.parseFloat(r.lat);
+    const lon = Number.parseFloat(r.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    const x = Math.round((lon - ORIGIN.lon) * METERS_PER_LON * 10) / 10;
+    const z = Math.round(-(lat - ORIGIN.lat) * METERS_PER_LAT * 10) / 10;
+    // Radio towers on the Empire State Building are not five addresses.
+    if (hits.some((h) => Math.hypot(h.x - x, h.z - z) < 40)) continue;
+    const a = r.address ?? {};
+    const street = [a.house_number, a.road].filter(Boolean).join(" ");
+    const label = r.name?.trim() || street || r.display_name.split(",")[0]?.trim() || query;
+    const detail = [
+      r.name?.trim() && street ? street : null,
+      a.neighbourhood ?? a.suburb ?? a.city_district,
+      a.city ?? a.town ?? a.village,
+      a.state,
+    ]
+      .filter((v): v is string => !!v)
+      .filter((v, i, all) => all.indexOf(v) === i)
+      .join(", ");
+    const tx = Math.floor((x - TILE_OFFSET) / TILE_SIZE);
+    const tz = Math.floor((z - TILE_OFFSET) / TILE_SIZE);
+    hits.push({ label, detail, x, z, inCoverage: inRegion(tx, tz) });
+    if (hits.length >= 5) break;
+  }
+  return hits;
+}
+
+/** A curated known place as a lookup result. Every one sits inside the
+ * mapped region — checked tile by tile when the list was made — but the
+ * coverage flag is still computed, never assumed. */
+function knownHit(place: KnownPlace): GeocodeHit {
+  const tx = Math.floor((place.x - TILE_OFFSET) / TILE_SIZE);
+  const tz = Math.floor((place.z - TILE_OFFSET) / TILE_SIZE);
+  return {
+    label: place.name,
+    detail: place.detail,
+    x: place.x,
+    z: place.z,
+    inCoverage: inRegion(tx, tz),
+  };
+}
+
+async function geocodeAddress(
+  query: string,
+  near?: { x: number; z: number },
+): Promise<{ results: GeocodeHit[]; note: string | null }> {
+  /** Every failed lookup lands somewhere real: known places the query
+   * nearly names first, and failing that the known places nearest the
+   * player — always labelled as not the place they asked for. */
+  const fallback = (named: string, unnamed: string) => {
+    const byName = nearestKnownPlaces(query);
+    return byName.length
+      ? { results: byName.map(knownHit), note: named }
+      : {
+          results: nearestKnownPlacesTo(near?.x ?? 0, near?.z ?? 0).map(knownHit),
+          note: unnamed,
+        };
+  };
+  // Somewhere the game already knows answers from its own coordinates,
+  // before any search engine is asked. Nominatim has no hit at all for
+  // "Vessel, Hudson Yards" or the Main Street & Roosevelt Avenue corner —
+  // the 2 a.m. bug — and a place the game offers by name must never error
+  // because a geocoder phrased it differently.
+  const known = knownPlace(query);
+  if (known) return { results: [knownHit(known)], note: null };
+  const q = /new york|nyc|manhattan|brooklyn|queens|bronx|staten island|fort lee|new jersey|\bny\b|\bnj\b/i.test(query)
+    ? query
+    : `${query}, New York, NY`;
+  let hits: GeocodeHit[];
+  try {
+    hits = await nominatim(q, true);
+  } catch {
+    return fallback(
+      "The address lookup didn't answer, so here are the closest known places. Try the exact address again in a moment.",
+      "The address lookup didn't answer, and that isn't a place the game knows by name — here are the known places nearest you. Try again in a moment.",
+    );
+  }
+  if (hits.length) return { results: hits, note: null };
+  // Nothing in the city: ask the whole map, so the answer can be honest
+  // about a real place the game simply hasn't grown to yet.
+  try {
+    const wide = await nominatim(query, false);
+    if (wide.length) {
+      return {
+        results: wide,
+        note: "Found it, but it is past the mapped city for now. All five boroughs and Fort Lee work today.",
+      };
+    }
+  } catch {
+    // The bounded answer already stands: not found here.
+  }
+  return fallback(
+    "No exact match in OpenStreetMap — here are the closest known places.",
+    "No match in OpenStreetMap for that. Here are the known places nearest you, or try a street address (350 5th Avenue) or a corner (Main Street and Roosevelt Avenue, Flushing).",
+  );
+}

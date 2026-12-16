@@ -1,0 +1,38 @@
+# Render Blueprint for Real World: New York City.
+#
+# In Render: New -> Blueprint -> pick this repo. Render reads this file
+# and creates the web service and its persistent disk.
+#
+# Why this shape:
+# - Docker, because the game runs on Bun (server, SQLite and bundler).
+# - A paid instance (starter or better) with a persistent disk, because
+#   Render's free tier has no disk and spins down when idle: the cached
+#   city, player progress and the daily map refresh all need a real,
+#   always-on process with a real file. Standard is more comfortable if
+#   tile pulls feel tight on memory.
+# - Exactly one instance, because a Render disk attaches to one instance
+#   and SQLite wants one writer. Multiplayer is the day this changes.
+# - No separate cron service: Render cron jobs cannot share this disk, so
+#   the server re-pulls OpenStreetMap itself once a day (server/src/scheduler.ts).
+services:
+  - type: web
+    name: real-world-new-york-city
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: starter
+    region: virginia
+    numInstances: 1
+    healthCheckPath: /healthz
+    disk:
+      name: game-data
+      mountPath: /var/data
+      sizeGB: 5
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_PATH
+        value: /var/data/app.db
+      # New York hour for the daily OpenStreetMap re-pull.
+      - key: DAILY_REFRESH_HOUR
+        value: "4"

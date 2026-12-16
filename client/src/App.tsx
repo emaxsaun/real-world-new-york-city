@@ -1,0 +1,2493 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "./api";
+import { OneScreen, RefreshStatusLine } from "./ui";
+import {
+REGION_BOUNDS,
+REGION_ROWS,
+REGION_TILE_COUNT,
+TILE_OFFSET,
+TILE_SIZE,
+createGame,
+kindColor,
+kindLabel,
+pickLandmarks,
+type GameHandle,
+type HudUpdate,
+type Landmark,
+type PlayerProgress,
+type SeasonMode,
+type TimeMode,
+type WorldData,
+} from "./game";
+import { PHOTO_FACADES } from "./landmarks";
+import { KNOWN_PLACES } from "../../server/src/places";
+import { COMPACT_DEVICE } from "./textures";
+import { CITY_LAND, CITY_PARKS, CITY_ROADS } from "./citymap";
+import { SUBWAY_LINES, SUBWAY_STATIONS } from "./transit";
+
+/** Input limits, matching the geocode action's request schema on the
+ * server (query: trimmed, 2-160 characters). */
+const FIELDS = {
+  geocode: { query: { type: "text", required: true, minLength: 2, maxLength: 160 } },
+} as const;
+/** One-tap jumps carry their own coordinates, read from OpenStreetMap and
+ * shared with the server's lookup (server/src/places.ts). They used to be
+ * geocoded live like a typed address — until the Vessel, the Unisphere
+ * and Main Street & Roosevelt Avenue turned out to have no geocoder hit
+ * at all. A shortcut the game offers must never error that way. */
+const QUICK_JUMPS = KNOWN_PLACES;
+const plate =
+  "bg-[#0b0e1a]/82 backdrop-blur-md border border-white/12 text-[#eef1ff] shadow-[0_8px_30px_rgba(0,0,0,0.45)]";
+const chipButton =
+  "pointer-events-auto flex h-10 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-bold tracking-wide text-[#eef1ff] bg-[#0b0e1a]/82 backdrop-blur-md border border-white/14 active:scale-95 transition";
+
+/** Where a carried score actually came from, from the saved record itself:
+ * a 650 at first sight read as a mystery bonus until it turned out to be
+ * one landmark (400) and its achievement (250). Counts only — several
+ * actions pay varying points, so no invented per-line totals. */
+function scoreSources(progress: PlayerProgress): string {
+  const labels: Record<string, string> = {
+    landmarks: "landmarks found", fares: "taxi fares", fights: "street fights",
+    knockdowns: "knockdowns", thrownHits: "thrown hits", carjackings: "cars taken",
+    nearMisses: "near misses", purchases: "purchases", meals: "meals",
+    shows: "shows", training: "training", learning: "places learned from",
+    landmarksInside: "landmarks entered", services: "services", rests: "rests",
+    repairs: "repairs", itemsUsed: "items used", buildingHits: "building hits",
+    shifts: "shifts worked", deliveries: "deliveries",
+  };
+  const parts = Object.entries(progress.stats)
+    .filter(([, n]) => n > 0)
+    .map(([key, n]) => `${n} ${labels[key] ?? key}`);
+  if (progress.achievements.length) {
+    parts.push(`${progress.achievements.length} ${progress.achievements.length === 1 ? "achievement" : "achievements"} (250 each)`);
+  }
+  return parts.join(", ");
+}
+
+/** Meters up close, miles across the city. */
+function fmtDist(m: number): string {
+  return m < 1500 ? `${Math.round(m)} m` : `${(m / 1609.34).toFixed(1)} mi`;
+}
+
+/** Every pointer the browser currently admits to. The controls' watchdog
+ * checks this and pointer capture, so a touch iOS interrupts without a
+ * pointerup can never leave the stick or a pedal latched. */
+const livePointers = new Set<number>();
+if (typeof window !== "undefined") {
+  window.addEventListener("pointerdown", (e) => livePointers.add(e.pointerId), true);
+  window.addEventListener("pointerup", (e) => livePointers.delete(e.pointerId), true);
+  window.addEventListener("pointercancel", (e) => livePointers.delete(e.pointerId), true);
+  window.addEventListener("blur", () => livePointers.clear());
+}
+
+function chime() {
+  try {
+    const ctx = new AudioContext();
+    [660, 880, 1320].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, ctx.currentTime + i * 0.09);
+      gain.gain.exponentialRampToValueAtTime(0.16, ctx.currentTime + i * 0.09 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + i * 0.09 + 0.55);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(ctx.currentTime + i * 0.09);
+      osc.stop(ctx.currentTime + i * 0.09 + 0.6);
+    });
+  } catch {
+    // Sound is a garnish; the toast carries the news.
+  }
+}
+
+export function App() {
+  const queryClient = useQueryClient();
+  const worldQuery = useQuery({ queryKey: ["world"], queryFn: () => api.getWorld({}) });
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [refreshOutcome, setRefreshOutcome] = useState<{
+    checked: number; updated: number; skipped: number; failures: string[];
+    area: boolean; tiles: { tx: number; tz: number }[];
+  } | null>(null);
+  const refresh = useMutation({
+    mutationFn: (vars: { force: boolean; tx?: number; tz?: number }) => api.refreshWorld(vars),
+    onError: (e) => setRefreshError(e instanceof Error ? e.message : "The map data could not be pulled."),
+    onSuccess: (result) => {
+      setRefreshError(null);
+      setRefreshOutcome(result);
+      void queryClient.invalidateQueries({ queryKey: ["world"] });
+    },
+  });
+
+  const data = worldQuery.data;
+  const attempted = useRef(false);
+  useEffect(() => {
+    if (data && !data.world && !attempted.current) {
+      attempted.current = true;
+      refresh.mutate({ force: false });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+
+  const world = useMemo<WorldData | null>(() => {
+    if (!data?.world) return null;
+    try {
+      return JSON.parse(data.world.payload) as WorldData;
+    } catch {
+      return null;
+    }
+  }, [data?.world]);
+
+  if (!world || !data?.world) {
+    const failed = refreshError != null && !refresh.isPending;
+    return (
+      <OneScreen maxWidth="100%">
+        <OneScreen.Fill>
+          <div className="flex h-full flex-col items-center justify-center gap-4 bg-[#141a33] px-6 text-center text-[#eef1ff]">
+            <div className="text-[11px] font-bold tracking-[0.3em] text-[#22d3ee]">NEW YORK CITY</div>
+            <h1 className="font-display text-3xl font-extrabold tracking-tight">Times Square</h1>
+            {worldQuery.isPending || refresh.isPending ? (
+              <>
+                <div className="h-1.5 w-44 overflow-hidden rounded-full bg-white/12">
+                  <div className="h-full w-1/2 animate-[slide_1.2s_ease-in-out_infinite] rounded-full bg-[#ff2e88]" />
+                </div>
+                <p className="max-w-xs text-sm leading-relaxed text-[#aab4d4]">
+                  Pulling the real streets, towers and storefronts from OpenStreetMap. The first
+                  pull can take a minute — after that the city opens instantly.
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="max-w-xs text-sm leading-relaxed text-[#aab4d4]">
+                  {failed
+                    ? "OpenStreetMap didn't answer, so there's no city to walk yet."
+                    : "The city hasn't been pulled yet."}
+                </p>
+                {refreshError && <p className="max-w-xs text-xs text-[#ff9dbd]">{refreshError}</p>}
+                <button
+                  type="button"
+                  onClick={() => refresh.mutate({ force: true })}
+                  className="rounded-full bg-[#ff2e88] px-6 py-3 text-sm font-extrabold tracking-wide text-white transition active:scale-95"
+                >
+                  Pull the city
+                </button>
+              </>
+            )}
+            <style>{`@keyframes slide { 0% { transform: translateX(-100%);} 100% { transform: translateX(300%);} }`}</style>
+          </div>
+        </OneScreen.Fill>
+      </OneScreen>
+    );
+  }
+
+  return (
+    <GameScreen
+      world={world}
+      fetchedAt={data.world.fetchedAt}
+      osmTimestamp={data.world.osmTimestamp}
+      source={data.world.source}
+      discoveries={data.discoveries}
+      status={data.status}
+      refresh={refresh}
+      refreshError={refreshError}
+      refreshOutcome={refreshOutcome}
+      clearRefreshError={() => setRefreshError(null)}
+    />
+  );
+}
+
+function GameScreen({
+  world,
+  fetchedAt,
+  osmTimestamp,
+  source,
+  discoveries,
+  status,
+  refresh,
+  refreshError,
+  refreshOutcome,
+  clearRefreshError,
+}: {
+  world: WorldData;
+  fetchedAt: string;
+  osmTimestamp: string | null;
+  source: string;
+  discoveries: string[];
+  status: Parameters<typeof RefreshStatusLine>[0]["status"];
+  refresh: { isPending: boolean; error: unknown; mutate: (vars: { force: boolean; tx?: number; tz?: number }) => void };
+  refreshError: string | null;
+  refreshOutcome: {
+    checked: number; updated: number; skipped: number; failures: string[];
+    area: boolean; tiles: { tx: number; tz: number }[];
+  } | null;
+  clearRefreshError: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const topHudRef = useRef<HTMLDivElement>(null);
+  const [topHud, setTopHud] = useState({ bottom: 326, width: 0 });
+  const gameRef = useRef<GameHandle | null>(null);
+  const [hud, setHud] = useState<HudUpdate | null>(null);
+  const hudRef = useRef<HudUpdate | null>(null);
+  const [mapOpen, setMapOpen] = useState(false);
+  const [started, setStarted] = useState(false);
+  const [mode, setMode] = useState<TimeMode>("dusk");
+  const [running, setRunning] = useState(false);
+  const [landmarks, setLandmarks] = useState<Landmark[]>([]);
+  const [panel, setPanel] = useState<"none" | "landmarks" | "info" | "go">("none");
+  const [target, setTarget] = useState<Landmark | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [gameError, setGameError] = useState<string | null>(null);
+  const marking = useRef(new Set<string>());
+  const [tilesData, setTilesData] = useState<WorldData[]>([world]);
+  const tilesDataRef = useRef<WorldData[]>([world]);
+  const tileFetches = useRef(new Map<string, Promise<WorldData | null>>());
+  const tileFetchFailedAt = useRef(new Map<string, number>());
+  const [gameNonce, setGameNonce] = useState(0);
+  const startedRef = useRef(false);
+  const modeRef = useRef<TimeMode>("dusk");
+  const targetRef = useRef<Landmark | null>(null);
+  const refreshWasPending = useRef(false);
+  // Address teleport
+  const [address, setAddress] = useState("");
+  const [addressError, setAddressError] = useState<string | null>(null);
+  const [goResults, setGoResults] = useState<
+    { label: string; detail: string; x: number; z: number; inCoverage: boolean }[]
+  >([]);
+  const [goNote, setGoNote] = useState<string | null>(null);
+  const [traveling, setTraveling] = useState<string | null>(null);
+  const [inputReset, setInputReset] = useState(0);
+  // Interaction picker state, keyed by what is in reach: walking up to a
+  // new overlap (bus stop + subway stairs + a cart) starts compact again,
+  // and a card the player collapsed stays collapsed while they stand there.
+  const [cardState, setCardState] = useState<{ key: string; mode: "chip" | "compact" | "open" } | null>(null);
+  const travelAbort = useRef<AbortController | null>(null);
+  // Notifications sit below the HUD that is actually on screen, not at a
+  // guessed pixel row. Streaming, heat and earn rows change the phone
+  // stack's height; the old fixed pill covered the address button and the
+  // minimap whenever they did.
+  useEffect(() => {
+    const el = topHudRef.current;
+    if (!el) return;
+    const measure = () => setTopHud((prev) => {
+      const next = { bottom: Math.ceil(el.offsetTop + el.offsetHeight), width: el.clientWidth };
+      return prev.bottom === next.bottom && prev.width === next.width ? prev : next;
+    });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const noticeTop = topHud.width > 0 && topHud.width < 720 ? topHud.bottom + 8 : 136;
+
+  const mark = useMutation({
+    mutationFn: (landmark: string) => api.markDiscovery({ landmark }),
+    onError: () => undefined,
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["world"] }),
+  });
+  const progressQuery = useQuery({ queryKey: ["progress"], queryFn: () => api.getProgress({}) });
+  const progressRef = useRef<PlayerProgress | null>(null);
+  const saveTimer = useRef<number | null>(null);
+  const saveProgress = useMutation({
+    mutationFn: (progress: PlayerProgress) => api.saveProgress({ progress }),
+    onError: () => undefined,
+  });
+  const [liveAt, setLiveAt] = useState({ x: world.spawn.x, z: world.spawn.z });
+  const liveQuery = useQuery({
+    queryKey: ["live-city", Math.round(liveAt.x / 600), Math.round(liveAt.z / 600)],
+    queryFn: () => api.getLiveCity({ x: liveAt.x, z: liveAt.z }),
+    refetchInterval: 180_000,
+    retry: 1,
+  });
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      const at = hudRef.current;
+      if (at) setLiveAt((prev) => Math.hypot(at.x - prev.x, at.z - prev.z) > 700 ? { x: at.x, z: at.z } : prev);
+    }, 45_000);
+    return () => window.clearInterval(t);
+  }, []);
+  useEffect(() => {
+    if (liveQuery.data) gameRef.current?.setLiveCity(liveQuery.data);
+  }, [liveQuery.data]);
+  useEffect(() => {
+    if (progressQuery.data && !progressRef.current) {
+      progressRef.current = progressQuery.data.progress;
+      gameRef.current?.setProgress(progressQuery.data.progress);
+    }
+  }, [progressQuery.data]);
+  const reset = useMutation({
+    mutationFn: () => api.resetGame({}),
+    onError: () => undefined,
+    onSuccess: (result) => {
+      marking.current.clear();
+      progressRef.current = result.progress;
+      gameRef.current?.clearTransientEvents();
+      gameRef.current?.setProgress(result.progress);
+      void queryClient.invalidateQueries({ queryKey: ["world"] });
+      void queryClient.invalidateQueries({ queryKey: ["progress"] });
+    },
+  });
+
+  /** One tile fetch for the 3D streamer and the minimap alike, deduped
+   * in flight. The minimap used to live on whatever the streamer happened
+   * to request: a tile reused from the game's cache, evicted from React
+   * state, held back by the density budget or failed once stayed dark on
+   * the map while the city stood loaded — the blank tile under the
+   * player's own dot. The map now asks for its visible tiles itself. */
+  const fetchTileData = (tx: number, tz: number, fresh = false): Promise<WorldData | null> => {
+    const key = `${tx},${tz}`;
+    const held = tilesDataRef.current.find((t) => t.tx === tx && t.tz === tz);
+    if (held && !fresh) return Promise.resolve(held);
+    const inFlight = tileFetches.current.get(key);
+    if (inFlight) return inFlight;
+    const request = (async (): Promise<WorldData | null> => {
+      try {
+        const { tile } = await api.getTile({ tx, tz });
+        if (!tile) { tileFetchFailedAt.current.set(key, Date.now()); return null; }
+        const parsed = JSON.parse(tile.payload) as WorldData;
+        tileFetchFailedAt.current.delete(key);
+        // Retention by distance to the player, with every tile the
+        // minimap can currently show pinned, plus the tile that just
+        // arrived (a teleport destination is far from where the player
+        // still stands). Desktop span can touch nine tiles; phone four.
+        setTilesData((prev) => {
+          const at = hudRef.current;
+          const px = at?.x ?? parsed.spawn.x;
+          const pz = at?.z ?? parsed.spawn.z;
+          // Only a hair beyond the drawn span: a generous margin makes
+          // the phone's 560 m map touch three 600 m tiles on an axis,
+          // naming nine "pinned" tiles for a five-tile memory cap.
+          const half = (COMPACT_DEVICE ? 560 : 780) / 2 + 10;
+          const all = [...prev.filter((t) => !(t.tx === parsed.tx && t.tz === parsed.tz)), parsed];
+          const dist = (t: WorldData) =>
+            Math.hypot((t.bounds.minX + t.bounds.maxX) / 2 - px, (t.bounds.minZ + t.bounds.maxZ) / 2 - pz);
+          const pinned = all.filter((t) => t === parsed ||
+            (t.bounds.maxX >= px - half && t.bounds.minX <= px + half &&
+             t.bounds.maxZ >= pz - half && t.bounds.minZ <= pz + half))
+            .sort((a, b) => Number(b === parsed) - Number(a === parsed) || dist(a) - dist(b));
+          const rest = all.filter((t) => !pinned.includes(t)).sort((a, b) => dist(a) - dist(b));
+          const next = [...pinned, ...rest].slice(0, COMPACT_DEVICE ? 5 : 12);
+          tilesDataRef.current = next;
+          return next;
+        });
+        return parsed;
+      } catch {
+        tileFetchFailedAt.current.set(key, Date.now());
+        return null;
+      } finally {
+        tileFetches.current.delete(key);
+      }
+    })();
+    tileFetches.current.set(key, request);
+    return request;
+  };
+  const fetchTileRef = useRef(fetchTileData);
+  fetchTileRef.current = fetchTileData;
+
+  // The minimap keeps itself complete: every mapped tile its span touches
+  // is requested nearest-first, a couple at a time, and a failure is
+  // retried rather than left as permanent darkness.
+  useEffect(() => {
+    const ensure = () => {
+      const at = hudRef.current;
+      if (!at) return;
+      // One large JSON parse at a time on a phone: if the 3D streamer is
+      // already fetching, the map waits for the next check instead of
+      // competing for the thread and memory in Times Square.
+      if (COMPACT_DEVICE && tileFetches.current.size > 0) return;
+      const half = (COMPACT_DEVICE ? 560 : 780) / 2;
+      const tx0 = Math.floor((at.x - half - TILE_OFFSET) / TILE_SIZE);
+      const tx1 = Math.floor((at.x + half - TILE_OFFSET) / TILE_SIZE);
+      const tz0 = Math.floor((at.z - half - TILE_OFFSET) / TILE_SIZE);
+      const tz1 = Math.floor((at.z + half - TILE_OFFSET) / TILE_SIZE);
+      const missing: { tx: number; tz: number; d: number }[] = [];
+      for (let tz = tz0; tz <= tz1; tz++) {
+        const row = REGION_ROWS.find(([r]) => r === tz);
+        if (!row) continue;
+        for (let tx = tx0; tx <= tx1; tx++) {
+          if (!row[1].some(([a, b]) => tx >= a && tx <= b)) continue;
+          if (tilesDataRef.current.some((t) => t.tx === tx && t.tz === tz)) continue;
+          if (tileFetches.current.has(`${tx},${tz}`)) continue;
+          if (Date.now() - (tileFetchFailedAt.current.get(`${tx},${tz}`) ?? 0) < 6000) continue;
+          missing.push({ tx, tz, d: Math.hypot(TILE_OFFSET + (tx + 0.5) * TILE_SIZE - at.x,
+            TILE_OFFSET + (tz + 0.5) * TILE_SIZE - at.z) });
+        }
+      }
+      missing.sort((a, b) => a.d - b.d);
+      for (const m of missing.slice(0, COMPACT_DEVICE ? 1 : 2)) void fetchTileRef.current(m.tx, m.tz);
+    };
+    ensure();
+    const t = window.setInterval(ensure, 1800);
+    return () => window.clearInterval(t);
+  }, []);
+
+  useEffect(() => {
+    if (!containerRef.current) return;
+    let game: GameHandle | null = null;
+    setGameError(null);
+    setTilesData([world]);
+    tilesDataRef.current = [world];
+    try {
+      game = createGame(containerRef.current, world, (next) => {
+          hudRef.current = next;
+          setHud(next);
+        }, {
+        fetchTile: (tx, tz, fresh) => fetchTileRef.current(tx, tz, fresh),
+        onProgress: (progress) => {
+          progressRef.current = progress;
+          if (saveTimer.current) window.clearTimeout(saveTimer.current);
+          saveTimer.current = window.setTimeout(() => saveProgress.mutate(progress), 700);
+        },
+        onSquareOne: () => {
+          marking.current.clear();
+          void api.resetDiscoveries({}).then(() => queryClient.invalidateQueries({ queryKey: ["world"] }));
+        },
+      });
+    } catch (e) {
+      setGameError(e instanceof Error ? e.message : "3D could not start on this device.");
+      return;
+    }
+    gameRef.current = game;
+    // A rebuilt city inherits the session, never strands it: same light,
+    // same beacon, and if you were playing, you are still playing. This is
+    // the re-pull dead end, closed at the root.
+    game.setMode(modeRef.current);
+    if (progressRef.current) game.setProgress(progressRef.current);
+    if (targetRef.current) game.setBeacon({ x: targetRef.current.x, z: targetRef.current.z });
+    if (startedRef.current) game.start();
+    setLandmarks(pickLandmarks([world], game.streetPoint));
+    (window as unknown as { __realWorld?: GameHandle }).__realWorld = game;
+    return () => {
+      game?.dispose();
+      if (gameRef.current === game) gameRef.current = null;
+    };
+    // Built once. A re-pulled area swaps its tiles in through the
+    // streaming slices (below) — rebuilding the whole game for a fresh
+    // snapshot was a long synchronous block and a memory spike.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gameNonce]);
+
+  // The landmark hunt grows with the streamed city, and never shrinks
+  // when a neighborhood unloads behind you.
+  useEffect(() => {
+    const game = gameRef.current;
+    if (!game) return;
+    const fresh = pickLandmarks(tilesData, game.streetPoint);
+    setLandmarks((prev) => {
+      const known = new Set(prev.map((l) => l.name));
+      const added = fresh.filter((l) => !known.has(l.name));
+      return added.length ? [...prev, ...added] : prev;
+    });
+  }, [tilesData]);
+
+  /** Manual re-pull is one neighborhood — the tile underfoot plus its
+   * immediate neighbors. The stored city stays the daily job's work. */
+  const repullArea = () => {
+    const x = hud?.x ?? world.spawn.x;
+    const z = hud?.z ?? world.spawn.z;
+    refresh.mutate({
+      force: true,
+      tx: Math.floor((x - TILE_OFFSET) / TILE_SIZE),
+      tz: Math.floor((z - TILE_OFFSET) / TILE_SIZE),
+    });
+  };
+  const swappedOutcome = useRef<unknown>(null);
+  useEffect(() => {
+    if (!refreshOutcome?.area || swappedOutcome.current === refreshOutcome) return;
+    swappedOutcome.current = refreshOutcome;
+    gameRef.current?.replaceTiles(refreshOutcome.tiles);
+  }, [refreshOutcome]);
+
+  // However a re-pull ends, the player lands back in the game: panel
+  // closed, play resumed if it was under way, start card waiting if not.
+  useEffect(() => {
+    if (refresh.isPending) {
+      refreshWasPending.current = true;
+      return;
+    }
+    if (!refreshWasPending.current) return;
+    refreshWasPending.current = false;
+    setPanel("none");
+    if (startedRef.current) gameRef.current?.start();
+    setToast(
+      refreshError
+        ? null // the banner below carries the reason and the retry
+        : refreshOutcome && refreshOutcome.failures.length
+          ? `This area re-pulled — ${refreshOutcome.updated} of ${refreshOutcome.checked} tiles updated, ${refreshOutcome.failures.length} kept their previous map`
+          : refreshOutcome && refreshOutcome.updated === 0
+            ? "This area already current"
+            : refreshOutcome
+              ? `This area re-pulled — ${refreshOutcome.updated} tiles updated`
+              : "This area re-pulled",
+    );
+    const t = window.setTimeout(() => setToast(null), 4200);
+    return () => window.clearTimeout(t);
+  }, [refresh.isPending, refreshError, refreshOutcome]);
+
+  // Walking within 20 m of a landmark finds it.
+  useEffect(() => {
+    if (!hud || !started) return;
+    for (const lm of landmarks) {
+      if (discoveries.includes(lm.name) || marking.current.has(lm.name)) continue;
+      if (Math.hypot(lm.x - hud.x, lm.z - hud.z) < 20) {
+        marking.current.add(lm.name);
+        mark.mutate(lm.name);
+        gameRef.current?.awardLandmark(lm.name);
+        chime();
+        setToast(`You found ${lm.name}`);
+        if (target?.name === lm.name) {
+          setTarget(null);
+          targetRef.current = null;
+          gameRef.current?.setBeacon(null);
+        }
+        window.setTimeout(() => setToast(null), 4200);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hud, started, landmarks, discoveries]);
+
+  const start = () => {
+    startedRef.current = true;
+    setStarted(true);
+    gameRef.current?.start();
+  };
+  const toggleMode = () => {
+    resetControls();
+    const next: TimeMode = mode === "day" ? "dusk" : mode === "dusk" ? "live" : "day";
+    setMode(next);
+    modeRef.current = next;
+    gameRef.current?.setMode(next);
+  };
+  const toggleRun = () => {
+    const next = !running;
+    setRunning(next);
+    gameRef.current?.setRun(next);
+  };
+  // Held driving controls, each finger on its own pointer: gas and steering
+  // together, brake mid-turn, exactly like the stick and JUMP.
+  const held = useRef({ left: false, right: false, gas: false, brake: false });
+  const hold = (key: keyof typeof held.current) => (down: boolean) => {
+    held.current[key] = down;
+    gameRef.current?.setSteer((held.current.right ? 1 : 0) - (held.current.left ? 1 : 0));
+    gameRef.current?.setPedals(held.current.gas, held.current.brake);
+  };
+  /** UI controls interrupt touches on iOS — the day/night toggle froze a
+   * held stick in playtest. Every toggle and panel first releases all
+   * movement input; a finger still down reclaims the stick the moment it
+   * moves, so nothing latches and nothing needs a car to reset it. */
+  const resetControls = () => {
+    held.current = { left: false, right: false, gas: false, brake: false };
+    gameRef.current?.setJoystick(0, 0);
+    gameRef.current?.setSteer(0);
+    gameRef.current?.setPedals(false, false);
+    setInputReset((n) => n + 1);
+  };
+  const showPanel = (next: "none" | "landmarks" | "info" | "go") => {
+    resetControls();
+    setPanel(next);
+    if (next === "none") window.setTimeout(() => gameRef.current?.focusGame(), 0);
+  };
+  const closeMap = () => {
+    setMapOpen(false);
+    window.setTimeout(() => gameRef.current?.focusGame(), 0);
+  };
+  useEffect(() => {
+    const onBlur = () => resetControls();
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") resetControls();
+    };
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("pagehide", onBlur);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("pagehide", onBlur);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const driving = !!hud?.driving;
+  const aimAt = (lm: Landmark | null) => {
+    setTarget(lm);
+    targetRef.current = lm;
+    gameRef.current?.setBeacon(lm ? { x: lm.x, z: lm.z } : null);
+    setPanel("none");
+    if (lm && !started) start();
+  };
+
+  const travelTo = async (hit: { label: string; x: number; z: number; inCoverage: boolean }) => {
+    if (!hit.inCoverage || traveling) return;
+    if ((hudRef.current?.progress.wanted ?? 0) >= 1) {
+      setGoNote("Wanted — quick travel is disabled. Escape in the city: break contact, duck into the subway, ride away.");
+      return;
+    }
+    setTraveling(hit.label);
+    setGoNote(null);
+    const controller = new AbortController();
+    travelAbort.current = controller;
+    // Bounded, always: a tile that will not come says so and hands the
+    // controls back, instead of a loading card with no exit.
+    const timer = window.setTimeout(() => controller.abort(), 90_000);
+    const ok = (await gameRef.current?.teleport(hit.x, hit.z, controller.signal)) ?? false;
+    window.clearTimeout(timer);
+    travelAbort.current = null;
+    setTraveling(null);
+    if (!ok && controller.signal.aborted) {
+      setGoNote(
+        `The streets around ${hit.label} took too long to load, so nothing moved. Tap it again to retry, or pick another address.`,
+      );
+      return;
+    }
+    if (ok) {
+      setPanel("none");
+      setGoResults([]);
+      setAddress(""); // ready for the next address
+      setAddressError(null);
+      if (!startedRef.current) start();
+      setToast(`You're at ${hit.label}`);
+      window.setTimeout(() => setToast(null), 4200);
+    } else {
+      setGoNote(
+        `That part of the map wouldn't load just now. You're still where you were — tap ${hit.label} again to retry.`,
+      );
+    }
+  };
+  const search = useMutation({
+    mutationFn: (query: string) =>
+      api.geocode({ query, near: hud ? { x: hud.x, z: hud.z } : undefined }),
+    onError: (e) =>
+      setGoNote(e instanceof Error ? e.message : "The address lookup didn't answer. Try again."),
+    onSuccess: (result) => {
+      // Typed addresses always show their choices; quick jumps never come
+      // through here at all — they travel on their own coordinates.
+      setGoResults(result.results);
+      setGoNote(result.note);
+    },
+  });
+  const submitAddress = () => {
+    if (address.trim().length < 2) {
+      setAddressError("Type an address, a corner, or a place name first.");
+      return;
+    }
+    setAddressError(null);
+    setGoNote(null);
+    // The box clears when the search goes out, whatever comes back —
+    // a failed lookup should not leave the old address sitting there.
+    const query = address.trim();
+    setAddress("");
+    search.mutate(query);
+  };
+
+  const cityTotals = {
+    buildings: tilesData.reduce((n, t) => n + t.buildings.length, 0),
+    streets: tilesData.reduce((n, t) => n + t.roads.filter((r) => r.name).length, 0),
+    places: tilesData.reduce((n, t) => n + t.places.length, 0),
+  };
+  const foundCount = landmarks.filter((l) => discoveries.includes(l.name)).length;
+  const targetDist = target && hud ? Math.round(Math.hypot(target.x - hud.x, target.z - hud.z)) : null;
+  const cardKey = hud?.transit ? `${hud.transit.title}|${hud.transit.actions.map((a) => a.id).join("|")}` : "";
+  const cardMode = cardState?.key === cardKey ? cardState.mode : "compact";
+  const cardAction = hud?.transit?.actions[Math.min(hud.transit.selected ?? 0, Math.max(0, hud.transit.actions.length - 1))];
+  const mapDate = new Date(osmTimestamp ?? fetchedAt).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+
+  return (
+    <OneScreen maxWidth="100%">
+      <OneScreen.Fill
+        className="game-shell relative overflow-hidden bg-[#141a33] text-[#eef1ff]"
+        onContextMenu={(e) => {
+          if (!(e.target instanceof HTMLInputElement) && !(e.target instanceof HTMLTextAreaElement)) e.preventDefault();
+        }}
+        onClickCapture={(e) => {
+          // A clicked HUD button must not keep the keyboard: Enter to
+          // enter a car once also toggled day/dusk, because the toggle
+          // was still focused. Pointer clicks blur; keyboard activation
+          // (detail 0) keeps its focus for accessibility.
+          if (e.detail > 0 && e.target instanceof HTMLElement) {
+            const button = e.target.closest("button");
+            if (button) window.setTimeout(() => button.blur(), 0);
+          }
+        }}
+      >
+        <div ref={containerRef} className="absolute inset-0 select-none" aria-label="3D New York City" />
+
+        {gameError && (
+          <div className="absolute inset-x-4 top-4 z-30 rounded-2xl bg-[#3a1020]/95 p-4 text-sm text-[#ffd7e4]">
+            <p>The 3D city could not start: {gameError}</p>
+            <button
+              type="button"
+              onClick={() => setGameNonce((n) => n + 1)}
+              className="mt-3 rounded-full bg-[#ff2e88] px-5 py-2.5 text-sm font-extrabold text-white transition active:scale-95"
+            >
+              Try again
+            </button>
+          </div>
+        )}
+
+        {/* Top band: where you are, and the tools */}
+        <div ref={topHudRef} className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 p-3 pt-safe">
+          <div className="flex max-w-[62%] flex-col items-start gap-2">
+          <div className={`${plate} max-w-full rounded-2xl px-3.5 py-2.5`}>
+            <div className="font-display truncate text-[17px] leading-tight font-extrabold tracking-tight">
+              {hud?.street ?? "New York City"}
+            </div>
+            <div className="truncate text-xs text-[#aab4d4]">
+              {target && targetDist != null ? (
+                <span className="font-bold text-[#22d3ee]">
+                  → {target.name} · {fmtDist(targetDist)}
+                </span>
+              ) : hud?.nearest ? (
+                <>
+                  <span style={{ color: kindColor(hud.nearest.kind) }}>●</span> {hud.nearest.name} ·{" "}
+                  {Math.round(hud.nearest.dist)} m
+                </>
+              ) : (
+                "Times Square"
+              )}
+            </div>
+            {hud?.atEdge && (
+              <div className="mt-0.5 text-[11px] font-bold text-[#ffd166]">
+                Edge of the mapped city — for now.
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            className={chipButton}
+            onClick={() => showPanel(panel === "landmarks" ? "none" : "landmarks")}
+          >
+            Landmarks
+            <span className="rounded-full bg-[#ff2e88] px-1.5 text-[11px] font-extrabold text-white">
+              {foundCount}/{landmarks.length}
+            </span>
+          </button>
+          <button
+            type="button"
+            className={chipButton}
+            onClick={() => showPanel(panel === "go" ? "none" : "go")}
+          >
+            Go to an address
+          </button>
+          {hud && hud.streaming > 0 && (
+            <div className="pointer-events-none rounded-full border border-white/12 bg-[#0b0e1a]/78 px-3 py-1.5 text-[11px] font-bold text-[#aab4d4] backdrop-blur-md">
+              Streaming New York… {hud.loadedTiles} areas built
+            </div>
+          )}
+          {started && hud && (
+            <button
+              type="button"
+              onClick={() => showPanel("info")}
+              aria-label={`Health ${Math.round(hud.progress.health)}, score ${hud.progress.score}, cash ${hud.progress.cash} dollars. Open your city progress`}
+              className={`${plate} pointer-events-auto rounded-2xl px-3 py-2 text-left text-[11px] font-extrabold transition active:scale-[0.98]`}
+            >
+              <div className="flex items-end gap-3">
+                <span className="flex flex-col gap-1">
+                  <span className="text-[8px] font-extrabold tracking-[0.14em] text-[#aab4d4]">HEALTH {Math.round(hud.progress.health)}</span>
+                  <span className="h-2 w-16 overflow-hidden rounded-full bg-white/15">
+                    <span className={`block h-full ${hud.progress.health < 30 ? "bg-[#ff5d5d]" : "bg-[#2ee06e]"}`} style={{ width: `${Math.max(0, Math.min(100, hud.progress.health))}%` }} />
+                  </span>
+                </span>
+                <span className="flex flex-col gap-1">
+                  <span className="text-[8px] font-extrabold tracking-[0.14em] text-[#aab4d4]">ENERGY</span>
+                  <span className="h-2 w-10 overflow-hidden rounded-full bg-white/15">
+                    <span className="block h-full bg-[#22d3ee]" style={{ width: `${Math.max(0, Math.min(100, hud.swimEnergy))}%` }} />
+                  </span>
+                </span>
+                <span className="flex flex-col gap-0.5">
+                  <span className="text-[8px] font-extrabold tracking-[0.14em] text-[#aab4d4]">SCORE</span>
+                  <span className="leading-none tabular-nums">{hud.progress.score.toLocaleString()}</span>
+                </span>
+                <span className="flex flex-col gap-0.5">
+                  <span className="text-[8px] font-extrabold tracking-[0.14em] text-[#aab4d4]">CASH</span>
+                  <span className="leading-none text-[#2ee06e] tabular-nums">${hud.progress.cash}</span>
+                </span>
+              </div>
+              {(hud.progress.wanted > 0.02 || hud.progress.heldItem || hud.swimming) && (
+                <div className="mt-1 flex gap-2">
+                  {hud.progress.wanted >= 1 ? <span className="text-[#ffd166]" aria-label={`Wanted level ${Math.floor(hud.progress.wanted)}`}>{"★".repeat(Math.min(5, Math.floor(hud.progress.wanted)))}</span> : hud.progress.wanted > 0.02 ? <span className="text-[#ffb86b]" aria-label="Police heat building, no star yet">Heat {"▰".repeat(Math.max(1, Math.round(hud.progress.wanted * 5)))}{"▱".repeat(Math.max(0, 5 - Math.round(hud.progress.wanted * 5)))}</span> : null}
+                  {hud.progress.heldItem && <span className="text-[#aab4d4]">Holding {hud.progress.heldItem.replace(/-/g, " ")}</span>}
+                  {hud.swimming && <span className="text-[#22d3ee]">Swim {Math.round(hud.swimEnergy)}%</span>}
+                </div>
+              )}
+            </button>
+          )}
+          {started && hud?.opportunity && (
+            <button
+              type="button"
+              onClick={() => { gameRef.current?.transitAction(hud.opportunity?.action ?? "earn:busk"); gameRef.current?.focusGame(); }}
+              aria-label={`Earn money: ${hud.opportunity.label}${hud.opportunity.dist > 4 ? `, ${Math.round(hud.opportunity.dist)} meters` : ""}`}
+              className="pointer-events-auto max-w-[240px] truncate rounded-full border border-[#2ee06e]/50 bg-[#0b0e1a]/85 px-3 py-1.5 text-left text-[11px] font-extrabold text-[#d8ffe4] backdrop-blur-md transition active:scale-95"
+            >
+              <span className="text-[#2ee06e]">$ Earn</span> · {hud.opportunity.label}
+              {hud.opportunity.dist > 4 ? ` · ${Math.round(hud.opportunity.dist)} m` : ""} ›
+            </button>
+          )}
+          </div>
+          <div className="flex flex-col items-end gap-2">
+            <div className="flex gap-2">
+              <button
+                type="button"
+                className={chipButton}
+                onClick={toggleMode}
+                aria-label={`Time mode: ${mode}. Switch to ${mode === "day" ? "dusk" : mode === "dusk" ? "live New York time" : "daylight"}`}
+              >
+                {mode === "live" ? `Live · ${hud?.clock ?? ""}` : mode === "day" ? "Day" : "Dusk"}
+              </button>
+              <button
+                type="button"
+                className={chipButton}
+                onClick={() => showPanel(panel === "info" ? "none" : "info")}
+                aria-label="About this city and controls"
+              >
+                i
+              </button>
+            </div>
+            <button
+              type="button"
+              aria-label="Open the city map"
+              className="pointer-events-auto rounded-2xl transition active:scale-95"
+              onClick={() => {
+                resetControls();
+                setMapOpen(true);
+              }}
+            >
+              <Minimap tiles={tilesData} hud={hud} landmarks={landmarks} discoveries={discoveries} target={target} />
+            </button>
+          </div>
+        </div>
+
+        {/* Panels */}
+        {panel === "landmarks" && (
+          <div className={`${plate} absolute top-16 right-3 z-30 max-h-[calc(100%-90px)] w-[min(320px,calc(100%-24px))] overflow-y-auto rounded-3xl p-4`}>
+            <div className="flex items-baseline justify-between">
+              <h2 className="font-display text-lg font-extrabold tracking-tight">Walk New York</h2>
+              <button type="button" aria-label="Close landmarks" onClick={() => showPanel("none")} className="px-2 text-lg text-[#aab4d4]">
+                ×
+              </button>
+            </div>
+            <p className="mt-1 text-xs leading-relaxed text-[#aab4d4]">
+              Real places from the map data, nearest first. More appear as the city streams in. Pick one and a beacon rises over it; get within 20 m to find it.
+            </p>
+            <ul className="mt-3 space-y-1">
+              {[...landmarks]
+                .sort((a, b) => (hud ? Math.hypot(a.x - hud.x, a.z - hud.z) - Math.hypot(b.x - hud.x, b.z - hud.z) : 0))
+                .map((lm) => {
+                const found = discoveries.includes(lm.name);
+                const dist = hud ? Math.round(Math.hypot(lm.x - hud.x, lm.z - hud.z)) : null;
+                return (
+                  <li key={lm.name}>
+                    <button
+                      type="button"
+                      onClick={() => aimAt(target?.name === lm.name ? null : lm)}
+                      className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition active:scale-[0.98] ${target?.name === lm.name ? "bg-[#22d3ee]/18" : "hover:bg-white/6"}`}
+                    >
+                      <span
+                        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-extrabold ${found ? "bg-[#ff2e88] text-white" : "border border-white/30 text-transparent"}`}
+                      >
+                        ✓
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className={`block truncate text-sm font-bold ${found ? "text-[#aab4d4] line-through decoration-[#ff2e88]/60" : ""}`}>
+                          {lm.name}
+                        </span>
+                        <span className="block text-[11px] text-[#aab4d4] capitalize">{kindLabel(lm.kind)}</span>
+                      </span>
+                      {dist != null && <span className="text-xs font-bold text-[#22d3ee] tabular-nums">{fmtDist(dist)}</span>}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+            {foundCount === landmarks.length && landmarks.length > 0 && (
+              <p className="mt-3 text-sm font-bold text-[#ffd166]">
+                Everything found so far. Keep driving — the city keeps growing.
+              </p>
+            )}
+            {foundCount > 0 && (
+              <button type="button" onClick={() => reset.mutate()} className="mt-3 text-xs font-bold text-[#aab4d4] underline underline-offset-2">
+                Start the walk over
+              </button>
+            )}
+          </div>
+        )}
+
+        {panel === "info" && (
+          <div className={`${plate} absolute top-16 right-3 z-30 max-h-[calc(100%-90px)] w-[min(330px,calc(100%-24px))] overflow-y-auto rounded-3xl p-4 text-sm`}>
+            <div className="flex items-baseline justify-between">
+              <h2 className="font-display text-lg font-extrabold tracking-tight">This city is the real one</h2>
+              <button type="button" aria-label="Close info" onClick={() => showPanel("none")} className="px-2 text-lg text-[#aab4d4]">
+                ×
+              </button>
+            </div>
+            <p className="mt-2 leading-relaxed text-[#c3cbe6]">
+              All five boroughs now, plus Fort Lee across the George Washington Bridge:{" "}
+              {REGION_TILE_COUNT} possible areas from Tottenville to Wakefield, the Rockaways to
+              Riverdale. Around you right now: {cityTotals.buildings} buildings,{" "}
+              {cityTotals.streets} named street segments and {cityTotals.places} named places,
+              built from OpenStreetMap data dated {mapDate}. Ground nobody has visited is pulled
+              live the first time you go there; stored areas rotate through a daily refresh,
+              oldest first, and this area can be re-pulled any time. Drive the bridges, take the
+              BQE toward Flushing, or type an address under Go and stand on that sidewalk.
+            </p>
+            <p className="mt-2 text-xs leading-relaxed text-[#aab4d4]">
+              Footprints, streets, traffic signals, crossings and subway stairs are the mapped ones, the
+              traffic drives the real one-ways, and the crowd crosses at the mapped crosswalks — and gets
+              out of the way of cars, yours included, while traffic brakes and steers around people in
+              the road. Cars push back now: shoved taxis, folded poles, hydrant spray, scraped
+              paint and damage that stays until you take a fresh car. {PHOTO_FACADES.length} fronts wear real photographs — freely licensed pictures of the actual
+              theatres, churches, hotels, the Apollo, Grand Central and the Stock Exchange, squared up and pinned to their mapped walls, no tile API and
+              no melted candles. Chains dress in their own colours at their real addresses, the delis and
+              pubs and pizzerias carry their real names over lit windows, and everywhere else a building's
+              mapped colour, material and year built pick its era. Bridge decks and highways ride
+              their mapped centerlines at game-scale heights, with towers, cables and ramps; the
+              Vessel, Statue of Liberty, Empire State, Chrysler, One World Trade, Yankee Stadium,
+              Cyclone, Parachute Jump and Unisphere are simplified geometry at their real places.
+              Map data ©{" "}
+              <a className="underline" href="http://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">
+                OpenStreetMap contributors
+              </a>{" "}
+              (ODbL), via {source === "overpass" ? "the Overpass API" : "the OpenStreetMap API"}. Subway routes, stations and transfers, and the full MTA bus network — routes, stops and shapes — are MTA GTFS; in-game headways are simulated, not realtime arrivals. Traffic signals cycle on simulated New York-scale timing because no free live phase feed exists. Vendor carts, the game street fair, prices, departure boards and stadium or arena presentations are game presentation at real places, never claimed as that day’s real schedule.
+            </p>
+            <div className="mt-3 text-xs text-[#aab4d4]">
+              <RefreshStatusLine status={status} mutation={refresh} />
+            </div>
+            {refreshError && !refresh.isPending && (
+              <p className="mt-2 text-xs font-bold text-[#ff9dbd]">Last re-pull: {refreshError}</p>
+            )}
+            {refreshOutcome && !refresh.isPending && (
+              <p className="mt-2 text-xs leading-relaxed text-[#aab4d4]">
+                Last re-pull checked {refreshOutcome.checked} areas and updated {refreshOutcome.updated}
+                {refreshOutcome.skipped ? ` (${refreshOutcome.skipped} already current)` : ""}.
+                {refreshOutcome.failures.length
+                  ? ` Kept the previous map for: ${refreshOutcome.failures.join("; ")}`
+                  : ""}
+              </p>
+            )}
+            <p className="mt-2 text-xs leading-relaxed text-[#aab4d4]">
+              Re-pull refreshes only where you are — this tile and its immediate neighbors.
+              Stored areas update in the background on a daily rotation; new ground arrives live.
+            </p>
+            {hud && (
+              <p className="mt-2 text-xs leading-relaxed text-[#aab4d4]">
+                This session: worst frame {Math.round(hud.perf.worstFrameMs)} ms · worst
+                tile-build step {Math.round(hud.perf.worstBuildStepMs)} ms · {hud.loadedTiles}{" "}
+                tiles built{hud.perf.quality ? ` · quality eased ${hud.perf.quality}× to stay smooth` : ""}
+              </p>
+            )}
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPanel("none");
+                  if (!started) start();
+                  else gameRef.current?.start();
+                }}
+                className="rounded-full bg-[#22d3ee] px-4 py-2 text-[13px] font-extrabold text-[#06202a] transition active:scale-95"
+              >
+                {started ? "Back to the city" : "Step into the city"}
+              </button>
+              <button
+                type="button"
+                disabled={refresh.isPending}
+                onClick={repullArea}
+                className="rounded-full bg-[#ff2e88] px-4 py-2 text-[13px] font-extrabold text-white transition active:scale-95 disabled:opacity-50"
+              >
+                {refresh.isPending ? "Pulling this area…" : "Re-pull this area"}
+              </button>
+              <button
+                type="button"
+                disabled={(hud?.progress.wanted ?? 0) >= 1}
+                onClick={() => {
+                  if ((hudRef.current?.progress.wanted ?? 0) >= 1) return;
+                  gameRef.current?.recenter();
+                  setPanel("none");
+                }}
+                className="rounded-full border border-white/20 px-4 py-2 text-[13px] font-bold transition active:scale-95 disabled:opacity-45"
+              >
+                {(hud?.progress.wanted ?? 0) >= 1 ? "Wanted — no quick travel" : "Back to Times Square"}
+              </button>
+            </div>
+            <h3 className="font-display mt-5 text-sm font-extrabold tracking-wide">SEASON</h3>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {(["auto", "spring", "summer", "autumn", "winter", "holiday"] as SeasonMode[]).map((season) => (
+                <button key={season} type="button" onClick={() => gameRef.current?.setSeasonMode(season)}
+                  className={`rounded-full border px-3 py-1.5 text-xs font-extrabold capitalize transition active:scale-95 ${hud?.season.mode === season ? "border-[#ffd166] bg-[#ffd166]/20 text-[#ffd166]" : "border-white/20"}`}>
+                  {season}
+                </button>
+              ))}
+            </div>
+            <p className="mt-1.5 text-xs text-[#aab4d4]">Showing {hud?.season.theme ?? "the real season"}{hud?.season.mode === "auto" ? " from the real New York date" : " as a manual theme, not live weather"}.
+              {hud?.fair?.active ? ` Today's game street fair: ${hud.fair.name}.` : ""}</p>
+            <h3 className="font-display mt-5 text-sm font-extrabold tracking-wide">THE CITY RIGHT NOW</h3>
+            {liveQuery.data ? (
+              <div className="mt-1.5 space-y-1.5 text-xs leading-relaxed text-[#c3cbe6]">
+                <p>Fetched {new Date(liveQuery.data.fetchedAt).toLocaleTimeString()} · computed season {liveQuery.data.season}{liveQuery.data.holiday ? ` · ${liveQuery.data.holiday}` : ""}</p>
+                {liveQuery.data.weather && <p>Weather: {liveQuery.data.weather.description}{liveQuery.data.weather.temperature != null ? ` · ${Math.round(liveQuery.data.weather.temperature)}°${liveQuery.data.weather.unit}` : ""}{liveQuery.data.weather.airQualityIndex != null ? ` · AQI ${liveQuery.data.weather.airQualityIndex} ${liveQuery.data.weather.airQualityDescription ?? ""}` : ""}{liveQuery.data.weather.sunrise ? ` · sunrise ${liveQuery.data.weather.sunrise}` : ""}{liveQuery.data.weather.sunset ? ` · sunset ${liveQuery.data.weather.sunset}` : ""}</p>}
+                {liveQuery.data.weather?.alerts.map((a) => <p key={a} className="font-bold text-[#ffd166]">{a}</p>)}
+                {liveQuery.data.tide && <p>{liveQuery.data.tide.station} tide: {liveQuery.data.tide.feet.toFixed(2)} ft at {liveQuery.data.tide.observedAt} (NOAA)</p>}
+                <p>Citi Bike: {liveQuery.data.citibike.length} nearby docks{liveQuery.data.citibikeAsOf ? ` · as of ${new Date(liveQuery.data.citibikeAsOf).toLocaleTimeString()}` : ""} (GBFS)</p>
+                <p>Construction permits nearby: {liveQuery.data.construction.length} (NYC DOT; permit windows can be part-time, so cones mark work without falsely closing streets)</p>
+                {liveQuery.data.construction.slice(0, 3).map((w, i) => <p key={i}>· {w.street}{w.purpose ? ` — ${w.purpose}` : ""}</p>)}
+                <p>Permitted events: {liveQuery.data.events.length} · film shoots: {liveQuery.data.filmShoots.length} (NYC Open Data, text locations)</p>
+                {liveQuery.data.events.slice(0, 3).map((e, i) => <p key={i}>· {e.name} — {e.location}</p>)}
+                {liveQuery.data.filmShoots.slice(0, 2).map((e, i) => <p key={`f${i}`}>· Film: {e.category} — {e.location}</p>)}
+                {liveQuery.data.sports.slice(0, 4).map((e, i) => <p key={`s${i}`}>· {e.title}{e.status ? ` (${e.status})` : ""}</p>)}
+                <p className="text-[#aab4d4]">Weather and air quality by Open-Meteo, alerts by the National Weather Service, scores from ESPN's public scoreboard. Missing feeds are omitted, never simulated as live. MTA realtime, ferry positions and Broadway schedules are not wired yet; Bus Time needs a key.</p>
+              </div>
+            ) : <p className="mt-1.5 text-xs text-[#aab4d4]">{liveQuery.isError ? "Live feeds did not answer; the city falls back without pretending." : "Asking the city…"}</p>}
+            {hud && (
+              <>
+                <h3 className="font-display mt-5 text-sm font-extrabold tracking-wide">YOUR CITY</h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#c3cbe6]">
+                  Health {Math.round(hud.progress.health)} · score {hud.progress.score.toLocaleString()} · ${hud.progress.cash} cash · {hud.progress.achievements.length} achievements · {hud.progress.unlocks.length} landmark unlocks
+                  {hud.progress.achievements.length ? ` · ${hud.progress.achievements.slice(-6).join(" · ")}` : ""}
+                </p>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#aab4d4]">
+                  {hud.progress.score > 0
+                    ? `That score is not a starting bonus — it carries over between visits, everything you have earned since your last reset${scoreSources(hud.progress) ? `: ${scoreSources(hud.progress)}` : ""}.`
+                    : "Score starts at 0 and carries over between visits as you earn it — landmarks, achievements, fares and the rest of city life."}{" "}
+                  Reset everything below puts the score back to 0 and the cash back to the $80 starting stake, items, achievements and landmarks gone. Health empty, getting busted or drowning lands in exactly the same place: back to square one, score 0 and the same $80 starting stake.
+                </p>
+                <button type="button" onClick={() => reset.mutate()} className="mt-2 rounded-full border border-[#ff5d5d]/70 px-4 py-2 text-[13px] font-extrabold text-[#ffd7d7] transition active:scale-95">
+                  Reset everything
+                </button>
+                <h3 className="font-display mt-5 text-sm font-extrabold tracking-wide">MONEY</h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#c3cbe6]">
+                  You start with $80 in game cash. Earn more the New York way: get in a taxi and
+                  Crazy Taxi fares find you — pick up, beat the clock, get paid by distance and
+                  clean driving. Walk into a mapped store or restaurant and work a shift at the
+                  counter, or take a delivery run to another real place, paid on arrival with a
+                  bonus for beating the clock. A bank or ATM will also let you withdraw $60 now
+                  and then. Broke is never a dead end: busk on any corner for cash in the hat,
+                  work a food-cart shift, or run a landmark dash paid by distance. The green
+                  Earn chip under your cash always names the nearest opportunity and beacons
+                  you to it. Cash buys food, items, shows, training and a hotel bed.
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {([["earn:guide", "Nearest earner"], ["earn:busk", "Busk here"], ["earn:challenge", "Landmark dash"]] as [string, string][]).map(([id, label]) => (
+                    <button key={id} type="button" onClick={() => { showPanel("none"); gameRef.current?.transitAction(id); gameRef.current?.focusGame(); }}
+                      className="rounded-full border border-[#2ee06e]/60 px-3 py-1.5 text-[12px] font-extrabold text-[#d8ffe4] transition active:scale-95">
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+            <h3 className="font-display mt-5 text-sm font-extrabold tracking-wide">CONTROLS</h3>
+            <ul className="mt-1.5 space-y-1 text-[13px] leading-relaxed text-[#c3cbe6]">
+              <li>Left stick or WASD / arrows — walk</li>
+              <li>Drag the city — look around · Q / E turn · scroll zooms</li>
+              <li>RUN or Shift — run · JUMP or Space — jump</li>
+              <li>Walk up to any car or taxi, parked or in traffic — traffic brakes to a stop and hands it over (F on a keyboard)</li>
+              <li>Driving: hold GAS and steer together · bikes say PEDAL, scooters and motorcycles THROTTLE · BRAKE slows</li>
+              <li>Crashes count: cars shove, poles fold, hydrants spray, walls scrape</li>
+              <li>Day / Dusk / Live — Live is the real New York clock, sun and all</li>
+              <li>Subway stations are enterable: stairs, mezzanine, turnstiles, platform, arrival board. Ride real MTA routes, transfer inside complexes, get off anywhere</li>
+              <li>Every MTA bus route runs its real stops and shape: marked stops, open doors, walk aboard and walk off. The Roosevelt Island Tram takes passengers too</li>
+              <li>PUNCH and KICK on touch · J punch · K kick · G eat/use · T throw · H horn or bike bell · M radio in cars and buses · cones and trash cans can be knocked over, picked up and thrown</li>
+              <li>Walk into mapped stores and do the real thing there; carts sell physical food you can eat, splash or throw. A frozen bagel is serious</li>
+              <li>Heat builds gradually from repeated or serious offenses; one minor crash is not a star. At a full star, break line of sight and get distance, lay low in a crowd or between buildings, change clothes at a clothing store, respray at a body shop, or escape by subway. Quick travel waits until you are clear</li>
+              <li>Taxis pick up fares. Swimming has limited energy. Busted, health empty or drowned is back to square one: score 0 and the same $80 starting stake as a reset</li>
+              <li>Tap the minimap for the whole city</li>
+            </ul>
+            <h3 className="font-display mt-5 text-sm font-extrabold tracking-wide">REAL FACADES</h3>
+            <p className="mt-1.5 text-xs leading-relaxed text-[#aab4d4]">
+              Photographs from Wikimedia Commons, perspective-corrected for the game. Show posters are as
+              they were the day each photo was taken.
+            </p>
+            <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-[#aab4d4]">
+              {PHOTO_FACADES.map((facade) => (
+                <li key={facade.label}>
+                  <a className="font-bold text-[#c3cbe6] underline underline-offset-2" href={facade.sourceUrl} target="_blank" rel="noreferrer">
+                    {facade.label}
+                  </a>{" "}
+                  — {facade.author}, {facade.year}, {facade.license}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-4 text-xs leading-relaxed text-[#aab4d4]">
+              The 1999 idea, stage by stage: all five boroughs and across the George Washington
+              Bridge, alive with people, that you can walk, drive, ride, enter, fight and work in.
+              Multiplayer — title screen, names overhead, a hundred people across the city — stays
+              the long-term stage after the foundation is polished; player state is kept separate
+              from the city so it can plug in.
+            </p>
+          </div>
+        )}
+
+        {/* Go: any city address, corner or place */}
+        {panel === "go" && (
+          <div className={`${plate} absolute top-16 right-3 z-30 max-h-[calc(100%-90px)] w-[min(340px,calc(100%-24px))] overflow-y-auto rounded-3xl p-4`}>
+            <div className="flex items-baseline justify-between">
+              <h2 className="font-display text-lg font-extrabold tracking-tight">Go anywhere in the city</h2>
+              <button type="button" aria-label="Close address search" onClick={() => showPanel("none")} className="px-2 text-lg text-[#aab4d4]">
+                ×
+              </button>
+            </div>
+            <p className="mt-1 text-xs leading-relaxed text-[#aab4d4]">
+              A street address, a corner, or a place name — looked up in the same OpenStreetMap the
+              city is built from. You'll land on that sidewalk.
+            </p>
+            <form
+              className="mt-3 flex gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                submitAddress();
+              }}
+            >
+              <input
+                {...FIELDS.geocode.query}
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder="350 5th Avenue"
+                aria-label="New York City address, corner, or place"
+                autoComplete="street-address"
+                enterKeyHint="search"
+                className="min-w-0 flex-1 rounded-full border border-white/18 bg-white/8 px-4 py-2.5 text-sm font-bold text-white placeholder:text-[#aab4d4] focus:border-[#22d3ee] focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={search.isPending || !!traveling}
+                className="shrink-0 rounded-full bg-[#ff2e88] px-5 py-2.5 text-sm font-extrabold text-white transition active:scale-95 disabled:opacity-50"
+              >
+                {search.isPending ? "Looking…" : "Go"}
+              </button>
+            </form>
+            {addressError && <p className="mt-2 text-xs font-bold text-[#ff9dbd]">{addressError}</p>}
+            {traveling && (
+              <div className="mt-3">
+                <div className="h-1.5 overflow-hidden rounded-full bg-white/12">
+                  <div className="h-full w-1/2 animate-[slide_1.2s_ease-in-out_infinite] rounded-full bg-[#22d3ee]" />
+                </div>
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-[#aab4d4]">
+                    Building the streets around {traveling}…
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => travelAbort.current?.abort()}
+                    className="shrink-0 rounded-full border border-white/20 px-3 py-1 text-xs font-bold transition active:scale-95"
+                  >
+                    Cancel
+                  </button>
+                </div>
+                <style>{`@keyframes slide { 0% { transform: translateX(-100%);} 100% { transform: translateX(300%);} }`}</style>
+              </div>
+            )}
+            {goNote && !traveling && (
+              <p className="mt-3 text-xs leading-relaxed font-bold text-[#ffd166]">{goNote}</p>
+            )}
+            {goResults.length > 0 && (
+              <ul className="mt-3 space-y-1">
+                {goResults.map((hit) => (
+                  <li key={`${hit.label}-${hit.x}-${hit.z}`}>
+                    <button
+                      type="button"
+                      disabled={!hit.inCoverage || !!traveling}
+                      onClick={() => void travelTo(hit)}
+                      className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition ${hit.inCoverage ? "hover:bg-white/6 active:scale-[0.98]" : "opacity-45"}`}
+                    >
+                      <span className={`text-sm ${hit.inCoverage ? "text-[#22d3ee]" : "text-[#aab4d4]"}`}>●</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-bold">{hit.label}</span>
+                        <span className="block truncate text-[11px] text-[#aab4d4]">
+                          {hit.inCoverage ? hit.detail : `${hit.detail} · past the mapped city for now`}
+                        </span>
+                      </span>
+                      {hit.inCoverage && hud && (
+                        <span className="text-xs font-bold text-[#22d3ee] tabular-nums">
+                          {fmtDist(Math.hypot(hit.x - hud.x, hit.z - hud.z))}
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <h3 className="font-display mt-4 text-[11px] font-extrabold tracking-widest text-[#aab4d4]">
+              QUICK JUMPS
+            </h3>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {QUICK_JUMPS.map((place) => (
+                <button
+                  key={place.name}
+                  type="button"
+                  disabled={!!traveling}
+                  onClick={() => {
+                    setAddressError(null);
+                    setGoNote(null);
+                    // Straight to the known coordinates — no lookup that
+                    // can come back empty. Every jump sits inside the
+                    // mapped region; the teleport itself still checks.
+                    void travelTo({
+                      label: place.name,
+                      x: place.x,
+                      z: place.z,
+                      inCoverage: true,
+                    });
+                  }}
+                  className="rounded-full border border-white/18 px-3 py-1.5 text-xs font-bold transition active:scale-95 disabled:opacity-50"
+                >
+                  {place.name}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Wedged car: the way out, offered only when it is needed */}
+        {started && driving && hud?.stuck && (
+          <div className="absolute inset-x-0 bottom-[170px] z-20 flex justify-center px-4">
+            <button
+              type="button"
+              onClick={() => gameRef.current?.resetCarToRoad()}
+              className="rounded-full border border-[#ffd166]/80 bg-[#0b0e1a]/90 px-6 py-3 text-sm font-extrabold tracking-wide text-[#ffd166] shadow-[0_0_34px_rgba(255,209,102,0.35)] backdrop-blur-md transition active:scale-95"
+            >
+              Reset to road
+            </button>
+          </div>
+        )}
+
+        {/* Travel in flight, wherever it started */}
+        {traveling && panel === "none" && !mapOpen && (
+          <div className="absolute inset-x-0 z-30 flex justify-center px-4" style={{ top: noticeTop }}>
+            <div className={`${plate} flex items-center gap-3 rounded-full px-5 py-2.5`}>
+              <p className="text-xs font-bold text-[#aab4d4]">Building the streets around {traveling}…</p>
+              <button
+                type="button"
+                onClick={() => travelAbort.current?.abort()}
+                className="shrink-0 rounded-full border border-white/20 px-3 py-1 text-xs font-bold transition active:scale-95"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        {mapOpen && (
+          <CityMap
+            tiles={tilesData}
+            hud={hud}
+            landmarks={landmarks}
+            discoveries={discoveries}
+            onClose={closeMap}
+            onTravel={(label, x, z) => {
+              closeMap();
+              void travelTo({ label, x, z, inCoverage: true });
+            }}
+          />
+        )}
+
+        {/* Toast */}
+        {toast && (
+          <div className="pointer-events-none absolute inset-x-0 z-50 flex justify-center px-4" style={{ top: noticeTop + (hud?.fare ? 72 : 0) }}>
+            <div className="rounded-full border border-[#ff2e88]/60 bg-[#0b0e1a]/90 px-5 py-2.5 text-sm font-extrabold tracking-wide text-white shadow-[0_0_36px_rgba(255,46,136,0.45)]">
+              {toast}
+            </div>
+          </div>
+        )}
+
+        {/* A failed re-pull says why, offers the retry, and never blocks play */}
+        {refreshError && !refresh.isPending && panel === "none" && (
+          <div className="absolute inset-x-0 z-30 flex justify-center px-4" style={{ top: noticeTop }}>
+            <div className={`${plate} w-[min(420px,100%)] rounded-3xl p-4`}>
+              <p className="text-sm leading-relaxed font-bold text-[#ffd7e4]">{refreshError}</p>
+              <div className="mt-3 flex gap-2">
+                <button
+                  type="button"
+                  onClick={repullArea}
+                  className="rounded-full bg-[#ff2e88] px-4 py-2 text-[13px] font-extrabold text-white transition active:scale-95"
+                >
+                  Retry re-pull
+                </button>
+                <button
+                  type="button"
+                  onClick={clearRefreshError}
+                  className="rounded-full border border-white/20 px-4 py-2 text-[13px] font-bold transition active:scale-95"
+                >
+                  Keep playing
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {started && hud?.fare && (
+          <div className="pointer-events-none absolute inset-x-0 z-20 flex justify-center px-4" style={{ top: noticeTop - 4 }}>
+            <div className="rounded-2xl border border-[#ffd166]/80 bg-[#181205]/92 px-4 py-2 text-center text-[#fff3d6] backdrop-blur-md">
+              <span className="text-[10px] font-extrabold tracking-[0.22em] text-[#ffd166]">{hud.fare.phase === "pickup" ? "FARE WAITING" : hud.fare.phase === "delivery" ? "DELIVERY" : "CRAZY TAXI"}</span>
+              <div className="text-sm font-extrabold">{hud.fare.label} · {fmtDist(hud.fare.dist)} · {Math.ceil(hud.fare.seconds)}s</div>
+            </div>
+          </div>
+        )}
+        {started && hud?.notice && !hud.setback && (
+          <div className="pointer-events-none absolute inset-x-0 z-50 flex justify-center px-4" style={{ top: noticeTop + (hud.fare ? 72 : 0) + (toast ? 50 : 0) }}>
+            <div className="max-w-[min(420px,100%)] rounded-full border border-white/16 bg-[#0b0e1a]/92 px-4 py-2 text-center text-[13px] font-bold text-[#eef1ff] shadow-[0_8px_30px_rgba(0,0,0,0.45)] backdrop-blur-md">{hud.notice}</div>
+          </div>
+        )}
+        {started && hud?.setback && (
+          <div className="pointer-events-none absolute inset-0 z-[60] flex items-center justify-center bg-[#12060d]/55 px-6">
+            <div className="text-center">
+              <div className="text-[11px] font-extrabold tracking-[0.4em] text-[#ff9dbd]">BACK TO SQUARE ONE</div>
+              <div className="font-display mt-2 text-3xl font-extrabold tracking-tight text-white">{hud.setback}</div>
+              <div className="mt-2 text-sm font-bold text-[#c3cbe6]">Score, cash, items, achievements and landmarks are gone. The city remains.</div>
+            </div>
+          </div>
+        )}
+        {started && driving && hud?.radio && (
+          <div className="pointer-events-none absolute bottom-[118px] left-1/2 z-10 -translate-x-1/2 rounded-full bg-[#0b0e1a]/78 px-3 py-1 text-[11px] font-extrabold tracking-wide text-[#22d3ee]">{hud.radio}</div>
+        )}
+
+        {/* Touch controls */}
+        {started && !driving && (
+          <>
+            {hud?.controls.move && (
+              <div className="absolute bottom-5 left-4 z-20 touch-none">
+                <Joystick resetSignal={inputReset} onMove={(x, y) => gameRef.current?.setJoystick(x, y)} />
+              </div>
+            )}
+            {/* Buttons answer on pointerdown, each on its own pointer: a
+                click event is exactly what iOS suppresses while another
+                finger holds the stick, which is how jump-while-running died.
+                The click handler remains only for keyboard activation
+                (detail 0), so nothing ever fires twice. */}
+            <div className="absolute right-4 bottom-5 z-20 flex touch-none flex-col items-end gap-2">
+              {hud?.controls.fight && (
+                <>
+                  {/* The full moveset on touch, not one ambiguous HIT:
+                      punch and kick are separate buttons, same as J/K. */}
+                  <div className="flex gap-2">
+                    <button type="button" aria-label="Punch" onPointerDown={(e) => { e.preventDefault(); gameRef.current?.attack("punch"); }}
+                      onClick={(e) => { if (e.detail === 0) gameRef.current?.attack("punch"); }}
+                      onContextMenu={(e) => e.preventDefault()}
+                      className="h-11 w-[68px] touch-none rounded-full border border-[#ffd166]/80 bg-[#0b0e1a]/82 text-[10px] font-extrabold tracking-widest text-[#ffd166] backdrop-blur-md transition select-none active:scale-95">PUNCH</button>
+                    <button type="button" aria-label="Kick" onPointerDown={(e) => { e.preventDefault(); gameRef.current?.attack("kick"); }}
+                      onClick={(e) => { if (e.detail === 0) gameRef.current?.attack("kick"); }}
+                      onContextMenu={(e) => e.preventDefault()}
+                      className="h-11 w-[68px] touch-none rounded-full border border-[#ff9f43]/85 bg-[#0b0e1a]/82 text-[10px] font-extrabold tracking-widest text-[#ffc38a] backdrop-blur-md transition select-none active:scale-95">KICK</button>
+                  </div>
+                  {hud?.progress.heldItem && (
+                    <div className="flex gap-2">
+                      <button type="button" aria-label="Eat or use held item" onPointerDown={(e) => { e.preventDefault(); gameRef.current?.useItem(); }}
+                        onClick={(e) => { if (e.detail === 0) gameRef.current?.useItem(); }}
+                        onContextMenu={(e) => e.preventDefault()}
+                        className="h-11 w-[68px] touch-none rounded-full border border-[#2ee06e]/70 bg-[#0b0e1a]/82 text-[10px] font-extrabold tracking-widest text-[#2ee06e] backdrop-blur-md transition select-none active:scale-95">USE</button>
+                      <button type="button" aria-label="Throw held item" onPointerDown={(e) => { e.preventDefault(); gameRef.current?.throwItem(); }}
+                        onClick={(e) => { if (e.detail === 0) gameRef.current?.throwItem(); }}
+                        onContextMenu={(e) => e.preventDefault()}
+                        className="h-11 w-[68px] touch-none rounded-full border border-[#ff2e88]/70 bg-[#0b0e1a]/82 text-[10px] font-extrabold tracking-widest text-[#ff9dbd] backdrop-blur-md transition select-none active:scale-95">THROW</button>
+                    </div>
+                  )}
+                </>
+              )}
+              <div className="flex items-end gap-2.5">
+              {hud?.controls.run && (
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  toggleRun();
+                }}
+                onClick={(e) => {
+                  if (e.detail === 0) toggleRun();
+                }}
+                onContextMenu={(e) => e.preventDefault()}
+                aria-pressed={running}
+                className={`h-14 w-14 touch-none rounded-full border text-[11px] font-extrabold tracking-widest backdrop-blur-md transition select-none active:scale-95 ${running ? "border-[#22d3ee] bg-[#22d3ee]/30 text-white" : "border-white/20 bg-[#0b0e1a]/70 text-[#c3cbe6]"}`}
+              >
+                RUN
+              </button>
+              )}
+              {hud?.controls.jump && (
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  gameRef.current?.jump();
+                }}
+                onClick={(e) => {
+                  if (e.detail === 0) gameRef.current?.jump();
+                }}
+                onContextMenu={(e) => e.preventDefault()}
+                className="h-[72px] w-[72px] touch-none rounded-full border border-[#ff2e88]/70 bg-[#ff2e88]/28 text-xs font-extrabold tracking-widest text-white backdrop-blur-md transition select-none active:scale-95"
+              >
+                JUMP
+              </button>
+              )}
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* Everything in reach, one picker — and a small one. The old card
+            sat center-screen at 460px and swallowed the character wherever
+            a bus stop met subway stairs. Now it is a slim bar at the bottom
+            edge (above the thumbs in portrait): where you are, the action
+            Enter would take, and a count. Tap the count for the full list,
+            x to collapse it to a chip. Tab still cycles the bar's action. */}
+        {started && hud?.transit && panel === "none" && !mapOpen && (
+          <div className={`pointer-events-none absolute inset-x-0 z-20 flex justify-center px-3 ${driving ? "bottom-[122px]" : "bottom-3 max-[600px]:bottom-[210px]"}`}>
+            {cardMode === "chip" ? (
+              <button
+                type="button"
+                onClick={() => setCardState({ key: cardKey, mode: "compact" })}
+                aria-label={`Show what is here: ${hud.transit.title}`}
+                className="pointer-events-auto max-w-[min(280px,90%)] truncate rounded-full border border-white/16 bg-[#0b0e1a]/88 px-3.5 py-1.5 text-[11px] font-extrabold text-[#c3cbe6] backdrop-blur-md transition active:scale-95"
+              >
+                ▴ {hud.transit.title.trim() || hud.transit.actions[0]?.label || "Here"}{hud.transit.actions.length ? ` · ${hud.transit.actions.length}` : ""}
+              </button>
+            ) : cardMode === "open" ? (
+              <div className={`${plate} pointer-events-auto max-h-[42vh] w-[min(340px,94%)] overflow-y-auto rounded-3xl p-3`}>
+                <div className="flex items-start gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[13px] font-extrabold tracking-tight">{hud.transit.title.trim() || hud.transit.actions[0]?.label || "Here"}</div>
+                    {hud.transit.detail.trim() && <div className="mt-0.5 text-[11px] leading-snug font-bold text-[#aab4d4]">{hud.transit.detail}</div>}
+                  </div>
+                  <button type="button" aria-label="Collapse this card" onClick={() => setCardState({ key: cardKey, mode: "compact" })} className="shrink-0 rounded-full border border-white/18 px-2.5 py-1 text-[11px] font-extrabold text-[#aab4d4] transition active:scale-95">▾</button>
+                  <button type="button" aria-label="Dismiss this card" onClick={() => setCardState({ key: cardKey, mode: "chip" })} className="shrink-0 rounded-full border border-white/18 px-2.5 py-1 text-[11px] font-extrabold text-[#aab4d4] transition active:scale-95">×</button>
+                </div>
+                {hud.transit.actions.length > 0 && (
+                  <div className="mt-2 flex flex-col gap-1.5">
+                    {hud.transit.actions.map((action, actionIndex) => (
+                      <button
+                        key={action.id}
+                        type="button"
+                        onClick={() => { gameRef.current?.transitAction(action.id); gameRef.current?.focusGame(); }}
+                        className={`min-h-10 cursor-pointer truncate rounded-full border px-4 py-2 text-left text-[12px] font-extrabold transition active:scale-[0.98] ${(hud.transit?.actions.length ?? 0) > 1 && (hud.transit?.selected ?? 0) === actionIndex ? "border-[#ffd166] bg-[#ffd166]/25 text-[#ffd166]" : "border-white/20"}`}
+                        style={action.color ? { backgroundColor: action.color, color: action.textColor ?? "#fff", borderColor: "rgba(255,255,255,0.35)" } : undefined}
+                      >
+                        {action.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {hud.transit.actions.length > 1 && (
+                  <div className="mt-1.5 text-[10px] font-bold text-[#aab4d4]">Tab to choose · Enter to confirm · or tap</div>
+                )}
+              </div>
+            ) : (
+              <div className={`${plate} pointer-events-auto flex w-fit max-w-[min(430px,96%)] items-center gap-2 rounded-full py-1.5 pr-1.5 pl-3.5`}>
+                {(hud.transit.title.trim() || hud.transit.detail.trim()) && (
+                  <button
+                    type="button"
+                    onClick={() => setCardState({ key: cardKey, mode: "open" })}
+                    aria-label={`${hud.transit.title}. ${hud.transit.detail}. Show everything here`}
+                    className="min-w-0 max-w-[230px] bg-transparent text-left"
+                  >
+                    {hud.transit.title.trim() && <span className="block truncate text-[12px] leading-tight font-extrabold tracking-tight">{hud.transit.title}</span>}
+                    {hud.transit.detail.trim() && <span className="block truncate text-[10px] leading-tight font-bold text-[#aab4d4]">{hud.transit.detail}</span>}
+                  </button>
+                )}
+                {cardAction && (
+                  <button
+                    type="button"
+                    onClick={() => { gameRef.current?.transitAction(cardAction.id); gameRef.current?.focusGame(); }}
+                    className="min-h-9 max-w-[46%] shrink-0 cursor-pointer truncate rounded-full border border-[#ffd166] bg-[#ffd166]/25 px-3.5 py-1.5 text-[12px] font-extrabold text-[#ffd166] transition active:scale-95"
+                    style={cardAction.color ? { backgroundColor: cardAction.color, color: cardAction.textColor ?? "#fff", borderColor: "rgba(255,255,255,0.35)" } : undefined}
+                  >
+                    {cardAction.label}
+                  </button>
+                )}
+                {hud.transit.actions.length > 1 && (
+                  <button type="button" aria-label={`Show all ${hud.transit.actions.length} things here`} onClick={() => setCardState({ key: cardKey, mode: "open" })} className="shrink-0 rounded-full border border-white/18 px-2.5 py-1.5 text-[11px] font-extrabold text-[#c3cbe6] transition active:scale-95">
+                    +{hud.transit.actions.length - 1} ▴
+                  </button>
+                )}
+                <button type="button" aria-label="Dismiss this card" onClick={() => setCardState({ key: cardKey, mode: "chip" })} className="shrink-0 rounded-full px-2 py-1.5 text-[13px] font-extrabold text-[#aab4d4] transition active:scale-95">×</button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* A car within reach */}
+        {started && !driving && hud?.nearCar && !hud.transit?.actions.some((a) => a.id === "vehicle" || a.id === "citibike") && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center px-4 max-[600px]:bottom-[210px]">
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                gameRef.current?.toggleCar();
+              }}
+              onClick={(e) => {
+                if (e.detail === 0) gameRef.current?.toggleCar();
+              }}
+              onContextMenu={(e) => e.preventDefault()}
+              className="pointer-events-auto touch-none rounded-full border border-[#ffd166]/80 bg-[#0b0e1a]/88 px-6 py-3 text-sm font-extrabold tracking-wide text-[#ffd166] shadow-[0_0_34px_rgba(255,209,102,0.35)] backdrop-blur-md transition select-none active:scale-95"
+            >
+              {hud.nearCar === "stopping"
+                ? "Driver stopping…"
+                : hud.nearCar === "trafficTaxi"
+                  ? "Flag down the taxi"
+                  : hud.nearCar === "trafficCar"
+                    ? "Stop the car"
+                     : hud.nearCar === "police"
+                      ? "Take the police car"
+                      : hud.nearCar === "taxi"
+                      ? "Get in the taxi"
+                      : hud.nearCar === "dock"
+                        ? "Take a Citi Bike"
+                        : hud.nearCar === "cyclone" ? "Ride the Cyclone"
+                        : hud.nearCar === "scooter" ? "Ride the scooter"
+                        : hud.nearCar === "motorcycle" ? "Ride the motorcycle"
+                        : hud.nearCar === "bicycle" || hud.nearCar === "citibike" ? "Ride the bike"
+                        : "Get in the car"}
+            </button>
+          </div>
+        )}
+
+        {/* Driving controls: steering under the left thumb, pedals under the right */}
+        {started && driving && (
+          <>
+            {hud?.engineDead && (
+              <div className="pointer-events-none absolute inset-x-0 bottom-[154px] z-20 flex justify-center px-4">
+                <div className="max-w-[min(360px,100%)] rounded-2xl border border-[#ff5d5d]/80 bg-[#180b12]/92 px-5 py-3 text-center shadow-[0_0_36px_rgba(255,93,93,0.28)] backdrop-blur-md">
+                  <div className="text-sm font-extrabold tracking-wide text-[#ffd7d7]">{hud?.drivingType === "bicycle" || hud?.drivingType === "citibike" ? "Wrecked" : "Engine dead"}</div>
+                  <div className="mt-0.5 text-xs leading-relaxed text-[#f3b8b8]">
+                    {hud?.drivingType === "bicycle" || hud?.drivingType === "citibike" ? "This bike is done. Get off and find another." : hud?.drivingType === "scooter" || hud?.drivingType === "motorcycle" ? "This one is done. Get off and find another." : "This car is done. Get out and find a fresh one."}
+                  </div>
+                </div>
+              </div>
+            )}
+            <div className="absolute bottom-5 left-4 z-20 flex touch-none items-end gap-2.5">
+              <HoldButton
+                label="◀"
+                ariaLabel="Steer left"
+                resetSignal={inputReset} onHold={hold("left")}
+                className="h-[72px] w-[64px] rounded-[22px] border-white/22 bg-[#0b0e1a]/72 text-xl text-[#eef1ff]"
+                heldClassName="border-[#22d3ee] bg-[#22d3ee]/32"
+              />
+              <HoldButton
+                label="▶"
+                ariaLabel="Steer right"
+                resetSignal={inputReset} onHold={hold("right")}
+                className="h-[72px] w-[64px] rounded-[22px] border-white/22 bg-[#0b0e1a]/72 text-xl text-[#eef1ff]"
+                heldClassName="border-[#22d3ee] bg-[#22d3ee]/32"
+              />
+            </div>
+            <div className="pointer-events-none absolute inset-x-0 bottom-5 z-10 flex flex-col items-center gap-2">
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  gameRef.current?.toggleCar();
+                }}
+                onClick={(e) => {
+                  if (e.detail === 0) gameRef.current?.toggleCar();
+                }}
+                onContextMenu={(e) => e.preventDefault()}
+                className={`pointer-events-auto touch-none rounded-full border px-4 py-2 text-xs font-extrabold tracking-widest backdrop-blur-md transition select-none active:scale-95 ${hud?.engineDead ? "border-[#ffd166] bg-[#2a1c05]/92 text-[#ffd166] shadow-[0_0_28px_rgba(255,209,102,0.35)]" : "border-white/22 bg-[#0b0e1a]/82 text-[#eef1ff]"}`}
+              >
+                {hud?.drivingType && hud.drivingType !== "car" && hud.drivingType !== "bus" ? "GET OFF" : "GET OUT"}
+              </button>
+              <div className="pointer-events-none rounded-2xl border border-white/12 bg-[#0b0e1a]/78 px-3 py-1 text-center backdrop-blur-md">
+                <span className="font-display text-xl font-extrabold text-white tabular-nums">
+                  {Math.abs(hud?.speedMph ?? 0)}
+                </span>{" "}
+                <span className="text-[10px] font-bold tracking-widest text-[#aab4d4]">
+                  {(hud?.speedMph ?? 0) < 0 ? "MPH R" : "MPH"}
+                </span>
+                {(hud?.damage ?? 0) > 0.04 && (
+                  <div className="mt-1 w-[98px]" aria-label={`Vehicle damage ${Math.round((hud?.damage ?? 0) * 100)} percent`}>
+                    <div className="h-1.5 overflow-hidden rounded-full bg-white/15">
+                      <div
+                        className={`h-full rounded-full ${(hud?.damage ?? 0) > 0.65 ? "bg-[#ff5d5d]" : "bg-[#ffd166]"}`}
+                        style={{ width: `${Math.round((hud?.damage ?? 0) * 100)}%` }}
+                      />
+                    </div>
+                    <div className="mt-0.5 text-[9px] font-extrabold tracking-widest text-[#ffd166]">
+                      {hud?.engineDead ? (hud.drivingType === "bicycle" || hud.drivingType === "citibike" ? "WRECKED" : "ENGINE DEAD") : `DAMAGE ${Math.round((hud?.damage ?? 0) * 100)}%`}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="absolute right-4 bottom-[112px] z-20 flex touch-none gap-2">
+              <button type="button" aria-label={hud?.drivingType === "bicycle" || hud?.drivingType === "citibike" ? "Bike bell" : "Horn"} onPointerDown={(e) => { e.preventDefault(); gameRef.current?.horn(); }}
+                className="h-11 w-16 rounded-full border border-[#ffd166]/70 bg-[#0b0e1a]/82 text-[10px] font-extrabold tracking-widest text-[#ffd166] backdrop-blur-md active:scale-95">{hud?.drivingType === "bicycle" || hud?.drivingType === "citibike" ? "BELL" : "HORN"}</button>
+              {(hud?.drivingType === "car" || hud?.drivingType === "bus") && (
+                <button type="button" aria-label="Change radio station" onPointerDown={(e) => { e.preventDefault(); gameRef.current?.cycleRadio(); }}
+                  className="h-11 w-16 rounded-full border border-[#22d3ee]/70 bg-[#0b0e1a]/82 text-[10px] font-extrabold tracking-widest text-[#22d3ee] backdrop-blur-md active:scale-95">RADIO</button>
+              )}
+            </div>
+            <div className="absolute right-4 bottom-5 z-20 flex touch-none items-end gap-2.5">
+              <HoldButton
+                label="BRAKE"
+                ariaLabel={hud?.drivingType === "bicycle" || hud?.drivingType === "citibike" ? "Brake" : "Brake and reverse"}
+                resetSignal={inputReset} onHold={hold("brake")}
+                className="h-[72px] w-[64px] rounded-[22px] border-[#ff5d5d]/60 bg-[#ff5d5d]/20 text-[11px] tracking-widest text-[#ffd7d7]"
+                heldClassName="border-[#ff5d5d] bg-[#ff5d5d]/45"
+              />
+              <HoldButton
+                label={hud?.drivingType === "bicycle" || hud?.drivingType === "citibike" ? "PEDAL" : hud?.drivingType === "scooter" || hud?.drivingType === "motorcycle" ? "THROTTLE" : "GAS"}
+                ariaLabel={hud?.drivingType === "bicycle" || hud?.drivingType === "citibike" ? "Pedal" : hud?.drivingType === "scooter" || hud?.drivingType === "motorcycle" ? "Throttle" : "Accelerate"}
+                resetSignal={inputReset} onHold={hold("gas")}
+                className="h-[92px] w-[68px] rounded-[22px] border-[#2ee06e]/60 bg-[#2ee06e]/20 text-[10px] tracking-wide text-[#d2ffe0]"
+                heldClassName="border-[#2ee06e] bg-[#2ee06e]/45"
+              />
+            </div>
+          </>
+        )}
+
+        {/* Start card over the live street */}
+        {!started && (
+          <div className="absolute inset-x-0 bottom-0 z-20 flex justify-center p-4 pb-6">
+            <div className={`${plate} w-[min(430px,100%)] rounded-[26px] p-5`}>
+              <div className="text-[10px] font-extrabold tracking-[0.32em] text-[#22d3ee]">
+                ALL FIVE BOROUGHS · LIVE MAP DATA
+              </div>
+              <h1 className="font-display mt-1 text-[34px] leading-none font-extrabold tracking-tight">
+                Times Square
+              </h1>
+              <p className="mt-2 text-sm leading-relaxed text-[#c3cbe6]">
+                Start on the real Broadway, then keep going — Brooklyn, Queens, the Bronx, Staten
+                Island and Fort Lee are here too, as OpenStreetMap had the city on {mapDate}. Walk
+                to the Vessel, drive the Williamsburg Bridge, take the BQE toward Flushing, or type
+                any address in the five boroughs and stand there.
+              </p>
+              <button
+                type="button"
+                onClick={start}
+                className="mt-4 w-full rounded-full bg-[#ff2e88] py-3.5 text-[15px] font-extrabold tracking-wide text-white shadow-[0_10px_34px_rgba(255,46,136,0.45)] transition active:scale-[0.98]"
+              >
+                Step into the city
+              </button>
+              <p className="mt-2.5 text-center text-[11px] text-[#aab4d4]">
+                Stick or WASD to walk · drag to look · any car is yours to drive · $80 to start, fares, shifts and deliveries pay
+              </p>
+            </div>
+          </div>
+        )}
+      </OneScreen.Fill>
+    </OneScreen>
+  );
+}
+
+/** A control that stays on while its own finger holds it. A fresh touch
+ * always wins over a stale one, UI resets release it, and a watchdog
+ * frees any pointer the browser no longer admits to — movement input can
+ * never latch. */
+function HoldButton({
+  label,
+  ariaLabel,
+  onHold,
+  className,
+  heldClassName,
+  resetSignal,
+}: {
+  label: string;
+  ariaLabel: string;
+  onHold: (down: boolean) => void;
+  className: string;
+  heldClassName: string;
+  resetSignal: number;
+}) {
+  const [held, setHeld] = useState(false);
+  const active = useRef<number | null>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const holdRef = useRef(onHold);
+  holdRef.current = onHold;
+  const clear = () => {
+    if (active.current == null && !held) return;
+    active.current = null;
+    setHeld(false);
+    holdRef.current(false);
+  };
+  const clearRef = useRef(clear);
+  clearRef.current = clear;
+  useEffect(() => {
+    if (resetSignal > 0) clearRef.current();
+  }, [resetSignal]);
+  useEffect(() => {
+    const onEnd = (e: PointerEvent) => {
+      if (active.current === e.pointerId) clearRef.current();
+    };
+    const watchdog = window.setInterval(() => {
+      const id = active.current;
+      if (id == null) return;
+      const el = buttonRef.current;
+      if (!livePointers.has(id) || (el && !el.hasPointerCapture(id))) clearRef.current();
+    }, 450);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+    return () => {
+      window.clearInterval(watchdog);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+    };
+  }, []);
+  const release = (e: React.PointerEvent) => {
+    if (active.current === e.pointerId) clear();
+  };
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      aria-label={ariaLabel}
+      aria-pressed={held}
+      onPointerDown={(e) => {
+        e.preventDefault();
+        active.current = e.pointerId;
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // The pointer ID check is the real guard.
+        }
+        setHeld(true);
+        onHold(true);
+      }}
+      onPointerUp={release}
+      onPointerCancel={release}
+      onLostPointerCapture={release}
+      onContextMenu={(e) => e.preventDefault()}
+      className={`touch-none border font-extrabold backdrop-blur-md transition select-none ${className} ${held ? heldClassName : ""}`}
+    >
+      {label}
+    </button>
+  );
+}
+
+function Joystick({
+  onMove,
+  resetSignal,
+}: {
+  onMove: (x: number, y: number) => void;
+  resetSignal: number;
+}) {
+  const baseRef = useRef<HTMLDivElement>(null);
+  const [knob, setKnob] = useState({ x: 0, y: 0 });
+  const active = useRef<number | null>(null);
+  const moveRef = useRef(onMove);
+  moveRef.current = onMove;
+  const R = 40;
+
+  const clear = () => {
+    active.current = null;
+    setKnob({ x: 0, y: 0 });
+    moveRef.current(0, 0);
+  };
+  const clearRef = useRef(clear);
+  clearRef.current = clear;
+  useEffect(() => {
+    if (resetSignal > 0) clearRef.current();
+  }, [resetSignal]);
+  useEffect(() => {
+    const onEnd = (e: PointerEvent) => {
+      if (active.current === e.pointerId) clearRef.current();
+    };
+    // The watchdog: if iOS interrupted the touch without a pointerup —
+    // a toggle, a panel, a system gesture — capture or the live-pointer
+    // registry gives it away within half a second.
+    const watchdog = window.setInterval(() => {
+      const id = active.current;
+      if (id == null) return;
+      const el = baseRef.current;
+      if (!livePointers.has(id) || (el && !el.hasPointerCapture(id))) clearRef.current();
+    }, 450);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+    return () => {
+      window.clearInterval(watchdog);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+    };
+  }, []);
+
+  const update = (e: React.PointerEvent) => {
+    const rect = baseRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    let dx = e.clientX - (rect.left + rect.width / 2);
+    let dy = e.clientY - (rect.top + rect.height / 2);
+    const len = Math.hypot(dx, dy);
+    if (len > R) {
+      dx = (dx / len) * R;
+      dy = (dy / len) * R;
+    }
+    setKnob({ x: dx, y: dy });
+    onMove(dx / R, dy / R);
+  };
+  const claim = (e: React.PointerEvent) => {
+    active.current = e.pointerId;
+    livePointers.add(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // The pointer ID check is the real guard.
+    }
+    update(e);
+  };
+  const end = (e: React.PointerEvent) => {
+    if (active.current === e.pointerId) clear();
+  };
+  return (
+    <div
+      ref={baseRef}
+      role="application"
+      aria-label="Move stick"
+      className="relative h-[118px] w-[118px] touch-none rounded-full border border-white/18 bg-[#0b0e1a]/55 backdrop-blur-md select-none"
+      onPointerDown={(e) => {
+        e.preventDefault();
+        claim(e); // a fresh finger always wins over a stale claim
+      }}
+      onPointerMove={(e) => {
+        if (active.current === e.pointerId) update(e);
+        else if (active.current == null && e.buttons > 0) claim(e);
+      }}
+      onPointerUp={end}
+      onPointerCancel={end}
+      onLostPointerCapture={end}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <div className="absolute top-1/2 left-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/25" />
+      <div
+        className="absolute top-1/2 left-1/2 h-[52px] w-[52px] rounded-full border border-white/35 bg-white/18 shadow-[0_6px_20px_rgba(0,0,0,0.4)]"
+        style={{ transform: `translate(calc(-50% + ${knob.x}px), calc(-50% + ${knob.y}px))` }}
+      />
+    </div>
+  );
+}
+
+
+/** Complete OSM geography, independent of streamed tiles: parks and the
+ * major street network always draw, so neither map is ever blank or stuck
+ * loading. Streamed tile detail draws over it when available. */
+function drawCityGeography(g: CanvasRenderingContext2D, px:(x:number)=>number, pz:(z:number)=>number, cx:number, cz:number, span:number) {
+  const R=span*0.75+800;
+  const near=(a:number[],o=0)=>{for(let i=o;i+1<a.length;i+=2) if(Math.abs((a[i]??0)-cx)<R&&Math.abs((a[i+1]??0)-cz)<R) return true; return false;};
+  g.fillStyle="rgba(43,49,72,0.98)"; g.strokeStyle="rgba(120,160,200,0.55)"; g.lineWidth=1;
+  for(const a of CITY_LAND){ if(!near(a)) continue; g.beginPath(); for(let i=0;i+1<a.length;i+=2){const x=px(a[i]??0),y=pz(a[i+1]??0); i?g.lineTo(x,y):g.moveTo(x,y);} g.closePath(); g.fill(); g.stroke(); }
+  g.fillStyle="rgba(54,96,64,0.85)";
+  for(const a of CITY_PARKS){ if(!near(a)) continue; g.beginPath(); for(let i=0;i+1<a.length;i+=2){const x=px(a[i]??0),y=pz(a[i+1]??0); i?g.lineTo(x,y):g.moveTo(x,y);} g.closePath(); g.fill(); }
+  for(let c=3;c>=0;c--){
+    if(c===3&&span>26000) continue; if(c===2&&span>52000) continue;
+    g.strokeStyle=c<2?"rgba(232,196,130,0.9)":c===2?"rgba(185,196,232,0.75)":"rgba(140,152,195,0.5)";
+    g.lineWidth=c<2?2.2:c===2?1.3:0.8; g.beginPath();
+    for(const a of CITY_ROADS){ if(a[0]!==c||!near(a,1)) continue; for(let i=1;i+1<a.length;i+=2){const x=px(a[i]??0),y=pz(a[i+1]??0); i===1?g.moveTo(x,y):g.lineTo(x,y);} }
+    g.stroke();
+  }
+  if (span < 34000) {
+    for (const line of SUBWAY_LINES) {
+      const dir = line.directions[0];
+      if (!dir) continue;
+      g.strokeStyle = line.color; g.globalAlpha = 0.82; g.lineWidth = span < 5000 ? 2.4 : 1.4;
+      g.beginPath(); let started = false;
+      for (const [x, z] of dir.shape) {
+        if (Math.abs(x - cx) > R || Math.abs(z - cz) > R) { started = false; continue; }
+        if (started) g.lineTo(px(x), pz(z)); else { g.moveTo(px(x), pz(z)); started = true; }
+      }
+      g.stroke(); g.globalAlpha = 1;
+    }
+    if (span < 14000) for (const station of Object.values(SUBWAY_STATIONS)) {
+      if (Math.abs(station.x - cx) > R || Math.abs(station.z - cz) > R) continue;
+      g.fillStyle = "#ffffff"; g.strokeStyle = "#10131f"; g.lineWidth = 1;
+      g.beginPath(); g.arc(px(station.x), pz(station.z), span < 4000 ? 3 : 2, 0, Math.PI * 2); g.fill(); g.stroke();
+    }
+  }
+}
+
+function Minimap({
+  tiles,
+  hud,
+  landmarks,
+  discoveries,
+  target,
+}: {
+  tiles: WorldData[];
+  hud: HudUpdate | null;
+  landmarks: Landmark[];
+  discoveries: string[];
+  target: Landmark | null;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const tileCanvases = useRef(new Map<string, { tile: WorldData; canvas: HTMLCanvasElement }>());
+  const SIZE = 264; // 2x for retina; displayed at 132
+  const SPAN = COMPACT_DEVICE ? 560 : 780; // phone span fits its four-tile budget
+  const scale = SIZE / SPAN;
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const g = canvas?.getContext("2d");
+    if (!canvas || !g) return;
+    const px0 = hud?.x ?? tiles[0]?.spawn.x ?? 0;
+    const pz0 = hud?.z ?? tiles[0]?.spawn.z ?? 0;
+    const px = (x: number) => SIZE / 2 + (x - px0) * scale;
+    const pz = (z: number) => SIZE / 2 + (z - pz0) * scale;
+    g.clearRect(0, 0, SIZE, SIZE);
+    g.fillStyle = "rgba(17,39,61,0.94)"; // harbor
+    g.fillRect(0, 0, SIZE, SIZE);
+    // The mapped region itself under the detail: land is land-colored
+    // even before its streets land, never empty darkness.
+    g.fillStyle = "rgba(43,49,72,0.96)";
+    for (const [tz, spans] of REGION_ROWS) {
+      const z0 = TILE_OFFSET + tz * TILE_SIZE;
+      if (z0 + TILE_SIZE < pz0 - SPAN / 2 || z0 > pz0 + SPAN / 2) continue;
+      for (const [a, b] of spans) {
+        const x0 = TILE_OFFSET + a * TILE_SIZE;
+        const x1 = TILE_OFFSET + (b + 1) * TILE_SIZE;
+        if (x1 < px0 - SPAN / 2 || x0 > px0 + SPAN / 2) continue;
+        g.fillRect(px(x0), pz(z0), (x1 - x0) * scale, TILE_SIZE * scale);
+      }
+    }
+
+    drawCityGeography(g, px, pz, px0, pz0, SPAN);
+    // One cached offscreen per streamed tile; the map just slides them
+    // under the player, so crossing a seam costs nothing.
+    for (const tile of tiles) {
+      if (tile.bounds.maxX < px0 - SPAN / 2 || tile.bounds.minX > px0 + SPAN / 2 ||
+          tile.bounds.maxZ < pz0 - SPAN / 2 || tile.bounds.minZ > pz0 + SPAN / 2) continue;
+      const key = `${tile.tx ?? 0},${tile.tz ?? 0}`;
+      const cached = tileCanvases.current.get(key);
+      // Identity, not row counts: a re-pulled tile with the same number
+      // of roads and buildings still gets its new geometry drawn.
+      let base = cached?.tile === tile ? cached.canvas : undefined;
+      if (!base) {
+        base = document.createElement("canvas");
+        base.width = Math.ceil((tile.bounds.maxX - tile.bounds.minX) * scale);
+        base.height = Math.ceil((tile.bounds.maxZ - tile.bounds.minZ) * scale);
+        const b = base.getContext("2d");
+        if (b) {
+          const bx = (x: number) => (x - tile.bounds.minX) * scale;
+          const bz = (z: number) => (z - tile.bounds.minZ) * scale;
+          for (const area of tile.areas ?? []) {
+            b.fillStyle = area.kind === "water" ? "rgba(44,96,128,0.8)" : "rgba(54,96,64,0.75)";
+            b.beginPath();
+            for (let i = 0; i + 1 < area.pts.length; i += 2) {
+              if (i === 0) b.moveTo(bx(area.pts[i] ?? 0), bz(area.pts[i + 1] ?? 0));
+              else b.lineTo(bx(area.pts[i] ?? 0), bz(area.pts[i + 1] ?? 0));
+            }
+            b.closePath();
+            b.fill();
+          }
+          b.strokeStyle = "rgba(150,165,205,0.55)";
+          for (const road of tile.roads) {
+            if (road.area) continue;
+            b.lineWidth = Math.max(1, road.width * scale * 0.8);
+            b.beginPath();
+            for (let i = 0; i + 1 < road.pts.length; i += 2) {
+              if (i === 0) b.moveTo(bx(road.pts[i] ?? 0), bz(road.pts[i + 1] ?? 0));
+              else b.lineTo(bx(road.pts[i] ?? 0), bz(road.pts[i + 1] ?? 0));
+            }
+            b.stroke();
+          }
+          b.fillStyle = "rgba(214,220,240,0.5)";
+          for (const building of tile.buildings) {
+            b.beginPath();
+            for (let i = 0; i + 1 < building.pts.length; i += 2) {
+              if (i === 0) b.moveTo(bx(building.pts[i] ?? 0), bz(building.pts[i + 1] ?? 0));
+              else b.lineTo(bx(building.pts[i] ?? 0), bz(building.pts[i + 1] ?? 0));
+            }
+            b.closePath();
+            b.fill();
+          }
+        }
+        tileCanvases.current.set(key, { tile, canvas: base });
+        while (tileCanvases.current.size > (COMPACT_DEVICE ? 8 : 16)) {
+          const oldest = tileCanvases.current.keys().next().value;
+          if (!oldest || oldest === key) break;
+          tileCanvases.current.delete(oldest);
+        }
+      }
+      g.drawImage(base, px(tile.bounds.minX), pz(tile.bounds.minZ));
+    }
+
+    for (const lm of landmarks) {
+      const x = px(lm.x), z = pz(lm.z);
+      if (x < -6 || x > SIZE + 6 || z < -6 || z > SIZE + 6) continue;
+      g.fillStyle = discoveries.includes(lm.name) ? "rgba(255,46,136,0.55)" : "#ffd166";
+      g.beginPath();
+      g.arc(x, z, 4, 0, Math.PI * 2);
+      g.fill();
+    }
+    if (target) {
+      // Off-map targets pin to the edge, so the beacon always has a direction
+      const x = Math.max(12, Math.min(SIZE - 12, px(target.x)));
+      const z = Math.max(12, Math.min(SIZE - 12, pz(target.z)));
+      g.strokeStyle = "#22d3ee";
+      g.lineWidth = 3;
+      g.beginPath();
+      g.arc(x, z, 10, 0, Math.PI * 2);
+      g.stroke();
+    }
+    if (hud?.fare) {
+      const x = Math.max(10, Math.min(SIZE - 10, px(hud.fare.x)));
+      const z = Math.max(10, Math.min(SIZE - 10, pz(hud.fare.z)));
+      g.fillStyle = "#ffd166"; g.beginPath(); g.arc(x, z, 8, 0, Math.PI * 2); g.fill();
+      g.fillStyle = "#181205"; g.font = "800 13px Archivo, system-ui, sans-serif"; g.textAlign = "center"; g.fillText("$", x, z + 5);
+    }
+    if (hud) {
+      const x = SIZE / 2, z = SIZE / 2;
+      const look = Math.atan2(-Math.cos(hud.heading), -Math.sin(hud.heading));
+      g.fillStyle = "rgba(34,211,238,0.3)";
+      g.beginPath();
+      g.moveTo(x, z);
+      g.arc(x, z, 30, look - 0.5, look + 0.5);
+      g.closePath();
+      g.fill();
+      g.fillStyle = "#ffffff";
+      g.strokeStyle = "#ff2e88";
+      g.lineWidth = 3.5;
+      g.beginPath();
+      g.arc(x, z, 6.5, 0, Math.PI * 2);
+      g.fill();
+      g.stroke();
+    }
+    g.fillStyle = "rgba(220,228,255,0.9)";
+    g.font = "800 17px Archivo, system-ui, sans-serif";
+    g.fillText("N", SIZE - 24, 24);
+  }, [tiles, hud, landmarks, discoveries, target, scale]);
+
+  return (
+    <span className="relative block">
+      <canvas
+        ref={canvasRef}
+        width={SIZE}
+        height={SIZE}
+        aria-label="Map of New York City around you"
+        className="pointer-events-none block h-[104px] w-[104px] rounded-2xl border border-white/16 shadow-[0_8px_30px_rgba(0,0,0,0.45)] sm:h-[132px] sm:w-[132px]"
+      />
+    </span>
+  );
+}
+
+/** Neighborhood labels at their mapped OpenStreetMap positions (node, way
+ * or relation named in the data plan), projected into the world's meters. */
+const NEIGHBORHOODS: { name: string; x: number; z: number; major?: boolean }[] = [
+  { name: "Inwood", x: 5481, z: -12385 },
+  { name: "Harlem", x: 3376, z: -5550, major: true },
+  { name: "Upper West Side", x: 850, z: -3233 },
+  { name: "Upper East Side", x: 2570, z: -1946 },
+  { name: "Midtown", x: 695, z: 591, major: true },
+  { name: "Chelsea", x: -1352, z: 1281 },
+  { name: "Greenwich Village", x: -933, z: 2897 },
+  { name: "Lower East Side", x: -110, z: 4683 },
+  { name: "Financial District", x: -2004, z: 5603 },
+  { name: "Williamsburg", x: 2703, z: 4829, major: true },
+  { name: "Bushwick", x: 5629, z: 7094 },
+  { name: "Bedford-Stuyvesant", x: 3731, z: 8300 },
+  { name: "Park Slope", x: -40, z: 9785 },
+  { name: "Bay Ridge", x: -3180, z: 14026 },
+  { name: "Coney Island", x: -628, z: 20204, major: true },
+  { name: "Flatbush", x: 2232, z: 11795 },
+  { name: "Downtown Brooklyn", x: -107, z: 7395, major: true },
+  { name: "Canarsie", x: 7151, z: 12722 },
+  { name: "Astoria", x: 4657, z: -1560 },
+  { name: "Long Island City", x: 3120, z: 1388 },
+  { name: "Flushing", x: 14172, z: -827, major: true },
+  { name: "Jackson Heights", x: 8409, z: 261 },
+  { name: "Jamaica", x: 14976, z: 6265, major: true },
+  { name: "Forest Hills", x: 11946, z: 4073 },
+  { name: "Rockaway", x: 13746, z: 19706, major: true },
+  { name: "Mott Haven", x: 5277, z: -5676 },
+  { name: "Riverdale", x: 6671, z: -15870 },
+  { name: "Fordham", x: 7339, z: -11273, major: true },
+  { name: "Pelham Bay", x: 12831, z: -10303 },
+  { name: "St. George", x: -7980, z: 12629, major: true },
+  { name: "Tottenville", x: -22041, z: 27710 },
+  { name: "New Dorp", x: -11025, z: 20489 },
+  { name: "Fort Lee", x: 1295, z: -10345 },
+];
+
+function inMappedRegion(x: number, z: number): boolean {
+  const tx = Math.floor((x - TILE_OFFSET) / TILE_SIZE);
+  const tz = Math.floor((z - TILE_OFFSET) / TILE_SIZE);
+  const row = REGION_ROWS.find(([r]) => r === tz);
+  return !!row && row[1].some(([a, b]) => tx >= a && tx <= b);
+}
+
+interface MapSelection {
+  label: string;
+  detail: string;
+  x: number;
+  z: number;
+}
+
+/** The whole city on one screen: the mapped five boroughs and Fort Lee,
+ * streets wherever tiles are loaded, neighborhood names, landmarks found
+ * and unfound, and the player. Drag to pan, pinch or scroll to zoom, tap
+ * a place to travel there. */
+function CityMap({
+  tiles,
+  hud,
+  landmarks,
+  discoveries,
+  onClose,
+  onTravel,
+}: {
+  tiles: WorldData[];
+  hud: HudUpdate | null;
+  landmarks: Landmark[];
+  discoveries: string[];
+  onClose: () => void;
+  onTravel: (label: string, x: number, z: number) => void;
+}) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [size, setSize] = useState({ w: 360, h: 560 });
+  const [view, setView] = useState(() => ({
+    cx: hud?.x ?? 0,
+    cz: (hud?.z ?? 0) + 1200,
+    span: 17000,
+  }));
+  const [selection, setSelection] = useState<MapSelection | null>(null);
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const gesture = useRef({ moved: 0, pinch: 0 });
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() =>
+      setSize({ w: el.clientWidth || 360, h: el.clientHeight || 560 }),
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const clampView = (v: { cx: number; cz: number; span: number }) => ({
+    span: Math.max(700, Math.min(70000, v.span)),
+    cx: Math.max(REGION_BOUNDS.minX - 4000, Math.min(REGION_BOUNDS.maxX + 4000, v.cx)),
+    cz: Math.max(REGION_BOUNDS.minZ - 4000, Math.min(REGION_BOUNDS.maxZ + 4000, v.cz)),
+  });
+  const scale = size.w / view.span;
+  const toScreen = (x: number, z: number): [number, number] => [
+    size.w / 2 + (x - view.cx) * scale,
+    size.h / 2 + (z - view.cz) * scale,
+  ];
+  const toWorld = (x: number, y: number): [number, number] => [
+    view.cx + (x - size.w / 2) / scale,
+    view.cz + (y - size.h / 2) / scale,
+  ];
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const g = canvas?.getContext("2d");
+    if (!canvas || !g) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.round(size.w * dpr);
+    canvas.height = Math.round(size.h * dpr);
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const px = (x: number) => size.w / 2 + (x - view.cx) * scale;
+    const pz = (z: number) => size.h / 2 + (z - view.cz) * scale;
+    // Harbor, rivers, the Atlantic
+    g.fillStyle = "#10233a";
+    g.fillRect(0, 0, size.w, size.h);
+    // The mapped city itself, tile row by tile row — the real shoreline
+    // the region was derived from, not a rectangle with ambitions.
+    g.fillStyle = "#29304a";
+    for (const [tz, spans] of REGION_ROWS) {
+      for (const [a, b] of spans) {
+        const x0 = TILE_OFFSET + a * TILE_SIZE;
+        const z0 = TILE_OFFSET + tz * TILE_SIZE;
+        g.fillRect(px(x0), pz(z0), (b - a + 1) * TILE_SIZE * scale + 0.6, TILE_SIZE * scale + 0.6);
+      }
+    }
+    drawCityGeography(g, px, pz, view.cx, view.cz, view.span);
+    // Loaded tiles in detail: parks and water always, streets as you
+    // come closer, buildings at street level.
+    const majorRoads = new Set(["motorway", "trunk", "primary", "secondary", "motorway_link", "trunk_link"]);
+    for (const tile of tiles) {
+      if (tile.bounds.maxX < view.cx - view.span || tile.bounds.minX > view.cx + view.span ||
+          tile.bounds.maxZ < view.cz - view.span || tile.bounds.minZ > view.cz + view.span) continue;
+      for (const area of tile.areas ?? []) {
+        g.fillStyle = area.kind === "water" ? "rgba(44,96,128,0.85)" : "rgba(54,96,64,0.8)";
+        g.beginPath();
+        for (let i = 0; i + 1 < area.pts.length; i += 2) {
+          if (i === 0) g.moveTo(px(area.pts[i] ?? 0), pz(area.pts[i + 1] ?? 0));
+          else g.lineTo(px(area.pts[i] ?? 0), pz(area.pts[i + 1] ?? 0));
+        }
+        g.closePath();
+        g.fill();
+      }
+      if (view.span < 22000) {
+        g.strokeStyle = "rgba(170,182,218,0.65)";
+        for (const road of tile.roads) {
+          if (road.area) continue;
+          if (view.span > 9000 && !majorRoads.has(road.cls)) continue;
+          g.lineWidth = Math.max(0.7, road.width * scale * 0.75);
+          g.beginPath();
+          for (let i = 0; i + 1 < road.pts.length; i += 2) {
+            if (i === 0) g.moveTo(px(road.pts[i] ?? 0), pz(road.pts[i + 1] ?? 0));
+            else g.lineTo(px(road.pts[i] ?? 0), pz(road.pts[i + 1] ?? 0));
+          }
+          g.stroke();
+        }
+      }
+      if (view.span < 3000) {
+        g.fillStyle = "rgba(214,220,240,0.45)";
+        for (const building of tile.buildings) {
+          g.beginPath();
+          for (let i = 0; i + 1 < building.pts.length; i += 2) {
+            if (i === 0) g.moveTo(px(building.pts[i] ?? 0), pz(building.pts[i + 1] ?? 0));
+            else g.lineTo(px(building.pts[i] ?? 0), pz(building.pts[i + 1] ?? 0));
+          }
+          g.closePath();
+          g.fill();
+        }
+      }
+    }
+    if (view.span < 4200) {
+      const labeled = new Set<string>(); let labelCount = 0;
+      g.textAlign = "center"; g.font = "700 10px Archivo, system-ui, sans-serif";
+      for (const tile of tiles) for (const road of tile.roads) {
+        if (!road.name || labeled.has(road.name) || labelCount >= 42 || road.pts.length < 4) continue;
+        const i = Math.floor(road.pts.length / 4) * 2;
+        const x = px(road.pts[i] ?? 0), y = pz(road.pts[i + 1] ?? 0);
+        if (x < 0 || x > size.w || y < 0 || y > size.h) continue;
+        labeled.add(road.name); labelCount++;
+        g.fillStyle = "rgba(10,13,26,0.8)"; g.fillText(road.name, x + 1, y + 1);
+        g.fillStyle = "rgba(225,232,255,0.9)"; g.fillText(road.name, x, y);
+      }
+    }
+    // Neighborhood names, majors first when the whole city is in frame
+    g.textAlign = "center";
+    for (const hood of NEIGHBORHOODS) {
+      if (view.span > 34000 && !hood.major) continue;
+      const [x, y] = [px(hood.x), pz(hood.z)];
+      if (x < -70 || x > size.w + 70 || y < -20 || y > size.h + 20) continue;
+      g.font = `${hood.major ? 800 : 700} ${view.span < 6000 ? 13 : 11}px Archivo, system-ui, sans-serif`;
+      g.fillStyle = "rgba(10,13,26,0.75)";
+      g.fillText(hood.name.toUpperCase(), x + 1, y + 1);
+      g.fillStyle = hood.major ? "rgba(220,228,255,0.92)" : "rgba(170,180,212,0.8)";
+      g.fillText(hood.name.toUpperCase(), x, y);
+    }
+    // Known places, then landmarks found and unfound
+    for (const place of KNOWN_PLACES) {
+      const [x, y] = [px(place.x), pz(place.z)];
+      if (x < -10 || x > size.w + 10 || y < -10 || y > size.h + 10) continue;
+      g.fillStyle = "#22d3ee";
+      g.beginPath();
+      g.moveTo(x, y - 6);
+      g.lineTo(x + 5, y);
+      g.lineTo(x, y + 6);
+      g.lineTo(x - 5, y);
+      g.closePath();
+      g.fill();
+    }
+    for (const lm of landmarks) {
+      const [x, y] = [px(lm.x), pz(lm.z)];
+      if (x < -10 || x > size.w + 10 || y < -10 || y > size.h + 10) continue;
+      const found = discoveries.includes(lm.name);
+      g.fillStyle = found ? "rgba(255,46,136,0.9)" : "#ffd166";
+      g.strokeStyle = "rgba(10,13,26,0.85)";
+      g.lineWidth = 1.6;
+      g.beginPath();
+      g.arc(x, y, found ? 5 : 5.5, 0, Math.PI * 2);
+      g.fill();
+      g.stroke();
+      if (found) {
+        g.fillStyle = "#ffffff";
+        g.font = "800 8px Archivo, system-ui, sans-serif";
+        g.fillText("✓", x, y + 3);
+      }
+    }
+    if (selection) {
+      const [x, y] = [px(selection.x), pz(selection.z)];
+      g.strokeStyle = "#ffffff";
+      g.lineWidth = 2.4;
+      g.beginPath();
+      g.arc(x, y, 12, 0, Math.PI * 2);
+      g.stroke();
+      g.fillStyle = "#ffffff";
+      g.beginPath();
+      g.arc(x, y, 3, 0, Math.PI * 2);
+      g.fill();
+    }
+    if (hud) {
+      const [x, y] = [px(hud.x), pz(hud.z)];
+      const look = Math.atan2(-Math.cos(hud.heading), -Math.sin(hud.heading));
+      g.fillStyle = "rgba(34,211,238,0.32)";
+      g.beginPath();
+      g.moveTo(x, y);
+      g.arc(x, y, 34, look - 0.5, look + 0.5);
+      g.closePath();
+      g.fill();
+      g.fillStyle = "#ffffff";
+      g.strokeStyle = "#ff2e88";
+      g.lineWidth = 3.5;
+      g.beginPath();
+      g.arc(x, y, 7.5, 0, Math.PI * 2);
+      g.fill();
+      g.stroke();
+    }
+    g.textAlign = "left";
+    g.fillStyle = "rgba(220,228,255,0.9)";
+    g.font = "800 14px Archivo, system-ui, sans-serif";
+    g.fillText("N ↑", 14, size.h - 16);
+  }, [tiles, hud, landmarks, discoveries, view, size, scale, selection]);
+
+  const pick = (sx: number, sy: number) => {
+    // A marker within a thumb's reach wins; otherwise the ground itself,
+    // anywhere the map covers.
+    let best: (MapSelection & { dist: number }) | null = null;
+    const consider = (label: string, detail: string, x: number, z: number) => {
+      const [mx, my] = toScreen(x, z);
+      const dist = Math.hypot(mx - sx, my - sy);
+      if (dist < 34 && (!best || dist < best.dist)) best = { label, detail, x, z, dist };
+    };
+    for (const lm of landmarks) {
+      consider(lm.name, discoveries.includes(lm.name) ? "Landmark · found" : "Landmark · not found yet", lm.x, lm.z);
+    }
+    for (const place of KNOWN_PLACES) consider(place.name, place.detail, place.x, place.z);
+    for (const hood of NEIGHBORHOODS) consider(hood.name, "Neighborhood", hood.x, hood.z);
+    if (best) {
+      const { label, detail, x, z } = best as MapSelection & { dist: number };
+      setSelection({ label, detail, x, z });
+      return;
+    }
+    const [x, z] = toWorld(sx, sy);
+    if (!inMappedRegion(x, z)) {
+      setSelection(null);
+      return;
+    }
+    const hood = [...NEIGHBORHOODS].sort(
+      (a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z),
+    )[0];
+    setSelection({
+      label: hood && Math.hypot(hood.x - x, hood.z - z) < 4500 ? `Near ${hood.name}` : "This spot",
+      detail: "You will land on the nearest street",
+      x,
+      z,
+    });
+  };
+
+  return (
+    <div ref={wrapRef} className="absolute inset-0 z-40 overflow-hidden bg-[#10233a]">
+      <canvas
+        ref={canvasRef}
+        aria-label="Map of the five boroughs. Drag to pan, pinch or scroll to zoom, tap a place to travel."
+        className="block h-full w-full touch-none"
+        onPointerDown={(e) => {
+          (e.target as HTMLElement).setPointerCapture(e.pointerId);
+          pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (pointers.current.size === 1) gesture.current = { moved: 0, pinch: 0 };
+          if (pointers.current.size === 2) {
+            const [a, b] = [...pointers.current.values()];
+            gesture.current.pinch = a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
+            gesture.current.moved = 99;
+          }
+        }}
+        onPointerMove={(e) => {
+          const prev = pointers.current.get(e.pointerId);
+          if (!prev) return;
+          pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (pointers.current.size === 2) {
+            const [a, b] = [...pointers.current.values()];
+            if (!a || !b) return;
+            const dist = Math.hypot(a.x - b.x, a.y - b.y);
+            if (gesture.current.pinch > 0 && dist > 0) {
+              const factor = gesture.current.pinch / dist;
+              setView((v) => clampView({ ...v, span: v.span * factor }));
+            }
+            gesture.current.pinch = dist;
+            return;
+          }
+          const dx = e.clientX - prev.x;
+          const dy = e.clientY - prev.y;
+          gesture.current.moved += Math.abs(dx) + Math.abs(dy);
+          if (gesture.current.moved > 4) {
+            setView((v) => clampView({ ...v, cx: v.cx - dx / scale, cz: v.cz - dy / scale }));
+          }
+        }}
+        onPointerUp={(e) => {
+          const wasTap = pointers.current.size === 1 && gesture.current.moved <= 6;
+          pointers.current.delete(e.pointerId);
+          if (wasTap) {
+            const rect = (e.target as HTMLElement).getBoundingClientRect();
+            pick(e.clientX - rect.left, e.clientY - rect.top);
+          }
+        }}
+        onPointerCancel={(e) => pointers.current.delete(e.pointerId)}
+        onWheel={(e) => {
+          const rect = (e.target as HTMLElement).getBoundingClientRect();
+          const [wx, wz] = toWorld(e.clientX - rect.left, e.clientY - rect.top);
+          const factor = e.deltaY > 0 ? 1.22 : 0.82;
+          setView((v) => {
+            const next = clampView({ ...v, span: v.span * factor });
+            const ratio = next.span / v.span;
+            return clampView({
+              span: next.span,
+              cx: wx + (v.cx - wx) * ratio,
+              cz: wz + (v.cz - wz) * ratio,
+            });
+          });
+        }}
+      />
+      <div className="pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between gap-2 p-3 pt-safe">
+        <div className={`${plate} rounded-2xl px-3.5 py-2.5`}>
+          <div className="font-display text-[17px] leading-tight font-extrabold tracking-tight">New York City</div>
+          <div className="text-xs text-[#aab4d4]">
+            <span className="text-[#ffd166]">●</span> landmark · <span className="text-[#ff2e88]">●</span> found ·{" "}
+            <span className="text-[#22d3ee]">◆</span> place
+          </div>
+        </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            className={chipButton}
+            onClick={() => hud && setView((v) => clampView({ ...v, cx: hud.x, cz: hud.z }))}
+          >
+            Center on me
+          </button>
+          <button type="button" className={chipButton} aria-label="Close the city map" onClick={onClose}>
+            ×
+          </button>
+        </div>
+      </div>
+      <div className="absolute right-3 bottom-24 flex flex-col gap-2">
+        <button
+          type="button"
+          aria-label="Zoom the map in"
+          className={`${chipButton} h-11 w-11 justify-center px-0 text-lg`}
+          onClick={() => setView((v) => clampView({ ...v, span: v.span * 0.55 }))}
+        >
+          +
+        </button>
+        <button
+          type="button"
+          aria-label="Zoom the map out"
+          className={`${chipButton} h-11 w-11 justify-center px-0 text-lg`}
+          onClick={() => setView((v) => clampView({ ...v, span: v.span * 1.8 }))}
+        >
+          −
+        </button>
+      </div>
+      {selection && (
+        <div className="absolute inset-x-0 bottom-0 flex justify-center p-3 pb-safe">
+          <div className={`${plate} flex w-[min(440px,100%)] items-center gap-3 rounded-3xl p-4`}>
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-sm font-extrabold">{selection.label}</div>
+              <div className="truncate text-xs text-[#aab4d4]">
+                {selection.detail}
+                {hud ? ` · ${fmtDist(Math.hypot(selection.x - hud.x, selection.z - hud.z))}` : ""}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="shrink-0 rounded-full bg-[#ff2e88] px-5 py-2.5 text-sm font-extrabold text-white transition active:scale-95"
+              onClick={() => onTravel(selection.label, selection.x, selection.z)}
+            >
+              Travel there
+            </button>
+            <button
+              type="button"
+              aria-label="Clear the map selection"
+              className="shrink-0 px-1 text-lg text-[#aab4d4]"
+              onClick={() => setSelection(null)}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

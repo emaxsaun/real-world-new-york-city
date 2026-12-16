@@ -1,0 +1,226 @@
+// Real World: New York City — the standalone server.
+//
+// One Bun process serves the built game, answers its typed actions at
+// POST /actions, owns the SQLite city, and re-pulls OpenStreetMap daily.
+// That single-process shape is deliberate: Render persistent disks attach
+// to exactly one instance, and SQLite wants one writer.
+
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join, normalize, resolve, sep } from "node:path";
+import { ZodError } from "zod";
+import { Actions } from "./actions";
+import { makeCtx } from "./db";
+import type { ActionDefinition } from "./runtime";
+import { startDailyRefresh } from "./scheduler";
+
+const port = Number(process.env.PORT ?? 10000);
+const distDir = resolve(import.meta.dir, "../../client/dist");
+const PLAYER_COOKIE = "rwnyc_player";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+  ".map": "application/json; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+};
+
+function json(value: unknown, status = 200, extra: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      ...extra,
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Anonymous players. No accounts: a random HttpOnly cookie keys progress and
+// discoveries, so the public URL is many private games over one shared city.
+// Clearing cookies starts a new game; there is nothing personal to leak.
+
+function playerFor(request: Request): { id: string; setCookie?: string } {
+  const cookies = request.headers.get("cookie") ?? "";
+  for (const part of cookies.split(";")) {
+    const [name, ...rest] = part.trim().split("=");
+    if (name === PLAYER_COOKIE && UUID.test(rest.join("="))) return { id: rest.join("=") };
+  }
+  const id = crypto.randomUUID();
+  const secure =
+    request.headers.get("x-forwarded-proto") === "https" ||
+    new URL(request.url).protocol === "https:";
+  return {
+    id,
+    setCookie:
+      `${PLAYER_COOKIE}=${id}; Path=/; Max-Age=${60 * 60 * 24 * 365}; ` +
+      `HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Rate limits, in memory and generous. The game streams tiles and saves
+// progress constantly, so ordinary play never notices these; they exist so
+// one script cannot make this server hammer OpenStreetMap or Nominatim.
+
+const LIMITS: Record<string, { max: number; windowMs: number }> = {
+  refreshWorld: { max: 20, windowMs: 3_600_000 },
+  geocode: { max: 120, windowMs: 60_000 },
+  getTile: { max: 900, windowMs: 60_000 },
+  getLiveCity: { max: 120, windowMs: 60_000 },
+};
+const DEFAULT_LIMIT = { max: 900, windowMs: 60_000 };
+const buckets = new Map<string, number[]>();
+
+function rateLimited(request: Request, action: string): boolean {
+  const limit = LIMITS[action] ?? DEFAULT_LIMIT;
+  const ip =
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
+  const key = `${ip}:${action}`;
+  const now = Date.now();
+  const hits = (buckets.get(key) ?? []).filter((at) => now - at < limit.windowMs);
+  if (hits.length >= limit.max) {
+    buckets.set(key, hits);
+    return true;
+  }
+  hits.push(now);
+  buckets.set(key, hits);
+  if (buckets.size > 5000) {
+    for (const [k, v] of buckets) if (!v.length || now - (v[v.length - 1] ?? 0) > 3_600_000) buckets.delete(k);
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Actions: the same typed contract the Muse Space used, over plain HTTP.
+
+async function handleAction(request: Request): Promise<Response> {
+  const player = playerFor(request);
+  const cookie: Record<string, string> = player.setCookie
+    ? { "set-cookie": player.setCookie }
+    : {};
+  // Same-site only: another website's page cannot spend a visitor's cookie.
+  const origin = request.headers.get("origin");
+  if (origin) {
+    try {
+      if (new URL(origin).host !== new URL(request.url).host) {
+        return json({ error: "Cross-site action refused." }, 403, cookie);
+      }
+    } catch {
+      return json({ error: "Cross-site action refused." }, 403, cookie);
+    }
+  }
+  const body = await request.text();
+  if (body.length > 256_000) return json({ error: "Request too large." }, 413, cookie);
+  let parsed: { action?: unknown; args?: unknown };
+  try {
+    parsed = JSON.parse(body) as { action?: unknown; args?: unknown };
+  } catch {
+    return json({ error: "Malformed request." }, 400, cookie);
+  }
+  const name = typeof parsed.action === "string" ? parsed.action : "";
+  const definition = (
+    Actions as Record<string, ActionDefinition<unknown, unknown> | undefined>
+  )[name];
+  if (!definition) return json({ error: `Unknown action: ${name || "(none)"}` }, 404, cookie);
+  if (rateLimited(request, name)) {
+    return json(
+      { error: "That is a lot of requests at once. The city will still be here in a minute." },
+      429,
+      cookie,
+    );
+  }
+  try {
+    const args = definition.request.parse(parsed.args ?? {});
+    const result = await definition.handler(makeCtx(player.id), args);
+    return json(definition.response.parse(result), 200, cookie);
+  } catch (error) {
+    if (error instanceof ZodError) {
+      const issue = error.issues[0];
+      return json(
+        { error: issue ? `${issue.path.join(".") || "request"}: ${issue.message}` : "Invalid request." },
+        400,
+        cookie,
+      );
+    }
+    const message = error instanceof Error ? error.message : "The city did not answer.";
+    console.error(`[action ${name}] ${message}`);
+    return json({ error: message }, 500, cookie);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Static game files. The bundle is a few megabytes of city, so text assets
+// are gzipped once and kept in memory; hashed assets cache forever, the
+// HTML shell never does.
+
+const gzipCache = new Map<string, Uint8Array>();
+
+function serveStatic(request: Request, pathname: string): Response {
+  const wanted = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+  const file = normalize(join(distDir, wanted));
+  const inside = file === distDir || file.startsWith(distDir + sep);
+  const target =
+    inside && existsSync(file) && statSync(file).isFile()
+      ? file
+      : join(distDir, "index.html");
+  if (!existsSync(target)) {
+    return new Response("The game client has not been built yet. Run: bun run build\n", {
+      status: 503,
+      headers: { "content-type": "text/plain; charset=utf-8" },
+    });
+  }
+  const ext = target.slice(target.lastIndexOf(".")).toLowerCase();
+  const type = MIME[ext] ?? "application/octet-stream";
+  const isHtml = ext === ".html";
+  const headers: Record<string, string> = {
+    "content-type": type,
+    "cache-control": isHtml ? "no-cache" : "public, max-age=31536000, immutable",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "strict-origin-when-cross-origin",
+  };
+  const compressible = [".html", ".js", ".css", ".json", ".svg", ".map", ".txt"].includes(ext);
+  if (compressible && (request.headers.get("accept-encoding") ?? "").includes("gzip")) {
+    const held = gzipCache.get(target);
+    const gz = held ?? Bun.gzipSync(readFileSync(target));
+    if (!held) gzipCache.set(target, gz);
+    return new Response(gz, { headers: { ...headers, "content-encoding": "gzip" } });
+  }
+  return new Response(readFileSync(target), { headers });
+}
+
+const server = Bun.serve({
+  port,
+  hostname: "0.0.0.0",
+  // A manual area re-pull can take minutes when OpenStreetMap is slow; the
+  // action carries its own deadline, so the socket must not cut it first.
+  idleTimeout: 255,
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === "/healthz" || url.pathname === "/health") {
+      return json({ ok: true, game: "Real World: New York City" });
+    }
+    if (url.pathname === "/actions") {
+      if (request.method !== "POST") return json({ error: "POST only." }, 405);
+      return handleAction(request);
+    }
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return json({ error: "Not found." }, 404);
+    }
+    return serveStatic(request, decodeURIComponent(url.pathname));
+  },
+});
+
+startDailyRefresh();
+console.log(`Real World: New York City listening on http://0.0.0.0:${server.port}`);

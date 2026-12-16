@@ -1,0 +1,126 @@
+# Data sources and credits
+
+The city is real data, the life in it is a game. This file says which is
+which, and who to thank. The same credits render in the game's info panel.
+
+## The city
+
+- **OpenStreetMap** — buildings (footprints, heights, levels, colours,
+  materials, years built, uses), streets and one-ways, bridges and viaduct
+  centerlines, businesses and named places, parks and paths, beaches,
+  runways, traffic signals, crossings, hydrants, trees, benches, subway
+  entrances and the rest of the street furniture. Pulled per 600 m tile from
+  the OpenStreetMap API 0.6 `map.json` endpoint, with the Overpass API as
+  fallback, transformed server-side and cached in SQLite. Address lookup is
+  OpenStreetMap **Nominatim**, behind a table of known places read from
+  OpenStreetMap's own coordinates (`server/src/places.ts`). Coverage rows
+  were derived from the OpenStreetMap boundary relations for New York City
+  (175905) and Fort Lee (170618). Map data © OpenStreetMap contributors,
+  available under the Open Database License (ODbL). If you redistribute the
+  cached database, the ODbL travels with it.
+- **MTA GTFS** (static feeds, downloaded 2026-12-15) — all subway routes,
+  stations, transfer complexes and shapes (`client/src/transit.ts`), and the
+  full bus network: 345 routes, stops and shapes (`client/src/buses.ts`).
+  In-game headways are simulated on the real routes; no realtime arrivals are
+  claimed. Bus Time realtime needs a key and is not wired.
+- **Citi Bike GBFS** — station names, positions and capacity baked in
+  (`client/src/citibike.ts`, 2,520 stations), live bike/dock availability at
+  runtime.
+- **City map geography** (`client/src/citymap.ts`) — OpenStreetMap motorway
+  through secondary roads and named parks, simplified.
+
+## Live feeds (runtime, cached, key-free)
+
+Every section is isolated: a feed that does not answer is omitted, never
+simulated as live.
+
+- **Open-Meteo** — current conditions, temperature, sunrise/sunset and US
+  air quality index. Weather data by Open-Meteo.com, CC BY 4.0. Check their
+  terms before commercial use.
+- **National Weather Service** — active watches, warnings and advisories at
+  the player's position.
+- **NOAA tides and currents** — The Battery water level (station 8518750).
+- **Citi Bike GBFS** — live station status joined to station information.
+- **NYC Open Data** (Socrata) — DOT construction permits, permitted events
+  and film permits. Permit windows can be part-time, so cones mark work
+  without falsely closing streets; event and film locations are text.
+- **ESPN public scoreboard** — New York teams' games today and upcoming.
+  Unofficial and key-free; remove it from `server/src/live.ts` if you would
+  rather not depend on it.
+- Seasons and holidays are computed from the real New York date and labelled
+  computed. Live time is the real `America/New_York` clock with NOAA
+  low-precision solar math. No free live traffic-signal phase feed exists;
+  signals cycle on simulated New York-scale timing.
+
+## Game presentation, not real claims
+
+Pedestrians and their routines, traffic, parked cars, vendor carts and
+prices, the street fair, generic shop and landmark interiors at real mapped
+places, departure boards, stadium and arena presentations, bridge deck
+heights (game-scale, on the real mapped centerlines), simplified landmark
+geometry at mapped anchors, ride tracks, combat, police, cash, fares,
+swimming, procedural audio and car radio are game systems. Interior identity
+is seeded from mapped data; unphotographed places are data-driven
+interpretations, never photo-exact claims. No real individual person,
+vehicle, encampment or that day's real schedule is claimed.
+
+Chain storefronts stand only at real OpenStreetMap place locations and are
+drawn locally from brand colours, wordmark text and simple motifs; no logo
+files are downloaded. Trademarks belong to their owners; this is a
+non-commercial fan-made city, and publishing it commercially is a different
+conversation.
+
+## Landmark photographs
+
+Freely licensed photographs of the actual buildings, perspective-rectified
+into facade textures and pinned to the mapped street wall. Show posters are
+as they were when each photograph was taken. The files in
+`client/src/assets/` are those rectified derivatives; CC BY-SA derivatives
+keep their license.
+
+- Richard Rodgers Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Rodgers_Theater_-_Hamilton_(48193460677).jpg
+- Lyceum Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Lyceum_Theatre_(48295950156).jpg
+- Lunt-Fontanne Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Lunt-Fontanne_Theatre_-_Dave_Chappelle_(48296060697).jpg
+- Shubert Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Shubert_Theatre_(48295953896).jpg
+- Music Box Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Music_Box_Theater_-_Dear_Evan_Hansen_(48193412871).jpg
+- Walter Kerr Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Walter_Kerr_Theatre_-_Hadestown_(48295952136).jpg
+- Hudson Theatre — Epicgenius, 2021, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:W_44_St_Oct_2021_183.jpg
+- Church of Saint Mary the Virgin — Americasroof, 2008, CC BY-SA 3.0 — https://commons.wikimedia.org/wiki/File:Church_of_St._Mary_the_Virgin_139_West_46th_Street.jpg
+- Minskoff Theatre, One Astor Place — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:The_Lion_King_at_the_Minskoff_Theatre_(48105883758).jpg
+- Majestic Theatre — Epicgenius, 2021, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:W_44_St_Oct_2021_260.jpg
+- Imperial Theatre — Epicgenius, 2021, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:W_45_St_Oct_2021_100.jpg
+- Broadhurst Theatre — Epicgenius, 2025, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:W_44_St_Jun_2025_12.jpg
+- New Amsterdam Theatre — Andreas Praefcke, 2007, CC BY 3.0 — https://commons.wikimedia.org/wiki/File:New_Amsterdam_Theatre_Mary_Poppins_2007_NYC.jpg
+- Winter Garden Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Winter_Garden_-_Beetlejuice_the_Musical_(48193414951).jpg
+- Eugene O'Neill Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Eugene_O%27Neill_Theatre_-_Book_of_Mormon_(48295951286).jpg
+- Al Hirschfeld Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Al_Hirschfeld_Theatre_-_Moulin_Rouge_(48296061427).jpg
+- Helen Hayes Theatre — Ajay Suresh, 2021, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Hayes_Theater_(51495253685).jpg
+- Longacre Theatre — Epicgenius, 2021, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:W_48_St_Dec_2021_21.jpg
+- Lena Horne Theatre — Epicgenius, 2022, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:W_47_St_Nov_2022_08.jpg
+- Gerald Schoenfeld Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Schoenfeld_Theater_-_Come_From_Away_(48193460457).jpg
+- Bernard B. Jacobs Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Jacobs_Theater_-_The_Ferryman_(48193412316).jpg
+- John Golden Theatre — Ajay Suresh, 2026, CC BY 4.0 — https://commons.wikimedia.org/wiki/File:John_Golden_Theatre_-_Operation_Mincemeat_(55282653092).jpg
+- Belasco Theatre — Jazz Guy, 2008, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:A_great_day_in_Manhattan,_NYC._(2954271497).jpg
+- Samuel J. Friedman Theatre — Epicgenius, 2021, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:W_47_St_Dec_2021_19.jpg
+- Todd Haimes Theatre — Ajay Suresh, 2026, CC BY 4.0 — https://commons.wikimedia.org/wiki/File:Todd_Haimes_Theatre_(55283572766).jpg
+- Lyric Theatre — Americasroof, 2008, CC BY-SA 3.0 — https://commons.wikimedia.org/wiki/File:Ny-lyric-theatre.jpg
+- New Victory Theater — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:New_Victory_Theater_(48296064687).jpg
+- Saint Malachy's Church — Jim Henderson, 2008, Public domain — https://commons.wikimedia.org/wiki/File:Saint_Malachy%27s_Roman_Catholic_Church_239_W_49_St_jeh.jpg
+- Booth Theatre — Epicgenius, 2022, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:W_45_St_Nov_2022_13.jpg
+- The Algonquin Hotel — Epicgenius, 2021, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:W_44_St_Sep_2021_14.jpg
+- New York Marriott Marquis, Marquis Theatre front — Epicgenius, 2021, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:Times_Sq_Nov_2021_09.jpg
+- Ambassador Theatre — OptimumPx, 2010, Public domain — https://commons.wikimedia.org/wiki/File:Ambassador_Theatre_May_2010.jpg
+- St. James Theatre — Andreas Praefcke, 2007, CC BY 3.0 — https://commons.wikimedia.org/wiki/File:St_James_Theatre_NYC_2007.jpg
+- Ethel Barrymore Theatre — Andreas Praefcke, 2007, CC BY 3.0 — https://commons.wikimedia.org/wiki/File:Ethel_Barrymore_Theatre_NYC.jpg
+- Nederlander Theatre — BallofyaRn, 2023, CC0 — https://commons.wikimedia.org/wiki/File:Shucked_Marquee.jpg
+- American Airlines Theatre, New 42nd Street Building — Beyond My Ken, 2010, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:New_42nd_Street_Building.jpg
+- Apollo Theater, Harlem — Witchblue, 2006, CC BY 3.0 — https://commons.wikimedia.org/wiki/File:Apollo_Theater,_Harlem_(November_2006).jpg
+- Grand Central Terminal, 42nd Street front — Fcb981, 2008, CC BY-SA 3.0 — https://commons.wikimedia.org/wiki/File:Grand_central_Station_Outside_Night.jpg
+- Trinity Church, Broadway tower — Gryffindor, 2010, CC BY-SA 3.0 — https://commons.wikimedia.org/wiki/File:Trinity_Church_NYC_003.JPG
+- New York Stock Exchange, Broad Street colonnade — Arild Vågen, 2017, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:New_York_Stock_Exchange_August_2017_01.jpg
+
+## Software
+
+Bun, React, TanStack Query, three.js, Drizzle ORM, Zod, Tailwind CSS and
+TypeScript, under their own licenses. The Archivo typeface is loaded from
+Google Fonts.

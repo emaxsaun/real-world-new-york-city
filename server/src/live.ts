@@ -1,0 +1,362 @@
+// Real-city feeds for the sandbox. Every section is isolated: a feed that
+// does not answer returns null/empty and the game keeps its labelled
+// simulation. Nothing here invents a current value.
+//
+// All of these are public, key-free sources. In the original Muse Space,
+// weather and sports came from managed platform tools; standalone, weather
+// and air quality are Open-Meteo, alerts are the National Weather Service,
+// and scores are ESPN's public (unofficial) scoreboard. The tide, Citi Bike
+// and NYC Open Data feeds are the identical ones the Space used.
+
+const ORIGIN = { lat: 40.758, lon: -73.9855 };
+const METERS_PER_LAT = 111_320;
+const METERS_PER_LON = 111_320 * Math.cos((ORIGIN.lat * Math.PI) / 180);
+
+const cache = new Map<string, { at: number; value: unknown }>();
+
+async function cached<T>(key: string, ttlMs: number, load: () => Promise<T>): Promise<T | null> {
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < ttlMs) return hit.value as T;
+  try {
+    const value = await load();
+    cache.set(key, { at: Date.now(), value });
+    return value;
+  } catch {
+    return hit ? (hit.value as T) : null;
+  }
+}
+
+async function fetchJson<T>(url: string): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 9000);
+  try {
+    const response = await fetch(url, {
+      signal: controller.signal,
+      headers: { accept: "application/json", "user-agent": "RealWorldNYC/1.0" },
+    });
+    if (!response.ok) throw new Error(`${response.status} ${url}`);
+    return (await response.json()) as T;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function nyDate(offsetDays = 0): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(new Date());
+  const date = new Date(`${parts}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + offsetDays);
+  return date.toISOString().slice(0, 10);
+}
+
+function nthWeekday(year: number, month: number, weekday: number, nth: number): number {
+  const first = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
+  return 1 + ((weekday - first + 7) % 7) + (nth - 1) * 7;
+}
+
+function lastWeekday(year: number, month: number, weekday: number): number {
+  const last = new Date(Date.UTC(year, month, 0));
+  return last.getUTCDate() - ((last.getUTCDay() - weekday + 7) % 7);
+}
+
+function computedHoliday(date: string): string | null {
+  const [year = 2026, month = 1, day = 1] = date.split("-").map(Number);
+  const fixed: Record<string, string> = {
+    "1-1": "New Year's Day", "2-12": "Lincoln's Birthday", "6-19": "Juneteenth",
+    "7-4": "Independence Day", "11-11": "Veterans Day", "12-25": "Christmas Day",
+  };
+  if (fixed[`${month}-${day}`]) return fixed[`${month}-${day}`] ?? null;
+  if (month === 1 && day === nthWeekday(year, 1, 1, 3)) return "Martin Luther King Jr. Day";
+  if (month === 2 && day === nthWeekday(year, 2, 1, 3)) return "Washington's Birthday";
+  if (month === 5 && day === lastWeekday(year, 5, 1)) return "Memorial Day";
+  if (month === 9 && day === nthWeekday(year, 9, 1, 1)) return "Labor Day";
+  if (month === 10 && day === nthWeekday(year, 10, 1, 2)) return "Indigenous Peoples' Day / Columbus Day";
+  if (month === 11 && day === nthWeekday(year, 11, 4, 4)) return "Thanksgiving";
+  return null;
+}
+
+function computedSeason(date: string): string {
+  const [, month = 1, day = 1] = date.split("-").map(Number);
+  const md = month * 100 + day;
+  if (md >= 320 && md < 621) return "Spring";
+  if (md >= 621 && md < 923) return "Summer";
+  if (md >= 923 && md < 1221) return "Fall";
+  return "Winter";
+}
+
+interface GbfsInfo {
+  data: { stations: { station_id: string; name: string; lat: number; lon: number }[] };
+}
+interface GbfsStatus {
+  last_updated?: number;
+  data: { stations: {
+    station_id: string; num_bikes_available: number; num_ebikes_available?: number;
+    num_docks_available: number; is_renting: number | boolean; is_returning: number | boolean;
+  }[] };
+}
+type SocrataRow = Record<string, unknown>;
+const text = (row: SocrataRow, key: string): string | null =>
+  typeof row[key] === "string" && row[key] ? (row[key] as string) : null;
+
+
+/** WMO weather codes in words the game already understands: its sky, fog and
+ * precipitation read the description for rain, snow, cloud and fog. */
+function weatherWords(code: number): string {
+  const words: Record<number, string> = {
+    0: "Clear", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast clouds",
+    45: "Fog", 48: "Freezing fog",
+    51: "Light drizzle", 53: "Drizzle", 55: "Heavy drizzle",
+    56: "Freezing drizzle", 57: "Freezing drizzle",
+    61: "Light rain", 63: "Rain", 65: "Heavy rain",
+    66: "Freezing rain", 67: "Freezing rain",
+    71: "Light snow", 73: "Snow", 75: "Heavy snow", 77: "Snow grains",
+    80: "Light rain showers", 81: "Rain showers", 82: "Violent rain showers",
+    85: "Snow showers", 86: "Snow showers",
+    95: "Thunderstorm", 96: "Thunderstorm with hail", 99: "Thunderstorm with hail",
+  };
+  return words[code] ?? "Current conditions";
+}
+
+function aqiWords(aqi: number): string {
+  if (aqi <= 50) return "Good";
+  if (aqi <= 100) return "Moderate";
+  if (aqi <= 150) return "Unhealthy for sensitive groups";
+  if (aqi <= 200) return "Unhealthy";
+  if (aqi <= 300) return "Very unhealthy";
+  return "Hazardous";
+}
+
+/** "2026-12-15T07:12" (already New York local) as "7:12 AM". */
+function clockWords(localIso: string | undefined): string | null {
+  const m = /T(\d{2}):(\d{2})/.exec(localIso ?? "");
+  if (!m) return null;
+  const hour = Number(m[1]);
+  const suffix = hour >= 12 ? "PM" : "AM";
+  return `${hour % 12 || 12}:${m[2]} ${suffix}`;
+}
+
+const NEW_YORK_TEAMS = new Set([
+  "New York Yankees", "New York Mets", "New York Knicks", "Brooklyn Nets",
+  "New York Rangers", "New York Islanders", "New York Giants",
+  "New York Jets", "New York Liberty",
+]);
+
+interface EspnEvent {
+  name?: string;
+  date?: string;
+  status?: { type?: { state?: string; detail?: string; shortDetail?: string } };
+  competitions?: {
+    competitors?: { score?: string; team?: { displayName?: string } }[];
+  }[];
+}
+
+export async function getLiveCityData(x: number, z: number) {
+  const lat = ORIGIN.lat - z / METERS_PER_LAT;
+  const lon = ORIGIN.lon + x / METERS_PER_LON;
+  const today = nyDate();
+  const areaKey = `${Math.round(x / 600)}:${Math.round(z / 600)}`;
+
+  const weatherPromise = cached("weather:nyc", 5 * 60_000, async () => {
+    const at = `latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&timezone=America%2FNew_York`;
+    const [forecast, air, nws] = await Promise.all([
+      fetchJson<{
+        current?: { temperature_2m?: number; weather_code?: number };
+        daily?: { sunrise?: string[]; sunset?: string[] };
+      }>(
+        `https://api.open-meteo.com/v1/forecast?${at}&current=temperature_2m,weather_code&daily=sunrise,sunset&temperature_unit=fahrenheit&forecast_days=1`,
+      ),
+      // Air quality and alerts are garnish on the weather: either can fail
+      // without taking the conditions down with it.
+      fetchJson<{ current?: { us_aqi?: number } }>(
+        `https://air-quality-api.open-meteo.com/v1/air-quality?${at}&current=us_aqi`,
+      ).catch(() => null),
+      fetchJson<{ features?: { properties?: { headline?: string; event?: string } }[] }>(
+        `https://api.weather.gov/alerts/active?point=${lat.toFixed(4)},${lon.toFixed(4)}`,
+      ).catch(() => null),
+    ]);
+    const aqi = air?.current?.us_aqi;
+    const alerts = [
+      ...new Set(
+        (nws?.features ?? []).flatMap((f) => {
+          const line = f.properties?.headline ?? f.properties?.event;
+          return line ? [line] : [];
+        }),
+      ),
+    ].slice(0, 4);
+    return {
+      description: weatherWords(forecast.current?.weather_code ?? -1),
+      temperature: forecast.current?.temperature_2m ?? null,
+      unit: "F",
+      airQualityIndex: typeof aqi === "number" ? Math.round(aqi) : null,
+      airQualityDescription: typeof aqi === "number" ? aqiWords(aqi) : null,
+      sunrise: clockWords(forecast.daily?.sunrise?.[0]),
+      sunset: clockWords(forecast.daily?.sunset?.[0]),
+      alerts,
+    };
+  });
+
+  const tidePromise = cached("tide:battery", 5 * 60_000, async () => {
+    const data = await fetchJson<{ data?: { t: string; v: string }[] }>(
+      "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?product=water_level&format=json&time_zone=gmt&units=english&datum=MLLW&station=8518750&date=latest&application=RealWorldNYC",
+    );
+    const row = data.data?.[0];
+    if (!row || !Number.isFinite(Number(row.v))) throw new Error("NOAA returned no water level");
+    return { feet: Number(row.v), observedAt: `${row.t} GMT`, station: "The Battery (NOAA 8518750)" };
+  });
+
+  const citiPromise = cached(`citibike:${areaKey}`, 60_000, async () => {
+    const [info, status] = await Promise.all([
+      fetchJson<GbfsInfo>("https://gbfs.citibikenyc.com/gbfs/en/station_information.json"),
+      fetchJson<GbfsStatus>("https://gbfs.citibikenyc.com/gbfs/en/station_status.json"),
+    ]);
+    const byId = new Map(status.data.stations.map((s) => [s.station_id, s]));
+    const docks = info.data.stations.flatMap((station) => {
+      const sx = (station.lon - ORIGIN.lon) * METERS_PER_LON;
+      const sz = -(station.lat - ORIGIN.lat) * METERS_PER_LAT;
+      const s = byId.get(station.station_id);
+      if (!s || Math.hypot(sx - x, sz - z) > 3200) return [];
+      return [{
+        name: station.name,
+        bikes: s.num_bikes_available,
+        ebikes: s.num_ebikes_available ?? 0,
+        docks: s.num_docks_available,
+        renting: s.is_renting === true || s.is_renting === 1,
+        returning: s.is_returning === true || s.is_returning === 1,
+      }];
+    });
+    return {
+      docks,
+      asOf: status.last_updated ? new Date(status.last_updated * 1000).toISOString() : new Date().toISOString(),
+    };
+  });
+
+  const constructionPromise = cached(`construction:${areaKey}:${today}`, 60 * 60_000, async () => {
+    const params = new URLSearchParams({
+      "$limit": "90",
+      "$where": `within_circle(the_geom,${lat},${lon},1100) AND work_start_date <= '${today}T00:00:00' AND work_end_date >= '${today}T00:00:00'`,
+    });
+    const rows = await fetchJson<SocrataRow[]>(`https://data.cityofnewyork.us/resource/i6b5-j7bu.json?${params}`);
+    return rows.flatMap((row) => {
+      const geom = row.the_geom as { coordinates?: unknown } | undefined;
+      const lines = Array.isArray(geom?.coordinates) ? geom.coordinates : [];
+      const points: [number, number][] = [];
+      for (const line of lines) {
+        if (!Array.isArray(line)) continue;
+        for (const point of line) {
+          if (!Array.isArray(point) || typeof point[0] !== "number" || typeof point[1] !== "number") continue;
+          points.push([
+            Math.round((point[0] - ORIGIN.lon) * METERS_PER_LON * 10) / 10,
+            Math.round(-(point[1] - ORIGIN.lat) * METERS_PER_LAT * 10) / 10,
+          ]);
+        }
+      }
+      if (points.length < 2) return [];
+      return [{
+        street: text(row, "onstreetname") ?? "Mapped street",
+        from: text(row, "fromstreetname"),
+        to: text(row, "tostreetname"),
+        purpose: text(row, "purpose"),
+        starts: text(row, "work_start_date"),
+        ends: text(row, "work_end_date"),
+        points: points.slice(0, 80),
+      }];
+    });
+  });
+
+  const eventsPromise = cached(`events:${today}`, 60 * 60_000, async () => {
+    const params = new URLSearchParams({
+      "$limit": "300",
+      "$order": "start_date_time ASC",
+      "$where": `end_date_time >= '${today}T00:00:00' AND start_date_time <= '${nyDate(3)}T00:00:00' AND start_date_time >= '${nyDate(-7)}T00:00:00'`,
+    });
+    const rows = await fetchJson<SocrataRow[]>(`https://data.cityofnewyork.us/resource/tvpp-9vvx.json?${params}`);
+    return rows
+      .filter((row) => text(row, "event_name") && text(row, "start_date_time") && text(row, "end_date_time"))
+      .slice(0, 14)
+      .map((row) => ({
+        name: text(row, "event_name") ?? "Permitted event",
+        type: text(row, "event_type") ?? "Event",
+        location: text(row, "event_location") ?? text(row, "event_borough") ?? "New York City",
+        starts: text(row, "start_date_time") ?? today,
+        ends: text(row, "end_date_time") ?? today,
+        closure: text(row, "street_closure_type"),
+      }));
+  });
+
+  const filmPromise = cached(`film:${today}`, 60 * 60_000, async () => {
+    const params = new URLSearchParams({
+      "$limit": "80",
+      "$order": "startdatetime ASC",
+      "$where": `enddatetime >= '${today}T00:00:00' AND startdatetime <= '${nyDate(3)}T00:00:00' AND startdatetime >= '${nyDate(-7)}T00:00:00'`,
+    });
+    const rows = await fetchJson<SocrataRow[]>(`https://data.cityofnewyork.us/resource/tg4x-b46p.json?${params}`);
+    return rows.slice(0, 12).map((row) => ({
+      category: text(row, "category") ?? text(row, "subcategoryname") ?? "Film permit",
+      location: text(row, "parkingheld") ?? text(row, "borough") ?? "New York City",
+      starts: text(row, "startdatetime") ?? today,
+      ends: text(row, "enddatetime") ?? today,
+    }));
+  });
+
+  const sportsPromise = cached(`sports:${today}`, 30 * 60_000, async () => {
+    // ESPN's public scoreboard, filtered to the New York teams. Unofficial
+    // and key-free: if it ever goes away, this section simply comes back
+    // empty like every other feed here. The window keeps next February's
+    // spring training out of "the city right now".
+    const leagues = [
+      "baseball/mlb", "basketball/nba", "hockey/nhl",
+      "football/nfl", "basketball/wnba",
+    ];
+    const boards = await Promise.all(
+      leagues.map((league) =>
+        fetchJson<{ events?: EspnEvent[] }>(
+          `https://site.api.espn.com/apis/site/v2/sports/${league}/scoreboard`,
+        ).catch(() => null),
+      ),
+    );
+    const now = Date.now();
+    return boards
+      .flatMap((board) => board?.events ?? [])
+      .flatMap((event) => {
+        const sides = event.competitions?.[0]?.competitors ?? [];
+        const names = sides.map((c) => c.team?.displayName ?? "");
+        const starts = event.date ? Date.parse(event.date) : NaN;
+        if (!names.some((name) => NEW_YORK_TEAMS.has(name))) return [];
+        if (!Number.isFinite(starts) || starts < now - 36 * 3_600_000 || starts > now + 14 * 86_400_000) return [];
+        const played = event.status?.type?.state !== "pre";
+        const score = played
+          ? sides.map((c) => `${c.team?.displayName ?? ""} ${c.score ?? ""}`.trim()).join(", ")
+          : "";
+        return [{
+          title: event.name ?? names.filter(Boolean).join(" at "),
+          summary: score,
+          status: event.status?.type?.shortDetail ?? event.status?.type?.detail ?? null,
+          startsAt: event.date ?? null,
+          starts,
+        }];
+      })
+      .sort((a, b) => a.starts - b.starts)
+      .slice(0, 10)
+      .map(({ starts: _starts, ...item }) => item);
+  });
+
+  const [weather, tide, citi, construction, events, filmShoots, sports] = await Promise.all([
+    weatherPromise, tidePromise, citiPromise, constructionPromise,
+    eventsPromise, filmPromise, sportsPromise,
+  ]);
+
+  return {
+    fetchedAt: new Date().toISOString(),
+    weather,
+    tide,
+    citibike: citi?.docks ?? [],
+    citibikeAsOf: citi?.asOf ?? null,
+    construction: construction ?? [],
+    events: events ?? [],
+    filmShoots: filmShoots ?? [],
+    sports: sports ?? [],
+    holiday: computedHoliday(today),
+    season: computedSeason(today),
+  };
+}
