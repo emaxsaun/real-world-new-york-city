@@ -1036,6 +1036,92 @@ export function plazaTexture(): THREE.CanvasTexture {
   return toTexture(c);
 }
 
+/** Beach sand in its own right. The old material tinted the plaza pavers
+ * tan, so Coney Island and the Rockaways wore a paver grid. */
+export function sandTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(512, 512);
+  const rand = rng(6262);
+  g.fillStyle = "#c9b18a";
+  g.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 70; i++) {
+    g.fillStyle = `rgba(${rand() < 0.5 ? "226,206,168" : "168,144,104"},${0.1 + rand() * 0.18})`;
+    g.beginPath();
+    g.ellipse(rand() * 512, rand() * 512, 26 + rand() * 90, 10 + rand() * 34, rand() * 3, 0, Math.PI * 2);
+    g.fill();
+  }
+  // Wind ripples, footprints' worth of scuff, shell flecks
+  for (let i = 0; i < 260; i++) {
+    const x = rand() * 512, y = rand() * 512, w = 14 + rand() * 44;
+    g.strokeStyle = `rgba(${rand() < 0.5 ? "238,220,182" : "150,128,92"},${0.12 + rand() * 0.2})`;
+    g.lineWidth = 1.4 + rand() * 1.6;
+    g.beginPath();
+    g.moveTo(x, y);
+    g.quadraticCurveTo(x + w / 2, y - 3 - rand() * 5, x + w, y);
+    g.stroke();
+  }
+  speckle(g, rand, 512, 512, 8000, 0.22, 1.6);
+  return toTexture(c);
+}
+
+/** Neutral fine-grained surfacing for courts, tracks, rinks and dog runs.
+ * Their mapped-kind tints used to multiply the reddish plaza pavers, so an
+ * ice rink came out brown and a rock outcrop wore brick. A near-white gray
+ * lets the vertex tint read as the color it names. */
+export function courtTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(512, 512);
+  const rand = rng(6363);
+  g.fillStyle = "#bcbcbc";
+  g.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 46; i++) {
+    g.fillStyle = `rgba(${rand() < 0.5 ? "140,140,140" : "212,212,212"},${0.08 + rand() * 0.14})`;
+    g.beginPath();
+    g.ellipse(rand() * 512, rand() * 512, 24 + rand() * 90, 14 + rand() * 46, rand() * 3, 0, Math.PI * 2);
+    g.fill();
+  }
+  speckle(g, rand, 512, 512, 9000, 0.3, 1.8);
+  // Hairline cracks and worn scuff arcs, no paver grid
+  g.strokeStyle = "rgba(90,90,90,0.45)";
+  for (let i = 0; i < 9; i++) {
+    g.lineWidth = 1 + rand() * 1.4;
+    g.beginPath();
+    let x = rand() * 512, y = rand() * 512;
+    g.moveTo(x, y);
+    for (let s = 0; s < 5; s++) { x += (rand() - 0.5) * 130; y += (rand() - 0.5) * 130; g.lineTo(x, y); }
+    g.stroke();
+  }
+  return toTexture(c);
+}
+
+/** The plain ground a tile claims between its mapped streets: block
+ * interiors, yards, the triangle of Duffy Square no ribbon covers. It used
+ * to wear the sidewalk canvas, so the same dark utility cut and gum field
+ * repeated every ten metres across every gap in the city. Quiet concrete
+ * with broad tone shifts instead; the sidewalks keep the detail. */
+export function landTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(512, 512);
+  const rand = rng(6464);
+  g.fillStyle = "#7e8187";
+  g.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 60; i++) {
+    g.fillStyle = `rgba(${rand() < 0.5 ? "96,99,106" : "152,155,160"},${0.08 + rand() * 0.15})`;
+    g.beginPath();
+    g.ellipse(rand() * 512, rand() * 512, 30 + rand() * 110, 18 + rand() * 60, rand() * 3, 0, Math.PI * 2);
+    g.fill();
+  }
+  // Faint large pour joints, not sidewalk slabs
+  g.fillStyle = "rgba(52,54,60,0.35)";
+  g.fillRect(255, 0, 3, 512);
+  g.fillRect(0, 255, 512, 3);
+  speckle(g, rand, 512, 512, 7000, 0.24, 1.8);
+  for (let i = 0; i < 14; i++) {
+    g.fillStyle = `rgba(58,59,64,${0.06 + rand() * 0.1})`;
+    g.beginPath();
+    g.ellipse(rand() * 512, rand() * 512, 14 + rand() * 50, 8 + rand() * 26, rand() * 3, 0, Math.PI * 2);
+    g.fill();
+  }
+  return toTexture(c);
+}
+
 export function roofTexture(): THREE.CanvasTexture {
   const [c, g] = canvas(256, 256);
   const rand = rng(7171);
@@ -1385,7 +1471,11 @@ export function softCircleTexture(): THREE.CanvasTexture {
  * This is overlapping lobes with a feathered, eaten edge, thin spots,
  * blue-grey shade in the hollows and sparkle, so many of them overlapped
  * read as a snow-covered lawn and one alone still reads as snow. */
+let snowPatchTex: THREE.CanvasTexture | null = null;
 export function snowPatchTexture(): THREE.CanvasTexture {
+  // One canvas for the session: the season group rebuilds every 95 m of
+  // walking and used to leak a fresh GPU texture each time.
+  if (snowPatchTex) return snowPatchTex;
   const [c, g] = canvas(256, 256);
   const rand = rng(1215);
   const lobe = (x: number, y: number, r: number, a: number) => {
@@ -1437,7 +1527,8 @@ export function snowPatchTexture(): THREE.CanvasTexture {
     g.fillRect(rand() * 256, rand() * 256, 1.4, 1.4);
   }
   g.globalCompositeOperation = "source-over";
-  return toTexture(c, false);
+  snowPatchTex = toTexture(c, false);
+  return snowPatchTex;
 }
 
 /** Snow lying on a roof: mottled, drifted against the parapets in tone,

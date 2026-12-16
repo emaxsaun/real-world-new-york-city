@@ -56,6 +56,9 @@ facadeDef,
 facadeMaterial,
 fireEscapeTexture,
 grassTexture,
+  sandTexture,
+  courtTexture,
+  landTexture,
 liveSkyTexture,
 marqueeTexture,
 matchBrand,
@@ -3430,8 +3433,9 @@ export function createGame(
     asphalt: new THREE.MeshStandardMaterial({ map: asphaltTexture(), vertexColors: true, roughness: 0.96, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 2 }),
     plaza: new THREE.MeshStandardMaterial({ map: plazaTexture(), vertexColors: true, roughness: 0.9, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -3 }),
     grass: new THREE.MeshStandardMaterial({ map: grassTexture(), vertexColors: true, roughness: 0.98, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 8 }),
-    land: new THREE.MeshStandardMaterial({ map: sidewalkTexture(), vertexColors: true, roughness: 0.98, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 12 }),
-    sand: new THREE.MeshStandardMaterial({ map: plazaTexture(), color: 0xd8c49a, vertexColors: true, roughness: 0.99, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 3 }),
+    land: new THREE.MeshStandardMaterial({ map: landTexture(), vertexColors: true, roughness: 0.98, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 12 }),
+    sand: new THREE.MeshStandardMaterial({ map: sandTexture(), vertexColors: true, roughness: 0.99, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 3 }),
+    court: new THREE.MeshStandardMaterial({ map: courtTexture(), vertexColors: true, roughness: 0.94, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 8 }),
     water: new THREE.MeshStandardMaterial({ map: waterTexture(), vertexColors: true, roughness: 0.22, metalness: 0, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 6 }),
     paint: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -7 }),
     roof: new THREE.MeshStandardMaterial({ map: roofTexture(), vertexColors: true, roughness: 0.97, side: THREE.DoubleSide }),
@@ -4480,20 +4484,33 @@ export function createGame(
           : ["playground","track","rink","dog_park","rock"].includes(area.kind) ||
             (area.kind === "pitch" && !/soccer|baseball|american_football|rugby|cricket/.test(area.sub ?? "")) ? court : grass;
         // A wood is not a lawn is not a ballfield: mapped kind sets the ground
-        const areaColor = area.kind === "wood" ? C(0x5d7050)
-          : area.kind === "lawn" ? C(0xb9d69a)
-          : area.kind === "garden" ? C(0x8fae72)
-          : area.kind === "cemetery" ? C(0x7e9470)
-          : area.kind === "golf" ? C(0xa9c98d)
-          : area.kind === "scrub" ? C(0x87906b)
+        // Vertex colors MULTIPLY the canvas. The old tints were absolute
+        // colors, so a lawn (pale green hex) multiplied the dark grass
+        // canvas into something darker than the park around it, and woods
+        // went near-black. Grass tints are now multipliers around white —
+        // lawns brighter and yellower than park ground, woods deeper —
+        // while court kinds keep named colors on the neutral court canvas.
+        const areaColor = area.kind === "wood" ? new THREE.Color(0.66, 0.78, 0.68)
+          : area.kind === "lawn" ? new THREE.Color(1.2, 1.24, 0.94)
+          : area.kind === "garden" ? new THREE.Color(1.06, 1.14, 0.9)
+          : area.kind === "cemetery" ? new THREE.Color(0.92, 1.0, 0.9)
+          : area.kind === "golf" ? new THREE.Color(1.14, 1.2, 0.96)
+          : area.kind === "scrub" ? new THREE.Color(1.04, 1.0, 0.8)
           : area.kind === "track" ? C(0xa85a44)
           : area.kind === "rink" ? C(0xdfe9ee)
           : area.kind === "dog_park" ? C(0xb49a72)
           : area.kind === "rock" ? C(0x8b8d90)
+          : area.kind === "playground" ? C(0x7e8a8f)
           : area.kind === "pool" ? C(0x7fc4de)
-          : area.kind === "pitch" && /soccer|baseball|american_football|rugby|cricket/.test(area.sub ?? "") ? C(0x9cbf7e)
+          : area.kind === "pitch" && /soccer|baseball|american_football|rugby|cricket/.test(area.sub ?? "") ? new THREE.Color(1.12, 1.18, 0.94)
+          : area.kind === "pitch" ? C(0x5f7a6e)
           : WHITE;
-        const baseY = area.kind === "water" ? -0.38 : -0.04;
+        // Mapped water sits between the island shape (-0.22) and the land
+        // cells (-0.12): at the old -0.38 the solid Manhattan ground drew
+        // straight over the Reservoir and every other mapped lake, and a
+        // high tide covered the rest. Levels top out at -0.135, still
+        // clear of the cells, and built cells (piers) stay above it.
+        const baseY = area.kind === "water" ? -0.19 : -0.04;
         const abox = {
           minX: Math.min(...pts.map((q) => q[0])), maxX: Math.max(...pts.map((q) => q[0])),
           minZ: Math.min(...pts.map((q) => q[1])), maxZ: Math.max(...pts.map((q) => q[1])),
@@ -4571,7 +4588,7 @@ export function createGame(
         }
       }
       if (!parking.empty) group.add(parking.build(shared.asphalt, false, true));
-      if (!court.empty) group.add(court.build(shared.plaza, false, true));
+      if (!court.empty) group.add(court.build(shared.court, false, true));
       if (!grass.empty) group.add(grass.build(shared.grass, false, true));
       if (!sand.empty) group.add(sand.build(shared.sand, false, true));
       if (!water.empty) group.add(water.build(shared.water, false, false));
@@ -4694,7 +4711,7 @@ export function createGame(
       const order = roadLines.map((_, i) => i)
         .sort((x, z) => (neighbours[z]?.length ?? 0) - (neighbours[x]?.length ?? 0));
       const bands: Record<keyof RoadSurfaces, { base: number; count: number }> = {
-        apron: { base: -0.082, count: 4 },
+        apron: { base: -0.094, count: 4 }, // top -0.058: the old -0.046 sat 6 mm under the area band
         sidewalk: { base: 0.024, count: 7 },
         asphalt: { base: 0.12, count: 8 },
         ped: { base: 0.226, count: 7 },
@@ -4807,7 +4824,7 @@ export function createGame(
           const mz = (a[1] + b[1]) / 2;
           if (!landCells.has(`${Math.floor((mx - core.minX) / 20)},${Math.floor((mz - core.minZ) / 20)}`) &&
               !pointInPoly(mx, mz, islandRing)) continue;
-          ribbon(sidewalkBatch, [a, b], [0, 0], half + 1.6, roadLevel.get(road)?.apron ?? -0.082, 7.6, new THREE.Color(0.62, 0.62, 0.66));
+          ribbon(sidewalkBatch, [a, b], [0, 0], half + 1.6, roadLevel.get(road)?.apron ?? -0.094, 7.6, new THREE.Color(0.62, 0.62, 0.66));
         }
       }
       const total = lineLength(line);
@@ -4861,7 +4878,7 @@ export function createGame(
       if (ri % 6 === 5) yield;
       const road = roadLines[ri] as RoadLine;
       const seed = road.id ?? ri * 100003 + 7;
-      const surfaces = roadLevel.get(road) ?? { apron: -0.082, sidewalk: 0.024, asphalt: 0.12, ped: 0.226, paint: 0.322 };
+      const surfaces = roadLevel.get(road) ?? { apron: -0.094, sidewalk: 0.024, asphalt: 0.12, ped: 0.226, paint: 0.322 };
       const yOff = surfaces.asphalt;
       for (const { line, ys } of clipLineElevated(road.line, road.ys, core)) {
         if (PED_CLASSES.has(road.cls)) {
@@ -22734,7 +22751,18 @@ export function createGame(
     setMode,
     setLiveCity: (data) => {
       liveCity = data;
-      if (data.tide) river.position.y = -0.7 + THREE.MathUtils.clamp((data.tide.feet - 2.5) * 0.3048, -0.65, 0.85);
+      // The tide is real, its scale cannot be. The city's whole ground
+      // system lives in half a metre (island -0.22, land cells -0.12,
+      // areas -0.04, sidewalks 0.024, asphalt 0.12), so applying NOAA
+      // feet 1:1 flooded the city twice a day: at 4.6 ft the river sat
+      // at -0.06, over every land cell — Duffy Square rendered as harbor
+      // water between its ribbons, the player's 1 a.m. screenshot — and
+      // at a 5.4 ft high tide it reached +0.15, over sidewalks, parks,
+      // beaches, ballpark plazas and the lowest asphalt citywide. The
+      // river now breathes with the real tide inside the band that is
+      // actually water: never above -0.42, a full 20 cm under the island
+      // shape, whatever the Battery reports.
+      if (data.tide) river.position.y = -0.64 + THREE.MathUtils.clamp((data.tide.feet - 2.5) * 0.09, -0.26, 0.22);
       // Fresh dock counts rebuild the visible bikes.
       for (const g of dockGroups.values()) disposeGroup(g);
       dockGroups.clear();
