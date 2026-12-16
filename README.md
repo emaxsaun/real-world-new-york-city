@@ -23,6 +23,8 @@ data are byte-identical — with the platform layer (typed actions, database,
 daily cron, managed weather/sports tools) replaced by ordinary code in this
 repo. See [What changed in the export](#what-changed-in-the-export).
 
+Play it [Here](https://real-world-new-york-city.onrender.com/).
+
 ## Run it locally
 
 You need Bun (1.4.4 is what this was built and tested with).
