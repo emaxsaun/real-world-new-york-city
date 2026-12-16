@@ -9,6 +9,8 @@ actual subway and buses, drive the BQE, enter any address and spawn there.
 > First load can take a bit — free hosting wakes up slowly, and the city
 > pulls live map data as you explore.
 
+![Times Square at dusk](hero.jpg)
+
 ## The idea
 
 This idea dates to 1999: *Virtua Fighter 3* on the Dreamcast showed
