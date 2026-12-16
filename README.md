@@ -1,227 +1,176 @@
 # Real World: New York City
 
 A browser-based 3D game world of New York City built from live real-world
-map data. You spawn in Times Square and walk real streets past real
-buildings and businesses — all five boroughs plus Fort Lee, streamed in
-600 m tiles from OpenStreetMap as you move. Go into stores, ride the actual
-subway and buses, drive cars (and buses), ride a Citi Bike, enter any
-address and spawn there, shoot a basketball at Madison Square Garden, ride
-the Cyclone and the Wonder Wheel, fight, earn, get chased by the police.
-Shenmue meets Virtua Fighter meets GTA meets Crazy Taxi: go anywhere, do
-anything, everything has consequences.
+map data. Walk real streets past real buildings and businesses, ride the
+actual subway and buses, drive the BQE, enter any address and spawn there.
 
-The city is not hardcoded. Buildings, streets, businesses, parks, bridges
-and street furniture come from OpenStreetMap, re-pulled daily, so when a
-store closes in the real city it eventually closes in the game. Subway
-routes and the full bus network are MTA GTFS. Weather, tide, Citi Bike
-availability, construction permits, permitted events and New York scores
-are live public feeds; a feed that does not answer is omitted, never faked.
+**Play it:** https://real-world-new-york-city.onrender.com/
 
-This repo is the standalone export of the game originally built as a Muse
-Space. The game code is the same code — `client/src/game.ts` and the city
-data are byte-identical — with the platform layer (typed actions, database,
-daily cron, managed weather/sports tools) replaced by ordinary code in this
-repo. See [What changed in the export](#what-changed-in-the-export).
+> First load can take a bit — free hosting wakes up slowly, and the city
+> pulls live map data as you explore.
 
-Play it [Here](https://real-world-new-york-city.onrender.com/).
+## The idea
 
-## Run it locally
+This idea dates to 1999: *Virtua Fighter 3* on the Dreamcast showed
+interactive fighting environments where you could knock someone into
+another part of the stage, and *Shenmue* showed an open world where you
+could go anywhere and do anything. What if a game mapped the entire real
+world — you're standing on a real street corner in New York and the
+buildings, stores, and restaurants around you are the actual ones?
 
-You need Bun (1.4.4 is what this was built and tested with).
+Back then it would have gone stale immediately, because everything was
+hardcoded. Now, with live map data, the world updates itself: if a store
+closes in real life, it closes in the game.
 
-```sh
-bun install
-bun run build
-bun start
-```
+It's Shenmue meets Virtua Fighter meets GTA meets Crazy Taxi — go
+anywhere, do anything, but everything has consequences. You spawn in
+Times Square with $80. Earn money with tasks and deliveries, buy a hot
+dog from a cart and eat it or throw it at somebody, duck into the subway
+to lose the police, run the bases at Yankee Stadium, shoot hoops at
+Madison Square Garden, ride the Cyclone. Die or get busted and you
+respawn somewhere else in the city with everything reset.
 
-Then open <http://localhost:10000>. The first open pulls Times Square from
-OpenStreetMap (a few seconds); neighborhoods arrive live the first time you
-go there and are cached in `./data/app.db` after that.
+## What's in the city
 
-Useful scripts:
-
-| Script | What it does |
-| --- | --- |
-| `bun run build` | Bundle the client into `client/dist` |
-| `bun start` | Serve the game and its actions (port `PORT`, default 10000) |
-| `bun run dev` | Build once, then run the server with file watching (rebuild the client manually after client changes) |
-| `bun run typecheck` | Strict TypeScript check of client and server |
-
-Environment variables:
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `PORT` | `10000` | HTTP port; the server binds `0.0.0.0`. Render sets this. |
-| `DATABASE_PATH` | `./data/app.db` | SQLite file. On Render, point it at the persistent disk. |
-| `DAILY_REFRESH_HOUR` | `4` | New York hour for the daily OpenStreetMap re-pull. |
-| `DAILY_REFRESH` | _(on)_ | Set to `off` to disable the daily re-pull. |
-
-No API keys. Every external source is public and key-free.
-
-## Put it on GitHub
-
-Create an empty repository on GitHub (no README, no .gitignore — this repo
-already has them), then from this folder:
-
-```sh
-git init -b main
-git add .
-git commit -m "Real World: New York City — standalone export"
-git remote add origin https://github.com/YOUR-USERNAME/real-world-new-york-city.git
-git push -u origin main
-```
-
-If you ran `bun install` locally first, commit the generated `bun.lock`
-too: the Dockerfile notices it and switches to a frozen, reproducible
-install. `.gitignore` already keeps `node_modules`, the built client and
-every database file out of the repo. Decide public vs private and pick a
-license deliberately — none is chosen for you here. Note that the landmark
-photographs carry their own Creative Commons licenses either way (see
-[DATA-SOURCES.md](DATA-SOURCES.md)).
-
-## Deploy it on Render
-
-The repo carries a [Render Blueprint](render.yaml), so this is mostly
-clicking:
-
-1. In Render, choose **New → Blueprint** and pick this GitHub repo.
-2. Render reads `render.yaml` and proposes one Docker web service named
-   `real-world-new-york-city`, in Virginia, with a 5 GB persistent disk at
-   `/var/data`, `DATABASE_PATH=/var/data/app.db`, and a `/healthz` health
-   check. Approve it.
-3. Wait for the Docker build and the health check. The game is then live at
-   `https://real-world-new-york-city.onrender.com` (or whatever name Render
-   gave it). The first visit pulls Times Square live; the daily scheduler
-   also warms the spawn neighborhood shortly after boot when it is past the
-   refresh hour.
-4. Optional: attach your own domain in the service's **Settings → Custom
-   Domains**, and turn on auto-deploy so every push to `main` ships.
-
-Things to know before you click:
-
-- **It needs a paid instance.** The Blueprint asks for `starter`. Render's
-  free tier has no persistent disk and spins down when idle, and this game
-  needs both a real file (the cached city plus player progress) and an
-  always-on process (the daily map refresh). The disk is billed per GB on
-  top of the instance. `standard` is more comfortable if tile pulls or many
-  simultaneous visitors feel tight on memory — a tile transform and the
-  gzipped bundle live in RAM.
-- **Exactly one instance.** A Render disk attaches to one instance and
-  SQLite wants one writer, so the service cannot scale out or do
-  zero-downtime deploys in this shape. Deploys are a short stop-then-start.
-  That is fine for one city and private games; multiplayer is the day the
-  database becomes Postgres and this changes.
-- **No separate cron service.** Render cron jobs cannot share the web
-  service's disk, so the server re-pulls OpenStreetMap itself once a day
-  (`server/src/scheduler.ts`): the oldest stored tiles, capped per run,
-  failed tiles keep their previous snapshot. Watch it in the Render logs —
-  look for `[daily refresh]`.
-- **The database starts empty and grows where people go.** Nobody
-  pre-downloads 3,744 tiles of New York. A visited tile is a few hundred
-  KB, so the 5 GB disk is roomy; Render snapshots disks daily, and you can
-  grow the disk later (never shrink it).
-
-Manual setup, if you would rather not use the Blueprint: **New → Web
-Service**, this repo, runtime **Docker**, Dockerfile `./Dockerfile`,
-context `.`, a paid plan, one instance, health check path `/healthz`, a
-disk mounted at `/var/data`, and the environment variables from
-`render.yaml`.
+- **All five boroughs plus Fort Lee**, streamed in 600 m tiles from
+  OpenStreetMap: real building footprints, heights, materials, years
+  built, streets and one-ways, bridges, parks, beaches, runways.
+- **Real businesses at real addresses** — chain storefronts in brand
+  colours, delis, pizzerias, nail salons, ramen shops with solo booths.
+  Interiors match what each place actually is.
+- **40 landmark photo fronts** — freely licensed photographs of the
+  actual buildings (Broadway theatres, Apollo, Grand Central, Trinity
+  Church, NYSE), perspective-rectified onto the mapped street wall.
+- **Enterable landmarks** — Grand Central concourse, Penn Station,
+  Madison Square Garden, Yankee Stadium, Citi Field, the Vessel, Statue
+  of Liberty, Coney Island (rideable Cyclone and Wonder Wheel),
+  Roosevelt Island Tram.
+- **Real MTA transit** — every subway line and station from GTFS, with
+  enterable stations (stairs, turnstiles, platforms, arrival boards),
+  transfers, and the full 345-route bus network. Walk aboard, sit or
+  hold a pole, get off at your stop.
+- **Vehicles** — cars, taxis, buses you can ride or drive, motorcycles,
+  scooters, bicycles, and 2,520 real Citi Bike docks with live
+  availability. Carjacking, damage, body shops, wanted level with heat
+  that builds before stars.
+- **Living NPCs** — named people with homes, jobs, and daily routines
+  tied to the clock; crowds flow to subway entrances at rush hour and
+  delis at lunch.
+- **Live city data** — real New York time (Day / Dusk / Live), weather,
+  air quality, NOAA tides (the river breathes, but stays in the river),
+  Citi Bike availability, DOT construction, permitted events, sports
+  scores, seasons and holidays from the real date.
+- **Address teleport** — type any NYC address, corner, or place name and
+  spawn on the sidewalk facing it. Locked while wanted, obviously.
 
 ## How it works
 
-```
-client/src/game.ts       the 3D game: streaming, geometry, people, traffic,
-                         transit, interiors, combat, physics, audio
-client/src/App.tsx       HUD, panels, address teleport, minimap, city map
-client/src/textures.ts   procedural facades, signs and materials
-client/src/landmarks.ts  freely licensed photograph fronts, with credits
-client/src/transit.ts    MTA subway GTFS extract (routes, stations, shapes)
-client/src/buses.ts      MTA bus GTFS extract (345 routes)
-client/src/citibike.ts   Citi Bike station extract
-client/src/citymap.ts    city-map geography extract
-client/src/api.ts        typed action client (types from the server, no codegen)
-client/src/ui.tsx        full-screen frame and refresh status line
+One Bun process serves everything: a three.js client, a typed action API,
+and a SQLite database that caches the city.
 
-server/src/index.ts      HTTP: static game, POST /actions, cookies, rate limits
-server/src/actions.ts    the city: OpenStreetMap tile pull and transform,
-                         geocoding, discoveries, progress, live city
-server/src/live.ts       weather, tide, Citi Bike, construction, events, scores
-server/src/places.ts     known places at their mapped coordinates
-server/src/scheduler.ts  the daily OpenStreetMap re-pull
-server/src/runtime.ts    typed actions and refresh bookkeeping
-server/src/db.ts         SQLite (WAL), schema bootstrap
-server/src/schema.ts     world snapshots, discoveries, progress, refresh state
+```
+client/   React + three.js game (~23k lines in game.ts)
+server/   Bun HTTP server, action API, OSM tile pipeline, live feeds
 ```
 
-The client and server share one contract: actions are defined once with Zod
-request/response schemas in `server/src/actions.ts`, the server validates
-both directions, and the client imports the types only. The city is a grid
-of 600 m tiles in one meter space anchored at Times Square; the server
-pulls, transforms and caches each tile, the client streams tiles in around
-the player and drops the far ones, with phone memory budgets deciding how
-much city a phone holds at once.
+- **Tile pipeline.** The server pulls 600 m tiles from the OpenStreetMap
+  API 0.6 `map.json` endpoint (Overpass as fallback), transforms them
+  server-side — buildings, roads, places, street furniture — and caches
+  them in SQLite. The client streams tiles around the player with
+  lookahead preloading, aggressive unloading, and a hard memory/texture
+  budget so it stays playable on a phone. A daily in-process scheduler
+  re-pulls stale tiles, so the city tracks the real one.
+- **Procedural everything else.** Facades are generated from OSM colour,
+  material, year built, and building kind — brick, brownstone, glass,
+  limestone — with recessed windows, cornices, fire escapes, and rooftop
+  water towers. Storefront signs are painted to canvas atlases. No
+  photogrammetry tiles, no paid map APIs.
+- **Transit from GTFS.** Subway routes, stations, transfer complexes,
+  and shapes, plus all 345 bus routes with stops and shapes, baked in
+  from MTA static feeds. Headways are simulated on the real routes.
+- **Live feeds, key-free.** Open-Meteo weather/AQI, National Weather
+  Service alerts, NOAA Battery tide, Citi Bike GBFS, NYC Open Data
+  (construction, events, film permits), ESPN scoreboard. Every feed is
+  isolated: one that doesn't answer is omitted, never faked.
+- **Per-browser saves.** An anonymous cookie gives each browser its own
+  progress — health, energy, score, cash, landmark discoveries.
+- **Phone-first performance.** Time-sliced tile building, spatial grids,
+  instanced meshes with proper GPU disposal on unload, and a quality
+  governor that sheds pixels, shadows, and crowd density before it sheds
+  frame rate.
 
-There are no accounts. A random HttpOnly cookie keys each browser's
-progress and landmark discoveries, so the public URL is many private games
-over one shared, cached city. Clearing cookies starts a new game.
+Stack: Bun, TypeScript, React, three.js, TanStack Query, Drizzle ORM,
+Zod, Tailwind CSS, SQLite.
 
-## What changed in the export
+See [DATA-SOURCES.md](DATA-SOURCES.md) for full data credits and
+licenses. Map data © OpenStreetMap contributors (ODbL).
 
-The game itself did not. These are the platform substitutions, all of them
-in the small files above:
+## Run it locally
 
-- **Muse action SDK → `server/src/runtime.ts` + `server/src/index.ts`.**
-  Same action definitions, same schemas, plain HTTP.
-- **Muse database → SQLite on disk** (`bun:sqlite` + Drizzle), same tables.
-  One real change: discoveries and progress gained a player key. In the
-  single-player Space there was one save; on a public URL a shared save
-  would mean any visitor could spend your cash or reset your city, so each
-  anonymous browser keeps its own.
-- **Platform cron → in-process daily scheduler**, same bounded rotation of
-  the oldest stored tiles, same "a failed tile keeps its previous snapshot".
-- **Managed weather tool → Open-Meteo** (conditions, temperature, US AQI,
-  sunrise/sunset) **plus National Weather Service alerts**. The description
-  words are chosen so the game's sky, fog and precipitation read them exactly
-  as before.
-- **Managed sports tool → ESPN's public scoreboard**, filtered to the New
-  York teams. This endpoint is unofficial and key-free; if it ever goes
-  away, that section of the info panel simply comes back empty, like every
-  other feed.
-- **Platform shell → `client/src/ui.tsx`**: a dynamic-viewport full-screen
-  frame and the refresh status line. Safe-area padding was already on the
-  HUD pieces themselves.
-- **A few public-internet guards** the private Space never needed: same-site
-  action checks, generous per-IP rate limits (ordinary play never notices
-  them; they keep one script from making your server hammer OpenStreetMap),
-  and the full-city refresh is scheduler-only once the database has a city —
-  the in-game "Re-pull this area" still works for everyone.
+Requires [Bun](https://bun.sh) 1.4+.
 
-What did **not** come across: the Muse Space's database. Its cached tiles
-(about 76 MB) and the original player's progress and discoveries stay in the
-Space; this deployment starts with an empty database, pulls the city live,
-and every browser starts at square one with $80. Nothing personal is in
-this repo.
+```bash
+bun install
+bun run build
+bun run start        # http://localhost:10000
+```
 
-## Being a good citizen
+For development with watch mode:
 
-This game stands on other people's free data. The defaults are already
-polite — tiles cache forever between daily rotations, refreshes are capped
-and serialized, live feeds are cached server-side — and they should stay
-that way. If the game ever gets real traffic, read the
-OpenStreetMap API usage policy
-and the Nominatim usage policy
-before raising any limit, consider your own Overpass/Nominatim instance or a
-commercial provider, and check Open-Meteo's terms for commercial use.
-Attribution for every source is in [DATA-SOURCES.md](DATA-SOURCES.md) and in
-the game's info panel; keep both.
+```bash
+bun run dev
+```
 
-## Where it goes next
+Environment variables:
 
-The foundation was built so the big things are additions, not rewrites:
-publishing (this repo), flying planes, expanding beyond New York (widen the
-region rows — more tiles, not a new engine), and multiplayer. Multiplayer is
-the one that changes the hosting shape: player state is already separable,
-but a shared instance of the city wants WebSockets, a real database server
-and more than one process. Hundreds of people causing havoc in the same New
-York is the dream; it is not this deploy.
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | `10000` | HTTP port |
+| `DATABASE_PATH` | `./app.db` | SQLite file (city cache + progress) |
+| `DAILY_REFRESH_HOUR` | `4` | New York hour for the daily OSM re-pull |
+| `NODE_ENV` | — | Set to `production` when deploying |
+
+The database starts empty and pulls the city live as you explore.
+
+## Deploy
+
+A `Dockerfile` and a Render Blueprint (`render.yaml`) are included.
+
+**Render (Blueprint):** New → Blueprint → pick this repo. The Blueprint
+creates a Docker web service with a 5 GB persistent disk for the SQLite
+database and a `/healthz` health check. Exactly one instance — SQLite
+wants one writer.
+
+**Render (free tier, for testing):** New → Web Service → Docker, health
+check path `/healthz`, and set `DATABASE_PATH=/tmp/app.db`. No persistent
+disk on the free tier, so the city cache and progress reset on restart
+and the service spins down when idle. Fine for a proof of concept; use a
+paid instance with the disk when persistence matters.
+
+Any Docker host works the same way: build the image, mount a volume for
+`DATABASE_PATH`, expose the port.
+
+## Roadmap
+
+- NPC memory — shopkeepers who know your face, a hot dog guy who waves,
+  someone you punched last Tuesday crossing the street.
+- Real-city-real-day — live scores on stadium boards, real train delays
+  on arrival boards, parades actually blocking Fifth Avenue.
+- Small-stakes challenges — pizza delivery against the clock, ghost races
+  across town, beat the crosstown bus on foot.
+- Neighborhood passport — stamps for eating in Flushing, shooting hoops
+  in Harlem, riding every line.
+- Sound of the place — subway rumble through the sidewalk, panning
+  sirens, a sax player in the station on Tuesdays.
+- Eventually: flying planes, multiplayer (hundreds of people in one
+  instance of New York causing havoc), and expanding beyond NYC to
+  anywhere with a valid address.
+
+## Credits
+
+Map data © OpenStreetMap contributors, available under the Open Database
+License. Transit data from the MTA. Landmark photographs from Wikimedia
+Commons under their respective Creative Commons licenses — full credits
+in [DATA-SOURCES.md](DATA-SOURCES.md). Chain storefronts are drawn
+locally from brand colours and wordmarks; trademarks belong to their
+owners. This is a non-commercial fan-made city.
