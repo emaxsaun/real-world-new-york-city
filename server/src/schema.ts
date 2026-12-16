@@ -14,8 +14,7 @@ export const worldSnapshots = sqliteTable("world_snapshots", {
   fetchedAt: integer("fetched_at", { mode: "timestamp_ms" }).notNull(),
 });
 
-/** Landmarks a player has walked to in person. In the original single-
- * player Muse Space this needed no player column; on a public URL each
+/** Landmarks a player has walked to in person. On a public URL each
  * anonymous browser player keeps their own list. */
 export const discoveries = sqliteTable(
   "discoveries",

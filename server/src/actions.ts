@@ -29,6 +29,8 @@ import { eq } from "drizzle-orm";
 import { knownPlace, nearestKnownPlaces, nearestKnownPlacesTo, type KnownPlace } from "./places";
 import * as schema from "./schema";
 import { getLiveCityData } from "./live";
+import { getBuildingRecord } from "./building";
+import { OVERTURE, OVERTURE_RELEASE } from "./overture";
 
 const WORLD_REFRESH = "world";
 
@@ -68,7 +70,7 @@ function regionTiles(): { tx: number; tz: number }[] {
  * margin elevation needs, bridge pylons no longer extruded as office
  * buildings across their own decks, pier/boardwalk ways at grade, and the
  * unnamed footway connectors that land bridge walkways. */
-const TILE_VERSION = 9; // + mapped parks and surface parking lots
+const TILE_VERSION = 11; // + Overture Places category/brand enrichment
 /** Where the player steps in: the Broadway pedestrian plaza. */
 const SPAWN = { lat: 40.7587, lon: -73.98535 };
 const SPAWN_TILE = { tx: 0, tz: 0 };
@@ -125,6 +127,21 @@ const progressSchema = z.object({
   inventory: z.record(z.string().max(60), z.number().int().min(0).max(999)),
   heldItem: z.string().max(60).nullable(),
   stats: z.record(z.string().max(60), z.number().min(0).max(100000000)),
+  // The city remembers you: one small record per person or counter who
+  // has reason to. Optional so progress saved before this stage loads.
+  memory: z.record(z.string().max(160), z.object({
+    name: z.string().max(120), kind: z.string().max(40),
+    affinity: z.number().min(-12).max(12), visits: z.number().int().min(0).max(100000),
+    last: z.string().max(30), note: z.string().max(200),
+  })).optional(),
+  // Neighborhood passport: hood name -> the New York date first stamped.
+  passport: z.record(z.string().max(80), z.string().max(30)).optional(),
+  // Ghost races: route key -> best seconds and the run itself, flat x,z
+  // sampled about twice a second, capped so progress stays small.
+  ghosts: z.record(z.string().max(160), z.object({
+    seconds: z.number().min(0).max(7200),
+    path: z.array(z.number()).max(1600),
+  })).optional(),
 });
 const defaultProgress = () => ({
   health: 100, lives: 3, score: 0, cash: 80, wanted: 0,
@@ -160,8 +177,101 @@ const liveCitySchema = z.object({
   sports: z.array(z.object({
     title: z.string(), summary: z.string(), status: z.string().nullable(), startsAt: z.string().nullable(),
   })),
+  transitAlerts: z.array(z.object({
+    mode: z.enum(["subway", "bus"]), routes: z.array(z.string()), headline: z.string(),
+  })),
+  nearby: z.object({
+    rats: z.object({ inspections: z.number(), active: z.number(),
+      points: z.array(z.object({ x: z.number(), z: z.number(), activity: z.number(), date: z.string() })) }).nullable(),
+    calls311: z.object({ total: z.number(), noise: z.number(), rodent: z.number(),
+      top: z.array(z.object({ type: z.string(), count: z.number() })),
+      recent: z.array(z.object({ type: z.string(), descriptor: z.string().nullable(),
+        address: z.string().nullable(), date: z.string(), status: z.string().nullable() })) }).nullable(),
+    foodGrades: z.array(z.object({ name: z.string(), grade: z.string(), score: z.number().nullable(),
+      cuisine: z.string().nullable(), date: z.string(), x: z.number(), z: z.number() })),
+    trees: z.object({ count: z.number(),
+      top: z.array(z.object({ name: z.string(), count: z.number() })),
+      points: z.array(z.object({ x: z.number(), z: z.number(), dbh: z.number() })) }).nullable(),
+    trafficSpeeds: z.object({ asOf: z.string().nullable(), averageMph: z.number(),
+      links: z.array(z.object({ name: z.string(), speed: z.number() })) }).nullable(),
+    collisions: z.object({ days: z.number(), crashes: z.number(), injured: z.number(),
+      killed: z.number(), latest: z.string().nullable() }).nullable(),
+    counter: z.object({ name: z.string(), modes: z.string().nullable(), distM: z.number(),
+      at: z.string().nullable(),
+      latest: z.array(z.object({ mode: z.string(), direction: z.string().nullable(), count: z.number() })) }).nullable(),
+    harbor: z.object({ station: z.string().nullable(), date: z.string(),
+      temperatureC: z.number().nullable(), dissolvedOxygen: z.number().nullable(),
+      salinity: z.number().nullable() }).nullable(),
+    ferryRidership: z.object({ date: z.string(), whitehall: z.number().nullable(),
+      stGeorge: z.number().nullable() }).nullable(),
+    meters: z.object({ count: z.number(), active: z.number() }).nullable(),
+    cityAtWork: z.object({ fiscalYear: z.number(), people: z.number(),
+      agencies: z.array(z.object({ name: z.string(), people: z.number(), regularHours: z.number(), overtimeHours: z.number() })) }).nullable(),
+    floodNet: z.array(z.object({ sensor: z.string(), started: z.string().nullable(), maxInches: z.number().nullable(), minutes: z.number().nullable() })),
+    pavement: z.object({ segments: z.number(), average: z.number(),
+      worst: z.array(z.object({ street: z.string(), rating: z.number(), inspection: z.string().nullable() })) }).nullable(),
+    resurfacing: z.array(z.object({ date: z.string(), street: z.string(), from: z.string().nullable(), to: z.string().nullable(), work: z.string().nullable(), shift: z.string().nullable(), distM: z.number() })),
+    linkNyc: z.object({ count: z.number(), generatedOn: z.string().nullable(),
+      points: z.array(z.object({ x: z.number(), z: z.number(), wifi: z.string().nullable(), status: z.string().nullable() })) }).nullable(),
+    markets: z.array(z.object({ name: z.string(), days: z.string().nullable(), hours: z.string().nullable(), x: z.number(), z: z.number(), distM: z.number() })),
+    gardens: z.object({ count: z.number(), nearest: z.array(z.object({ name: z.string(), status: z.string().nullable(), x: z.number(), z: z.number(), distM: z.number() })) }).nullable(),
+    diningOut: z.object({ count: z.number(), roadway: z.number(), sidewalk: z.number() }).nullable(),
+    storefronts: z.object({ year: z.number().nullable(), reported: z.number(), vacant: z.number() }).nullable(),
+    restrooms: z.array(z.object({ name: z.string(), open: z.string().nullable(), hours: z.string().nullable(), x: z.number(), z: z.number(), distM: z.number() })),
+    pops: z.object({ count: z.number(), nearest: z.array(z.object({ name: z.string(), type: z.string().nullable(), hours: z.string().nullable(), x: z.number(), z: z.number(), distM: z.number() })) }).nullable(),
+    litterBaskets: z.object({ count: z.number() }).nullable(),
+    beach: z.array(z.object({ beach: z.string(), date: z.string(), enterococci: z.number().nullable(), units: z.string().nullable() })),
+    facilities: z.object({ count: z.number(), groups: z.array(z.object({ name: z.string(), count: z.number() })),
+      nearest: z.array(z.object({ name: z.string(), group: z.string().nullable(), distM: z.number() })) }).nullable(),
+    openStreets: z.array(z.object({ street: z.string(), from: z.string().nullable(), to: z.string().nullable(), organizer: z.string().nullable(), days: z.string().nullable() })),
+    schools: z.array(z.object({
+      code: z.string(), name: z.string(), type: z.string().nullable(), category: z.string().nullable(),
+      grades: z.string().nullable(), building: z.string().nullable(), address: z.string().nullable(),
+      x: z.number(), z: z.number(), enrollment: z.number().nullable(), capacity: z.number().nullable(),
+      utilization: z.number().nullable(), buildingEnrollment: z.number().nullable(),
+      buildingCapacity: z.number().nullable(), enrollmentAsOf: z.string().nullable(),
+      roomsAsOf: z.string().nullable(),
+      rooms: z.object({ total: z.number(), classrooms: z.number(), science: z.number(), art: z.number(),
+        music: z.number(), computer: z.number(), library: z.number(), gym: z.number(),
+        auditorium: z.number(), cafeteria: z.number(), nurse: z.number(), guidance: z.number(),
+        early: z.number(), culinary: z.number(), shop: z.number(), dance: z.number() }).nullable(),
+    })),
+    sanitation: z.object({ district: z.string().nullable(), section: z.string().nullable(), schedule: z.string().nullable(), refuse: z.string().nullable(), recycling: z.string().nullable(), organics: z.string().nullable(), bulk: z.string().nullable() }).nullable(),
+  }),
   holiday: z.string().nullable(),
   season: z.string(),
+});
+const buildingRecordSchema = z.object({
+  found: z.boolean(),
+  address: z.string().nullable(), bbl: z.string().nullable(),
+  borough: z.string().nullable(), zip: z.string().nullable(),
+  buildingClass: z.string().nullable(), classLabel: z.string().nullable(), landUse: z.string().nullable(),
+  floors: z.number().nullable(), unitsResidential: z.number().nullable(),
+  unitsTotal: z.number().nullable(), yearBuilt: z.number().nullable(),
+  yearAltered: z.number().nullable(), buildingAreaSqFt: z.number().nullable(),
+  residentialAreaSqFt: z.number().nullable(), lotAreaSqFt: z.number().nullable(),
+  condoNumber: z.number().nullable(), historicDistrict: z.string().nullable(),
+  landmark: z.string().nullable(), lotDistanceM: z.number().nullable(),
+  buildingsOnLot: z.number().nullable(), retailAreaSqFt: z.number().nullable(),
+  garageAreaSqFt: z.number().nullable(), buildingFrontFt: z.number().nullable(),
+  buildingDepthFt: z.number().nullable(), basementCode: z.string().nullable(),
+  complexLot: z.boolean(),
+  hpd: z.object({
+    registered: z.boolean(), lastRegistration: z.string().nullable(),
+    registrationEnds: z.string().nullable(),
+  }).nullable(),
+  hpdBuilding: z.object({
+    dobClass: z.string().nullable(), legalStories: z.number().nullable(),
+    legalClassA: z.number().nullable(), legalClassB: z.number().nullable(),
+    buildings: z.number(),
+  }).nullable(),
+  photo: z.object({
+    dataUri: z.string(), title: z.string(), artist: z.string().nullable(),
+    license: z.string().nullable(), pageUrl: z.string(),
+  }).nullable(),
+  dob: z.array(z.object({ work: z.string(), jobType: z.string().nullable(), issued: z.string().nullable() })),
+  acris: z.array(z.object({ document: z.string(), recorded: z.string().nullable(), amount: z.number().nullable() })),
+  sources: z.array(z.string()),
 });
 
 export const Actions = {
@@ -173,9 +283,7 @@ export const Actions = {
     async handler(ctx) {
       const db = ctx.db<typeof schema>();
       const tile = await ensureTile(ctx, SPAWN_TILE.tx, SPAWN_TILE.tz).catch(() => null);
-      const found = await db
-        .select()
-        .from(schema.discoveries)
+      const found = await db.select().from(schema.discoveries)
         .where(eq(schema.discoveries.playerId, ctx.playerId));
       return {
         world: tile,
@@ -286,9 +394,7 @@ export const Actions = {
         .insert(schema.discoveries)
         .values({ playerId: ctx.playerId, landmark: args.landmark })
         .onConflictDoNothing();
-      const found = await db
-        .select()
-        .from(schema.discoveries)
+      const found = await db.select().from(schema.discoveries)
         .where(eq(schema.discoveries.playerId, ctx.playerId));
       ctx.invalidateQueries();
       return { discoveries: found.map((d) => d.landmark) };
@@ -313,6 +419,23 @@ export const Actions = {
     response: liveCitySchema,
     async handler(_ctx, args) {
       return getLiveCityData(args.x, args.z);
+    },
+  }),
+
+  getBuilding: defineAction({
+    description: "Returns the NYC open-data public record of the building at a game position: PLUTO lot (address, class, floors, units, year built, areas, frontage, buildings on the lot, with a mega-lot rescue for whole complexes), HPD registration and DOB building class, recent DOB permits, ACRIS recorded documents and a strict-match freely licensed Wikimedia Commons exterior photograph when one exists, with failed sections omitted.",
+    request: z.object({
+      x: z.number().min(-40000).max(40000), z: z.number().min(-40000).max(40000),
+      /** The mapped OpenStreetMap name/address, so a multi-building lot
+       * can pick its own HPD building and a Commons photograph must
+       * actually be of this building. */
+      name: z.string().max(160).nullable().optional(),
+      address: z.string().max(160).nullable().optional(),
+      height: z.number().min(0).max(600).nullable().optional(),
+    }),
+    response: z.object({ building: buildingRecordSchema }),
+    async handler(_ctx, args) {
+      return { building: await getBuildingRecord(args.x, args.z, { name: args.name, address: args.address, height: args.height }) };
     },
   }),
 
@@ -369,6 +492,8 @@ interface RawElement {
   kind: "way" | "node";
   tags: Record<string, string>;
   pts: LatLon[];
+  /** Courtyard rings of a multipolygon building, when mapped. */
+  holes?: LatLon[][];
 }
 
 interface Snapshot {
@@ -397,12 +522,25 @@ async function ensureTile(ctx: Ctx, tx: number, tz: number): Promise<TileRow | n
     .select()
     .from(schema.worldSnapshots)
     .where(eq(schema.worldSnapshots.areaId, tileId(tx, tz)));
-  if (row && row.payload.startsWith(`{"v":${TILE_VERSION},`)) {
+  if (row && (row.payload.startsWith(`{"v":${TILE_VERSION},`) || row.payload.startsWith('{"v":10,'))) {
+    // A v10 tile is the same city; v11 only adds Overture category
+    // enrichment, so enrich it in memory rather than making the player
+    // wait on a live OpenStreetMap re-pull of every stored tile. The
+    // daily rotation re-pulls it for real, oldest first.
+    let payload = row.payload;
+    if (payload.startsWith('{"v":10,')) {
+      try {
+        const world = JSON.parse(payload) as { v: number; places: Parameters<typeof enrichWithOverture>[0] };
+        enrichWithOverture(world.places, tx, tz);
+        world.v = TILE_VERSION;
+        payload = JSON.stringify(world);
+      } catch { /* serve the stored city as it stands */ }
+    }
     return {
       areaId: row.areaId,
       tx,
       tz,
-      payload: row.payload,
+      payload,
       source: row.source,
       osmTimestamp: row.osmTimestamp,
       fetchedAt: row.fetchedAt.toISOString(),
@@ -631,6 +769,63 @@ function withTimeout(signal: AbortSignal, ms: number): AbortSignal {
   return controller.signal;
 }
 
+
+/** Join relation member ways into closed rings. A courtyard building's
+ * outer wall is often several ways end to end; dropping relations
+ * outright is why the Belnord's whole block at West 86th and Broadway
+ * was an empty plaza, and the same void waited at every multipolygon
+ * apartment house, hospital and campus in the city. */
+function assembleRings(ways: LatLon[][]): LatLon[][] {
+  const key = (p: LatLon) => `${p.lat},${p.lon}`;
+  const pool = ways.filter((w) => w.length >= 2).map((w) => w.slice());
+  const rings: LatLon[][] = [];
+  while (pool.length) {
+    const ring = pool.pop() as LatLon[];
+    let grew = true;
+    while (grew && key(ring[0] as LatLon) !== key(ring[ring.length - 1] as LatLon)) {
+      grew = false;
+      const head = key(ring[0] as LatLon), tail = key(ring[ring.length - 1] as LatLon);
+      const i = pool.findIndex((w) =>
+        [key(w[0] as LatLon), key(w[w.length - 1] as LatLon)].some((k) => k === head || k === tail));
+      if (i < 0) break;
+      const [w] = pool.splice(i, 1) as [LatLon[]];
+      if (key(w[0] as LatLon) === tail) ring.push(...w.slice(1));
+      else if (key(w[w.length - 1] as LatLon) === tail) ring.push(...w.slice(0, -1).reverse());
+      else if (key(w[w.length - 1] as LatLon) === head) ring.unshift(...w.slice(0, -1));
+      else ring.unshift(...w.slice(1).reverse());
+      grew = true;
+    }
+    if (ring.length >= 4) rings.push(ring);
+  }
+  return rings;
+}
+function latLonInRing(p: LatLon, ring: LatLon[]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const a = ring[i] as LatLon, b = ring[j] as LatLon;
+    if (a.lat > p.lat !== b.lat > p.lat &&
+        p.lon < ((b.lon - a.lon) * (p.lat - a.lat)) / (b.lat - a.lat) + a.lon) inside = !inside;
+  }
+  return inside;
+}
+/** One relation as building/area elements: an element per outer ring,
+ * with the courtyard rings that fall inside it. */
+function relationElements(
+  id: number, tags: Record<string, string>,
+  members: { role: string; pts: LatLon[] }[],
+): RawElement[] {
+  const outers = assembleRings(members
+    .filter((m) => ["outer", "outline", ""].includes(m.role)).map((m) => m.pts));
+  const inners = assembleRings(members.filter((m) => m.role === "inner").map((m) => m.pts));
+  return outers.map((pts, i) => ({
+    id: outers.length > 1 ? id * 100 + i : id,
+    kind: "way" as const, tags, pts,
+    holes: inners.filter((h) => h[0] && latLonInRing(h[0], pts)),
+  }));
+}
+const isRelationWorthKeeping = (t: Record<string, string>) =>
+  !!(t.building || t["building:part"] || areaKind(t));
+
 async function fetchOverpass(
   bbox: Bbox,
   signal: AbortSignal,
@@ -640,6 +835,8 @@ async function fetchOverpass(
     `[out:json][timeout:75];(` +
     `way["building"](${b});` +
     `way["building:part"](${b});` +
+    `relation["building"](${b});` +
+    `relation["building:part"](${b});` +
     `way["highway"~"^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|residential|living_street|pedestrian|unclassified|service|footway|cycleway|path|steps)$"](${b});` +
     `node["name"]["amenity"](${b});` +
     `node["name"]["shop"](${b});` +
@@ -692,17 +889,31 @@ async function fetchOverpass(
       lon?: number;
       tags?: Record<string, string>;
       geometry?: LatLon[];
+      members?: { type: string; ref: number; role: string; geometry?: LatLon[] }[];
     }[];
   };
   if (!data.elements) throw new Error("Overpass returned a malformed answer");
   return {
     osmTimestamp: data.osm3s?.timestamp_osm_base ?? null,
-    elements: data.elements.map((e) => ({
-      id: e.id,
-      kind: e.type === "node" ? ("node" as const) : ("way" as const),
-      tags: e.tags ?? {},
-      pts: e.geometry ?? (e.lat != null && e.lon != null ? [{ lat: e.lat, lon: e.lon }] : []),
-    })),
+    elements: (() => {
+      const relationMembers = new Set<number>();
+      const relations: RawElement[] = [];
+      for (const e of data.elements ?? []) {
+        if (e.type !== "relation" || !isRelationWorthKeeping(e.tags ?? {})) continue;
+        const members = (e.members ?? [])
+          .filter((m) => m.type === "way" && m.geometry && ["outer", "inner", "outline", ""].includes(m.role))
+          .map((m) => { relationMembers.add(m.ref); return { role: m.role, pts: m.geometry as LatLon[] }; });
+        relations.push(...relationElements(e.id, e.tags ?? {}, members));
+      }
+      return [...relations, ...(data.elements ?? [])
+        .filter((e) => e.type !== "relation" && !relationMembers.has(e.id))
+        .map((e) => ({
+          id: e.id,
+          kind: e.type === "node" ? ("node" as const) : ("way" as const),
+          tags: e.tags ?? {},
+          pts: e.geometry ?? (e.lat != null && e.lon != null ? [{ lat: e.lat, lon: e.lon }] : []),
+        }))];
+    })(),
   };
 }
 
@@ -722,6 +933,7 @@ async function fetchOsmApi(bbox: Bbox, signal: AbortSignal): Promise<RawElement[
       lat?: number;
       lon?: number;
       nodes?: number[];
+      members?: { type: string; ref: number; role: string }[];
       tags?: Record<string, string>;
     }[];
   };
@@ -733,9 +945,31 @@ async function fetchOsmApi(bbox: Bbox, signal: AbortSignal): Promise<RawElement[
     }
   }
   const out: RawElement[] = [];
+  // Relation buildings and areas first, so their member ways are not
+  // also extruded as separate outlines.
+  const wayPts = new Map<number, LatLon[]>();
+  for (const e of elements) {
+    if (e.type !== "way") continue;
+    wayPts.set(e.id, (e.nodes ?? [])
+      .map((id) => nodes.get(id)).filter((q): q is LatLon => q != null));
+  }
+  const relationMembers = new Set<number>();
   for (const e of elements) {
     const tags = e.tags ?? {};
-    if (e.type === "way" && (tags.building || tags["building:part"] || tags.highway || tags.aeroway || areaKind(tags) || (tags.name && (tags.tourism || tags.historic || tags.man_made)))) {
+    if (e.type !== "relation" || !isRelationWorthKeeping(tags)) continue;
+    const members = (e.members ?? [])
+      .filter((m) => m.type === "way" && ["outer", "inner", "outline", ""].includes(m.role))
+      .flatMap((m) => {
+        const pts = wayPts.get(m.ref);
+        if (!pts || pts.length < 2) return [];
+        relationMembers.add(m.ref);
+        return [{ role: m.role, pts }];
+      });
+    out.push(...relationElements(e.id, tags, members));
+  }
+  for (const e of elements) {
+    const tags = e.tags ?? {};
+    if (e.type === "way" && !relationMembers.has(e.id) && (tags.building || tags["building:part"] || tags.highway || tags.aeroway || areaKind(tags) || (tags.name && (tags.tourism || tags.historic || tags.man_made)))) {
       const pts = (e.nodes ?? [])
         .map((id) => nodes.get(id))
         .filter((p): p is LatLon => p != null);
@@ -994,6 +1228,86 @@ function clipPolygon(pts: Pt[], b: Bounds): Pt[] {
   return out;
 }
 
+
+/** Overture Maps Places enrichment (offline extract, overture.ts).
+ * OpenStreetMap stays authoritative for geometry, entrances and names;
+ * a confident Overture record matched by normalized name plus distance
+ * only repairs a generic kind, a missing subtype (cuisine above all)
+ * and a missing brand, before any generic fallback dresses the shop.
+ * The same per-tile extract shape is the world-expansion basis: pin a
+ * release, DuckDB-extract the new region bbox, ship its tiles. */
+const OVERTURE_GENERIC = new Set(["yes","shop","general","retail","commercial","company",
+  "office","building","kiosk","store","business","amenity","craft","trade",""]);
+/** Broad OSM kinds a confident Overture record may make specific. OSM
+ * still owns geometry, entrances and names; this only stops a mapped
+ * ice-cream shop, deli or market from inheriting a seated-dining room
+ * because OSM called the whole business "restaurant". */
+const OVERTURE_REFINEMENTS: Record<string, Set<string>> = {
+  restaurant: new Set(["ice_cream","deli","supermarket","convenience","bakery","confectionery","food_court","cafe","bar","pub","fast_food"]),
+  cafe: new Set(["ice_cream","deli","bakery","confectionery","supermarket"]),
+  fast_food: new Set(["ice_cream","deli","bakery","confectionery","food_court"]),
+  convenience: new Set(["supermarket","deli","pharmacy","bakery","alcohol"]),
+  food: new Set(["ice_cream","deli","supermarket","bakery","confectionery","butcher","seafood","greengrocer"]),
+  beauty: new Set(["nail_salon","hairdresser","beauty_salon","massage"]),
+  retail: new Set(["clothes","electronics","pharmacy","supermarket","hardware","books","toys","pet","jewelry"]),
+};
+function overtureNorm(s: string): string {
+  return s.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/&/g, " and ").replace(/[^a-z0-9 ]+/g, " ").split(/\s+/)
+    .filter((t) => t && !["the","a","an","inc","llc","corp","co","ltd","nyc","new","york"].includes(t))
+    .join(" ");
+}
+function enrichWithOverture(
+  places: { name: string; kind: string; sub: string | null; brand: string | null; traits: string[]; x: number; z: number }[],
+  tx: number, tz: number,
+): void {
+  type Row = { x: number; z: number; kind: string; sub: string; name: string; brand: string };
+  const rows: Row[] = [];
+  for (let ix = tx - 1; ix <= tx + 1; ix++) for (let iz = tz - 1; iz <= tz + 1; iz++) {
+    const packed = OVERTURE[`${ix},${iz}`];
+    if (!packed) continue;
+    const ox = TILE_OFFSET + ix * TILE_SIZE, oz = TILE_OFFSET + iz * TILE_SIZE;
+    for (const line of packed.split("\n")) {
+      const [head = "", name = "", brand = ""] = line.split("\t");
+      const [dx = "0", dz = "0", kind = "", sub = ""] = head.split(",");
+      rows.push({ x: ox + Number(dx), z: oz + Number(dz), kind, sub, name, brand });
+    }
+  }
+  if (!rows.length) return;
+  for (const p of places) {
+    if (!OVERTURE_GENERIC.has(p.kind) && !OVERTURE_REFINEMENTS[p.kind] && p.sub && p.brand) continue;
+    const n = overtureNorm(p.name);
+    if (n.length < 2) continue;
+    const tokens = new Set(n.split(" "));
+    let best: Row | null = null, bestScore = 0, bestRaw = 0, bestDistance = Infinity;
+    for (const r of rows) {
+      const d = Math.hypot(r.x - p.x, r.z - p.z);
+      if (d > 75) continue;
+      let score = 0;
+      if (r.name === n) score = 100;
+      else if (n.length >= 6 && r.name.length >= 6 && (r.name.includes(n) || n.includes(r.name))) score = 82;
+      else {
+        const rt = r.name.split(" ");
+        const shared = rt.filter((t) => tokens.has(t)).length;
+        const j = shared / Math.max(1, new Set([...tokens, ...rt]).size);
+        if (j >= 0.6) score = 55 + j * 25;
+      }
+      if (!score) continue;
+      const raw = score;
+      score -= d * 0.35;
+      if (score > bestScore) { bestScore = score; best = r; bestRaw = raw; bestDistance = d; }
+    }
+    if (!best) continue;
+    const confident = bestRaw >= 82 && bestDistance <= 50;
+    if (best.kind && (OVERTURE_GENERIC.has(p.kind) ||
+        (confident && OVERTURE_REFINEMENTS[p.kind]?.has(best.kind)))) p.kind = best.kind;
+    if (best.sub && (!p.sub || (confident && ["food","restaurant","shop","yes"].includes(p.sub)))) p.sub = best.sub;
+    if (best.kind) p.traits.push(`overture_kind:${best.kind}`);
+    if (!p.brand && best.brand) p.brand = best.brand;
+    p.traits.push(`overture:${OVERTURE_RELEASE}`);
+  }
+}
+
 function transform(tx: number, tz: number, elements: RawElement[]) {
   const core = tileBounds(tx, tz);
   const wide: Bounds = {
@@ -1036,6 +1350,7 @@ function transform(tx: number, tz: number, elements: RawElement[]) {
     architecture: string | null;
     address: string | null;
     pts: number[];
+    holes: number[][];
   }[] = [];
   const roads: {
     /** The OpenStreetMap way, so the client can tell one street from its
@@ -1061,10 +1376,12 @@ function transform(tx: number, tz: number, elements: RawElement[]) {
     (t["name:zh-Hant"] ?? t["name:zh"] ?? t["name:ko"] ?? t["name:ja"] ?? t["name:es"] ?? t["name:ru"] ?? t["name:el"] ?? t["name:it"])
       ?.trim().slice(0, 48) || null;
   const osmTraits = (t: Record<string, string>) => [
-    "cuisine","opening_hours","wheelchair","internet_access","outdoor_seating","takeaway","delivery",
-    "air_conditioning","level","floor","capacity","smoking","diet:vegetarian","diet:vegan","description",
-    "brand","operator","stars","rooms","building:architecture","architecture","roof:shape",
-  ].flatMap((k) => t[k] ? [`${k}:${t[k].slice(0, 64)}`] : []).slice(0, 12);
+    "cuisine","opening_hours","wheelchair","internet_access","outdoor_seating","indoor_seating","takeaway","delivery",
+    "reservation","drive_through","bar","microbrewery","brewery","real_ale","sport","air_conditioning","level","floor","capacity","capacity:persons","smoking",
+    "diet:vegetarian","diet:vegan","diet:halal","diet:kosher","description","brand","operator","operator:type",
+    "stars","rooms","grades","isced:level","ref","religion","school","education","short_name",
+    "building:architecture","architecture","roof:shape",
+  ].flatMap((k) => t[k] ? [`${k}:${t[k].slice(0, 64)}`] : []).slice(0, 18);
   const places: { id: number; name: string; kind: string; sub: string | null; address: string | null; brand: string | null; localName: string | null; traits: string[]; x: number; z: number }[] = [];
   const props: { id: number; kind: string; x: number; z: number; desc: string | null }[] = [];
   const areas: { kind: string; name: string | null; sub: string | null; pts: number[] }[] = [];
@@ -1161,6 +1478,12 @@ function transform(tx: number, tz: number, elements: RawElement[]) {
         architecture: (t["building:architecture"] ?? t.architecture ?? t["roof:material"])?.trim().toLowerCase().slice(0,40) || null,
         address: osmAddress(t),
         pts: flat(projected),
+        holes: (e.holes ?? []).flatMap((ring) => {
+          const pts = ring.slice();
+          const a = pts[0], b = pts[pts.length - 1];
+          if (a && b && a.lat === b.lat && a.lon === b.lon) pts.pop();
+          return pts.length >= 3 ? [flat(pts.map(project))] : [];
+        }),
       });
       const wayKind = poiKind(t);
       if (t.name && wayKind && !POI_SKIP.has(wayKind) &&
@@ -1192,10 +1515,17 @@ function transform(tx: number, tz: number, elements: RawElement[]) {
             t.highway === "crossing" || !onGreenGround(e.pts.map(project)))) continue;
       if (cls === "service" && (t.service === "driveway" || t.service === "parking_aisle") && !t.name) continue;
       const lanes = Number.parseFloat(t.lanes ?? "");
-      const width =
-        Number.isFinite(lanes) && lanes >= 1
-          ? Math.min(28, Math.max(5.5, lanes * 3.4 + (cls.includes("motorway") || cls === "trunk" ? 3.4 : 2)))
-          : (ROAD_WIDTHS[cls] ?? 10);
+      const mappedWidth = Number.parseFloat(t.width ?? "");
+      const onewayRoad = ["yes","1","true","-1"].includes(t.oneway ?? "");
+      // A divided avenue is two one-way roadways, not two full avenues:
+      // giving each Broadway carriageway 21 m paved the mall between them.
+      const fallback = onewayRoad && cls === "primary" ? 11.5
+        : onewayRoad && cls === "secondary" ? 10.5
+        : onewayRoad && cls === "tertiary" ? 9 : (ROAD_WIDTHS[cls] ?? 10);
+      const width = Number.isFinite(mappedWidth) && mappedWidth >= 3 ? Math.min(32, mappedWidth)
+        : Number.isFinite(lanes) && lanes >= 1
+          ? Math.min(28, Math.max(5.5, lanes * 3.25 + (cls.includes("motorway") || cls === "trunk" ? 3.2 : 1.2)))
+          : fallback;
       const closed =
         e.pts.length >= 4 &&
         e.pts[0]?.lat === e.pts[e.pts.length - 1]?.lat &&
@@ -1263,6 +1593,7 @@ function transform(tx: number, tz: number, elements: RawElement[]) {
     }
   }
 
+  enrichWithOverture(places, tx, tz);
   const [spawnX = 0, spawnZ = 0] = project(SPAWN);
   return {
     v: TILE_VERSION,
@@ -1290,6 +1621,13 @@ function buildingHeight(
     let value = Number.parseFloat(raw);
     if (Number.isFinite(value) && value > 0) {
       if (/ft|feet|'/.test(raw)) value *= 0.3048;
+      // Feet typed as meters and stale tower heights on low buildings:
+      // when the mapped level count flatly contradicts the height, the
+      // levels are the surveyed fact and win.
+      const lv = Number.parseFloat(tags["building:levels"] ?? "");
+      if (Number.isFinite(lv) && lv > 0 && value > lv * 3.15 * 1.9 + 12) {
+        return { height: Math.round(Math.min(390, lv * 3.15 + 1.2) * 10) / 10, estimated: false };
+      }
       return { height: Math.round(Math.min(390, Math.max(2.6, value)) * 10) / 10, estimated: false };
     }
   }

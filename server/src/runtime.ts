@@ -1,9 +1,8 @@
 // The small standalone runtime the game actions run on.
 //
-// In the original Muse Space this layer was supplied by the platform:
-// typed actions, a database handle, and refresh bookkeeping. Here it is
-// ordinary code in the repo, so the same actions run on any host that can
-// run Bun. Nothing game-specific lives in this file.
+// Typed actions, a database handle, and refresh bookkeeping: ordinary
+// code in the repo, so the same actions run on any host that can run Bun.
+// Nothing game-specific lives in this file.
 
 import { eq } from "drizzle-orm";
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
@@ -23,9 +22,8 @@ export interface Ctx {
   playerId: string;
   /** True only for in-process callers such as the daily map refresh. */
   internal: boolean;
-  /** The Muse client was pushed fresh query data here; the standalone
-   * client invalidates its own queries after each mutation, so this is a
-   * deliberate no-op kept so the action code stays identical. */
+  /** The client invalidates its own queries after each mutation, so this
+   * is a deliberate no-op kept as an action-side hook. */
   invalidateQueries(): void;
 }
 

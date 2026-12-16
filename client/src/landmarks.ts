@@ -10,54 +10,104 @@
 // credits); the architecture, which is the point, does not change.
 // Buildings without a usable photo keep their procedural facade and their
 // real name in lights.
+//
+// Every photograph also has an exact half-size derivative. Times Square
+// used to pull dozens of full-size theatre fronts just because their tiles
+// had streamed in, most of them blocks away and hidden behind other
+// buildings. The half-size front is what a tile loads; game.ts fetches the
+// original only for the few fronts close enough for its detail to reach
+// the screen, then lets it go again when the player leaves.
 
 import church from "./assets/church.jpg";
+import churchHalf from "./assets/church-half.jpg";
 import hudson from "./assets/hudson.jpg";
+import hudsonHalf from "./assets/hudson-half.jpg";
 import lunt from "./assets/lunt.jpg";
+import luntHalf from "./assets/lunt-half.jpg";
 import lyceum from "./assets/lyceum.jpg";
+import lyceumHalf from "./assets/lyceum-half.jpg";
 import minskoff from "./assets/minskoff.jpg";
+import minskoffHalf from "./assets/minskoff-half.jpg";
 import musicbox from "./assets/musicbox.jpg";
+import musicboxHalf from "./assets/musicbox-half.jpg";
 import rodgers from "./assets/rodgers.jpg";
+import rodgersHalf from "./assets/rodgers-half.jpg";
 import shubert from "./assets/shubert.jpg";
+import shubertHalf from "./assets/shubert-half.jpg";
 import walterkerr from "./assets/walterkerr.jpg";
+import walterkerrHalf from "./assets/walterkerr-half.jpg";
 import majestic from "./assets/majestic.jpg";
+import majesticHalf from "./assets/majestic-half.jpg";
 import imperial from "./assets/imperial.jpg";
+import imperialHalf from "./assets/imperial-half.jpg";
 import broadhurst from "./assets/broadhurst.jpg";
+import broadhurstHalf from "./assets/broadhurst-half.jpg";
 import newamsterdam from "./assets/newamsterdam.jpg";
+import newamsterdamHalf from "./assets/newamsterdam-half.jpg";
 import wintergarden from "./assets/wintergarden.jpg";
+import wintergardenHalf from "./assets/wintergarden-half.jpg";
 import oneill from "./assets/oneill.jpg";
+import oneillHalf from "./assets/oneill-half.jpg";
 import hirschfeld from "./assets/hirschfeld.jpg";
+import hirschfeldHalf from "./assets/hirschfeld-half.jpg";
 import hayes from "./assets/hayes.jpg";
+import hayesHalf from "./assets/hayes-half.jpg";
 import longacre from "./assets/longacre.jpg";
+import longacreHalf from "./assets/longacre-half.jpg";
 import lenahorne from "./assets/lenahorne.jpg";
+import lenahorneHalf from "./assets/lenahorne-half.jpg";
 import schoenfeld from "./assets/schoenfeld.jpg";
+import schoenfeldHalf from "./assets/schoenfeld-half.jpg";
 import jacobs from "./assets/jacobs.jpg";
+import jacobsHalf from "./assets/jacobs-half.jpg";
 import johngolden from "./assets/johngolden.jpg";
+import johngoldenHalf from "./assets/johngolden-half.jpg";
 import belasco from "./assets/belasco.jpg";
+import belascoHalf from "./assets/belasco-half.jpg";
 import friedman from "./assets/friedman.jpg";
+import friedmanHalf from "./assets/friedman-half.jpg";
 import haimes from "./assets/haimes.jpg";
+import haimesHalf from "./assets/haimes-half.jpg";
 import lyric from "./assets/lyric.jpg";
+import lyricHalf from "./assets/lyric-half.jpg";
 import newvictory from "./assets/newvictory.jpg";
+import newvictoryHalf from "./assets/newvictory-half.jpg";
 import malachy from "./assets/malachy.jpg";
+import malachyHalf from "./assets/malachy-half.jpg";
 import booth from "./assets/booth.jpg";
+import boothHalf from "./assets/booth-half.jpg";
 import algonquin from "./assets/algonquin.jpg";
+import algonquinHalf from "./assets/algonquin-half.jpg";
 import marriott from "./assets/marriott.jpg";
+import marriottHalf from "./assets/marriott-half.jpg";
 import ambassador from "./assets/ambassador.jpg";
+import ambassadorHalf from "./assets/ambassador-half.jpg";
 import stjames from "./assets/stjames.jpg";
+import stjamesHalf from "./assets/stjames-half.jpg";
 import barrymore from "./assets/barrymore.jpg";
+import barrymoreHalf from "./assets/barrymore-half.jpg";
 import nederlander from "./assets/nederlander.jpg";
+import nederlanderHalf from "./assets/nederlander-half.jpg";
 import americanairlines from "./assets/americanairlines.jpg";
+import americanairlinesHalf from "./assets/americanairlines-half.jpg";
 import apollo from "./assets/apollo.jpg";
+import apolloHalf from "./assets/apollo-half.jpg";
 import trinity from "./assets/trinity.jpg";
+import trinityHalf from "./assets/trinity-half.jpg";
 import grandcentral from "./assets/grandcentral.jpg";
+import grandcentralHalf from "./assets/grandcentral-half.jpg";
 import nyse from "./assets/nyse.jpg";
+import nyseHalf from "./assets/nyse-half.jpg";
 
 export interface PhotoFacade {
   /** Exact OpenStreetMap building name this photograph belongs to. */
   building: string;
   /** The street its front faces, used to pick the right wall. */
   road: string;
+  /** The full-size rectified photograph, fetched only at close range. */
   image: string;
+  /** The same photograph at half width and height: the streaming default. */
+  imageHalf: string;
   /** Facade width in meters; null takes the full mapped street front. */
   width: number | null;
   /** Height of the photographed front in meters. */
@@ -84,6 +134,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Richard Rodgers Theatre",
     road: "West 46th Street",
     image: rodgers,
+    imageHalf: rodgersHalf,
     width: null,
     height: 22,
     label: "Richard Rodgers Theatre",
@@ -97,6 +148,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Lyceum Theatre",
     road: "West 45th Street",
     image: lyceum,
+    imageHalf: lyceumHalf,
     width: null,
     height: 28,
     label: "Lyceum Theatre",
@@ -109,6 +161,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Lunt-Fontanne Theatre",
     road: "West 46th Street",
     image: lunt,
+    imageHalf: luntHalf,
     width: null,
     height: 24,
     label: "Lunt-Fontanne Theatre",
@@ -122,6 +175,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Shubert Theatre",
     road: "West 44th Street",
     image: shubert,
+    imageHalf: shubertHalf,
     width: null,
     height: 21.5,
     label: "Shubert Theatre",
@@ -134,6 +188,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Music Box Theatre",
     road: "West 45th Street",
     image: musicbox,
+    imageHalf: musicboxHalf,
     width: null,
     height: 19.5,
     label: "Music Box Theatre",
@@ -147,6 +202,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Walter Kerr Theatre",
     road: "West 48th Street",
     image: walterkerr,
+    imageHalf: walterkerrHalf,
     width: null,
     height: 18.5,
     label: "Walter Kerr Theatre",
@@ -160,6 +216,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Hudson Theatre",
     road: "West 44th Street",
     image: hudson,
+    imageHalf: hudsonHalf,
     width: 13.6,
     height: 17.5,
     label: "Hudson Theatre",
@@ -172,6 +229,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Church of Saint Mary the Virgin",
     road: "West 46th Street",
     image: church,
+    imageHalf: churchHalf,
     width: 16,
     height: 27,
     along: 9,
@@ -188,6 +246,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "One Astor Place",
     road: "West 45th Street",
     image: minskoff,
+    imageHalf: minskoffHalf,
     width: 31,
     height: 12,
     y0: 4.2,
@@ -202,6 +261,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Majestic Theatre",
     road: "West 44th Street",
     image: majestic,
+    imageHalf: majesticHalf,
     width: 22,
     height: 17,
     y0: 5,
@@ -216,6 +276,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Imperial Theatre",
     road: "West 45th Street",
     image: imperial,
+    imageHalf: imperialHalf,
     width: 17,
     height: 19,
     label: "Imperial Theatre",
@@ -228,6 +289,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Broadhurst Theatre",
     road: "West 44th Street",
     image: broadhurst,
+    imageHalf: broadhurstHalf,
     width: null,
     height: 18.5,
     label: "Broadhurst Theatre",
@@ -240,6 +302,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "New Amsterdam Theatre",
     road: "West 42nd Street",
     image: newamsterdam,
+    imageHalf: newamsterdamHalf,
     width: 26,
     height: 32,
     label: "New Amsterdam Theatre",
@@ -252,6 +315,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Winter Garden Theatre",
     road: "Broadway",
     image: wintergarden,
+    imageHalf: wintergardenHalf,
     width: 34,
     height: 18,
     label: "Winter Garden Theatre",
@@ -264,6 +328,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Eugene O'Neill Theatre",
     road: "West 49th Street",
     image: oneill,
+    imageHalf: oneillHalf,
     width: 28,
     height: 18.5,
     label: "Eugene O'Neill Theatre",
@@ -276,6 +341,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Al Hirschfeld Theatre",
     road: "West 45th Street",
     image: hirschfeld,
+    imageHalf: hirschfeldHalf,
     width: null,
     height: 16.5,
     label: "Al Hirschfeld Theatre",
@@ -288,6 +354,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Helen Hayes Theatre",
     road: "West 44th Street",
     image: hayes,
+    imageHalf: hayesHalf,
     width: 24,
     height: 16.5,
     y0: 1.6,
@@ -301,6 +368,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Longacre Theatre",
     road: "West 48th Street",
     image: longacre,
+    imageHalf: longacreHalf,
     width: 22,
     height: 6.5,
     partial: true,
@@ -314,6 +382,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Lena Horne Theatre",
     road: "West 47th Street",
     image: lenahorne,
+    imageHalf: lenahorneHalf,
     width: null,
     height: 18.5,
     label: "Lena Horne Theatre",
@@ -326,6 +395,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Gerald Schoenfeld Theatre",
     road: "West 45th Street",
     image: schoenfeld,
+    imageHalf: schoenfeldHalf,
     width: null,
     height: 19,
     label: "Gerald Schoenfeld Theatre",
@@ -338,6 +408,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Bernard B. Jacobs Theatre",
     road: "West 45th Street",
     image: jacobs,
+    imageHalf: jacobsHalf,
     width: null,
     height: 19.5,
     label: "Bernard B. Jacobs Theatre",
@@ -350,6 +421,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "John Golden Theatre",
     road: "West 45th Street",
     image: johngolden,
+    imageHalf: johngoldenHalf,
     width: 24,
     height: 19.5,
     label: "John Golden Theatre",
@@ -362,6 +434,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Belasco Theatre",
     road: "West 44th Street",
     image: belasco,
+    imageHalf: belascoHalf,
     width: 26,
     height: 18,
     label: "Belasco Theatre",
@@ -374,6 +447,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Samuel J. Friedman Theatre",
     road: "West 47th Street",
     image: friedman,
+    imageHalf: friedmanHalf,
     width: null,
     height: 15.5,
     y0: 4.2,
@@ -388,6 +462,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Todd Haimes Theatre",
     road: "West 42nd Street",
     image: haimes,
+    imageHalf: haimesHalf,
     width: 24,
     height: 26,
     label: "Todd Haimes Theatre",
@@ -400,6 +475,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Lyric Theatre",
     road: "West 43rd Street",
     image: lyric,
+    imageHalf: lyricHalf,
     width: 30,
     height: 21,
     label: "Lyric Theatre",
@@ -412,6 +488,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "New Victory Theater",
     road: "West 42nd Street",
     image: newvictory,
+    imageHalf: newvictoryHalf,
     width: 26,
     height: 20,
     label: "New Victory Theater",
@@ -424,6 +501,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Saint Malachy Catholic Church",
     road: "West 49th Street",
     image: malachy,
+    imageHalf: malachyHalf,
     width: 22,
     height: 19,
     label: "Saint Malachy's Church",
@@ -436,6 +514,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Booth Theatre",
     road: "West 45th Street",
     image: booth,
+    imageHalf: boothHalf,
     width: null,
     height: 9.5,
     y0: 10.5,
@@ -450,6 +529,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "The Algonquin Hotel Times Square Autograph Collection",
     road: "West 44th Street",
     image: algonquin,
+    imageHalf: algonquinHalf,
     width: 20,
     height: 36,
     y0: 6,
@@ -464,6 +544,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "New York Marriott Marquis",
     road: "West 45th Street",
     image: marriott,
+    imageHalf: marriottHalf,
     width: 30,
     height: 12.5,
     partial: true,
@@ -477,6 +558,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Ambassador Theatre",
     road: "West 49th Street",
     image: ambassador,
+    imageHalf: ambassadorHalf,
     width: 20,
     height: 18.5,
     label: "Ambassador Theatre",
@@ -489,6 +571,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "St. James Theatre",
     road: "West 44th Street",
     image: stjames,
+    imageHalf: stjamesHalf,
     width: 28,
     height: 23.5,
     label: "St. James Theatre",
@@ -501,6 +584,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Barrymore Theatre",
     road: "West 47th Street",
     image: barrymore,
+    imageHalf: barrymoreHalf,
     width: 18,
     height: 21,
     label: "Ethel Barrymore Theatre",
@@ -513,6 +597,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Nederlander Theatre",
     road: "West 41st Street",
     image: nederlander,
+    imageHalf: nederlanderHalf,
     width: 26,
     height: 17,
     partial: true,
@@ -526,6 +611,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "American Airlines Theatre",
     road: "West 42nd Street",
     image: americanairlines,
+    imageHalf: americanairlinesHalf,
     width: 24,
     height: 50,
     label: "American Airlines Theatre, New 42nd Street Building",
@@ -540,6 +626,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Apollo Theater",
     road: "West 125th Street",
     image: apollo,
+    imageHalf: apolloHalf,
     width: 17,
     height: 21,
     partial: true,
@@ -553,6 +640,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Grand Central Terminal",
     road: "East 42nd Street",
     image: grandcentral,
+    imageHalf: grandcentralHalf,
     width: 72,
     height: 27,
     partial: true,
@@ -566,6 +654,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "Trinity Church",
     road: "Broadway",
     image: trinity,
+    imageHalf: trinityHalf,
     width: 15,
     height: 32,
     partial: true,
@@ -579,6 +668,7 @@ export const PHOTO_FACADES: PhotoFacade[] = [
     building: "New York Stock Exchange",
     road: "Broad Street",
     image: nyse,
+    imageHalf: nyseHalf,
     width: 30,
     height: 27,
     partial: true,

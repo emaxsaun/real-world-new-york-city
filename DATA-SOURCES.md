@@ -26,6 +26,12 @@ which, and who to thank. The same credits render in the game's info panel.
 - **Citi Bike GBFS** — station names, positions and capacity baked in
   (`client/src/citibike.ts`, 2,520 stations), live bike/dock availability at
   runtime.
+- **Overture Maps Places** (release 2026-11-18.0, baked in
+  `server/src/overture.ts`) — a street-facing places extract for the
+  playable region that repairs category, subtype and brand where
+  OpenStreetMap is thin. OpenStreetMap stays authoritative for geometry
+  and names. Per-record source licenses are retained
+  (CDLA-Permissive-2.0, Apache-2.0, CC0-1.0).
 - **City map geography** (`client/src/citymap.ts`) — OpenStreetMap motorway
   through secondary roads and named parks, simplified.
 
@@ -44,6 +50,26 @@ simulated as live.
 - **NYC Open Data** (Socrata) — DOT construction permits, permitted events
   and film permits. Permit windows can be part-time, so cones mark work
   without falsely closing streets; event and film locations are text.
+- **MTA GTFS-Realtime service alerts** — the real subway and bus delays,
+  reroutes and skipped stops right now, per route. Arrival countdowns
+  stay simulated headways; the alerts beside them are the real ones.
+- **NYC Open Data, the rest of the catalog** (`server/src/nearby.ts`) —
+  Health Department rat inspections (the record behind the NYC Rat Map),
+  an allowlist of 311 street-life complaint types, restaurant food
+  grades, street trees, traffic speeds and collision counts, pedestrian
+  counters, harbor and ferry ridership, parking meters, City at Work,
+  FloodNet, pavement ratings and resurfacing, LinkNYC, farmers markets,
+  gardens, Dining Out NYC, storefronts, restrooms, privately owned
+  public spaces, litter baskets, beaches, facilities, Open Streets,
+  schools and sanitation collection. Every section is isolated and
+  dated; a stale feed says its own date.
+- **Building public records** (`server/src/building.ts`) — PLUTO tax lots
+  (Dept. of City Planning), HPD multiple-dwelling registrations and DOB
+  building class, DOB permit issuance, and ACRIS recorded documents
+  (dates and amounts only; no party or owner names are ever queried).
+  No MLS, no broker feeds, no listing photos. A freely licensed
+  Wikimedia Commons exterior photograph is shown only on a strict
+  title match for that building.
 - **ESPN public scoreboard** — New York teams' games today and upcoming.
   Unofficial and key-free; remove it from `server/src/live.ts` if you would
   rather not depend on it.
@@ -55,8 +81,9 @@ simulated as live.
 ## Game presentation, not real claims
 
 Pedestrians and their routines, traffic, parked cars, vendor carts and
-prices, the street fair, generic shop and landmark interiors at real mapped
-places, departure boards, stadium and arena presentations, bridge deck
+prices, the street fair, shop, apartment, office, hospital and landmark interiors at real mapped
+places (homes are seeded from the building's public record — class,
+floors, units, year built — never a real household), departure boards, stadium and arena presentations, bridge deck
 heights (game-scale, on the real mapped centerlines), simplified landmark
 geometry at mapped anchors, ride tracks, combat, police, cash, fares,
 swimming, procedural audio and car radio are game systems. Interior identity

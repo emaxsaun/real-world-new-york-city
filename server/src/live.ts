@@ -2,11 +2,12 @@
 // does not answer returns null/empty and the game keeps its labelled
 // simulation. Nothing here invents a current value.
 //
-// All of these are public, key-free sources. In the original Muse Space,
-// weather and sports came from managed platform tools; standalone, weather
-// and air quality are Open-Meteo, alerts are the National Weather Service,
-// and scores are ESPN's public (unofficial) scoreboard. The tide, Citi Bike
-// and NYC Open Data feeds are the identical ones the Space used.
+// All of these are public, key-free sources: weather and air quality are
+// Open-Meteo, alerts are the National Weather Service, scores are ESPN's
+// public (unofficial) scoreboard, and the rest are NOAA, Citi Bike, the
+// MTA and NYC Open Data.
+
+import { getNearbyFeeds } from "./nearby";
 
 const ORIGIN = { lat: 40.758, lon: -73.9855 };
 const METERS_PER_LAT = 111_320;
@@ -98,7 +99,6 @@ interface GbfsStatus {
 type SocrataRow = Record<string, unknown>;
 const text = (row: SocrataRow, key: string): string | null =>
   typeof row[key] === "string" && row[key] ? (row[key] as string) : null;
-
 
 /** WMO weather codes in words the game already understands: its sky, fog and
  * precipitation read the description for rain, snow, cloud and fog. */
@@ -266,22 +266,69 @@ export async function getLiveCityData(x: number, z: number) {
 
   const eventsPromise = cached(`events:${today}`, 60 * 60_000, async () => {
     const params = new URLSearchParams({
-      "$limit": "300",
+      "$limit": "600",
       "$order": "start_date_time ASC",
-      "$where": `end_date_time >= '${today}T00:00:00' AND start_date_time <= '${nyDate(3)}T00:00:00' AND start_date_time >= '${nyDate(-7)}T00:00:00'`,
+      "$where": `end_date_time >= '${today}T00:00:00' AND start_date_time <= '${nyDate(3)}T00:00:00' AND start_date_time >= '${nyDate(-21)}T00:00:00'`,
     });
     const rows = await fetchJson<SocrataRow[]>(`https://data.cityofnewyork.us/resource/tvpp-9vvx.json?${params}`);
-    return rows
+    const mapped = rows
       .filter((row) => text(row, "event_name") && text(row, "start_date_time") && text(row, "end_date_time"))
-      .slice(0, 14)
       .map((row) => ({
         name: text(row, "event_name") ?? "Permitted event",
         type: text(row, "event_type") ?? "Event",
-        location: text(row, "event_location") ?? text(row, "event_borough") ?? "New York City",
+        // The first street segments are what the game can stand
+        // barricades on; a parade permit can list a hundred.
+        location: (text(row, "event_location") ?? text(row, "event_borough") ?? "New York City").slice(0, 1800),
         starts: text(row, "start_date_time") ?? today,
         ends: text(row, "end_date_time") ?? today,
         closure: text(row, "street_closure_type"),
       }));
+    // Today first, street closures before sidewalk permits: the parade
+    // actually blocking Fifth Avenue must never be crowded out of the
+    // list by next week's load-ins.
+    const weight = (e: (typeof mapped)[number]) => {
+      const active = e.starts.slice(0, 10) <= today && e.ends.slice(0, 10) >= today;
+      const closes = /full|street closure/i.test(e.closure ?? "") || /parade|march|marathon|street fair|festival/i.test(`${e.type} ${e.name}`);
+      return (active ? 0 : 4) + (closes ? 0 : e.closure && e.closure !== "N/A" ? 1 : 2);
+    };
+    return mapped.sort((a, b) => weight(a) - weight(b) || a.starts.localeCompare(b.starts)).slice(0, 40);
+  });
+
+  // The MTA's own GTFS-Realtime service alerts, keyless JSON: what is
+  // actually delayed, rerouted or skipped right now, per route. Arrival
+  // countdowns in game stay simulated headways; the alerts on the board
+  // beside them are the real ones.
+  const alertsPromise = cached("mta-alerts", 3 * 60_000, async () => {
+    interface AlertFeed {
+      header?: { timestamp?: number };
+      entity?: { alert?: {
+        active_period?: { start?: number; end?: number }[];
+        informed_entity?: { route_id?: string }[];
+        header_text?: { translation?: { text?: string; language?: string }[] };
+      } }[];
+    }
+    const read = async (url: string, mode: "subway" | "bus") => {
+      const feed = await fetchJson<AlertFeed>(url);
+      const now = feed.header?.timestamp ?? Math.floor(Date.now() / 1000);
+      return (feed.entity ?? []).flatMap((entity) => {
+        const alert = entity.alert;
+        if (!alert) return [];
+        const periods = alert.active_period ?? [];
+        if (periods.length && !periods.some((p) => (p.start ?? 0) <= now && (p.end == null || p.end >= now))) return [];
+        const routes = [...new Set((alert.informed_entity ?? []).map((i) => i.route_id).filter((v): v is string => !!v))];
+        const headline = (alert.header_text?.translation ?? [])
+          .find((t) => t.language === "en" && t.text && !t.text.includes("<"))?.text
+          ?? alert.header_text?.translation?.[0]?.text?.replace(/<[^>]+>/g, "");
+        if (!routes.length || !headline) return [];
+        return [{ mode, routes, headline: headline.replace(/\s+/g, " ").trim().slice(0, 280) }];
+      });
+    };
+    const [subway, bus] = await Promise.all([
+      read("https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Fsubway-alerts.json", "subway").catch(() => []),
+      read("https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Fbus-alerts.json", "bus").catch(() => []),
+    ]);
+    if (!subway.length && !bus.length) throw new Error("MTA alerts returned nothing active");
+    return [...subway.slice(0, 30), ...bus.slice(0, 30)];
   });
 
   const filmPromise = cached(`film:${today}`, 60 * 60_000, async () => {
@@ -341,9 +388,11 @@ export async function getLiveCityData(x: number, z: number) {
       .map(({ starts: _starts, ...item }) => item);
   });
 
-  const [weather, tide, citi, construction, events, filmShoots, sports] = await Promise.all([
+  const nearbyPromise = cached(`nearby:${areaKey}:${today}`, 20 * 60_000,
+    () => getNearbyFeeds(x, z, today, (n) => nyDate(-n)));
+  const [weather, tide, citi, construction, events, filmShoots, sports, transitAlerts, nearby] = await Promise.all([
     weatherPromise, tidePromise, citiPromise, constructionPromise,
-    eventsPromise, filmPromise, sportsPromise,
+    eventsPromise, filmPromise, sportsPromise, alertsPromise, nearbyPromise,
   ]);
 
   return {
@@ -356,6 +405,13 @@ export async function getLiveCityData(x: number, z: number) {
     events: events ?? [],
     filmShoots: filmShoots ?? [],
     sports: sports ?? [],
+    transitAlerts: transitAlerts ?? [],
+    nearby: nearby ?? { rats: null, calls311: null, foodGrades: [], trees: null,
+      trafficSpeeds: null, collisions: null, counter: null, harbor: null,
+      ferryRidership: null, meters: null, cityAtWork: null, floodNet: [], pavement: null,
+      resurfacing: [], linkNyc: null, markets: [], gardens: null, diningOut: null,
+      storefronts: null, restrooms: [], pops: null, litterBaskets: null, beach: [],
+      facilities: null, openStreets: [], schools: [], sanitation: null },
     holiday: computedHoliday(today),
     season: computedSeason(today),
   };

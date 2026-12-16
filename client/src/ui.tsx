@@ -1,6 +1,5 @@
-// The two small shell components the Muse platform used to supply: a
-// full-screen frame that never lets the game be cut off, and the map-data
-// refresh status line in the info panel.
+// Two small shell components: a full-screen frame that never lets the
+// game be cut off, and the map-data refresh status line in the info panel.
 
 import type { CSSProperties, MouseEvent, ReactNode } from "react";
 import type { RefreshStatus } from "../../server/src/runtime";

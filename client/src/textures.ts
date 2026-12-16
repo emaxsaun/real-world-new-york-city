@@ -599,14 +599,22 @@ function storefrontCanvases(s: ShopDef, mode: LightMode): [HTMLCanvasElement, HT
   for (let i = 0; i < STOREFRONT_UNITS; i++) {
     const x = i * unit;
     const band = s.bands[i % s.bands.length] ?? "#222";
-    // Sign band — the real business name floats over it as a sign sprite
+    // Unmapped frontage gets architecture, not a blank fake sign: stone
+    // cornice, transom lights and piers. Real mapped businesses overlay
+    // their own named fascia; nothing here pretends to be a shop sign.
+    g.fillStyle = shade(s.pier, 1.22);
+    g.fillRect(x + 6, 2, unit - 12, 18);
     g.fillStyle = band;
-    g.fillRect(x + 10, 6, unit - 20, 58);
+    g.fillRect(x + 14, 24, unit - 28, 34);
+    g.fillStyle = dusk ? "rgba(255,224,170,.82)" : "rgba(178,198,214,.72)";
+    for (let tx=x+24; tx<x+unit-34; tx+=38) g.fillRect(tx,30,26,22);
+    g.fillStyle="rgba(18,20,24,.8)";
+    for (let tx=x+18; tx<x+unit-18; tx+=38) g.fillRect(tx,24,5,34);
     g.fillStyle = dusk ? shade(s.glow, 0.85) : "rgba(255,255,255,0.35)";
     g.fillRect(x + 10, 60, unit - 20, 4);
     if (e) {
       e.fillStyle = shade(band, 1.6);
-      e.fillRect(x + 10, 6, unit - 20, 58);
+      e.fillRect(x + 14, 24, unit - 28, 34);
       e.fillStyle = s.glow;
       e.fillRect(x + 10, 60, unit - 20, 4);
     }
@@ -951,9 +959,9 @@ export function asphaltTexture(): THREE.CanvasTexture {
   }
   speckle(g, rand, 512, 512, 9000, 0.35, 1.8);
   // Tar seams and cracks
-  g.strokeStyle = "rgba(16,17,20,0.7)";
-  for (let i = 0; i < 12; i++) {
-    g.lineWidth = 1.5 + rand() * 2.5;
+  g.strokeStyle = "rgba(16,17,20,0.26)";
+  for (let i = 0; i < 5; i++) {
+    g.lineWidth = 0.8 + rand() * 1.1;
     g.beginPath();
     let x = rand() * 512;
     let y = rand() * 512;
@@ -968,15 +976,15 @@ export function asphaltTexture(): THREE.CanvasTexture {
   // A manhole, because it is New York
   g.fillStyle = "#26282d";
   g.beginPath();
-  g.arc(150, 360, 34, 0, Math.PI * 2);
+  g.arc(150, 360, 24, 0, Math.PI * 2);
   g.fill();
   g.strokeStyle = "rgba(150,155,165,0.5)";
   g.lineWidth = 3;
   g.beginPath();
-  g.arc(150, 360, 30, 0, Math.PI * 2);
+  g.arc(150, 360, 20, 0, Math.PI * 2);
   g.stroke();
   g.beginPath();
-  g.arc(150, 360, 18, 0, Math.PI * 2);
+  g.arc(150, 360, 12, 0, Math.PI * 2);
   g.stroke();
   return toTexture(c);
 }
@@ -1012,10 +1020,10 @@ export function sidewalkTexture(): THREE.CanvasTexture {
     g.ellipse(rand() * 512, rand() * 512, 20 + rand() * 70, 12 + rand() * 40, rand() * 3, 0, Math.PI * 2);
     g.fill();
   }
-  g.fillStyle = "rgba(58,59,64,0.85)";
+  g.fillStyle = "rgba(58,59,64,0.32)";
   g.fillRect(330, 60, 130, 84);
-  g.strokeStyle = "rgba(20,20,23,0.8)";
-  g.lineWidth = 4;
+  g.strokeStyle = "rgba(20,20,23,0.35)";
+  g.lineWidth = 2;
   g.strokeRect(330, 60, 130, 84);
   return toTexture(c);
 }
@@ -2047,7 +2055,7 @@ const FASCIA_COLORS: [string, string][] = [
 ];
 
 export function* storefrontAtlas(
-  places: { name: string; kind: string; id: number; sub?: string | null; address?: string | null; localName?: string | null; x?: number; z?: number }[],
+  places: { name: string; kind: string; id: number; sub?: string | null; address?: string | null; localName?: string | null; x?: number; z?: number; frontWidth?: number }[],
 ): Generator<void, THREE.CanvasTexture, void> {
   const CW = 320;
   const CH = 160;
@@ -2078,7 +2086,7 @@ export function* storefrontAtlas(
       electronics:["#101820","#9fd4e8"], clothes:["#22242a","#ffffff"], shoes:["#20242c","#ffd166"],
       hardware:["#3a2c18","#ffd166"], optician:["#e8eef2","#17456e"], pet:["#14504e","#ffe3b3"],
       furniture:["#4a3220","#f5ecd7"], gift:["#4a1420","#ffd7e4"], toys:["#17456e","#ffd166"],
-      seafood:["#0e3a4a","#cfe6ff"], butcher:["#5c1420","#ffffff"], greengrocer:["#123524","#d2ffe0"],
+      hospital:["#e8f0f2","#9e2b22"], clinic:["#e8f0f2","#17456e"], police:["#14264a","#ffffff"], fire_station:["#7a1616","#ffd166"], library:["#24351f","#f5ecd7"], museum:["#2c2620","#e8d8b0"], place_of_worship:["#3a322c","#e8d8b0"], post_office:["#17456e","#ffffff"], courthouse:["#39424a","#f5ecd7"], townhall:["#39424a","#f5ecd7"], public_building:["#39424a","#ffffff"], community_centre:["#14504e","#ffffff"], social_facility:["#14504e","#ffffff"], sports_centre:["#14181c","#8dc63f"], warehouse:["#3a3f44","#ffd166"], seafood:["#0e3a4a","#cfe6ff"], butcher:["#5c1420","#ffffff"], greengrocer:["#123524","#d2ffe0"],
     };
     const sub = (place.sub ?? "").toLowerCase();
     const inChinatown = place.x != null && place.z != null &&
@@ -2141,7 +2149,11 @@ export function* storefrontAtlas(
     setFont();
     // The 3D piers stand over both ends of this texture. Lettering lives
     // in the clear middle, so ROYAL SEAFOOD and LUKFOOK keep every letter.
-    const safe = CW - 96;
+    const safe = CW - 72;
+    // The cell is 2:1 but a narrow bay is not: pre-stretch lettering by
+    // exactly what the 3D mapping will compress, then wrap/shrink.
+    const stretch = Math.max(0.82, Math.min(2.35, 8.7 / Math.max(2.6, place.frontWidth ?? 6.5)));
+    const safeText = safe / stretch;
     // OSM name:zh is a translation, not proof that the building wears
     // Chinese lettering. Madison Square Garden has one; a Chinatown or
     // Flushing shop, or a mapped Chinese-language business, is where a
@@ -2153,7 +2165,7 @@ export function* storefrontAtlas(
          /tea/.test(lname) ? "茶" : ["supermarket","convenience","greengrocer"].includes(place.kind) ? "市場" :
          ["restaurant","fast_food","cafe"].includes(place.kind) ? "餐廳" : "")
       : "");
-    while (g.measureText(label).width > safe && size > 10) {
+    while (g.measureText(label).width > safeText && size > 10) {
       size -= 2;
       setFont();
     }
@@ -2166,26 +2178,35 @@ export function* storefrontAtlas(
       const ascent = m.actualBoundingBoxAscent || fontSize * 0.72;
       const descent = m.actualBoundingBoxDescent || 0;
       g.textBaseline = "alphabetic";
-      g.fillText(text, ox + CW / 2, centerY + (ascent - descent) / 2, safe);
+      g.save(); g.translate(ox + CW / 2, centerY + (ascent - descent) / 2); g.scale(stretch, 1);
+      g.fillText(text, 0, 0); g.restore();
     };
     if (local) {
       let ls = 22;
       g.font = `800 ${ls}px "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif`;
-      while (g.measureText(local).width > safe && ls > 11) { ls -= 2; g.font = `800 ${ls}px "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif`; }
+      while (g.measureText(local).width > safeText && ls > 11) { ls -= 2; g.font = `800 ${ls}px "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif`; }
       drawCentered(local, oy + 15.5, ls);
       size = Math.min(size, 17); setFont();
-      while (g.measureText(label).width > safe && size > 9) { size -= 1; setFont(); }
+      while (g.measureText(label).width > safeText && size > 9) { size -= 1; setFont(); }
       drawCentered(label, oy + 38.5, size);
     } else {
       // Cap tops keep roughly 9 px of painted fascia above them, so
       // neither atlas sampling nor the cornice's perspective can shave
       // the crossbar off a T.
-      drawCentered(label, oy + 19, size);
+      const words = label.split(/\s+/);
+      if (stretch > 1.28 && words.length > 1 && size < 22) {
+        let best = [label, ""]; let score = Infinity;
+        for (let i=1;i<words.length;i++) { const a=words.slice(0,i).join(" "), b=words.slice(i).join(" ");
+          const q=Math.abs(a.length-b.length); if(q<score){score=q;best=[a,b];} }
+        size = 20; setFont();
+        while (best.some((l) => g.measureText(l).width > safeText) && size > 10) { size--; setFont(); }
+        drawCentered(best[0] ?? label, oy + 14, size); drawCentered(best[1] ?? "", oy + 36, size);
+      } else drawCentered(label, oy + 19, size);
     }
-    const subline = local ? "" : [place.address, (place.sub ?? place.kind).replace(/_/g," ")].filter(Boolean).join(" · ");
+    const subline = local || stretch > 1.45 ? "" : [place.address, (place.sub ?? place.kind).replace(/_/g," ")].filter(Boolean).join(" · ");
     if (subline) {
       let ss = 9.5; g.font = `700 ${ss}px Archivo, system-ui, sans-serif`;
-      while (g.measureText(subline.toUpperCase()).width > safe && ss > 7) { ss -= 0.5; g.font = `700 ${ss}px Archivo, system-ui, sans-serif`; }
+      while (g.measureText(subline.toUpperCase()).width > safeText && ss > 7) { ss -= 0.5; g.font = `700 ${ss}px Archivo, system-ui, sans-serif`; }
       g.globalAlpha = 0.88; drawCentered(subline.toUpperCase(), oy + fascia - 11.5, ss); g.globalAlpha = 1;
     }
     // Awning in the place's own colors, not a random stripe — and not
@@ -3061,6 +3082,22 @@ export function tunnelWallTexture(): THREE.CanvasTexture {
   return tunnelTex;
 }
 
+let stationCeilingTex: THREE.CanvasTexture | null = null;
+/** Station ceiling only: painted concrete, form joints and stains. Tunnel
+ * clearance numbers/cables belong on track walls, never overhead. */
+export function stationCeilingTexture(): THREE.CanvasTexture {
+  if (stationCeilingTex) return stationCeilingTex;
+  const [c,g]=canvas(512,256); const rand=rng(8117);
+  g.fillStyle="#565b61"; g.fillRect(0,0,512,256);
+  for(let i=0;i<150;i++){g.fillStyle=`rgba(${rand()<.55?"35,38,43":"126,131,137"},${.05+rand()*.14})`;g.beginPath();g.ellipse(rand()*512,rand()*256,12+rand()*70,5+rand()*24,0,0,Math.PI*2);g.fill();}
+  g.strokeStyle="rgba(24,27,31,.55)";g.lineWidth=3;
+  for(let x=0;x<=512;x+=128){g.beginPath();g.moveTo(x,0);g.lineTo(x,256);g.stroke();}
+  for(let y=0;y<=256;y+=128){g.beginPath();g.moveTo(0,y);g.lineTo(512,y);g.stroke();}
+  g.fillStyle="rgba(30,34,38,.35)";
+  for(let x=64;x<512;x+=128) for(let y=64;y<256;y+=128){g.beginPath();g.arc(x,y,4,0,Math.PI*2);g.fill();}
+  stationCeilingTex=toTexture(c); return stationCeilingTex;
+}
+
 const trainSideCache = new Map<string, THREE.CanvasTexture>();
 const trainInteriorCache = new Map<string, THREE.CanvasTexture>();
 function rememberTrainTexture(cache: Map<string, THREE.CanvasTexture>, key: string,
@@ -3136,23 +3173,10 @@ export function trainSideTexture(color: string, name: string): THREE.CanvasTextu
     g.lineWidth = 5;
     g.beginPath(); g.roundRect(x, 44, w, 96, 13); g.stroke();
   };
-  // Doors at the real quarters, windows between
-  const doors = [120, 368, 616, 864];
-  for (const x of [18, 232, 480, 728, 952]) windowPane(x, x > 900 ? 58 : 92);
-  for (const x of doors) {
-    g.fillStyle = "#9aa1ab";
-    g.fillRect(x, 30, 92, 208);
-    g.strokeStyle = "#2c3038";
-    g.lineWidth = 4;
-    g.strokeRect(x, 30, 92, 208);
-    g.beginPath(); g.moveTo(x + 46, 30); g.lineTo(x + 46, 238); g.stroke();
-    g.fillStyle = "rgba(255,255,255,0.25)";
-    g.fillRect(x + 3, 33, 4, 202);
-    windowPane(x + 9, 32);
-    windowPane(x + 51, 32);
-    g.fillStyle = "#c22e2e";
-    g.fillRect(x + 42, 150, 8, 26);
-  }
+  // No painted doors: the physical sliding leaves at z -5.4/-1.8/1.8/5.4
+  // are the only doors. Painted windows sit solely in the gaps between
+  // them (and small end windows), so a car never shows double doors.
+  for (const [x,w] of [[18,58],[214,110],[457,110],[700,110],[948,58]] as [number,number][]) windowPane(x,w);
   g.fillStyle = "#1c1e24";
   g.font = "800 25px Archivo, system-ui, sans-serif";
   g.textAlign = "left";
@@ -3838,6 +3862,462 @@ export function stadiumSeatTexture(): THREE.CanvasTexture {
           g.fillStyle = colors[Math.floor(rand() * colors.length)] ?? "#e4e0d8";
           g.beginPath(); g.arc(x + 11, y + 8, 4.5, 0, Math.PI * 2); g.fill();
           g.fillRect(x + 5, y + 12, 12, 13);
+        }
+      }
+    }
+    return toTexture(c);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Homes: the finishes a public record implies, drawn once and shared.
+// A railroad tenement, a classic six, a postwar parquet box and a new
+// glass tower must not share one flat colour and a station floor. These
+// are procedural presentations — no listing photo, no Matterport scan,
+// no real unit — but the wood, tile, plaster, brick, rug and art change
+// with the building's own era, class and seed. One bounded cache for the
+// whole family: an evening of going into buildings cannot accumulate
+// canvases without limit on a phone (every canvas here is also drawn at
+// half size there, like the rest of this file).
+
+const homeTexCache = new Map<string, THREE.CanvasTexture>();
+function cachedHomeTexture(key: string, make: () => THREE.CanvasTexture): THREE.CanvasTexture {
+  const hit = homeTexCache.get(key);
+  if (hit) return hit;
+  const tex = make();
+  homeTexCache.set(key, tex);
+  while (homeTexCache.size > 36) {
+    const oldest = homeTexCache.keys().next().value;
+    if (!oldest || oldest === key) break;
+    homeTexCache.get(oldest)?.dispose();
+    homeTexCache.delete(oldest);
+  }
+  return tex;
+}
+
+/** Wood grain inside one board: long streaks, a knot now and then. */
+function grain(g: CanvasRenderingContext2D, rand: () => number, x: number, y: number,
+  w: number, h: number, vertical = false) {
+  for (let i = 0; i < 9; i++) {
+    g.strokeStyle = rand() < 0.6 ? `rgba(58,36,18,${0.08 + rand() * 0.16})` : `rgba(255,226,180,${0.06 + rand() * 0.1})`;
+    g.lineWidth = 0.7 + rand() * 1.5;
+    g.beginPath();
+    if (vertical) {
+      const gx = x + rand() * w;
+      g.moveTo(gx, y);
+      g.bezierCurveTo(gx + (rand() - 0.5) * 7, y + h * 0.33, gx + (rand() - 0.5) * 7, y + h * 0.66, gx + (rand() - 0.5) * 5, y + h);
+    } else {
+      const gy = y + rand() * h;
+      g.moveTo(x, gy);
+      g.bezierCurveTo(x + w * 0.33, gy + (rand() - 0.5) * 7, x + w * 0.66, gy + (rand() - 0.5) * 7, x + w, gy + (rand() - 0.5) * 5);
+    }
+    g.stroke();
+  }
+  if (rand() < 0.3) {
+    const kx = x + w * (0.2 + rand() * 0.6), ky = y + h * (0.2 + rand() * 0.6);
+    g.strokeStyle = "rgba(52,32,16,0.5)"; g.lineWidth = 1.4;
+    g.beginPath(); g.ellipse(kx, ky, vertical ? 3.4 : 6.5, vertical ? 6.5 : 3.4, 0, 0, Math.PI * 2); g.stroke();
+    g.fillStyle = "rgba(44,27,14,0.65)";
+    g.beginPath(); g.ellipse(kx, ky, 2, 2, 0, 0, Math.PI * 2); g.fill();
+  }
+}
+
+export type HomeFloorKind = "herringbone" | "parquet" | "plank" | "wideplank" | "darkplank"
+  | "hex" | "checker" | "terrazzo" | "marble" | "carpet" | "concrete";
+
+/** One home floor. `variant` picks the stain / stone, so two prewar
+ * buildings on the same block do not wear the identical boards. */
+export function homeFloorTexture(kind: HomeFloorKind, variant = 0): THREE.CanvasTexture {
+  const v = ((variant % 4) + 4) % 4;
+  return cachedHomeTexture(`floor:${kind}:${v}`, () => {
+    const [c, g] = canvas(512, 512);
+    const rand = rng(7100 + v * 131 + kind.length * 977);
+    const woods = ["#9a6c40", "#7d5633", "#b08150", "#6b4a2e"];
+    const pales = ["#c4a678", "#b99a70", "#cdb088", "#a98a64"];
+    const wood = kind === "wideplank" ? (pales[v] ?? "#c4a678")
+      : kind === "darkplank" ? (["#5c4030", "#4e3728", "#66503a", "#543b2a"][v] ?? "#5c4030")
+      : (woods[v] ?? "#9a6c40");
+    if (kind === "plank" || kind === "wideplank" || kind === "darkplank") {
+      const rows = kind === "wideplank" ? 6 : 10;
+      const rh = 512 / rows;
+      for (let r = 0; r < rows; r++) {
+        let x = -Math.floor(rand() * 160);
+        while (x < 512) {
+          const w = 170 + rand() * 210;
+          g.fillStyle = shade(wood, 0.86 + rand() * 0.28);
+          g.fillRect(x, r * rh, w, rh);
+          grain(g, rand, x + 4, r * rh + 3, w - 8, rh - 6);
+          g.fillStyle = "rgba(40,25,12,0.75)"; g.fillRect(x + w - 2, r * rh, 2.5, rh);
+          x += w;
+        }
+        g.fillStyle = "rgba(40,25,12,0.8)"; g.fillRect(0, r * rh, 512, 2.5);
+        g.fillStyle = "rgba(255,230,190,0.13)"; g.fillRect(0, r * rh + 2.5, 512, 2);
+      }
+    } else if (kind === "herringbone") {
+      g.fillStyle = shade(wood, 0.72); g.fillRect(0, 0, 512, 512);
+      const bw = 128, bh = 32;
+      for (let row = -2; row < 18; row++) for (let col = -2; col < 10; col++) {
+        const vertical = (row + col) % 2 === 0;
+        const x = col * 64 + (row % 2) * 32, y = row * 32;
+        g.save();
+        g.translate(x, y);
+        g.rotate(vertical ? Math.PI / 4 : -Math.PI / 4);
+        g.fillStyle = shade(wood, 0.84 + rand() * 0.32);
+        g.fillRect(-bw / 2, -bh / 2, bw, bh);
+        g.strokeStyle = "rgba(40,25,12,0.85)"; g.lineWidth = 2.4;
+        g.strokeRect(-bw / 2, -bh / 2, bw, bh);
+        grain(g, rand, -bw / 2 + 5, -bh / 2 + 4, bw - 10, bh - 8);
+        g.restore();
+      }
+    } else if (kind === "parquet") {
+      // The postwar finger-block square, four directions to a tile.
+      const tile = 128;
+      for (let ty = 0; ty < 4; ty++) for (let tx = 0; tx < 4; tx++) {
+        const vertical = (tx + ty) % 2 === 0;
+        for (let i = 0; i < 6; i++) {
+          const s = tile / 6;
+          g.fillStyle = shade(wood, 0.82 + rand() * 0.36);
+          if (vertical) { g.fillRect(tx * tile + i * s, ty * tile, s, tile); grain(g, rand, tx * tile + i * s + 2, ty * tile + 4, s - 4, tile - 8, true); }
+          else { g.fillRect(tx * tile, ty * tile + i * s, tile, s); grain(g, rand, tx * tile + 4, ty * tile + i * s + 2, tile - 8, s - 4); }
+          g.fillStyle = "rgba(42,27,13,0.7)";
+          if (vertical) g.fillRect(tx * tile + i * s, ty * tile, 2, tile); else g.fillRect(tx * tile, ty * tile + i * s, tile, 2);
+        }
+        g.strokeStyle = "rgba(36,22,10,0.9)"; g.lineWidth = 3;
+        g.strokeRect(tx * tile, ty * tile, tile, tile);
+      }
+    } else if (kind === "hex") {
+      const ground = ["#d9d2c2", "#cfd4d2", "#e2dccb", "#d4c9b8"][v] ?? "#d9d2c2";
+      g.fillStyle = "#8d8574"; g.fillRect(0, 0, 512, 512);
+      const r = 21, dx = r * 1.5, dy = r * Math.sqrt(3);
+      for (let row = -1; row < 16; row++) for (let col = -1; col < 18; col++) {
+        const x = col * dx, y = row * dy + (col % 2 ? dy / 2 : 0);
+        const accent = rand() < 0.055;
+        g.fillStyle = accent ? (["#2f4a44", "#31556b", "#6e2230", "#22262e"][v] ?? "#2f4a44") : shade(ground, 0.92 + rand() * 0.14);
+        g.beginPath();
+        for (let k = 0; k < 6; k++) {
+          const a = (k / 6) * Math.PI * 2;
+          const px = x + Math.cos(a) * (r - 2), py = y + Math.sin(a) * (r - 2);
+          if (k) g.lineTo(px, py); else g.moveTo(px, py);
+        }
+        g.closePath(); g.fill();
+      }
+      speckle(g, rand, 512, 512, 500, 0.1, 2);
+    } else if (kind === "checker") {
+      const pairs: [string, string][] = [["#e6dfd0", "#2c3138"], ["#ded2bc", "#5a3a2c"], ["#dfe3e2", "#31556b"], ["#e8e2d2", "#3a4a3c"]];
+      const [a, b] = pairs[v] ?? pairs[0] as [string, string];
+      for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+        g.fillStyle = shade((x + y) % 2 ? b : a, 0.94 + rand() * 0.1);
+        g.fillRect(x * 128, y * 128, 128, 128);
+        g.strokeStyle = "rgba(60,52,40,0.55)"; g.lineWidth = 3;
+        g.strokeRect(x * 128, y * 128, 128, 128);
+        g.save(); g.translate(x * 128, y * 128); marbleVeins(g, rand, 128, 128, 4); g.restore();
+      }
+    } else if (kind === "terrazzo" || kind === "concrete") {
+      g.fillStyle = kind === "concrete" ? "#9aa0a2" : (["#c9c0ae", "#bfc2bd", "#d2c6b2", "#b8b4ac"][v] ?? "#c9c0ae");
+      g.fillRect(0, 0, 512, 512);
+      const chips = ["#6e2230", "#31556b", "#c9a45c", "#3a4a3c", "#e8e2d2", "#4a4238", "#8a5c40"];
+      for (let i = 0; i < (kind === "concrete" ? 700 : 2400); i++) {
+        g.fillStyle = chips[Math.floor(rand() * chips.length)] ?? "#4a4238";
+        g.globalAlpha = kind === "concrete" ? 0.16 + rand() * 0.2 : 0.5 + rand() * 0.5;
+        const x = rand() * 512, y = rand() * 512, s = 2 + rand() * 8;
+        g.beginPath();
+        g.moveTo(x, y); g.lineTo(x + s, y + rand() * 4); g.lineTo(x + s * 0.6, y + s); g.lineTo(x - 2, y + s * 0.7);
+        g.closePath(); g.fill();
+      }
+      g.globalAlpha = 1;
+      g.strokeStyle = "rgba(70,64,54,0.6)"; g.lineWidth = 3;
+      g.strokeRect(0, 0, 512, 512); g.beginPath(); g.moveTo(256, 0); g.lineTo(256, 512); g.moveTo(0, 256); g.lineTo(512, 256); g.stroke();
+    } else if (kind === "marble") {
+      g.fillStyle = ["#e3ddd0", "#dcd8d2", "#e8e0d0", "#d4d8da"][v] ?? "#e3ddd0";
+      g.fillRect(0, 0, 512, 512);
+      for (let y = 0; y < 2; y++) for (let x = 0; x < 2; x++) {
+        g.save(); g.translate(x * 256, y * 256);
+        g.fillStyle = `rgba(120,104,82,${0.04 + rand() * 0.07})`; g.fillRect(0, 0, 256, 256);
+        marbleVeins(g, rand, 256, 256, 16);
+        g.restore();
+        g.strokeStyle = "rgba(96,86,70,0.7)"; g.lineWidth = 3; g.strokeRect(x * 256, y * 256, 256, 256);
+      }
+    } else {
+      // Corridor carpet: a small repeat, worn where feet actually go.
+      const base = ["#5a2c34", "#2f4054", "#3c4a3e", "#5c4a34"][v] ?? "#5a2c34";
+      g.fillStyle = base; g.fillRect(0, 0, 512, 512);
+      for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+        g.strokeStyle = "rgba(220,196,150,0.5)"; g.lineWidth = 2;
+        g.beginPath();
+        g.moveTo(x * 64 + 32, y * 64 + 8); g.lineTo(x * 64 + 56, y * 64 + 32);
+        g.lineTo(x * 64 + 32, y * 64 + 56); g.lineTo(x * 64 + 8, y * 64 + 32);
+        g.closePath(); g.stroke();
+        g.fillStyle = "rgba(220,196,150,0.55)";
+        g.beginPath(); g.arc(x * 64 + 32, y * 64 + 32, 4, 0, Math.PI * 2); g.fill();
+      }
+      speckle(g, rand, 512, 512, 2600, 0.16, 2);
+    }
+    return toTexture(c);
+  });
+}
+
+export type HomeWallKind = "plaster" | "wallpaper" | "brick" | "wainscot" | "tile" | "panel" | "glassblock";
+
+/** One home wall: warm plaster, a tenement wallpaper repeat, exposed
+ * brick where a conversion would leave it, lobby wainscot and tile. */
+export function homeWallTexture(kind: HomeWallKind, variant = 0): THREE.CanvasTexture {
+  const v = ((variant % 6) + 6) % 6;
+  return cachedHomeTexture(`wall:${kind}:${v}`, () => {
+    const [c, g] = canvas(512, 512);
+    const rand = rng(9100 + v * 271 + kind.length * 613);
+    const plasters = ["#e7ddca", "#dfe0d4", "#e9e2d8", "#d8dee2", "#ead9c8", "#e2d8e0"];
+    const base = plasters[v] ?? "#e7ddca";
+    if (kind === "brick") {
+      g.fillStyle = "#a89880"; g.fillRect(0, 0, 512, 512);
+      const bricks = ["#8a4a36", "#7c4434", "#96604a", "#6e4034", "#a06a4e", "#7a5040"];
+      const bh = 32, bw = 118;
+      for (let row = 0; row < 16; row++) {
+        const off = row % 2 ? -bw / 2 : 0;
+        for (let x = off; x < 512; x += bw) {
+          g.fillStyle = shade(bricks[(v + Math.floor(rand() * 3)) % bricks.length] ?? "#8a4a36", 0.82 + rand() * 0.36);
+          g.fillRect(x + 3, row * bh + 3, bw - 6, bh - 6);
+          g.fillStyle = "rgba(255,220,190,0.14)"; g.fillRect(x + 3, row * bh + 3, bw - 6, 4);
+          g.fillStyle = "rgba(30,16,10,0.22)"; g.fillRect(x + 3, row * bh + bh - 8, bw - 6, 5);
+        }
+      }
+      speckle(g, rand, 512, 512, 1500, 0.14, 2.4);
+    } else if (kind === "tile") {
+      const grounds = ["#dfe4dc", "#d8e2e6", "#e6ded0", "#d2ddd4", "#e2d8ce", "#dde0e8"];
+      g.fillStyle = "#9a9484"; g.fillRect(0, 0, 512, 512);
+      const tw = 128, th = 64;
+      for (let row = 0; row < 8; row++) {
+        const off = row % 2 ? -tw / 2 : 0;
+        for (let x = off; x < 512; x += tw) {
+          g.fillStyle = shade(grounds[v] ?? "#dfe4dc", 0.93 + rand() * 0.12);
+          g.fillRect(x + 3, row * th + 3, tw - 6, th - 6);
+          g.fillStyle = "rgba(255,255,255,0.4)"; g.fillRect(x + 8, row * th + 7, tw - 16, 7);
+          g.fillStyle = "rgba(70,80,80,0.14)"; g.fillRect(x + 3, row * th + th - 11, tw - 6, 8);
+        }
+      }
+    } else if (kind === "glassblock") {
+      g.fillStyle = "#7e8a90"; g.fillRect(0, 0, 512, 512);
+      for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+        const grad = g.createLinearGradient(x * 128, y * 128, x * 128 + 128, y * 128 + 128);
+        grad.addColorStop(0, "#cfe0e2"); grad.addColorStop(0.55, "#9fb8bc"); grad.addColorStop(1, "#c2d4d2");
+        g.fillStyle = grad; g.fillRect(x * 128 + 6, y * 128 + 6, 116, 116);
+        g.strokeStyle = "rgba(255,255,255,0.5)"; g.lineWidth = 3;
+        for (let i = 1; i < 5; i++) {
+          g.beginPath(); g.arc(x * 128 + 64, y * 128 + 64, i * 13, 0, Math.PI * 2); g.stroke();
+        }
+      }
+    } else if (kind === "panel") {
+      // Elevator cab and lobby panelling: book-matched veneer or stone.
+      const wood = ["#6b4a30", "#7a5a3c", "#4e3a2c", "#8a6a48", "#5c4a3a", "#39424a"][v] ?? "#6b4a30";
+      g.fillStyle = shade(wood, 0.7); g.fillRect(0, 0, 512, 512);
+      for (let p = 0; p < 4; p++) {
+        g.fillStyle = shade(wood, 0.92 + rand() * 0.18);
+        g.fillRect(p * 128 + 5, 5, 118, 502);
+        grain(g, rand, p * 128 + 10, 8, 108, 496, true);
+        g.strokeStyle = "rgba(24,16,8,0.8)"; g.lineWidth = 4;
+        g.strokeRect(p * 128 + 5, 5, 118, 502);
+        g.strokeStyle = "rgba(255,224,180,0.22)"; g.lineWidth = 2;
+        g.strokeRect(p * 128 + 18, 22, 92, 468);
+      }
+    } else {
+      g.fillStyle = base; g.fillRect(0, 0, 512, 512);
+      // Plaster is never one flat tone: trowel clouds and a fine tooth.
+      for (let i = 0; i < 90; i++) {
+        g.fillStyle = rand() < 0.5 ? "rgba(120,104,80,0.05)" : "rgba(255,252,244,0.07)";
+        g.beginPath();
+        g.ellipse(rand() * 512, rand() * 512, 30 + rand() * 90, 16 + rand() * 44, rand() * 3, 0, Math.PI * 2);
+        g.fill();
+      }
+      speckle(g, rand, 512, 512, 1800, 0.07, 1.8);
+      if (kind === "wallpaper") {
+        const inks = ["rgba(122,92,58,0.5)", "rgba(63,84,74,0.5)", "rgba(110,58,64,0.46)", "rgba(63,78,104,0.5)", "rgba(140,104,62,0.5)", "rgba(90,72,104,0.46)"];
+        g.strokeStyle = inks[v] ?? inks[0] as string;
+        g.fillStyle = inks[v] ?? inks[0] as string;
+        for (let x = 0; x < 512; x += 64) {
+          g.globalAlpha = 0.35; g.fillRect(x, 0, 2, 512); g.globalAlpha = 1;
+          for (let y = 32; y < 512; y += 86) {
+            const cx = x + 32, cy = y + ((x / 64) % 2) * 43;
+            g.lineWidth = 2.2;
+            g.beginPath();
+            g.moveTo(cx, cy - 26); g.bezierCurveTo(cx + 18, cy - 10, cx + 18, cy + 12, cx, cy + 28);
+            g.bezierCurveTo(cx - 18, cy + 12, cx - 18, cy - 10, cx, cy - 26);
+            g.stroke();
+            g.beginPath(); g.arc(cx, cy, 5, 0, Math.PI * 2); g.fill();
+            for (const s of [-1, 1]) {
+              g.beginPath();
+              g.ellipse(cx + s * 17, cy + 14, 9, 4.5, s * 0.7, 0, Math.PI * 2);
+              g.stroke();
+            }
+          }
+        }
+      }
+      if (kind === "wainscot") {
+        // The lower wall a lobby or a classic six actually has. The
+        // plane is stretched over a whole wall, so the rail sits low.
+        const rail = 340;
+        g.fillStyle = shade(base, 0.86); g.fillRect(0, rail, 512, 512 - rail);
+        g.fillStyle = "#f4eedd"; g.fillRect(0, rail - 10, 512, 14);
+        g.fillStyle = "rgba(80,66,48,0.45)"; g.fillRect(0, rail + 4, 512, 4);
+        for (let p = 0; p < 4; p++) {
+          g.strokeStyle = "rgba(255,250,238,0.9)"; g.lineWidth = 7;
+          g.strokeRect(p * 128 + 18, rail + 26, 92, 512 - rail - 52);
+          g.strokeStyle = "rgba(80,66,48,0.35)"; g.lineWidth = 2.5;
+          g.strokeRect(p * 128 + 26, rail + 34, 76, 512 - rail - 68);
+        }
+        g.fillStyle = "#efe6d4"; g.fillRect(0, 492, 512, 20);
+      }
+    }
+    return toTexture(c);
+  });
+}
+
+/** A rug with a border and a field, not a coloured slab. */
+export function homeRugTexture(variant = 0): THREE.CanvasTexture {
+  const v = ((variant % 8) + 8) % 8;
+  return cachedHomeTexture(`rug:${v}`, () => {
+    const [c, g] = canvas(512, 384);
+    const rand = rng(4300 + v * 389);
+    const fields = ["#6e2a30", "#2c4058", "#7a6a4c", "#33473c", "#8a5a3c", "#4a3550", "#9a8a72", "#31556b"];
+    const inks = ["#d8b878", "#c8d2da", "#5a2c24", "#d8c9a0", "#2f3a44", "#c9a45c", "#6e2230", "#e0d2b0"];
+    const field = fields[v] ?? "#6e2a30", ink = inks[v] ?? "#d8b878";
+    g.fillStyle = field; g.fillRect(0, 0, 512, 384);
+    g.strokeStyle = ink;
+    for (const [inset, width] of [[10, 5], [30, 2.5], [52, 7], [68, 2]] as [number, number][]) {
+      g.lineWidth = width; g.strokeRect(inset, inset * 0.78, 512 - inset * 2, 384 - inset * 1.56);
+    }
+    g.fillStyle = ink;
+    for (let x = 42; x < 512; x += 42) for (const y of [30, 354]) {
+      g.save(); g.translate(x, y); g.rotate(Math.PI / 4); g.fillRect(-7, -7, 14, 14); g.restore();
+    }
+    for (let y = 42; y < 384; y += 42) for (const x of [30, 482]) {
+      g.save(); g.translate(x, y); g.rotate(Math.PI / 4); g.fillRect(-7, -7, 14, 14); g.restore();
+    }
+    if (v % 3 === 2) {
+      // A flatweave: bands instead of a medallion.
+      for (let y = 84; y < 320; y += 34) {
+        g.globalAlpha = 0.55; g.fillRect(76, y, 360, 7); g.globalAlpha = 1;
+        for (let x = 92; x < 440; x += 34) {
+          g.save(); g.translate(x, y + 18); g.rotate(Math.PI / 4); g.fillRect(-6, -6, 12, 12); g.restore();
+        }
+      }
+    } else {
+      g.strokeStyle = ink; g.lineWidth = 4;
+      for (const r of [118, 88, 54]) {
+        g.beginPath();
+        g.moveTo(256, 192 - r * 0.78); g.lineTo(256 + r, 192); g.lineTo(256, 192 + r * 0.78); g.lineTo(256 - r, 192);
+        g.closePath(); g.stroke();
+      }
+      for (let i = 0; i < 16; i++) {
+        const a = (i / 16) * Math.PI * 2;
+        g.beginPath(); g.arc(256 + Math.cos(a) * 142, 192 + Math.sin(a) * 104, 6, 0, Math.PI * 2); g.fill();
+      }
+      g.beginPath(); g.arc(256, 192, 17, 0, Math.PI * 2); g.fill();
+    }
+    speckle(g, rand, 512, 384, 3200, 0.15, 2);
+    return toTexture(c, false);
+  });
+}
+
+/** Nobody's real art: a skyline, a bridge, a botanical, a colour field,
+ * a street grid — the kinds of thing New York walls actually carry. */
+export function homeArtTexture(variant = 0): THREE.CanvasTexture {
+  const v = ((variant % 10) + 10) % 10;
+  return cachedHomeTexture(`art:${v}`, () => {
+    const [c, g] = canvas(384, 288);
+    const rand = rng(6200 + v * 457);
+    const skies = ["#d8c9a8", "#b8c9d4", "#e4d6c2", "#c9d2c2", "#dcc4b0"];
+    g.fillStyle = skies[v % skies.length] ?? "#d8c9a8"; g.fillRect(0, 0, 384, 288);
+    if (v % 5 === 0) {
+      const grad = g.createLinearGradient(0, 0, 0, 288);
+      grad.addColorStop(0, "#e8b478"); grad.addColorStop(0.6, "#b86a5c"); grad.addColorStop(1, "#3a3550");
+      g.fillStyle = grad; g.fillRect(0, 0, 384, 288);
+      g.fillStyle = "#f4d9a0"; g.beginPath(); g.arc(80 + rand() * 220, 74, 30, 0, Math.PI * 2); g.fill();
+      let x = 0;
+      while (x < 384) {
+        const w = 18 + rand() * 34, h = 70 + rand() * 150;
+        g.fillStyle = shade("#2c2c3c", 0.8 + rand() * 0.5);
+        g.fillRect(x, 288 - h, w, h);
+        if (rand() < 0.3) g.fillRect(x + w / 2 - 2, 288 - h - 26, 4, 26);
+        g.fillStyle = "rgba(255,214,140,0.9)";
+        for (let i = 0; i < 26; i++) if (rand() < 0.6) g.fillRect(x + 4 + rand() * (w - 8), 288 - h + 8 + rand() * (h - 16), 3, 4.5);
+        x += w + 3;
+      }
+    } else if (v % 5 === 1) {
+      g.fillStyle = "#aebfc6"; g.fillRect(0, 0, 384, 190);
+      g.fillStyle = "#5a707c"; g.fillRect(0, 190, 384, 98);
+      g.strokeStyle = "#33414c"; g.lineWidth = 7;
+      g.beginPath(); g.moveTo(0, 196); g.lineTo(384, 196); g.stroke();
+      for (const tx of [92, 292]) {
+        g.fillStyle = "#4a4238"; g.fillRect(tx - 15, 46, 30, 160);
+        g.fillStyle = "#aebfc6";
+        g.beginPath(); g.moveTo(tx - 8, 196); g.lineTo(tx - 8, 110); g.quadraticCurveTo(tx, 82, tx + 8, 110); g.lineTo(tx + 8, 196); g.closePath(); g.fill();
+      }
+      g.strokeStyle = "rgba(40,50,60,0.85)"; g.lineWidth = 3;
+      g.beginPath(); g.moveTo(0, 150); g.quadraticCurveTo(46, 190, 92, 50);
+      g.quadraticCurveTo(192, 205, 292, 50); g.quadraticCurveTo(338, 190, 384, 150); g.stroke();
+      g.lineWidth = 1.4;
+      for (let x = 104; x < 286; x += 14) {
+        const t = (x - 92) / 200, y = 50 + Math.sin(t * Math.PI) * 128;
+        g.beginPath(); g.moveTo(x, y); g.lineTo(x, 196); g.stroke();
+      }
+    } else if (v % 5 === 2) {
+      g.fillStyle = "#ece4d2"; g.fillRect(0, 0, 384, 288);
+      g.strokeStyle = "#3c4a38"; g.lineWidth = 3.5;
+      for (let s = 0; s < 5; s++) {
+        const bx = 70 + s * 62 + rand() * 18;
+        g.beginPath(); g.moveTo(bx, 288);
+        g.bezierCurveTo(bx - 24, 200, bx + 30, 130, bx + (rand() - 0.5) * 60, 44 + rand() * 50);
+        g.stroke();
+        for (let i = 0; i < 9; i++) {
+          const t = i / 9, x = bx + Math.sin(t * 5 + s) * 22, y = 270 - t * 205;
+          g.fillStyle = shade("#4a6a4c", 0.8 + rand() * 0.5);
+          g.beginPath(); g.ellipse(x + (i % 2 ? 20 : -20), y, 24, 8.5, i % 2 ? -0.55 : 0.55 + Math.PI, 0, Math.PI * 2); g.fill();
+        }
+      }
+    } else if (v % 5 === 3) {
+      const blocks = [["#c46a3a", "#31556b", "#c9a45c"], ["#6e2230", "#d8c9a8", "#2f4a44"], ["#2c3138", "#c46a3a", "#e4d6c2"]];
+      const set = blocks[v % blocks.length] ?? blocks[0] as string[];
+      g.fillStyle = set[2] ?? "#c9a45c"; g.fillRect(0, 0, 384, 288);
+      g.fillStyle = set[0] ?? "#c46a3a"; g.fillRect(34, 30, 190, 150);
+      g.fillStyle = set[1] ?? "#31556b";
+      g.beginPath(); g.arc(272, 178, 82, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = "#22262e"; g.lineWidth = 6;
+      g.beginPath(); g.moveTo(20, 262); g.bezierCurveTo(130, 190, 220, 300, 366, 210); g.stroke();
+      speckle(g, rand, 384, 288, 900, 0.1, 2);
+    } else {
+      // A street grid, the way this city gets framed.
+      g.fillStyle = "#e6dfcc"; g.fillRect(0, 0, 384, 288);
+      g.fillStyle = "#9db8c2";
+      g.beginPath(); g.moveTo(0, 288); g.lineTo(0, 210); g.bezierCurveTo(120, 180, 180, 240, 384, 200); g.lineTo(384, 288); g.closePath(); g.fill();
+      g.fillStyle = "#7d9a72"; g.fillRect(150, 26, 62, 128);
+      g.strokeStyle = "rgba(90,80,62,0.75)"; g.lineWidth = 2;
+      for (let x = 12; x < 384; x += 24) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x - 30, 230); g.stroke(); }
+      for (let y = 10; y < 230; y += 17) { g.beginPath(); g.moveTo(0, y); g.lineTo(384, y - 14); g.stroke(); }
+      g.strokeStyle = "#b86a3c"; g.lineWidth = 5;
+      g.beginPath(); g.moveTo(40, 288); g.lineTo(300, 0); g.stroke();
+      g.fillStyle = "#6e2230"; g.beginPath(); g.arc(196, 128, 7, 0, Math.PI * 2); g.fill();
+    }
+    return toTexture(c, false);
+  });
+}
+
+/** Kitchen backsplash and bath tile, era by era. */
+export function homeTileTexture(variant = 0): THREE.CanvasTexture {
+  const v = ((variant % 6) + 6) % 6;
+  return cachedHomeTexture(`tile:${v}`, () => {
+    const [c, g] = canvas(384, 256);
+    const rand = rng(8100 + v * 313);
+    const grounds = ["#e8ece6", "#31556b", "#dfe4dc", "#2f4a44", "#e2d4c2", "#39424a"];
+    g.fillStyle = v % 2 ? "#20262c" : "#a49a86"; g.fillRect(0, 0, 384, 256);
+    const tw = v % 3 === 2 ? 48 : 96, th = v % 3 === 2 ? 48 : 42;
+    for (let row = 0; row * th < 256; row++) {
+      const off = row % 2 && v % 3 !== 2 ? -tw / 2 : 0;
+      for (let x = off; x < 384; x += tw) {
+        g.fillStyle = shade(grounds[v] ?? "#e8ece6", 0.9 + rand() * 0.2);
+        g.fillRect(x + 2.5, row * th + 2.5, tw - 5, th - 5);
+        g.fillStyle = "rgba(255,255,255,0.34)"; g.fillRect(x + 7, row * th + 6, tw - 14, 6);
+        if (v === 4 && rand() < 0.4) {
+          g.strokeStyle = "rgba(140,96,62,0.6)"; g.lineWidth = 2;
+          g.beginPath(); g.arc(x + tw / 2, row * th + th / 2, 9, 0, Math.PI * 2); g.stroke();
         }
       }
     }

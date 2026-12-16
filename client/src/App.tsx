@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "./api";
 import { OneScreen, RefreshStatusLine } from "./ui";
+import { api } from "./api";
 import {
 REGION_BOUNDS,
 REGION_ROWS,
+PASSPORT_HOODS,
 REGION_TILE_COUNT,
 TILE_OFFSET,
 TILE_SIZE,
@@ -26,11 +27,9 @@ import { COMPACT_DEVICE } from "./textures";
 import { CITY_LAND, CITY_PARKS, CITY_ROADS } from "./citymap";
 import { SUBWAY_LINES, SUBWAY_STATIONS } from "./transit";
 
-/** Input limits, matching the geocode action's request schema on the
- * server (query: trimmed, 2-160 characters). */
-const FIELDS = {
-  geocode: { query: { type: "text", required: true, minLength: 2, maxLength: 160 } },
-} as const;
+// The address field carries the server schema's own limits
+// (geocode query: 2-160 characters), so page and server agree.
+const FIELDS = { geocode: { query: { type: "text", required: true, minLength: 2, maxLength: 160 } } } as const;
 /** One-tap jumps carry their own coordinates, read from OpenStreetMap and
  * shared with the server's lookup (server/src/places.ts). They used to be
  * geocoded live like a typed address — until the Vessel, the Unisphere
@@ -433,6 +432,8 @@ function GameScreen({
           setHud(next);
         }, {
         fetchTile: (tx, tz, fresh) => fetchTileRef.current(tx, tz, fresh),
+        fetchBuilding: async (x, z, hint) =>
+          (await api.getBuilding({ x, z, name: hint?.name ?? null, address: hint?.address ?? null, height: hint?.height ?? null })).building,
         onProgress: (progress) => {
           progressRef.current = progress;
           if (saveTimer.current) window.clearTimeout(saveTimer.current);
@@ -615,7 +616,7 @@ function GameScreen({
     if (lm && !started) start();
   };
 
-  const travelTo = async (hit: { label: string; x: number; z: number; inCoverage: boolean }) => {
+  const travelTo = async (hit: { label: string; detail?: string; x: number; z: number; inCoverage: boolean }) => {
     if (!hit.inCoverage || traveling) return;
     if ((hudRef.current?.progress.wanted ?? 0) >= 1) {
       setGoNote("Wanted — quick travel is disabled. Escape in the city: break contact, duck into the subway, ride away.");
@@ -628,7 +629,7 @@ function GameScreen({
     // Bounded, always: a tile that will not come says so and hands the
     // controls back, instead of a loading card with no exit.
     const timer = window.setTimeout(() => controller.abort(), 90_000);
-    const ok = (await gameRef.current?.teleport(hit.x, hit.z, controller.signal)) ?? false;
+    const ok = (await gameRef.current?.teleport(hit.x, hit.z, controller.signal, `${hit.label} ${hit.detail ?? ""}`)) ?? false;
     window.clearTimeout(timer);
     travelAbort.current = null;
     setTraveling(null);
@@ -949,7 +950,11 @@ function GameScreen({
               <a className="underline" href="http://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">
                 OpenStreetMap contributors
               </a>{" "}
-              (ODbL), via {source === "overpass" ? "the Overpass API" : "the OpenStreetMap API"}. Subway routes, stations and transfers, and the full MTA bus network — routes, stops and shapes — are MTA GTFS; in-game headways are simulated, not realtime arrivals. Traffic signals cycle on simulated New York-scale timing because no free live phase feed exists. Vendor carts, the game street fair, prices, departure boards and stadium or arena presentations are game presentation at real places, never claimed as that day’s real schedule.
+              (ODbL), via {source === "overpass" ? "the Overpass API" : "the OpenStreetMap API"}. Subway routes, stations and transfers, and the full MTA bus network — routes, stops and shapes — are MTA GTFS; in-game headways are simulated, not realtime arrivals. Traffic signals cycle on simulated New York-scale timing because no free live phase feed exists. Vendor carts, the game street fair, prices, departure boards and stadium or arena presentations are game presentation at real places, never claimed as that day’s real schedule. Place categories, cuisines and brands are enriched from{" "}
+              <a className="underline" href="https://docs.overturemaps.org/guides/places/" target="_blank" rel="noreferrer">
+                Overture Maps Places
+              </a>{" "}
+              (release 2026-11-18.0, © Overture Maps Foundation and its sources — Meta, Microsoft, Foursquare, BrightQuery, AllThePlaces and others — under CDLA-Permissive-2.0, Apache-2.0 and CC0-1.0); OpenStreetMap still decides where everything stands.
             </p>
             <div className="mt-3 text-xs text-[#aab4d4]">
               <RefreshStatusLine status={status} mutation={refresh} />
@@ -1032,10 +1037,39 @@ function GameScreen({
                 <p>Construction permits nearby: {liveQuery.data.construction.length} (NYC DOT; permit windows can be part-time, so cones mark work without falsely closing streets)</p>
                 {liveQuery.data.construction.slice(0, 3).map((w, i) => <p key={i}>· {w.street}{w.purpose ? ` — ${w.purpose}` : ""}</p>)}
                 <p>Permitted events: {liveQuery.data.events.length} · film shoots: {liveQuery.data.filmShoots.length} (NYC Open Data, text locations)</p>
-                {liveQuery.data.events.slice(0, 3).map((e, i) => <p key={i}>· {e.name} — {e.location}</p>)}
+                {liveQuery.data.events.slice(0, 3).map((e, i) => <p key={i}>· {e.name} — {e.location.slice(0, 180)}</p>)}
                 {liveQuery.data.filmShoots.slice(0, 2).map((e, i) => <p key={`f${i}`}>· Film: {e.category} — {e.location}</p>)}
                 {liveQuery.data.sports.slice(0, 4).map((e, i) => <p key={`s${i}`}>· {e.title}{e.status ? ` (${e.status})` : ""}</p>)}
-                <p className="text-[#aab4d4]">Weather and air quality by Open-Meteo, alerts by the National Weather Service, scores from ESPN's public scoreboard. Missing feeds are omitted, never simulated as live. MTA realtime, ferry positions and Broadway schedules are not wired yet; Bus Time needs a key.</p>
+                <p>MTA service alerts right now: {liveQuery.data.transitAlerts.length} (GTFS-Realtime, on the station boards and bus cards too)</p>
+                {liveQuery.data.transitAlerts.slice(0, 5).map((a, i) => <p key={`a${i}`}>· {a.routes.join(" ")} — {a.headline}</p>)}
+                {liveQuery.data.nearby.sanitation && <p>Sanitation here: DSNY {liveQuery.data.nearby.sanitation.district ?? ""} {liveQuery.data.nearby.sanitation.section ?? ""} · refuse {liveQuery.data.nearby.sanitation.refuse ?? "—"}{liveQuery.data.nearby.sanitation.recycling ? ` · recycling ${liveQuery.data.nearby.sanitation.recycling}` : ""}{liveQuery.data.nearby.sanitation.organics ? ` · organics ${liveQuery.data.nearby.sanitation.organics}` : ""}{liveQuery.data.nearby.sanitation.bulk ? ` · bulk ${liveQuery.data.nearby.sanitation.bulk}` : ""} (DSNY frequencies; bags come out the evening before)</p>}
+                {liveQuery.data.nearby.rats && <p>Rats: {liveQuery.data.nearby.rats.inspections} Health Department inspections within about a mile this year, {liveQuery.data.nearby.rats.active} failed for rat activity — the rats you meet stand on that record (NYC Rat Map data)</p>}
+                {liveQuery.data.nearby.calls311 && <p>311 nearby, last 7 days: {liveQuery.data.nearby.calls311.total} street-life calls · {liveQuery.data.nearby.calls311.noise} noise · {liveQuery.data.nearby.calls311.rodent} rodent{liveQuery.data.nearby.calls311.top.length ? ` · most: ${liveQuery.data.nearby.calls311.top.map((t) => `${t.type} ${t.count}`).join(", ")}` : ""}</p>}
+                {liveQuery.data.nearby.calls311?.recent.slice(0, 3).map((c, i) => <p key={`c${i}`}>· {c.date} {c.type}{c.descriptor ? ` — ${c.descriptor}` : ""}{c.address ? ` · ${c.address}` : ""}</p>)}
+                {liveQuery.data.nearby.foodGrades.length > 0 && <p>Restaurant grades nearby: {liveQuery.data.nearby.foodGrades.length} inspected (DOHMH, latest grade each) · {liveQuery.data.nearby.foodGrades.slice(0, 4).map((f) => `${f.name} ${f.grade}`).join(" · ")}</p>}
+                {liveQuery.data.nearby.trees && <p>Street trees: {liveQuery.data.nearby.trees.count} alive in the 2015 census nearby{liveQuery.data.nearby.trees.top.length ? ` · ${liveQuery.data.nearby.trees.top.map((t) => `${t.name} ${t.count}`).join(", ")}` : ""}</p>}
+                {liveQuery.data.nearby.trafficSpeeds && <p>DOT traffic speeds: {liveQuery.data.nearby.trafficSpeeds.averageMph} mph average on the nearest links{liveQuery.data.nearby.trafficSpeeds.asOf ? `, as of ${liveQuery.data.nearby.trafficSpeeds.asOf.slice(0, 16).replace("T", " ")}` : ""} — the feed's own date, not a claim about this minute</p>}
+                {liveQuery.data.nearby.collisions && <p>Collisions within about a mile, last {liveQuery.data.nearby.collisions.days} days: {liveQuery.data.nearby.collisions.crashes} crashes, {liveQuery.data.nearby.collisions.injured} people injured, {liveQuery.data.nearby.collisions.killed} killed (NYPD)</p>}
+                {liveQuery.data.nearby.counter && <p>Nearest DOT counter: {liveQuery.data.nearby.counter.name}, {liveQuery.data.nearby.counter.distM} m · {liveQuery.data.nearby.counter.latest.map((c) => `${c.mode}${c.direction ? ` ${c.direction}` : ""} ${c.count}`).join(", ")}{liveQuery.data.nearby.counter.at ? ` at ${liveQuery.data.nearby.counter.at.slice(0, 16).replace("T", " ")}` : ""} (15-minute counts)</p>}
+                {liveQuery.data.nearby.harbor && <p>Harbor water: station {liveQuery.data.nearby.harbor.station ?? "?"} sampled {liveQuery.data.nearby.harbor.date}{liveQuery.data.nearby.harbor.temperatureC != null ? ` · ${liveQuery.data.nearby.harbor.temperatureC}°C` : ""}{liveQuery.data.nearby.harbor.dissolvedOxygen != null ? ` · dissolved oxygen ${liveQuery.data.nearby.harbor.dissolvedOxygen} mg/L` : ""} (DEP, sampled, not live)</p>}
+                {liveQuery.data.nearby.ferryRidership && <p>Staten Island Ferry ridership {liveQuery.data.nearby.ferryRidership.date}: {liveQuery.data.nearby.ferryRidership.whitehall?.toLocaleString()} from Whitehall, {liveQuery.data.nearby.ferryRidership.stGeorge?.toLocaleString()} from St. George (DOT) · the boats in game are rideable at both terminals</p>}
+                {liveQuery.data.nearby.meters && <p>Parking meters nearby: {liveQuery.data.nearby.meters.active} active of {liveQuery.data.nearby.meters.count} (DOT)</p>}
+                {liveQuery.data.nearby.cityAtWork && <p>The city at work, fiscal {liveQuery.data.nearby.cityAtWork.fiscalYear}: {liveQuery.data.nearby.cityAtWork.people.toLocaleString()} people on the payroll, aggregate by agency only — {liveQuery.data.nearby.cityAtWork.agencies.slice(0, 6).map((a) => `${a.name.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())} ${a.people.toLocaleString()}`).join(" · ")}</p>}
+                {liveQuery.data.nearby.pavement && <p>Pavement nearby: {liveQuery.data.nearby.pavement.average} average rating over {liveQuery.data.nearby.pavement.segments} DOT segments{liveQuery.data.nearby.pavement.worst[0] ? ` · roughest ${liveQuery.data.nearby.pavement.worst[0].street} at ${liveQuery.data.nearby.pavement.worst[0].rating}` : ""}</p>}
+                {liveQuery.data.nearby.resurfacing.slice(0, 3).map((r, i) => <p key={`r${i}`}>· Resurfacing {r.date}: {r.street}{r.from ? ` from ${r.from}` : ""}{r.to ? ` to ${r.to}` : ""}{r.shift ? ` · ${r.shift}` : ""}{r.distM ? ` · ${r.distM} m` : ""}</p>)}
+                {liveQuery.data.nearby.floodNet[0] && <p>FloodNet latest street flooding: {liveQuery.data.nearby.floodNet[0].sensor}{liveQuery.data.nearby.floodNet[0].started ? ` · ${liveQuery.data.nearby.floodNet[0].started.slice(0, 16).replace("T", " ")}` : ""}{liveQuery.data.nearby.floodNet[0].maxInches != null ? ` · ${liveQuery.data.nearby.floodNet[0].maxInches} inches deep` : ""}</p>}
+                {liveQuery.data.nearby.linkNyc && <p>LinkNYC kiosks nearby: {liveQuery.data.nearby.linkNyc.count}, standing where OTI records them</p>}
+                {liveQuery.data.nearby.markets[0] && <p>Nearest farmers market: {liveQuery.data.nearby.markets[0].name}, {liveQuery.data.nearby.markets[0].distM} m{liveQuery.data.nearby.markets[0].days ? ` · ${liveQuery.data.nearby.markets[0].days}` : ""}{liveQuery.data.nearby.markets[0].hours ? ` · ${liveQuery.data.nearby.markets[0].hours}` : ""}</p>}
+                {liveQuery.data.nearby.gardens && liveQuery.data.nearby.gardens.count > 0 && <p>GreenThumb gardens nearby: {liveQuery.data.nearby.gardens.count}{liveQuery.data.nearby.gardens.nearest[0] ? ` · nearest ${liveQuery.data.nearby.gardens.nearest[0].name}, ${liveQuery.data.nearby.gardens.nearest[0].distM} m` : ""}</p>}
+                {liveQuery.data.nearby.diningOut && <p>Dining Out NYC nearby: {liveQuery.data.nearby.diningOut.count} licensed setups · {liveQuery.data.nearby.diningOut.roadway} roadway · {liveQuery.data.nearby.diningOut.sidewalk} sidewalk</p>}
+                {liveQuery.data.nearby.storefronts && <p>Storefronts reported {liveQuery.data.nearby.storefronts.year ?? ""} nearby: {liveQuery.data.nearby.storefronts.reported}, {liveQuery.data.nearby.storefronts.vacant} vacant at year end (Finance, aggregate)</p>}
+                {liveQuery.data.nearby.restrooms[0] && <p>Nearest public restroom: {liveQuery.data.nearby.restrooms[0].name}, {liveQuery.data.nearby.restrooms[0].distM} m{liveQuery.data.nearby.restrooms[0].hours ? ` · ${liveQuery.data.nearby.restrooms[0].hours}` : ""}</p>}
+                {liveQuery.data.nearby.pops && liveQuery.data.nearby.pops.count > 0 && <p>Privately owned public spaces nearby: {liveQuery.data.nearby.pops.count}{liveQuery.data.nearby.pops.nearest[0] ? ` · ${liveQuery.data.nearby.pops.nearest[0].name}, ${liveQuery.data.nearby.pops.nearest[0].distM} m` : ""} — yours by law, whatever the guard says</p>}
+                {liveQuery.data.nearby.litterBaskets && <p>DSNY litter baskets nearby: {liveQuery.data.nearby.litterBaskets.count}</p>}
+                {liveQuery.data.nearby.facilities && <p>Civic facilities nearby: {liveQuery.data.nearby.facilities.count} · {liveQuery.data.nearby.facilities.groups.slice(0, 4).map((g) => `${g.name} ${g.count}`).join(", ")}</p>}
+                {liveQuery.data.nearby.openStreets.slice(0, 3).map((o, i) => <p key={`o${i}`}>· Open Street: {o.street}{o.from ? ` from ${o.from}` : ""}{o.to ? ` to ${o.to}` : ""}{o.days ? ` · ${o.days}` : ""}</p>)}
+                {liveQuery.data.nearby.beach[0] && <p>Beach water latest sample: {liveQuery.data.nearby.beach[0].beach} {liveQuery.data.nearby.beach[0].date}{liveQuery.data.nearby.beach[0].enterococci != null ? ` · enterococci ${liveQuery.data.nearby.beach[0].enterococci}` : ""} (seasonal, dated)</p>}
+                <p className="text-[#aab4d4]">Missing feeds are omitted, never simulated as live, and stale feeds keep their own dates. Arrival countdowns are simulated headways on the real routes; the alerts beside them are the MTA's own. Air quality rides with the weather AQI (the city's own NYCCAS is an annual average). Broadway schedules are not wired; Bus Time and Mapillary need keys; fire dispatch lags months, so it stays out.</p>
               </div>
             ) : <p className="mt-1.5 text-xs text-[#aab4d4]">{liveQuery.isError ? "Live feeds did not answer; the city falls back without pretending." : "Asking the city…"}</p>}
             {hud && (
@@ -1074,6 +1108,71 @@ function GameScreen({
                     </button>
                   ))}
                 </div>
+                <h3 className="font-display mt-5 text-sm font-extrabold tracking-wide">SMALL STAKES</h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#c3cbe6]">
+                  The races New York already runs: a pizza against the clock from a real
+                  pizzeria to a mapped home, a ghost race against your own best run, and
+                  the oldest dream in the city — beat the crosstown bus to its stop.
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {([["challenge:pizza", "Pizza run"], ["challenge:ghost", "Ghost race"], ["challenge:bus", "Beat the bus"]] as [string, string][]).map(([id, label]) => (
+                    <button key={id} type="button" onClick={() => { showPanel("none"); gameRef.current?.transitAction(id); gameRef.current?.focusGame(); }}
+                      className="rounded-full border border-[#ffd166]/60 px-3 py-1.5 text-[12px] font-extrabold text-[#fff0d0] transition active:scale-95">
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <h3 className="font-display mt-5 text-sm font-extrabold tracking-wide">
+                  NEIGHBORHOOD PASSPORT · {Object.keys(hud.progress.passport ?? {}).length}/{PASSPORT_HOODS.length}
+                </h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#aab4d4]">
+                  Stamped by actually being there, dated the New York day you arrived.
+                </p>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {PASSPORT_HOODS.map((hood) => {
+                    const stamp = hud.progress.passport?.[hood.name];
+                    return (
+                      <span key={hood.name} title={stamp ? `${hood.borough} · stamped ${stamp}` : hood.borough}
+                        className={stamp
+                          ? "rotate-[-2deg] rounded-md border-2 border-[#2ee06e]/70 px-2 py-1 text-[11px] font-extrabold tracking-wide text-[#d8ffe4]"
+                          : "rounded-md border border-white/12 px-2 py-1 text-[11px] font-bold text-[#6b7594]"}>
+                        {hood.name}{stamp ? ` · ${stamp.slice(5)}` : ""}
+                      </span>
+                    );
+                  })}
+                </div>
+                <h3 className="font-display mt-5 text-sm font-extrabold tracking-wide">THE CITY REMEMBERS YOU</h3>
+                {Object.values(hud.progress.memory ?? {}).length ? (
+                  <ul className="mt-1.5 space-y-1 text-xs leading-relaxed text-[#c3cbe6]">
+                    {Object.values(hud.progress.memory ?? {})
+                      .sort((a, b) => Math.abs(b.affinity) - Math.abs(a.affinity))
+                      .slice(0, 10)
+                      .map((m, i) => (
+                        <li key={i}>
+                          <span className={m.affinity >= 3 ? "font-bold text-[#2ee06e]" : m.affinity <= -3 ? "font-bold text-[#ff8a8a]" : "font-bold"}>
+                            {m.name}
+                          </span>
+                          {" "}— {m.affinity >= 6 ? "you are a regular" : m.affinity >= 3 ? "knows your face" : m.affinity <= -4 ? "has not forgotten" : m.affinity < 0 ? "wary of you" : "familiar"}
+                          {m.visits ? ` · ${m.visits} visits` : ""} · {m.note} · {m.last}
+                        </li>
+                      ))}
+                  </ul>
+                ) : (
+                  <p className="mt-1.5 text-xs leading-relaxed text-[#aab4d4]">
+                    Nobody yet. Buy from the same cart every day and the seller will start
+                    waving you over; punch a stranger and they will cross the street next time.
+                  </p>
+                )}
+                <h3 className="font-display mt-5 text-sm font-extrabold tracking-wide">GO INTO ANY HOME</h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#c3cbe6]">
+                  Walk up to any residential building and go in — lobby, elevator or stairs,
+                  hallway, apartments. The building's own public record decides what you
+                  find: PLUTO's lot (address, class, floors, homes, year built), HPD
+                  registration, DOB permits, ACRIS documents. A 1900 walkup is not a 2018
+                  condominium, and the plaque in the lobby shows the record it was built
+                  from. Open data only — no MLS, no broker feed, no listing photos, and
+                  never a claim about a real unit.
+                </p>
               </>
             )}
             <h3 className="font-display mt-5 text-sm font-extrabold tracking-wide">CONTROLS</h3>
@@ -1091,6 +1190,9 @@ function GameScreen({
               <li>Walk into mapped stores and do the real thing there; carts sell physical food you can eat, splash or throw. A frozen bagel is serious</li>
               <li>Heat builds gradually from repeated or serious offenses; one minor crash is not a star. At a full star, break line of sight and get distance, lay low in a crowd or between buildings, change clothes at a clothing store, respray at a body shop, or escape by subway. Quick travel waits until you are clear</li>
               <li>Taxis pick up fares. Swimming has limited energy. Busted, health empty or drowned is back to square one: score 0 and the same $80 starting stake as a reset</li>
+              <li>Any residential building opens: lobby, elevator or stairs, hall, homes — built from its PLUTO/HPD/DOB/ACRIS public record</li>
+              <li>The city remembers: regulars get waved over and charged less; people you hurt cross the street. Neighborhoods stamp your passport by being there</li>
+              <li>Real day: MTA alerts on the boards, the live sports feed on the stadium boards, permitted events standing on their real blocks. Trains rumble under the grates; the sax player is in Washington Square on Tuesdays</li>
               <li>Tap the minimap for the whole city</li>
             </ul>
             <h3 className="font-display mt-5 text-sm font-extrabold tracking-wide">REAL FACADES</h3>
@@ -1604,7 +1706,7 @@ function GameScreen({
                 )}
               </div>
             </div>
-            <div className="absolute right-4 bottom-[112px] z-20 flex touch-none gap-2">
+            <div className="absolute right-4 bottom-[116px] z-20 flex touch-none gap-2">
               <button type="button" aria-label={hud?.drivingType === "bicycle" || hud?.drivingType === "citibike" ? "Bike bell" : "Horn"} onPointerDown={(e) => { e.preventDefault(); gameRef.current?.horn(); }}
                 className="h-11 w-16 rounded-full border border-[#ffd166]/70 bg-[#0b0e1a]/82 text-[10px] font-extrabold tracking-widest text-[#ffd166] backdrop-blur-md active:scale-95">{hud?.drivingType === "bicycle" || hud?.drivingType === "citibike" ? "BELL" : "HORN"}</button>
               {(hud?.drivingType === "car" || hud?.drivingType === "bus") && (
@@ -1624,7 +1726,7 @@ function GameScreen({
                 label={hud?.drivingType === "bicycle" || hud?.drivingType === "citibike" ? "PEDAL" : hud?.drivingType === "scooter" || hud?.drivingType === "motorcycle" ? "THROTTLE" : "GAS"}
                 ariaLabel={hud?.drivingType === "bicycle" || hud?.drivingType === "citibike" ? "Pedal" : hud?.drivingType === "scooter" || hud?.drivingType === "motorcycle" ? "Throttle" : "Accelerate"}
                 resetSignal={inputReset} onHold={hold("gas")}
-                className="h-[92px] w-[68px] rounded-[22px] border-[#2ee06e]/60 bg-[#2ee06e]/20 text-[10px] tracking-wide text-[#d2ffe0]"
+                className="h-[72px] w-[68px] rounded-[22px] border-[#2ee06e]/60 bg-[#2ee06e]/20 text-[10px] tracking-wide text-[#d2ffe0]"
                 heldClassName="border-[#2ee06e] bg-[#2ee06e]/45"
               />
             </div>

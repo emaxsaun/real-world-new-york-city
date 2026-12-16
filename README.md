@@ -39,7 +39,43 @@ respawn somewhere else in the city with everything reset.
   built, streets and one-ways, bridges, parks, beaches, runways.
 - **Real businesses at real addresses** — chain storefronts in brand
   colours, delis, pizzerias, nail salons, ramen shops with solo booths.
-  Interiors match what each place actually is.
+  Interiors match what each place actually is, and mapped opening hours
+  decide whether the lights are on, the shutter is down, or breaking in
+  is about to become a police problem.
+- **A city that remembers you** — cart sellers, shopkeepers, doormen and
+  simulated New Yorkers remember purchases, shifts, tips, punches and
+  wrecked carts. Regulars get waved over and charged less; grudges cost
+  more; somebody you punched may cross the street. Memory fades over
+  real days, and no real person is tracked.
+- **The real city on the real day** — live sports on stadium and arena
+  boards, the MTA's own subway and bus service alerts beside simulated
+  arrival headways, and permitted parades and full street closures with
+  barricades, crowds and traffic that actually stops. Curb-lane and
+  sidewalk permits get cones without falsely closing the street.
+- **Small-stakes challenges** — pizza delivery against the clock, ghost
+  races against your own best run, and trying to beat a real crosstown
+  bus route on foot.
+- **A neighborhood passport** — 36 neighborhood anchors across the city,
+  stamped with the New York date when you actually go there.
+- **The sound of the place** — panning sirens with Doppler, trains
+  rumbling under sidewalk grates, weather and block-by-block street
+  sound, and an original procedural sax player in Washington Square on
+  Tuesdays. No recordings.
+- **Enterable homes** — residential buildings open from NYC open data:
+  PLUTO tax lots, HPD registration and DOB building class, recent DOB
+  permits, ACRIS recorded documents, and a strictly matched freely
+  licensed exterior photograph when Wikimedia Commons has one. Lobbies,
+  elevators and stairwells, hallways and apartments vary by era and
+  typology — brownstone, old-law and new-law tenement, prewar elevator,
+  garden apartment, postwar block, loft, tower. Every home is labeled a
+  presentation from the building's public record, never a real unit,
+  floor plan or listing. No MLS, broker feeds or listing photos.
+- **Every other door, too** — offices and coworking floors, hospitals
+  with emergency rooms, triage and wards, clinics and vets, police
+  precincts, firehouses, post offices, courthouses, libraries, museums,
+  schools, hotels, garages, warehouses, construction sites and the full
+  run of shops and restaurants. Elevators, escalators and upper floors
+  where the building calls for them.
 - **40 landmark photo fronts** — freely licensed photographs of the
   actual buildings (Broadway theatres, Apollo, Grand Central, Trinity
   Church, NYSE), perspective-rectified onto the mapped street wall.
@@ -49,21 +85,50 @@ respawn somewhere else in the city with everything reset.
   Roosevelt Island Tram.
 - **Real MTA transit** — every subway line and station from GTFS, with
   enterable stations (stairs, turnstiles, platforms, arrival boards),
-  transfers, and the full 345-route bus network. Walk aboard, sit or
-  hold a pole, get off at your stop.
+  transfers, elevated riding where the line really runs above ground,
+  and the full 345-route bus network. Walk aboard, sit or hold a pole,
+  get off at your stop.
+- **The Staten Island Ferry** — two orange boats on the real Whitehall to
+  St. George crossing, with walkable decks and DOT ridership in the city
+  panel. The crossing is compressed game service; no live boat position
+  is claimed.
 - **Vehicles** — cars, taxis, buses you can ride or drive, motorcycles,
   scooters, bicycles, and 2,520 real Citi Bike docks with live
   availability. Carjacking, damage, body shops, wanted level with heat
   that builds before stars.
 - **Living NPCs** — named people with homes, jobs, and daily routines
   tied to the clock; crowds flow to subway entrances at rush hour and
-  delis at lunch.
+  delis at lunch, put umbrellas up in rain and snow, and get their
+  phones out to film when you start something.
+- **Pick it up and cause a problem** — street props, chairs, lamps, pans,
+  bottles and more can be grabbed, carried, swung or thrown. Flip a
+  table, pull a tablecloth, walk into the kitchen. Staff, witnesses,
+  memory and police heat all have opinions.
+- **Impairment** — drinking, cannabis and nicotine bend the controls,
+  camera and steering for a while, with health and impaired-driving
+  consequences. Food, coffee and time help.
 - **Live city data** — real New York time (Day / Dusk / Live), weather,
   air quality, NOAA tides (the river breathes, but stays in the river),
-  Citi Bike availability, DOT construction, permitted events, sports
-  scores, seasons and holidays from the real date.
+  Citi Bike availability, DOT construction, permitted events, film
+  shoots, sports scores, seasons and holidays from the real date.
+- **The rest of the open-data city** — Health Department rat inspections
+  behind the NYC Rat Map (street and track rats scaled by the
+  neighborhood record, never claimed as tracked animals), DSNY trash and
+  recycling schedules with bags out the evening before collection, 311
+  street-life complaints, restaurant grades, street trees, traffic
+  speeds and collision counts, pedestrian counters, harbor quality,
+  ferry ridership, parking meters, aggregate city payroll, FloodNet,
+  pavement and resurfacing, LinkNYC, farmers markets, gardens, Dining
+  Out NYC, vacant-storefront aggregates, restrooms, privately owned
+  public spaces, litter baskets, beaches, facilities, Open Streets and
+  schools. Failed feeds are absent and stale feeds keep their own dates.
 - **Address teleport** — type any NYC address, corner, or place name and
   spawn on the sidewalk facing it. Locked while wanted, obviously.
+
+It is still a living prototype. OpenStreetMap has gaps, a tile can arrive
+late, and a real block can occasionally expose a bug that a hundred other
+blocks did not. The point is that the city is data, not a diorama: when
+the data or the systems improve, every neighborhood improves with them.
 
 ## How it works
 
@@ -71,7 +136,7 @@ One Bun process serves everything: a three.js client, a typed action API,
 and a SQLite database that caches the city.
 
 ```
-client/   React + three.js game (~23k lines in game.ts)
+client/   React + three.js game (~30k lines in game.ts)
 server/   Bun HTTP server, action API, OSM tile pipeline, live feeds
 ```
 
@@ -82,6 +147,15 @@ server/   Bun HTTP server, action API, OSM tile pipeline, live feeds
   lookahead preloading, aggressive unloading, and a hard memory/texture
   budget so it stays playable on a phone. A daily in-process scheduler
   re-pulls stale tiles, so the city tracks the real one.
+- **Overture Places enrichment.** A pinned offline extract of Overture
+  Maps Places (2026-11-18.0) repairs category, subtype and brand where
+  OpenStreetMap is broad or thin — the difference between a restaurant,
+  an ice-cream shop, a deli and a market. OpenStreetMap stays
+  authoritative for geometry, entrances and names; unmatched points are
+  not spawned as floating storefronts.
+- **Building records on demand.** PLUTO is the spine, joined to HPD, DOB
+  and ACRIS public records only when you try a door. Owner and party
+  names are deliberately never queried.
 - **Procedural everything else.** Facades are generated from OSM colour,
   material, year built, and building kind — brick, brownstone, glass,
   limestone — with recessed windows, cornices, fire escapes, and rooftop
@@ -89,17 +163,22 @@ server/   Bun HTTP server, action API, OSM tile pipeline, live feeds
   photogrammetry tiles, no paid map APIs.
 - **Transit from GTFS.** Subway routes, stations, transfer complexes,
   and shapes, plus all 345 bus routes with stops and shapes, baked in
-  from MTA static feeds. Headways are simulated on the real routes.
+  from MTA static feeds. Headways are simulated on the real routes;
+  service alerts are the MTA's real GTFS-Realtime alerts.
 - **Live feeds, key-free.** Open-Meteo weather/AQI, National Weather
-  Service alerts, NOAA Battery tide, Citi Bike GBFS, NYC Open Data
-  (construction, events, film permits), ESPN scoreboard. Every feed is
-  isolated: one that doesn't answer is omitted, never faked.
-- **Per-browser saves.** An anonymous cookie gives each browser its own
-  progress — health, energy, score, cash, landmark discoveries.
+  Service alerts, NOAA Battery tide, Citi Bike GBFS, MTA alerts, NYC
+  Open Data, ESPN scoreboard. Every feed is isolated: one that doesn't
+  answer is omitted, never faked.
+- **Per-browser saves.** Each browser keeps its own progress — health,
+  energy, score, cash, city memory, passport stamps and landmark
+  discoveries.
 - **Phone-first performance.** Time-sliced tile building, spatial grids,
-  instanced meshes with proper GPU disposal on unload, and a quality
-  governor that sheds pixels, shadows, and crowd density before it sheds
-  frame rate.
+  instanced meshes with proper GPU disposal on unload, lossless-compacted
+  bus, subway and city-map data, and a quality governor that sheds
+  pixels, shadows, and crowd density before it sheds frame rate.
+  Landmark photographs stream at half size — about 22% of the original
+  bytes — and only the nearest fronts upgrade to full size when you are
+  close enough to see the difference.
 
 Stack: Bun, TypeScript, React, three.js, TanStack Query, Drizzle ORM,
 Zod, Tailwind CSS, SQLite.
@@ -111,7 +190,7 @@ licenses. Map data © OpenStreetMap contributors (ODbL).
 
 Requires [Bun](https://bun.sh) 1.4+.
 
-```bash
+```
 bun install
 bun run build
 bun run start        # http://localhost:10000
@@ -119,7 +198,7 @@ bun run start        # http://localhost:10000
 
 For development with watch mode:
 
-```bash
+```
 bun run dev
 ```
 
@@ -128,7 +207,7 @@ Environment variables:
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PORT` | `10000` | HTTP port |
-| `DATABASE_PATH` | `./app.db` | SQLite file (city cache + progress) |
+| `DATABASE_PATH` | `./data/app.db` | SQLite file (city cache + progress) |
 | `DAILY_REFRESH_HOUR` | `4` | New York hour for the daily OSM re-pull |
 | `NODE_ENV` | — | Set to `production` when deploying |
 
@@ -149,30 +228,29 @@ disk on the free tier, so the city cache and progress reset on restart
 and the service spins down when idle. Fine for a proof of concept; use a
 paid instance with the disk when persistence matters.
 
-Any Docker host works the same way: build the image, mount a volume for
-`DATABASE_PATH`, expose the port.
+Any Docker host works the same way: build the image, mount a volume for `DATABASE_PATH`, expose the port.
 
 ## Roadmap
 
-- NPC memory — shopkeepers who know your face, a hot dog guy who waves,
-  someone you punched last Tuesday crossing the street.
-- Real-city-real-day — live scores on stadium boards, real train delays
-  on arrival boards, parades actually blocking Fifth Avenue.
-- Small-stakes challenges — pizza delivery against the clock, ghost races
-  across town, beat the crosstown bus on foot.
-- Neighborhood passport — stamps for eating in Flushing, shooting hoops
-  in Harlem, riding every line.
-- Sound of the place — subway rumble through the sidewalk, panning
-  sirens, a sax player in the station on Tuesdays.
-- Eventually: flying planes, multiplayer (hundreds of people in one
-  instance of New York causing havoc), and expanding beyond NYC to
-  anywhere with a valid address.
+The last roadmap — NPC memory, real-city-real-day, small-stakes
+challenges, the neighborhood passport, and the sound of the place — is
+in the game now, along with enterable homes and just about every other
+door in the city.
+
+Next, eventually:
+
+- Flying planes.
+- Multiplayer — hundreds of people in one instance of New York causing
+  havoc.
+- Expanding beyond NYC to anywhere with a valid address.
 
 ## Credits
 
 Map data © OpenStreetMap contributors, available under the Open Database
-License. Transit data from the MTA. Landmark photographs from Wikimedia
-Commons under their respective Creative Commons licenses — full credits
-in [DATA-SOURCES.md](DATA-SOURCES.md). Chain storefronts are drawn
-locally from brand colours and wordmarks; trademarks belong to their
-owners. This is a non-commercial fan-made city.
+License. Places enrichment from Overture Maps, with per-record source
+licenses retained. Transit data from the MTA. Building and city-life
+records from NYC Open Data. Landmark photographs from Wikimedia Commons
+under their respective Creative Commons licenses — full credits in
+[DATA-SOURCES.md](DATA-SOURCES.md). Chain storefronts are drawn locally
+from brand colours and wordmarks; trademarks belong to their owners.
+This is a non-commercial fan-made city.

@@ -80,7 +80,8 @@ storefrontMaterial,
 subwayTileTexture,
 trainInteriorTexture,
 trainSideTexture,
-tunnelWallTexture,
+stationCeilingTexture,
+  tunnelWallTexture,
 streetSignTexture,
 stadiumWallTexture,
 landmarkFallbackTexture,
@@ -93,6 +94,13 @@ basketballCourtTexture,
 stadiumSeatTexture,
 subwaySignTexture,
 waterTexture,
+homeArtTexture,
+homeFloorTexture,
+homeRugTexture,
+homeTileTexture,
+homeWallTexture,
+type HomeFloorKind,
+type HomeWallKind,
 type BrandDef,
 type LightMode,
 } from "./textures";
@@ -119,6 +127,8 @@ export interface Building {
   architecture?: string | null;
   address?: string | null;
   pts: number[];
+  /** Courtyard rings of a multipolygon building. */
+  holes?: number[][];
 }
 export interface Road {
   /** The OpenStreetMap way id, when the snapshot carries it. */
@@ -299,6 +309,7 @@ export interface Landmark {
 interface Poly {
   index: number;
   pts: [number, number][];
+  holes: [number, number][][];
   minX: number;
   maxX: number;
   minZ: number;
@@ -309,6 +320,8 @@ interface Poly {
   area: number;
   minHeight?: number;
   name?: string | null;
+  /** Suppressed in the draw (parts/duplicates/clear lots): no collider either. */
+  hidden?: boolean;
 }
 
 function pairs(flat: number[]): [number, number][] {
@@ -328,10 +341,16 @@ function toPoly(b: Building, index: number): Poly {
     const [nx, nz] = pts[(i + 1) % pts.length] ?? [x, z];
     twiceArea += x * nz - nx * z;
   });
+  const holes = (b.holes ?? []).map(pairs).filter((h) => h.length >= 3);
+  const holeArea = holes.reduce((sum, h) => {
+    let t = 0;
+    h.forEach(([x, z], i) => { const [nx, nz] = h[(i + 1) % h.length] ?? [x, z]; t += x * nz - nx * z; });
+    return sum + Math.abs(t) / 2;
+  }, 0);
   return {
-    index, pts, minX, maxX, minZ, maxZ, height: b.height, minHeight: b.minHeight ?? 0,
+    index, pts, holes, minX, maxX, minZ, maxZ, height: b.height, minHeight: b.minHeight ?? 0,
     cx: sx / Math.max(1, pts.length), cz: sz / Math.max(1, pts.length), name: b.name ?? null,
-    area: Math.abs(twiceArea) / 2,
+    area: Math.max(1, Math.abs(twiceArea) / 2 - holeArea),
   };
 }
 
@@ -503,6 +522,73 @@ function closestOnPoly(x: number, z: number, pts: [number, number][]) {
   return best;
 }
 
+/** Inside the building material, not its courtyard. */
+function pointInBuilding(x: number, z: number, p: Poly): boolean {
+  return pointInPoly(x, z, p.pts) && !p.holes.some((h) => pointInPoly(x, z, h));
+}
+function closestOnBuilding(x: number, z: number, p: Poly) {
+  let best = closestOnPoly(x, z, p.pts);
+  for (const h of p.holes) {
+    const c = closestOnPoly(x, z, h);
+    if (c.dist < best.dist) best = c;
+  }
+  return best;
+}
+
+/** The Staten Island Ferry's mapped geometry, shared by tile land,
+ * dry-ground logic, boarding, collision and the boats themselves.
+ * OpenStreetMap route way 29185504, read 2026-12-16: Whitehall stop
+ * node 701654214 at (-2321, 6395.4) and St. George stop node 3458200087
+ * at (-7279.6, 12678.8). A stop position is the terminal edge, not a
+ * boat center — centering a 92 m hull on one put half the ferry over
+ * the pavement, and the old hand-placed St. George dock sat inside the
+ * terminal footprint outright. Each dock center is therefore 52 m
+ * from its stop node along the mapped route, in the slip, with the
+ * whole hull clear of the terminal wall. Boarding anchors are the real
+ * entrances and terminal ground (Whitehall way 38868195, St. George
+ * way 241853804), never an invisible circle hundreds of meters from
+ * the boat the player is watching. */
+const FERRY_TERMINALS = [
+  { name: "Whitehall Terminal", short: "Whitehall", x: -2338, z: 6288,
+    dock: { x: -2310.5, z: 6446.3 },
+    anchors: [[-2338, 6288], [-2326, 6362], [-2278, 6348], [-2385, 6336]] as [number, number][] },
+  { name: "St. George Terminal", short: "St. George", x: -7405, z: 12620,
+    dock: { x: -7234.1, z: 12653.7 },
+    anchors: [[-7405, 12620], [-7360, 12675], [-7365, 12775], [-7485, 12680], [-7265, 12650]] as [number, number][] },
+] as const;
+const FERRY_ROUTE: [number, number][] = [
+  [-2310.5, 6446.3], [-2306.6, 6465], [-2304.7, 6478.1], [-2306, 6494.1],
+  [-2312, 6514.6], [-2325.1, 6539.8], [-2344.1, 6561.9], [-2367.7, 6580.3],
+  [-2396, 6596.2], [-2937.2, 6871.4], [-3055.5, 6938.9], [-3176, 7017.2],
+  [-3274.7, 7094.8], [-3366.7, 7183.9], [-3472, 7299.7], [-3574.2, 7429.3],
+  [-3707.3, 7605.9], [-3971.1, 7986.3], [-4276, 8463.8], [-4587.2, 8974.8],
+  [-4764.7, 9278.2], [-4929.4, 9579.8], [-5712.2, 11165.7], [-5812, 11344.1],
+  [-5923.1, 11519], [-6018.8, 11659.8], [-6127.5, 11800.5], [-6258, 11944.1],
+  [-6391.3, 12078.5], [-6532.7, 12201.8], [-6688.7, 12326.2], [-6845.6, 12439.4],
+  [-7234.1, 12653.7],
+];
+/** The two slips as oriented water rectangles: hull plus working room,
+ * from the terminal wall out into the harbor. The coarse 20 m land
+ * cells may not pave them, and dry-ground logic agrees with the eye. */
+const FERRY_SLIPS = [
+  { x: -2308.9, z: 6454.1, rot: 0.204, halfW: 14, halfL: 58 },
+  { x: -7227.1, z: 12649.8, rot: 2.075, halfW: 14, halfL: 58 },
+] as const;
+function ferrySlipAt(x: number, z: number, pad = 0): boolean {
+  return FERRY_SLIPS.some((s) => {
+    const dx = x - s.x, dz = z - s.z;
+    if (Math.abs(dx) > 90 || Math.abs(dz) > 90) return false;
+    const c = Math.cos(s.rot), sn = Math.sin(s.rot);
+    return Math.abs(dx * c - dz * sn) <= s.halfW + pad &&
+      Math.abs(dx * sn + dz * c) <= s.halfL + pad;
+  });
+}
+function ferryTerminalDist(end: number, x: number, z: number): number {
+  const t = FERRY_TERMINALS[end];
+  if (!t) return Infinity;
+  return Math.min(...t.anchors.map(([ax, az]) => Math.hypot(ax - x, az - z)));
+}
+
 /** Deterministic pseudo-random from an OSM id, so a building keeps its look. */
 function seeded(id: number): number {
   let n = Math.abs(Math.floor(id)) % 2147483647 || 1;
@@ -552,6 +638,26 @@ export function normalizedPlaceKind(place: Pick<Place, "name" | "kind" | "sub">)
   if (/hair/.test(sub)) return "hairdresser";
   if (/massage|spa/.test(sub)) return "massage";
   if (/dent/.test(sub)) return "dentist";
+  // Specific mapped subtypes beat broad restaurant/shop kinds. This is
+  // the Ample Hills class: the plaque could say "ice cream" while the
+  // room builder still received seated dining.
+  if (/ice[_ ]?cream|gelato|frozen yogurt/.test(sub)) return "ice_cream";
+  if (/confectionery|chocolate|candy|dessert/.test(sub)) return "confectionery";
+  if (/\bdeli\b|delicatessen|sandwich/.test(sub) && ["restaurant","cafe","fast_food","food","shop","yes"].includes(kind)) return "deli";
+  if (/supermarket|grocery/.test(sub)) return "supermarket";
+  if (/bakery|pastry/.test(sub) && ["restaurant","cafe","fast_food","shop","yes"].includes(kind)) return "bakery";
+  if (/\b(ice cream|creamery|gelato|frozen yogurt)\b/.test(n)) return "ice_cream";
+  if (/\b(chocolate|candy|confectionery)\b/.test(n) && ["restaurant","cafe","shop","yes","general","gift"].includes(kind)) return "confectionery";
+  if (/\b(deli|delicatessen)\b/.test(n) && ["restaurant","cafe","fast_food","food","shop","yes","convenience"].includes(kind)) return "deli";
+  if (/\b(gourmet market|market ?place|food market|grocery|supermarket)\b/.test(n) &&
+      ["restaurant","cafe","fast_food","food","shop","yes","general"].includes(kind)) return "deli";
+  if (/\b(liquor|wine shop|wine store|spirits)\b/.test(n) && !["bar","pub","restaurant"].includes(kind)) return "alcohol";
+  if (/\b(pet shop|pet store|pet supplies)\b/.test(n)) return "pet";
+  if (/\b(toy store|toys)\b/.test(n) && ["shop","yes","general","gift"].includes(kind)) return "toys";
+  if (/\b(butcher|meat market)\b/.test(n)) return "butcher";
+  if (/\b(seafood market|fish market)\b/.test(n)) return "seafood";
+  if (/\b(arcade|pinball)\b/.test(n) && !["bar","pub"].includes(kind)) return "amusement_arcade";
+  if (/\b(gas station|service station)\b/.test(n)) return "fuel";
   if (/\b(nails?|manicure|pedicure)\b/.test(n)) return "nail_salon";
   if (/\b(barber|hair salon|hair studio|haircut|salon)\b/.test(n) && ["beauty","beauty_salon","hairdresser","shop","yes","general","convenience"].includes(kind)) return "hairdresser";
   if (/\b(laundromat|laundry|dry clean)/.test(n)) return "laundry";
@@ -579,6 +685,28 @@ export function normalizedPlaceKind(place: Pick<Place, "name" | "kind" | "sub">)
     funeral_directors: "funeral", optician: "optician", photo: "photo_studio",
     caterer: "deli", electrician: "repair", plumber: "repair", carpenter: "repair",
     tailor: "repair", shoemaker: "repair", locksmith: "repair", watchmaker: "repair",
+    jewelry: "jewelry", jewellery: "jewelry", watches: "jewelry", gift: "gift",
+    souvenir: "gift", variety: "variety_store", dollar: "variety_store",
+    organic: "health_food", health: "health_food", stationery: "stationery",
+    newsagent: "stationery", kiosk: "variety_store", marketplace: "marketplace",
+    food_court: "food_court", icecream: "ice_cream", chocolate: "confectionery",
+    candy: "confectionery", fish: "seafood", meat: "butcher", pet_shop: "pet",
+    toy: "toys", games: "electronics", video: "electronics", anime: "electronics",
+    comic: "books", art: "gallery", craft: "gallery", antiques: "gallery",
+    furniture: "hardware", appliance: "electronics", electrical: "hardware",
+    garden_centre: "florist", cosmetics: "beauty_salon", perfumery: "beauty_salon",
+    bag: "clothes", leather: "clothes", baby_goods: "clothes", charity: "clothes",
+    pawnbroker: "variety_store", lottery: "variety_store", copyshop: "copyshop",
+    storage: "office", casino: "amusement_arcade", gambling: "amusement_arcade",
+    bowling_alley: "amusement_arcade", escape_game: "amusement_arcade",
+    public_bath: "massage", sauna: "massage", tanning: "beauty_salon",
+    tattoo: "beauty_salon", piercing: "beauty_salon", veterinary: "veterinary",
+    animal_boarding: "pet", car_wash: "car_repair", car_parts: "hardware",
+    tyres: "hardware", bicycle: "bicycle", outdoor: "sports", fishing: "sports",
+    hunting: "sports", medical_supply: "pharmacy", hearing_aids: "clinic",
+    mobility: "clinic", orthopedic: "clinic", guest_house: "hotel", motel: "hotel",
+    aquarium: "museum", zoo: "museum", attraction: "museum", tourism: "museum",
+    concert_hall: "theatre", music_venue: "nightclub", social_centre: "community_centre",
   };
   kind = aliases[kind] ?? kind;
   return kind;
@@ -796,7 +924,7 @@ const ROAD_PRIORITY: Record<string, number> = {
 };
 const roadSurfaceY = (cls: string) => 0.15 + (ROAD_PRIORITY[cls] ?? 0.03) * 0.25;
 const sidewalkSurfaceY = (_cls: string) => 0.06;
-const PED_SURFACE_Y = 0.262;
+const PED_SURFACE_Y = 0.232;
 const HIGHWAY_CLASSES = new Set([
   "motorway", "motorway_link", "trunk", "trunk_link",
   "primary_link", "secondary_link", "tertiary_link", "runway", "taxiway",
@@ -1530,12 +1658,24 @@ class CityAudio {
     set(this.ambient.staticGain, mix.radio * 0.012);
     if (mix.sirens && now > this.sirenAt) {
       this.sirenAt = now + 18 + Math.random() * 35;
+      // A siren goes somewhere: it enters one ear, swells as it passes
+      // the block, drops in pitch the way a real one does, and leaves
+      // through the other ear. The old one sat in the middle of the head.
       const osc = this.ctx.createOscillator(); const gain = this.ctx.createGain(); const filter = this.ctx.createBiquadFilter();
-      osc.type = "sine"; filter.type = "lowpass"; filter.frequency.value = 1200;
-      gain.gain.setValueAtTime(0, now); gain.gain.linearRampToValueAtTime(0.018, now + 0.8);
-      gain.gain.setValueAtTime(0.018, now + 3.4); gain.gain.linearRampToValueAtTime(0, now + 5);
-      for (let i = 0; i < 7; i++) osc.frequency.linearRampToValueAtTime(i % 2 ? 720 : 980, now + i * 0.72);
-      osc.connect(filter).connect(gain).connect(this.master); osc.start(); osc.stop(now + 5.1);
+      const pan = this.ctx.createStereoPanner();
+      const dir = Math.random() < 0.5 ? 1 : -1;
+      osc.type = "sine"; filter.type = "lowpass"; filter.frequency.value = 1300;
+      pan.pan.setValueAtTime(-0.85 * dir, now);
+      pan.pan.linearRampToValueAtTime(0, now + 2.6);
+      pan.pan.linearRampToValueAtTime(0.85 * dir, now + 5.4);
+      gain.gain.setValueAtTime(0, now); gain.gain.linearRampToValueAtTime(0.012, now + 1.4);
+      gain.gain.linearRampToValueAtTime(0.03, now + 2.6);
+      gain.gain.linearRampToValueAtTime(0.01, now + 4.2); gain.gain.linearRampToValueAtTime(0, now + 5.6);
+      for (let i = 0; i < 9; i++) {
+        const drop = i * 0.68 > 2.6 ? 0.88 : 1.04; // doppler, roughly
+        osc.frequency.linearRampToValueAtTime((i % 2 ? 720 : 990) * drop, now + i * 0.68);
+      }
+      osc.connect(filter).connect(gain).connect(pan).connect(this.master); osc.start(); osc.stop(now + 5.8);
     }
     if (mix.birds && now > this.birdAt) {
       this.birdAt = now + 2.5 + Math.random() * 6;
@@ -1621,6 +1761,91 @@ class CityAudio {
     if (closing) { this.tone(1318, 0.22, 0.055); this.tone(880, 0.34, 0.055, "sine", undefined, 0.18); }
     else { this.tone(880, 0.2, 0.05); this.tone(1318, 0.32, 0.05, "sine", undefined, 0.16); }
   }
+  /** A train passing under the street: the rumble swells through the
+   * grate, rail joints clack in pairs, brakes sigh, and it is gone.
+   * Level and pan come from where the entrance actually is. */
+  trainPass(level: number, panValue: number) {
+    if (!this.ctx || !this.master || !this.noiseBuf) return;
+    const now = this.ctx.currentTime;
+    const v = Math.max(0, Math.min(1, level));
+    const pan = this.ctx.createStereoPanner();
+    pan.pan.value = Math.max(-0.9, Math.min(0.9, panValue));
+    pan.connect(this.master);
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf; src.loop = true; src.playbackRate.value = 0.55;
+    const filter = this.ctx.createBiquadFilter(); filter.type = "lowpass"; filter.frequency.value = 165;
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(0.16 * v, now + 1.6);
+    gain.gain.setValueAtTime(0.16 * v, now + 3.4);
+    gain.gain.linearRampToValueAtTime(0, now + 5.6);
+    src.connect(filter).connect(gain).connect(pan);
+    src.start(now); src.stop(now + 5.8);
+    const osc = this.ctx.createOscillator(); osc.type = "triangle"; osc.frequency.value = 46;
+    const og = this.ctx.createGain();
+    og.gain.setValueAtTime(0, now); og.gain.linearRampToValueAtTime(0.07 * v, now + 1.6);
+    og.gain.linearRampToValueAtTime(0, now + 5.4);
+    osc.connect(og).connect(pan); osc.start(now); osc.stop(now + 5.6);
+    for (let i = 0; i < 9; i++) {
+      const at = 0.7 + i * 0.52;
+      for (const off of [0, 0.13]) {
+        const clack = this.ctx.createBufferSource();
+        clack.buffer = this.noiseBuf; clack.loop = true;
+        const cf = this.ctx.createBiquadFilter(); cf.type = "bandpass"; cf.frequency.value = 480; cf.Q.value = 1.4;
+        const cg = this.ctx.createGain();
+        const swell = Math.sin(Math.min(1, (at + off) / 5.4) * Math.PI);
+        cg.gain.setValueAtTime(0.05 * v * swell, now + at + off);
+        cg.gain.exponentialRampToValueAtTime(0.0001, now + at + off + 0.09);
+        clack.connect(cf).connect(cg).connect(pan);
+        clack.start(now + at + off, Math.random() * 0.5); clack.stop(now + at + off + 0.14);
+      }
+    }
+  }
+  /** One phrase from the Tuesday sax player: a reed-ish saw through a
+   * lowpass with vibrato, breathing between phrases. Original lines,
+   * seeded by the phrase number so a set has shape. */
+  saxPhrase(level: number, panValue: number, phrase: number) {
+    if (!this.ctx || !this.master) return;
+    const now = this.ctx.currentTime;
+    const v = Math.max(0, Math.min(1, level));
+    if (v <= 0.02) return;
+    const pan = this.ctx.createStereoPanner();
+    pan.pan.value = Math.max(-0.9, Math.min(0.9, panValue));
+    pan.connect(this.master);
+    const scale = [233.08, 261.63, 311.13, 349.23, 392, 466.16, 523.25, 622.25];
+    let seed = 1237 + phrase * 977;
+    const rand = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    let step = 2 + Math.floor(rand() * 3);
+    let at = 0;
+    const notes = 5 + Math.floor(rand() * 5);
+    for (let i = 0; i < notes; i++) {
+      step = Math.max(0, Math.min(scale.length - 1, step + Math.floor(rand() * 5) - 2));
+      const dur = i === notes - 1 ? 1.1 : 0.26 + rand() * 0.4;
+      const freq = scale[step] as number;
+      const osc = this.ctx.createOscillator(); osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(freq * 0.985, now + at);
+      osc.frequency.exponentialRampToValueAtTime(freq, now + at + 0.07);
+      const vib = this.ctx.createOscillator(); vib.frequency.value = 5.4;
+      const vibGain = this.ctx.createGain();
+      vibGain.gain.setValueAtTime(0, now + at);
+      vibGain.gain.linearRampToValueAtTime(freq * 0.008, now + at + Math.min(0.4, dur));
+      vib.connect(vibGain).connect(osc.frequency);
+      const filter = this.ctx.createBiquadFilter(); filter.type = "lowpass";
+      filter.frequency.value = 1500; filter.Q.value = 1.1;
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now + at);
+      gain.gain.exponentialRampToValueAtTime(0.055 * v, now + at + 0.05);
+      gain.gain.setValueAtTime(0.05 * v, now + at + dur - 0.06);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + at + dur);
+      osc.connect(filter).connect(gain).connect(pan);
+      osc.start(now + at); osc.stop(now + at + dur + 0.05);
+      vib.start(now + at); vib.stop(now + at + dur + 0.05);
+      at += dur + (rand() < 0.3 ? 0.14 : 0.02);
+    }
+  }
+  /** The elevator arriving, and a passport stamp landing. */
+  ding() { this.tone(1568, 0.5, 0.05); this.tone(2093, 0.65, 0.028, "sine", undefined, 0.02); }
+  stamp() { this.noise(0.09, 300, 0.2); this.tone(98, 0.16, 0.14, "sine", 62); this.tone(1318, 0.3, 0.03, "sine", undefined, 0.09); }
   honk(distance = 0) {
     const now = performance.now();
     if (now - this.lastHonk < 650) return;
@@ -1909,14 +2134,14 @@ function signSprite(place: Place): THREE.Sprite {
     return lines.length ? lines : [name];
   };
   let fontSize = 44;
-  let lines = wrap(fontSize, 470);
+  let lines = wrap(fontSize, 360);
   if (lines.length > 2) {
     fontSize = 38;
-    lines = wrap(fontSize, 470);
+    lines = wrap(fontSize, 360);
   }
   if (lines.length > 3) {
     fontSize = 33;
-    lines = wrap(fontSize, 470);
+    lines = wrap(fontSize, 360);
   }
   const lineHeight = Math.round(fontSize * 1.18);
   const textW = Math.ceil(Math.max(...lines.map((line) => textWidth(line, fontSize))));
@@ -1956,7 +2181,7 @@ function signSprite(place: Place): THREE.Sprite {
   sprite.renderOrder = 40;
   sprite.userData.signName = name;
   sprite.userData.signLines = lines;
-  const h = (c.height / 88) * 1.05;
+  const h = (c.height / 88) * 0.74;
   sprite.scale.set((c.width / c.height) * h, h, 1);
   return sprite;
 }
@@ -2043,7 +2268,7 @@ function pickFacade(b: Building, ctx: BuildingContext): string {
     if (b.year < 1946) return b.height > 55 ? pick(["deco", "limestone", "deco"], r) : pick(["brick-buff", "deco", "brick-red", "hotel", "terracotta"], r);
     if (b.year < 1970) return pick(["panel", "concrete", "glass-bronze", "brick-buff"], r);
     if (b.year < 1996) return pick(["glass-dark", "glass-bronze", "concrete", "panel", "granite"], r);
-    return pick(["glass-teal", "glass-dark", "glass-silver", "glass-teal"], r);
+    return b.height <= 18 ? pick(["panel", "brick-buff", "glass-teal", "concrete"], r) : pick(["glass-teal", "glass-dark", "glass-silver", "glass-teal"], r);
   }
   if (b.kind === "hotel") return r < 0.5 ? "hotel" : "glass-dark";
   if (b.kind === "apartments") return pick(["brick-buff", "brick-red", "hotel", "panel"], r);
@@ -2068,7 +2293,13 @@ function buildingTint(b: Building, styleId: string): THREE.Color {
         THREE.MathUtils.clamp(target.b / Math.max(0.02, base.b), 0.3, 2.1),
       );
       // Most of the way to the real colour; full ratio would dye the glass.
-      return WHITE.clone().lerp(ratio, def.masonry ? 0.82 : 0.55);
+      const tinted = WHITE.clone().lerp(ratio, def.masonry ? 0.82 : 0.55);
+      // A mapped near-black colour in shade became a giant void on West
+      // 125th. Real black buildings still catch sky; lift the floor so
+      // windows and mullions always read.
+      const lum = 0.3 * tinted.r + 0.55 * tinted.g + 0.15 * tinted.b;
+      if (lum < 0.52) tinted.multiplyScalar(0.52 / Math.max(0.08, lum));
+      return tinted;
     } catch {
       // A colour word three.js does not know falls through to the seeded tint.
     }
@@ -2797,6 +3028,52 @@ export interface LiveCityData {
   events: { name: string; type: string; location: string; starts: string; ends: string; closure: string | null }[];
   filmShoots: { category: string; location: string; starts: string; ends: string }[];
   sports: { title: string; summary: string; status: string | null; startsAt: string | null }[];
+  /** The MTA's own active GTFS-Realtime service alerts, per route. */
+  transitAlerts: { mode: "subway" | "bus"; routes: string[]; headline: string }[];
+  /** The rest of the city's open feeds, each dated and isolated. */
+  nearby: {
+    rats: { inspections: number; active: number;
+      points: { x: number; z: number; activity: number; date: string }[] } | null;
+    calls311: { total: number; noise: number; rodent: number;
+      top: { type: string; count: number }[];
+      recent: { type: string; descriptor: string | null; address: string | null; date: string; status: string | null }[] } | null;
+    foodGrades: { name: string; grade: string; score: number | null; cuisine: string | null; date: string; x: number; z: number }[];
+    trees: { count: number; top: { name: string; count: number }[];
+      points: { x: number; z: number; dbh: number }[] } | null;
+    trafficSpeeds: { asOf: string | null; averageMph: number; links: { name: string; speed: number }[] } | null;
+    collisions: { days: number; crashes: number; injured: number; killed: number; latest: string | null } | null;
+    counter: { name: string; modes: string | null; distM: number; at: string | null;
+      latest: { mode: string; direction: string | null; count: number }[] } | null;
+    harbor: { station: string | null; date: string; temperatureC: number | null;
+      dissolvedOxygen: number | null; salinity: number | null } | null;
+    ferryRidership: { date: string; whitehall: number | null; stGeorge: number | null } | null;
+    meters: { count: number; active: number } | null;
+    cityAtWork: { fiscalYear: number; people: number;
+      agencies: { name: string; people: number; regularHours: number; overtimeHours: number }[] } | null;
+    floodNet: { sensor: string; started: string | null; maxInches: number | null; minutes: number | null }[];
+    pavement: { segments: number; average: number; worst: { street: string; rating: number; inspection: string | null }[] } | null;
+    resurfacing: { date: string; street: string; from: string | null; to: string | null; work: string | null; shift: string | null; distM: number }[];
+    linkNyc: { count: number; generatedOn: string | null; points: { x: number; z: number; wifi: string | null; status: string | null }[] } | null;
+    markets: { name: string; days: string | null; hours: string | null; x: number; z: number; distM: number }[];
+    gardens: { count: number; nearest: { name: string; status: string | null; x: number; z: number; distM: number }[] } | null;
+    diningOut: { count: number; roadway: number; sidewalk: number } | null;
+    storefronts: { year: number | null; reported: number; vacant: number } | null;
+    restrooms: { name: string; open: string | null; hours: string | null; x: number; z: number; distM: number }[];
+    pops: { count: number; nearest: { name: string; type: string | null; hours: string | null; x: number; z: number; distM: number }[] } | null;
+    litterBaskets: { count: number } | null;
+    beach: { beach: string; date: string; enterococci: number | null; units: string | null }[];
+    facilities: { count: number; groups: { name: string; count: number }[]; nearest: { name: string; group: string | null; distM: number }[] } | null;
+    openStreets: { street: string; from: string | null; to: string | null; organizer: string | null; days: string | null }[];
+    schools: { code: string; name: string; type: string | null; category: string | null;
+      grades: string | null; building: string | null; address: string | null; x: number; z: number;
+      enrollment: number | null; capacity: number | null; utilization: number | null;
+      buildingEnrollment: number | null; buildingCapacity: number | null;
+      enrollmentAsOf: string | null; roomsAsOf: string | null;
+      rooms: { total: number; classrooms: number; science: number; art: number; music: number;
+        computer: number; library: number; gym: number; auditorium: number; cafeteria: number;
+        nurse: number; guidance: number; early: number; culinary: number; shop: number; dance: number } | null }[];
+    sanitation: { district: string | null; section: string | null; schedule: string | null; refuse: string | null; recycling: string | null; organics: string | null; bulk: string | null } | null;
+  };
   holiday: string | null;
   season: string;
 }
@@ -2815,7 +3092,80 @@ export interface PlayerProgress {
   inventory: Record<string, number>;
   heldItem: string | null;
   stats: Record<string, number>;
+  /** The city remembers you: people and counters with reason to. */
+  memory?: Record<string, { name: string; kind: string; affinity: number; visits: number; last: string; note: string }>;
+  /** Neighborhood passport: hood -> New York date first stamped. */
+  passport?: Record<string, string>;
+  /** Ghost races: route key -> best run, flat x,z about twice a second. */
+  ghosts?: Record<string, { seconds: number; path: number[] }>;
 }
+
+/** One building's NYC open-data public record (PLUTO, HPD, DOB, ACRIS),
+ * exactly as the server read it; failed sections are absent, not filled. */
+export interface BuildingRecord {
+  found: boolean;
+  address: string | null; bbl: string | null; borough: string | null; zip: string | null;
+  buildingClass: string | null; classLabel: string | null; landUse?: string | null;
+  floors: number | null; unitsResidential: number | null; unitsTotal: number | null;
+  yearBuilt: number | null; yearAltered: number | null;
+  buildingAreaSqFt: number | null; residentialAreaSqFt: number | null; lotAreaSqFt: number | null;
+  condoNumber: number | null; historicDistrict: string | null; landmark: string | null;
+  buildingsOnLot: number | null; retailAreaSqFt: number | null; garageAreaSqFt: number | null;
+  buildingFrontFt: number | null; buildingDepthFt: number | null; basementCode: string | null;
+  complexLot: boolean;
+  lotDistanceM: number | null;
+  hpd: { registered: boolean; lastRegistration: string | null; registrationEnds: string | null } | null;
+  hpdBuilding: {
+    dobClass: string | null; legalStories: number | null;
+    legalClassA: number | null; legalClassB: number | null; buildings: number;
+  } | null;
+  photo: { dataUri: string; title: string; artist: string | null; license: string | null; pageUrl: string } | null;
+  dob: { work: string; jobType: string | null; issued: string | null }[];
+  acris: { document: string; recorded: string | null; amount: number | null }[];
+  sources: string[];
+}
+
+/** The neighborhood passport: mapped OpenStreetMap neighborhood anchors
+ * (the same positions the city map labels), stamped by actually being
+ * there. */
+export const PASSPORT_HOODS: { name: string; x: number; z: number; borough: string }[] = [
+  { name: "Inwood", x: 5481, z: -12385, borough: "Manhattan" },
+  { name: "Harlem", x: 3376, z: -5550, borough: "Manhattan" },
+  { name: "Upper West Side", x: 850, z: -3233, borough: "Manhattan" },
+  { name: "Upper East Side", x: 2570, z: -1946, borough: "Manhattan" },
+  { name: "Midtown", x: 695, z: 591, borough: "Manhattan" },
+  { name: "Chelsea", x: -1352, z: 1281, borough: "Manhattan" },
+  { name: "Greenwich Village", x: -933, z: 2897, borough: "Manhattan" },
+  { name: "Chinatown", x: -906, z: 4621, borough: "Manhattan" },
+  { name: "Lower East Side", x: -110, z: 4683, borough: "Manhattan" },
+  { name: "Financial District", x: -2004, z: 5603, borough: "Manhattan" },
+  { name: "Roosevelt Island", x: 2636, z: 70, borough: "Manhattan" },
+  { name: "Williamsburg", x: 2703, z: 4829, borough: "Brooklyn" },
+  { name: "Bushwick", x: 5629, z: 7094, borough: "Brooklyn" },
+  { name: "Bedford-Stuyvesant", x: 3731, z: 8300, borough: "Brooklyn" },
+  { name: "Downtown Brooklyn", x: -107, z: 7395, borough: "Brooklyn" },
+  { name: "Park Slope", x: -40, z: 9785, borough: "Brooklyn" },
+  { name: "Flatbush", x: 2232, z: 11795, borough: "Brooklyn" },
+  { name: "Bay Ridge", x: -3180, z: 14026, borough: "Brooklyn" },
+  { name: "Canarsie", x: 7151, z: 12722, borough: "Brooklyn" },
+  { name: "Coney Island", x: -628, z: 20204, borough: "Brooklyn" },
+  { name: "Astoria", x: 4657, z: -1560, borough: "Queens" },
+  { name: "Long Island City", x: 3120, z: 1388, borough: "Queens" },
+  { name: "Jackson Heights", x: 8409, z: 261, borough: "Queens" },
+  { name: "Flushing", x: 14172, z: -827, borough: "Queens" },
+  { name: "Forest Hills", x: 11946, z: 4073, borough: "Queens" },
+  { name: "Jamaica", x: 14976, z: 6265, borough: "Queens" },
+  { name: "Rockaway", x: 13746, z: 19706, borough: "Queens" },
+  { name: "Mott Haven", x: 5277, z: -5676, borough: "The Bronx" },
+  { name: "Fordham", x: 7339, z: -11273, borough: "The Bronx" },
+  { name: "Arthur Avenue", x: 8061, z: -10456, borough: "The Bronx" },
+  { name: "Riverdale", x: 6671, z: -15870, borough: "The Bronx" },
+  { name: "Pelham Bay", x: 12831, z: -10303, borough: "The Bronx" },
+  { name: "St. George", x: -7980, z: 12629, borough: "Staten Island" },
+  { name: "New Dorp", x: -11025, z: 20489, borough: "Staten Island" },
+  { name: "Tottenville", x: -22041, z: 27710, borough: "Staten Island" },
+  { name: "Fort Lee", x: 1295, z: -10345, borough: "Across the bridge" },
+];
 
 export interface GameHandle {
   dispose: () => void;
@@ -2853,7 +3203,7 @@ export interface GameHandle {
   /** Go to an address: fetch and build that tile (chunked, so the page
    * stays alive), drop the old neighborhood, and stand on that sidewalk.
    * False when the spot is past the mapped region or its tile won't load. */
-  teleport: (x: number, z: number, signal?: AbortSignal) => Promise<boolean>;
+  teleport: (x: number, z: number, signal?: AbortSignal, destination?: string) => Promise<boolean>;
   /** Swap freshly re-pulled tiles in one at a time, in the same small
    * slices as streaming — never a whole-game rebuild for one area. */
   replaceTiles: (list: { tx: number; tz: number }[]) => void;
@@ -2873,6 +3223,9 @@ export interface GameHandle {
 export interface GameOptions {
   /** Fetch one tile of the city by grid coordinate, null outside the region. */
   fetchTile?: (tx: number, tz: number, fresh?: boolean) => Promise<WorldData | null>;
+  /** The open-data public record of the building at a game position. */
+  fetchBuilding?: (x: number, z: number,
+    hint?: { name: string | null; address: string | null; height: number }) => Promise<BuildingRecord | null>;
   onProgress?: (progress: PlayerProgress) => void;
   onSquareOne?: () => void;
 }
@@ -3054,6 +3407,31 @@ function signalState(signal: TrafficSignal, nowSeconds = Date.now() / 1000): Sig
   return t >= startB && t < startB + greenB ? "green" : t >= startB + greenB && t < startB + greenB + 3 ? "yellow" : "red";
 }
 
+type PhotoTier = "half" | "full";
+/** One photographed front actually built into a tile, with enough of its
+ * plane remembered to measure the player's distance to the wall itself —
+ * not to its center, which would call the end of Grand Central far away
+ * while the player was standing against it. */
+interface PhotoFrontRuntime {
+  building: string;
+  image: string;
+  imageHalf: string;
+  mat: THREE.MeshBasicMaterial;
+  fallback: THREE.Texture;
+  x: number;
+  z: number;
+  /** Unit vector along the front. */
+  dx: number;
+  dz: number;
+  halfWidth: number;
+  height: number;
+  tier: "fallback" | PhotoTier;
+  loading: PhotoTier | null;
+  wantFull: boolean;
+  alive: boolean;
+  failedAt: Record<PhotoTier, number>;
+}
+
 interface TileRuntime {
   key: string;
   tx: number; tz: number;
@@ -3069,11 +3447,12 @@ interface TileRuntime {
   pedRoutes: PedRoute[];
   pedSamples: PedSample[];
   trafficRoutes: TrafficRoute[];
-  places: { place: Place; x: number; z: number; nx: number; nz: number }[];
+  places: { place: Place; x: number; z: number; nx: number; nz: number; width?: number }[];
   facadeMeshes: { id: string; mesh: THREE.Mesh }[];
   shopMeshes: { id: string; mesh: THREE.Mesh }[];
   screenMats: THREE.MeshBasicMaterial[];
   photoMats: THREE.MeshBasicMaterial[];
+  photoFronts: PhotoFrontRuntime[];
   ownedMats: THREE.Material[];
   lampGlow: THREE.Points | null;
   lampPools: THREE.InstancedMesh | null;
@@ -3096,6 +3475,7 @@ interface TileRuntime {
   waterPolys: [number, number][][];
   stairs: { x: number; z: number; dx: number; dz: number; nx: number; nz: number; half: number; top: number; bottom: number; topOut: number; bottomOut: number }[];
   foliage: { x: number; z: number; r: number; kind: "shrub" | "flowers"; cool: number }[];
+  fireEscapes: { id:number;x:number;z:number;dx:number;dz:number;nx:number;nz:number;width:number;y0:number;levels:number;height:number;cx:number;cz:number;name:string|null }[];
   /** Runtime spatial buckets built once with the tile. The phone used to
    * rescan every footprint, street segment, collider and parked car in
    * several tiles for pedestrians, camera collision and physics each
@@ -3459,7 +3839,7 @@ export function createGame(
     let mat = brandMats.get(brand.id);
     if (!mat) {
       mat = new THREE.MeshBasicMaterial({
-        map: brandStorefrontTexture(brand), vertexColors: true, side: THREE.DoubleSide,
+        map: brandStorefrontTexture(brand), vertexColors: true, side: THREE.FrontSide,
       });
       mat.color.set(mode === "dusk" ? 0xc6cde0 : 0xffffff);
       brandMats.set(brand.id, mat);
@@ -3479,6 +3859,131 @@ export function createGame(
   const dynamicCars: DynamicCar[] = [];
   const spawn = { x: world.spawn.x, z: world.spawn.z };
   const pos = { x: spawn.x, z: spawn.z, y: 0 };
+
+  // Photographed fronts stream at half size. A Times Square spawn builds
+  // tiles holding dozens of theatre photographs, and fetching every one at
+  // full size made the pictures most of the first load — for fronts blocks
+  // away, behind other buildings, or a few hundred pixels tall on screen.
+  // The half-size set is about a fifth of the bytes and a quarter of the
+  // GPU texture memory. The original is not thrown away, though: standing
+  // across West 46th from the Rodgers is exactly where 512 px goes soft, so
+  // the nearest few fronts upgrade in place and downgrade again on leaving.
+  const photoLoader = new THREE.TextureLoader();
+  let photoTimer = 0;
+  let photoFullLoading = 0;
+  const releasePhotoTexture = (url: string) => {
+    const texture = photoTextures.get(url);
+    if (!texture) return;
+    const inUse = [...tiles.values()].some((tile) =>
+      tile.photoFronts.some((front) => front.alive && front.mat.map === texture));
+    if (!inUse) {
+      photoTextures.delete(url);
+      texture.dispose();
+    }
+  };
+  const applyPhotoTier = (front: PhotoFrontRuntime, tier: PhotoTier, texture: THREE.Texture) => {
+    if (!front.alive) return false;
+    // A load can finish after the player has crossed the threshold in the
+    // other direction. The current wish wins, except that a half-size
+    // picture always replaces the procedural fallback while the original
+    // is still on its way.
+    const shouldUse = tier === "full"
+      ? front.wantFull
+      : !front.wantFull || front.tier === "fallback";
+    if (!shouldUse) return false;
+    const wasFull = front.tier === "full";
+    const old = front.mat.map;
+    front.mat.map = texture;
+    front.mat.needsUpdate = true;
+    front.tier = tier;
+    if (old === front.fallback) front.fallback.dispose();
+    if (tier === "half" && wasFull) releasePhotoTexture(front.image);
+    return true;
+  };
+  const loadPhotoTier = (front: PhotoFrontRuntime, tier: PhotoTier) => {
+    if (!front.alive || front.loading) return;
+    const url = tier === "full" ? front.image : front.imageHalf;
+    const cached = photoTextures.get(url);
+    if (cached) {
+      applyPhotoTier(front, tier, cached);
+      return;
+    }
+    // A missing or interrupted picture keeps the honest named fallback (or
+    // the tier already on the wall) and tries again later, never in a loop.
+    if (performance.now() - front.failedAt[tier] < 15000) return;
+    front.loading = tier;
+    if (tier === "full") photoFullLoading++;
+    const finish = () => {
+      if (front.loading === tier) front.loading = null;
+      if (tier === "full") photoFullLoading = Math.max(0, photoFullLoading - 1);
+    };
+    photoLoader.load(url, (texture) => {
+      finish();
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.anisotropy = phone ? 4 : 8;
+      // A replacement tile can ask for the same front while the old tile's
+      // request is still in flight; one decoded texture serves both.
+      const existing = photoTextures.get(url);
+      const use = existing ?? texture;
+      if (existing) texture.dispose();
+      else photoTextures.set(url, texture);
+      if (!applyPhotoTier(front, tier, use) && tier === "full") releasePhotoTexture(url);
+    }, undefined, () => {
+      finish();
+      front.failedAt[tier] = performance.now();
+    });
+  };
+  const photoDistance = (front: PhotoFrontRuntime) => {
+    const along = THREE.MathUtils.clamp(
+      (pos.x - front.x) * front.dx + (pos.z - front.z) * front.dz,
+      -front.halfWidth,
+      front.halfWidth,
+    );
+    return Math.hypot(
+      pos.x - (front.x + front.dx * along),
+      pos.z - (front.z + front.dz * along),
+    );
+  };
+  const updatePhotoFronts = (dt: number) => {
+    photoTimer += dt;
+    if (photoTimer < 0.6) return;
+    photoTimer = 0;
+    const fronts = [...tiles.values()].flatMap((tile) => tile.photoFronts).filter((front) => front.alive);
+    if (!fronts.length) return;
+    // Detail is a screen-size question, so a tall front earns its original
+    // from farther away than a marquee-height one, and a phone — fewer
+    // pixels, harder memory budget — asks later and holds fewer. Software
+    // rendering holds only the one front being stood in front of.
+    const compact = phone || lowPower;
+    const cap = lowPower ? 1 : phone ? 3 : coarse ? 4 : 6;
+    const scale = compact ? 2.2 : coarse ? 2.8 : 3.2;
+    const measured = fronts.map((front) => {
+      const dist = photoDistance(front);
+      const fullAt = THREE.MathUtils.clamp(front.height * scale, compact ? 42 : 55, compact ? 95 : 140);
+      return { front, dist, fullAt, score: dist / fullAt };
+    }).sort((a, b) => a.score - b.score);
+    // Hysteresis on the way out: pacing one sidewalk must not fetch and
+    // free the same theatre every few seconds. The cap still wins, so a
+    // dense block keeps the fronts actually in front of the player.
+    const desired = new Set(
+      measured
+        .filter(({ front, dist, fullAt }) => dist <= fullAt * (front.tier === "full" ? 1.35 : 1))
+        .slice(0, cap)
+        .map(({ front }) => front),
+    );
+    for (const { front } of measured) {
+      front.wantFull = desired.has(front);
+      if (front.loading) continue;
+      if (front.wantFull) {
+        // Originals arrive one or two at a time, nearest first, so an
+        // upgrade never competes with the tile the player is walking into.
+        if (front.tier !== "full" && photoFullLoading < (compact ? 1 : 2)) loadPhotoTier(front, "full");
+      } else if (front.tier === "full" || front.tier === "fallback") {
+        loadPhotoTier(front, "half");
+      }
+    }
+  };
+
   /** Elevation of the deck or ground under the player; pos.y stays the
    * jump above it. */
   let groundY = 0;
@@ -3521,6 +4026,18 @@ export function createGame(
   const sunDirection = new THREE.Vector3(-240, 230, 90);
   let liveTimer = 0;
   let liveCity: LiveCityData | null = null;
+  /** Weather you can feel, from the live description/alerts only — the
+   * feed exposes no wind speed, so none is invented; gusts are game
+   * presentation scaled by what the description actually says. */
+  const weatherFeel = () => {
+    const w = `${liveCity?.weather?.description ?? ""} ${(liveCity?.weather?.alerts ?? []).join(" ")}`.toLowerCase();
+    const storm = /thunder|storm|blizzard|hurricane|tropical/.test(w);
+    const rain = /rain|drizzle|shower|thunder/.test(w);
+    const snow = /snow|sleet|blizzard|flurr/.test(w);
+    const heavy = storm || /heavy|downpour|torrential/.test(w);
+    const wind = storm ? 1 : /wind|gust|breezy|gale/.test(w) ? 0.72 : rain || snow ? 0.45 : 0.18;
+    return { rain, snow, storm, heavy, wind, text: w };
+  };
   const liveConstruction = new THREE.Group();
   scene.add(liveConstruction);
   let constructionCones: {x:number;z:number;y:number;vx:number;vz:number;tilt:number;tiltV:number;dirX:number;dirZ:number;spin:number;taken?:boolean}[] = [];
@@ -3650,9 +4167,9 @@ export function createGame(
   const buildingAt = (x: number, z: number, pad = 0): Poly | null => {
     for (const tile of tilesNear(x, z)) {
       for (const p of gridItems(tile.polyGrid, x, z, 75, pad > 0 ? 1 : 0)) {
-        if ((p.minHeight ?? 0) > 3) continue;
+        if (p.hidden || (p.minHeight ?? 0) > 3) continue;
         if (x < p.minX - pad || x > p.maxX + pad || z < p.minZ - pad || z > p.maxZ + pad) continue;
-        if (pointInPoly(x, z, p.pts)) return p;
+        if (pointInBuilding(x, z, p)) return p;
       }
     }
     return null;
@@ -3714,13 +4231,33 @@ export function createGame(
     // Modeled stadium grounds are drawn dry in every intersecting tile;
     // this is the second line so logic can never flood the plaza again.
     if (modeledBallparkGround(x, z)) return true;
+    // A ferry slip is water, whatever a 20 m land cell or a terminal
+    // bounding box claimed: the boat docks in the harbor, not on the
+    // pavement, and nobody stands dry under its hull.
+    if (ferrySlipAt(x, z)) return false;
     const t = tileAt(x, z);
     const tile = tiles.get(tileKey(t.tx, t.tz));
     if (!tile) return true;
+    // A drawn plaza/promenade is dry even when a broad river relation
+    // overlaps it (Roosevelt Island's West Road promenade). Actual
+    // mapped ribbons are handled by validSurface; this is the polygon
+    // half of the same rule, so logic matches the paving on screen.
+    if (tile.plazas.some((plaza) => pointInPoly(x, z, plaza.pts))) return true;
     // Mapped water wins over the park/island polygon around it: the
     // Reservoir is water even though Central Park and Manhattan are dry.
     // (A mapped pier/deck segment still carries you in validSurface.)
-    if (tile.waterPolys.some((pts) => pointInPoly(x, z, pts))) return false;
+    {
+      const wet = tile.waterPolys.filter((pts) => pointInPoly(x, z, pts));
+      if (wet.length) {
+        // Smaller mapped polygon wins: the Reservoir (small) floods
+        // Central Park (large), but a broad water relation never floods
+        // a drawn lawn — that sank the player to the head in park grass.
+        const areaOf = (pts: [number, number][]) => Math.abs(pts.reduce((n, a, i) => { const b = pts[(i + 1) % pts.length] ?? a; return n + a[0] * b[1] - b[0] * a[1]; }, 0)) / 2;
+        const dry = tile.dryPolys.filter((pts) => pointInPoly(x, z, pts));
+        if (!dry.length || Math.min(...wet.map(areaOf)) <= Math.min(...dry.map(areaOf))) return false;
+        return true;
+      }
+    }
     if (pointInPoly(x, z, islandRing)) return true;
     const b = tile.data.bounds;
     if (tile.landCells.has(`${Math.floor((x - b.minX) / 20)},${Math.floor((z - b.minZ) / 20)}`)) return true;
@@ -3744,6 +4281,15 @@ export function createGame(
   ): { y: number; seg: Segment | null; dist: number } | null => {
     let best: { y: number; seg: Segment; dist: number; score: number; core: boolean } | null = null;
     let ramp: { y: number; seg: Segment; dist: number; score: number; core: boolean } | null = null;
+    let gradeRoad: { y: number; seg: Segment; dist: number; score: number; core: boolean } | null = null;
+    // A roof reached by fire escape is ground, but only from roof height:
+    // street walkers never get lifted by a footprint overhead.
+    if (!vehicle && currentY > 4) {
+      for (const tile of tilesNear(x,z,45)) for (const q of polysNear(tile,x,z)) {
+        if (q.hidden || (q.minHeight??0)>3.5 || Math.abs(q.height-currentY)>3.2) continue;
+        if (pointInBuilding(x,z,q)) return {y:q.height,seg:null,dist:0};
+      }
+    }
     for (const tile of tilesNear(x, z, 45)) {
       // Roads draw clipped to their tile core, but logic segments carry a
       // 95 m margin — and the neighbor tile solved that ramp's elevation
@@ -3781,6 +4327,7 @@ export function createGame(
         if (!anyLevel && (y - currentY > 2.6 || currentY - y > 4.5)) continue;
         const score = (anyLevel ? c.dist - y * 0.02 : Math.abs(y - currentY) * 3 + c.dist * 0.16) + (core ? 0 : 1000);
         if (!best || score < best.score) best = { y, seg, dist: c.dist, score, core };
+        if (!PED_CLASSES.has(seg.cls) && y < 3.2 && c.dist <= seg.width / 2 + 0.3 && (!gradeRoad || score < gradeRoad.score)) gradeRoad = { y, seg, dist: c.dist, score, core };
         // A ramp over the street it leaves was unclimbable: nearest-level
         // scoring always chose the flat road underneath, so cars and
         // walkers clipped through the incline. A reachable inclined
@@ -3851,6 +4398,9 @@ export function createGame(
         if (pointInPoly(x, z, plaza.pts)) { plazaY = plaza.y; break; }
       }
     }
+    // A mapped crossing footway over asphalt is paint and curb cuts,
+    // not a raised plaza: feet follow the roadway they are crossing.
+    if (best && PED_CLASSES.has(best.seg.cls) && best.y < 3.2 && gradeRoad) best = gradeRoad;
     const mapped = ramp?.core ? ramp
       : plazaY != null ? { y: plazaY, seg: null, dist: 0 }
         : best?.core ? best : ramp ?? best;
@@ -3923,6 +4473,59 @@ export function createGame(
     );
   };
 
+  // Elevated where the real railroad is elevated. Stop IDs from the MTA
+  // GTFS in transit.ts; segments are the documented above-ground runs:
+  // 7 in Queens, J/Z and M, A to the Rockaways, 1 at 125 St and the
+  // Bronx, 4/2/5/6 in the Bronx and Brooklyn, N/W Astoria and Sea Beach,
+  // Q/B Brighton, D West End, F Culver and Smith-9, L Canarsie.
+  const ELEVATED_STOPS = new Set((
+    "720 719 718 716 715 714 713 712 711 710 709 708 707 706 705 702 " +
+    "M16 M14 M13 M12 M11 M10 M09 M08 M06 M05 M04 M01 J31 J30 J29 J28 J27 J24 J23 J22 J21 J20 J19 J17 J16 J15 J14 J13 J12 " +
+    "H15 H14 H13 H12 H11 H10 H09 H08 H07 H06 H04 H03 H02 H01 A65 A64 A63 A61 A60 A59 " +
+    "116 109 108 107 106 104 103 101 " +
+    "257 256 255 254 253 252 251 414 413 412 411 410 409 408 407 406 405 402 401 " +
+    "221 220 219 218 217 216 215 214 213 212 211 210 209 208 207 206 205 204 201 505 504 503 502 501 " +
+    "619 618 617 616 615 614 613 612 611 610 609 608 607 606 604 603 602 601 " +
+    "R09 R08 R06 R05 R04 R03 R01 D43 N10 N09 N08 N07 N06 N05 N04 N03 N02 " +
+    "D42 D41 D40 D39 D38 D37 D35 D34 D33 D32 D31 D30 D29 D28 D27 D26 " +
+    "B23 B22 B21 B20 B19 B18 B17 B16 B15 B14 B13 B12 S04 S03 S01 " +
+    "F39 F38 F36 F35 F34 F33 F32 F31 F30 F29 F22 L29 L28 L27 L26 L25 L24 L22 L20 L19 L17"
+  ).split(" "));
+  const stationLinesCache=new Map<string,typeof SUBWAY_LINES>();
+  const linesAtStationId = (id: string) => {
+    let hit=stationLinesCache.get(id);
+    if(!hit){hit=SUBWAY_LINES.filter((line)=>line.directions.some((d)=>d.stops.some((x)=>x.id===id)));stationLinesCache.set(id,hit);}
+    return hit;
+  };
+  const stationList=Object.values(SUBWAY_STATIONS);
+  const stationChoiceCache=new Map<string,ReturnType<typeof stationChoicesAtUncached>>();
+  const stationComplexIds = (id: string) => {
+    const seen = new Set([id]); const queue = [id];
+    while (queue.length) { const cur = queue.shift() as string;
+      for (const next of SUBWAY_STATIONS[cur]?.transfers ?? []) if (!seen.has(next)) { seen.add(next); queue.push(next); } }
+    return [...seen];
+  };
+  /** Physical stations, never a centroid guess: a mixed complex keeps
+   * its elevated and underground members separate, and a mapped stair
+   * description narrows them by the trains that stair actually serves. */
+  const stationChoicesAtUncached = (x: number, z: number, desc?: string) => {
+    const tokens = new Set((desc ?? "").toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean));
+    const all = stationList.filter((st)=>Math.abs(st.x-x)<360&&Math.abs(st.z-z)<360).map((st) => ({ ...st, d: Math.hypot(st.x - x, st.z - z) }))
+      .filter((st) => st.d < 360).sort((a,b) => a.d-b.d);
+    const named = tokens.size ? all.filter((st) => linesAtStationId(st.id).some((l) => tokens.has(l.name.toUpperCase()))) : [];
+    const base = named[0] ?? all[0]; if (!base) return [];
+    const complex = new Set(stationComplexIds(base.id));
+    let choices = all.filter((st) => complex.has(st.id));
+    if (named.length) { const ids = new Set(named.map((st) => st.id)); const narrowed = choices.filter((st) => ids.has(st.id)); if (narrowed.length) choices = narrowed; }
+    return choices.sort((a,b) => Number(ELEVATED_STOPS.has(b.id)) - Number(ELEVATED_STOPS.has(a.id)) || a.d-b.d);
+  };
+  const stationChoicesAt=(x:number,z:number,desc?:string)=>{
+    const key=`${Math.round(x/25)}:${Math.round(z/25)}|${desc??""}`;
+    let hit=stationChoiceCache.get(key);
+    if(!hit){if(stationChoiceCache.size>240)stationChoiceCache.clear();hit=stationChoicesAtUncached(x,z,desc);stationChoiceCache.set(key,hit);}
+    return hit;
+  };
+
   // --- one tile of the city ---------------------------------------------------
   // A generator, so the streaming manager can build a tile a few
   // milliseconds at a time between frames. The spawn tile is simply run to
@@ -3947,14 +4550,39 @@ export function createGame(
         const line = densify(raw, deckHeight(r) != null ? 12 : HIGHWAY_CLASSES.has(r.cls) ? 36 : 70);
         return { ...r, line, ys: line.map(() => 0) };
       });
+    {
+      // Divided carriageways share the mapped distance between centerlines
+      // and leave a real mall. This also repairs cached tiles whose server
+      // width predates the one-way width rule.
+      for (const a of roadLines) {
+        if (!a.name || !(a.oneway ?? 0) || PED_CLASSES.has(a.cls) || HIGHWAY_CLASSES.has(a.cls)) continue;
+        const mid=a.line[Math.floor(a.line.length/2)]; if(!mid) continue;
+        const a0=a.line[0]??mid,a1=a.line[a.line.length-1]??mid;
+        const al=Math.hypot(a1[0]-a0[0],a1[1]-a0[1])||1, adx=(a1[0]-a0[0])/al, adz=(a1[1]-a0[1])/al;
+        let nearest=Infinity;
+        for(const b of roadLines){ if(b===a||b.name!==a.name||!(b.oneway??0))continue;
+          const b0=b.line[0],b1=b.line[b.line.length-1]; if(!b0||!b1)continue;
+          const bl=Math.hypot(b1[0]-b0[0],b1[1]-b0[1])||1;
+          if(Math.abs(adx*(b1[0]-b0[0])/bl+adz*(b1[1]-b0[1])/bl)<.86)continue;
+          for(let i=0;i+1<b.line.length;i++){const q=b.line[i] as [number,number],r=b.line[i+1] as [number,number];
+            nearest=Math.min(nearest,closestOnSegment(mid[0],mid[1],q[0],q[1],r[0],r[1]).dist);} }
+        if(nearest>=9&&nearest<=30) a.width=Math.min(a.width,Math.max(7.5,nearest-5.6));
+      }
+    }
     yield;
     elevateRoads(roadLines, core);
     yield;
-    // Nothing stands across a deck. The server already drops mapped bridge
-    // pylons and anchorages, but any footprint an elevated centerline runs
-    // through at deck height — a support, a toll canopy, a mapping
-    // accident — is structure, not a building to crash into. Low buildings
-    // genuinely under a viaduct stay.
+    // Nothing small stands across a deck. The server already drops mapped
+    // bridge pylons and anchorages, but a small or unnamed footprint an
+    // elevated centerline runs through at deck height — a support, a toll
+    // canopy, a mapping accident — is structure, not a building to crash
+    // into. Low buildings genuinely under a viaduct stay. A large named
+    // building or a transportation building is never structure: the
+    // Ferry Terminal Viaduct ramps overlap the St. George terminal's
+    // footprint and the FDR ramps brush Whitehall, and this pass used to
+    // delete both terminals outright, leaving empty pavement where the
+    // ferry was supposed to dock. A ramp clipping a real terminal's edge
+    // is the ramp's problem; the building stands.
     {
       const candidates = data.buildings.map(toPoly);
       const cell = 60;
@@ -3993,6 +4621,13 @@ export function createGame(
             for (const off of [-half, -half / 2, 0, half / 2, half]) {
               const x = cx + nx * off, z = cz + nz * off;
               for (const poly of grid.get(`${Math.floor(x / cell)},${Math.floor(z / cell)}`) ?? []) {
+                const host = data.buildings[poly.index];
+                const realBuilding = !!host &&
+                  ((host.part && (host.minHeight ?? 0) > 2) ||
+                    (!host.part && ((!!host.name && poly.area >= 600) ||
+                      (["transportation", "train_station"].includes(host.kind) && poly.area >= 250) ||
+                      /ferry terminal|terminal|station/i.test(host.name ?? ""))));
+                if (realBuilding) continue;
                 if (poly.height > y - 4.5 && x >= poly.minX && x <= poly.maxX && z >= poly.minZ && z <= poly.maxZ &&
                     pointInPoly(x, z, poly.pts)) {
                   caps.set(poly.index, Math.min(caps.get(poly.index) ?? Infinity, y - 6));
@@ -4052,6 +4687,7 @@ export function createGame(
     const shopMeshes: { id: string; mesh: THREE.Mesh }[] = [];
     const screenMats: THREE.MeshBasicMaterial[] = [];
     const photoMats: THREE.MeshBasicMaterial[] = [];
+    const photoFronts: PhotoFrontRuntime[] = [];
     const ownedMats: THREE.Material[] = [];
     const solid = new GeoBatch();
     const glowSolid = new GeoBatch();
@@ -4066,6 +4702,7 @@ export function createGame(
     const benchSeats: TileRuntime["benches"] = [];
     const stairSurfaces: TileRuntime["stairs"] = [];
     const foliage: TileRuntime["foliage"] = [];
+    const fireEscapes: TileRuntime["fireEscapes"] = [];
     const inCore = (x: number, z: number, pad = 0) =>
       x >= core.minX - pad && x < core.maxX + pad && z >= core.minZ - pad && z < core.maxZ + pad;
 
@@ -4089,7 +4726,7 @@ export function createGame(
       const near = pad > 0 ? polys : (polyGrid.get(cellKey(x, z)) ?? []);
       for (const p of near) {
         if (x < p.minX - pad || x > p.maxX + pad || z < p.minZ - pad || z > p.maxZ + pad) continue;
-        if (pointInPoly(x, z, p.pts)) return p;
+        if (pointInBuilding(x, z, p)) return p;
       }
       return null;
     };
@@ -4204,31 +4841,40 @@ export function createGame(
       return { x: road.x, z: road.z };
     };
 
-    // Every building wall, with its outward normal and whether it fronts a street
+    // Every building wall, with its outward normal and whether it fronts
+    // a street — courtyard rings too, their faces turned into the court.
     const buildingEdges: Edge[][] = [];
     for (let pi = 0; pi < polys.length; pi++) {
       if (pi % 8 === 7) yield;
       const poly = polys[pi] as Poly;
-      let twiceArea = 0;
-      poly.pts.forEach(([x, z], i) => {
-        const [nx, nz] = poly.pts[(i + 1) % poly.pts.length] ?? [x, z];
-        twiceArea += x * nz - nx * z;
-      });
       const edges: Edge[] = [];
-      for (let i = 0; i < poly.pts.length; i++) {
-        const a = poly.pts[i] ?? [0, 0];
-        const b = poly.pts[(i + 1) % poly.pts.length] ?? [0, 0];
-        const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-        if (len < 0.2) continue;
-        const dx = (b[0] - a[0]) / len;
-        const dz = (b[1] - a[1]) / len;
-        const nx = twiceArea > 0 ? dz : -dz;
-        const nz = twiceArea > 0 ? -dx : dx;
-        const mx = (a[0] + b[0]) / 2;
-        const mz = (a[1] + b[1]) / 2;
-        const road = nearestSegment(mx, mz, (s) => s.cls !== "service" && s.ay < 3 && s.by < 3 && !HIGHWAY_CLASSES.has(s.cls));
-        const street = !!road && road.dist < road.seg.width / 2 + 8 && (road.x - mx) * nx + (road.z - mz) * nz > -1;
-        edges.push({ a, b, len, dx, dz, nx, nz, mx, mz, street, roadName: road?.seg.name ?? null });
+      const rings: { pts: [number, number][]; hole: boolean }[] = [
+        { pts: poly.pts, hole: false },
+        ...poly.holes.map((pts) => ({ pts, hole: true })),
+      ];
+      for (const ring of rings) {
+        let twiceArea = 0;
+        ring.pts.forEach(([x, z], i) => {
+          const [nx, nz] = ring.pts[(i + 1) % ring.pts.length] ?? [x, z];
+          twiceArea += x * nz - nx * z;
+        });
+        for (let i = 0; i < ring.pts.length; i++) {
+          const a = ring.pts[i] ?? [0, 0];
+          const b = ring.pts[(i + 1) % ring.pts.length] ?? [0, 0];
+          const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+          if (len < 0.2) continue;
+          const dx = (b[0] - a[0]) / len;
+          const dz = (b[1] - a[1]) / len;
+          const flip = ring.hole ? -1 : 1;
+          const nx = (twiceArea > 0 ? dz : -dz) * flip;
+          const nz = (twiceArea > 0 ? -dx : dx) * flip;
+          const mx = (a[0] + b[0]) / 2;
+          const mz = (a[1] + b[1]) / 2;
+          const road = ring.hole ? null
+            : nearestSegment(mx, mz, (q) => q.cls !== "service" && q.ay < 3 && q.by < 3 && !HIGHWAY_CLASSES.has(q.cls));
+          const street = !!road && road.dist < road.seg.width / 2 + 8 && (road.x - mx) * nx + (road.z - mz) * nz > -1;
+          edges.push({ a, b, len, dx, dz, nx, nz, mx, mz, street, roadName: road?.seg.name ?? null });
+        }
       }
       buildingEdges.push(edges);
     }
@@ -4241,7 +4887,7 @@ export function createGame(
       const consider = (bi: number) => {
         for (const edge of buildingEdges[bi] ?? []) {
           const c = closestOnSegment(x, z, edge.a[0], edge.a[1], edge.b[0], edge.b[1]);
-          const dist = c.dist + (edge.street ? 0 : 14);
+          const dist = c.dist + (edge.street ? 0 : 46);
           if (!best || dist < best.dist) best = { edge, building: bi, x: c.x, z: c.z, dist };
         }
       };
@@ -4444,6 +5090,9 @@ export function createGame(
         const mx = (x0 + x1) / 2;
         const mz = (z0 + z1) / 2;
         if (!built.has(key) && waterPolys.some((pts) => pts.length >= 3 && pointInPoly(mx, mz, pts))) continue;
+        // The ferry slips stay water even where a terminal bounding box
+        // claimed the cell: built land ends at the terminal wall.
+        if (ferrySlipAt(mx, mz, 3)) continue;
         landCells.add(key);
         const tone = 0.78 + seeded(cx * 131 + cz * 17 + tx * 7 + tz) * 0.1;
         batch.flat(
@@ -4523,6 +5172,47 @@ export function createGame(
           if (areaLevels.every((a) => a.maxX < abox.minX || abox.maxX < a.minX ||
               a.maxZ < abox.minZ || abox.maxZ < a.minZ || Math.abs(a.y - cand) >= 0.0105)) { y = cand; break; }
         }
+        // A narrow planted strip between roadways is a median mall, not
+        // ground for the sidewalk ribbons to pave: Broadway's malls sat
+        // in the low area band while both roadways' sidewalks and asphalt
+        // drew over them, leaving benches apparently in the street. The
+        // mall redraws just above asphalt (paths still cross it above),
+        // with a curb on its mapped edge.
+        const perim = pts.reduce((n, a, i) => { const b = pts[(i + 1) % pts.length] ?? a; return n + Math.hypot(b[0] - a[0], b[1] - a[1]); }, 0);
+        const shoelace = Math.abs(pts.reduce((n, a, i) => { const b = pts[(i + 1) % pts.length] ?? a; return n + a[0] * b[1] - b[0] * a[1]; }, 0)) / 2;
+        const mall = ["park", "lawn", "garden"].includes(area.kind) && perim > 42 &&
+          2 * shoelace / Math.max(1, perim) < 16 && shoelace > 130 &&
+          segments.some((seg) => !PED_CLASSES.has(seg.cls) && seg.ay < 2.5 &&
+            closestOnSegment((abox.minX + abox.maxX) / 2, (abox.minZ + abox.maxZ) / 2, seg.ax, seg.az, seg.bx, seg.bz).dist < 26);
+        if (mall) {
+          y = area.kind === "park" ? 0.286 : 0.292;
+          pts.forEach((a, i) => {
+            const b = pts[(i + 1) % pts.length] ?? a;
+            if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 1.2)
+              solid.rod([a[0], 0.38, a[1]], [b[0], 0.38, b[1]], 0.1, C(0x9aa0a4));
+          });
+          // A mall is furnished: benches you can sit on and trees, sampled
+          // inside the mapped polygon along its long axis.
+          let bx=1,bz=0,longest=0;
+          pts.forEach((a,i)=>{const b=pts[(i+1)%pts.length]??a,l=Math.hypot(b[0]-a[0],b[1]-a[1]);
+            if(l>longest){longest=l;bx=(b[0]-a[0])/(l||1);bz=(b[1]-a[1])/(l||1);}});
+          const cx=(abox.minX+abox.maxX)/2,cz=(abox.minZ+abox.maxZ)/2;
+          const span=Math.max(abox.maxX-abox.minX,abox.maxZ-abox.minZ);
+          for(let d=-span/2+8;d<span/2-4;d+=13){
+            const x=cx+bx*d,z=cz+bz*d; if(!pointInPoly(x,z,pts)||!inCore(x,z))continue;
+            if(Math.round(d/13)%2===0){
+              solid.cyl(x,2.2,z,0.16,4.4,C(0x5a4634),8);
+              solid.sphere(x,5.6,z,1.9,C(0x33543a),1.15); solid.sphere(x+0.9,4.8,z+0.4,1.25,C(0x3f6845),1);
+              colliders.push({x,z,r:0.28,y:0,h:5});
+            } else {
+              const rot=Math.atan2(bx,bz),nx=-bz,nz=bx;
+              solid.box(x,0.72,z,0.58,0.09,2.05,C(0x31513c),rot);
+              solid.box(x+nx*0.3,1.12,z+nz*0.3,0.08,0.58,2.05,C(0x31513c),rot);
+              for(const o of [-0.75,0,0.75])colliders.push({x:x+bx*o,z:z+bz*o,r:0.33,y:0,h:1.2});
+              benchSeats.push({x,z,dx:bx,dz:bz,nx,nz});
+            }
+          }
+        }
         areaLevels.push({ ...abox, y });
         try {
           const contour = pts.map(([x, z]) => new THREE.Vector2(x, z));
@@ -4578,12 +5268,48 @@ export function createGame(
             }
             courtSpots.push({ x: cx, z: cz, hoops });
           }
+          if (/tennis|pickleball|volleyball|badminton|padel/.test(sports)) {
+            // Real open space must read as itself: the West 84th courts
+            // looked like lawn because they had no nets or lines.
+            let bx = 1, bz = 0, longest = 0;
+            pts.forEach((a, i) => { const b = pts[(i + 1) % pts.length] ?? a;
+              const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+              if (l > longest) { longest = l; bx = (b[0] - a[0]) / (l || 1); bz = (b[1] - a[1]) / (l || 1); } });
+            const along = pts.map((q) => (q[0] - cx) * bx + (q[1] - cz) * bz);
+            const across = pts.map((q) => -(q[0] - cx) * bz + (q[1] - cz) * bx);
+            const L = Math.min(23.8, (Math.max(...along) - Math.min(...along)) * 0.92);
+            const W = Math.min(11, (Math.max(...across) - Math.min(...across)) * 0.92);
+            const rot = Math.atan2(bx, bz);
+            const at = (a: number, c: number) => ({ x: cx + bx * a - bz * c, z: cz + bz * a + bx * c });
+            const line = (a: number, c: number, la: number, lc: number) => {
+              const q = at(a, c); solid.box(q.x, 0.07, q.z, lc, 0.035, la, C(0xf2f0e8), rot);
+            };
+            line(-L / 2, 0, 0.14, W); line(L / 2, 0, 0.14, W);
+            line(0, -W / 2, L, 0.12); line(0, W / 2, L, 0.12);
+            line(0, -W * 0.34, L, 0.1); line(0, W * 0.34, L, 0.1);
+            line(-L * 0.27, 0, 0.1, W * 0.68); line(L * 0.27, 0, 0.1, W * 0.68);
+            line(0, 0, L * 0.54, 0.09);
+            const netH = /volleyball/.test(sports) ? 2.3 : 1.07;
+            const n0 = at(0, -W / 2 - 0.6), n1 = at(0, W / 2 + 0.6);
+            solid.rod([n0.x, 0, n0.z], [n0.x, netH + 0.15, n0.z], 0.06, C(0x39424a));
+            solid.rod([n1.x, 0, n1.z], [n1.x, netH + 0.15, n1.z], 0.06, C(0x39424a));
+            solid.box(cx, netH / 2 + 0.05, cz, W + 1.2, netH - 0.1, 0.05, C(0x20262e), rot);
+            solid.box(cx, netH + 0.04, cz, W + 1.2, 0.09, 0.09, C(0xf2f0e8), rot);
+            colliders.push({ x: n0.x, z: n0.z, r: 0.22, y: 0, h: netH + 0.3 }, { x: n1.x, z: n1.z, r: 0.22, y: 0, h: netH + 0.3 });
+            for (let c = -W / 2; c <= W / 2; c += 1.1) { const q = at(0, c); colliders.push({ x: q.x, z: q.z, r: 0.42, y: 0, h: netH }); }
+          }
           if (area.kind === "playground") {
             solid.box(cx, 1.5, cz + 6, 5.5, 3, 0.45, C(0x31556b));
             solid.rod([cx - 5, 0, cz - 5], [cx - 5, 2.6, cz - 5], 0.08, C(0xc43a32));
             solid.rod([cx - 1, 0, cz - 5], [cx - 1, 2.6, cz - 5], 0.08, C(0xc43a32));
             solid.rod([cx - 5, 2.6, cz - 5], [cx - 1, 2.6, cz - 5], 0.07, C(0xc43a32));
             solid.box(cx + 4, 0.8, cz - 5, 3.6, 0.18, 0.8, C(0xc8a45c), 0.4);
+            // Drawn is solid: handball wall, swing posts and the plank
+            // all stop people, cars and thrown things (West 84th).
+            for (let a = -2.6; a <= 2.6; a += 0.65) colliders.push({ x: cx + a, z: cz + 6, r: 0.42, y: 0, h: 3.1 });
+            colliders.push({ x: cx - 5, z: cz - 5, r: 0.24, y: 0, h: 2.7 }, { x: cx - 1, z: cz - 5, r: 0.24, y: 0, h: 2.7 });
+            for (let a = -1.6; a <= 1.6; a += 0.55)
+              colliders.push({ x: cx + 4 + Math.cos(0.4) * a, z: cz - 5 - Math.sin(0.4) * a, r: 0.46, y: 0, h: 1.0 });
           }
         }
       }
@@ -4711,24 +5437,24 @@ export function createGame(
       const order = roadLines.map((_, i) => i)
         .sort((x, z) => (neighbours[z]?.length ?? 0) - (neighbours[x]?.length ?? 0));
       const bands: Record<keyof RoadSurfaces, { base: number; count: number }> = {
-        apron: { base: -0.094, count: 4 }, // top -0.058: the old -0.046 sat 6 mm under the area band
-        sidewalk: { base: 0.024, count: 7 },
-        asphalt: { base: 0.12, count: 8 },
-        ped: { base: 0.226, count: 7 },
-        paint: { base: 0.322, count: 8 },
+        apron: { base: -0.075, count: 4 },
+        sidewalk: { base: 0.005, count: 7 },
+        asphalt: { base: 0.095, count: 8 },
+        ped: { base: 0.195, count: 7 },
+        paint: { base: 0.285, count: 8 },
       };
       for (const i of order) {
         const road = roadLines[i] as RoadLine;
         const surfaces = {} as RoadSurfaces;
         for (const key of Object.keys(bands) as (keyof RoadSurfaces)[]) {
           const band = bands[key];
-          let chosen = band.base + (band.count - 1) * 0.012;
+          let chosen = band.base + (band.count - 1) * 0.0125;
           let bestScore = -1;
           for (let k = 0; k < band.count; k++) {
-            const cand = band.base + k * 0.012;
+            const cand = band.base + k * 0.0125;
             const near = (neighbours[i] ?? []).flatMap((j) => assigned[j] ? [assigned[j][key]] : []);
             const score = near.length ? Math.min(...near.map((t) => Math.abs(t - cand))) : 1;
-            if (score >= 0.0115) { chosen = cand; bestScore = score; break; }
+            if (score >= 0.012) { chosen = cand; bestScore = score; break; }
             if (score > bestScore) { chosen = cand; bestScore = score; }
           }
           surfaces[key] = chosen;
@@ -4878,7 +5604,7 @@ export function createGame(
       if (ri % 6 === 5) yield;
       const road = roadLines[ri] as RoadLine;
       const seed = road.id ?? ri * 100003 + 7;
-      const surfaces = roadLevel.get(road) ?? { apron: -0.094, sidewalk: 0.024, asphalt: 0.12, ped: 0.226, paint: 0.322 };
+      const surfaces = roadLevel.get(road) ?? { apron: -0.075, sidewalk: 0.005, asphalt: 0.095, ped: 0.195, paint: 0.285 };
       const yOff = surfaces.asphalt;
       for (const { line, ys } of clipLineElevated(road.line, road.ys, core)) {
         if (PED_CLASSES.has(road.cls)) {
@@ -4965,9 +5691,9 @@ export function createGame(
       if (crossingSpots.some((s) => Math.hypot(s.x - prop.x, s.z - prop.z) < 6)) continue;
       const hit = nearestSegment(prop.x, prop.z, (s) => !PED_CLASSES.has(s.cls) && s.cls !== "service" && !HIGHWAY_CLASSES.has(s.cls) && s.ay < 2.5 && s.by < 2.5);
       if (!hit || hit.dist > hit.seg.width / 2 + 3) continue;
-      let crossingY = 0.43;
+      let crossingY = 0.39;
       for (let k = 0; k < 6; k++) {
-        const cand = 0.43 + k * 0.012;
+        const cand = 0.39 + k * 0.0125;
         if (crossingSpots.every((q) => Math.hypot(q.x - prop.x, q.z - prop.z) > 38 || Math.abs(q.y - cand) >= 0.0115)) { crossingY = cand; break; }
         crossingY = cand;
       }
@@ -5018,14 +5744,14 @@ export function createGame(
           if (Math.max(...r.ys) > 2.2) continue;
           const pad = r.width / 2 + 6;
           if (!r.line.some(([x, z]) => x > pbox.minX - pad && x < pbox.maxX + pad && z > pbox.minZ - pad && z < pbox.maxZ + pad)) continue;
-          if (PED_CLASSES.has(r.cls)) forbidden.push(roadLevel.get(r)?.ped ?? 0.226);
+          if (PED_CLASSES.has(r.cls)) forbidden.push(roadLevel.get(r)?.ped ?? 0.195);
         }
         for (const a of [...areaLevels, ...plazaLevels]) {
           if (!(a.maxX < pbox.minX || pbox.maxX < a.minX || a.maxZ < pbox.minZ || pbox.maxZ < a.minZ)) forbidden.push(a.y);
         }
-        let plazaY = 0.298;
+        let plazaY = 0.27;
         for (let k = 0; k < 7; k++) {
-          const cand = 0.226 + k * 0.012;
+          const cand = 0.195 + k * 0.0125;
           if (forbidden.every((f) => Math.abs(f - cand) >= 0.0115)) { plazaY = cand; break; }
         }
         plazaLevels.push({ ...pbox, y: plazaY });
@@ -5065,19 +5791,61 @@ export function createGame(
       };
 
       // Distance flicker root cause: outline + building:part walls and
-      // duplicate footprints. Parts are detailed truth when they cover a
-      // building; exact duplicate outlines render once.
+      // duplicate footprints. Grounded parts are detailed truth when they
+      // cover a building; exact duplicate outlines render once. Elevated
+      // parts are not support, though: the Battery Maritime Building's
+      // mapped parts mostly start 15 m up (gabled roofs and a flat slab
+      // over the real base), and counting them as coverage hid the
+      // outline and left tilted slabs and a generated water tower
+      // floating over a void at Broad Street. An outline whose elevated
+      // parts matter therefore stays, capped at the lowest part's base
+      // so it reads as the building that holds them up; a part still
+      // floating over whatever stands beneath its center is lowered to
+      // that support, and a large orphan part with nothing under it is
+      // extended to the ground rather than left in the air.
       const hiddenBuildings = new Set<number>();
-      data.buildings.forEach((b, bi) => {
-        if (b.part) return;
-        const poly = polys[bi]; if (!poly) return;
-        let partArea=0, partCount=0;
-        data.buildings.forEach((q,qi)=>{
-          if(!q.part)return; const qp=polys[qi]; if(!qp||qp.cx<poly.minX||qp.cx>poly.maxX||qp.cz<poly.minZ||qp.cz>poly.maxZ)return;
-          if(pointInPoly(qp.cx,qp.cz,poly.pts)){partArea+=qp.area;partCount++;}
+      {
+        const adjusted = data.buildings.map((b) => ({ ...b }));
+        data.buildings.forEach((b, bi) => {
+          if (b.part) return;
+          const poly = polys[bi]; if (!poly) return;
+          let groundedArea = 0, groundedCount = 0, elevatedArea = 0;
+          let lowestElevated = Infinity;
+          data.buildings.forEach((q, qi) => {
+            if (!q.part) return;
+            const qp = polys[qi];
+            if (!qp || qp.cx < poly.minX || qp.cx > poly.maxX || qp.cz < poly.minZ || qp.cz > poly.maxZ) return;
+            if (!pointInPoly(qp.cx, qp.cz, poly.pts)) return;
+            if ((q.minHeight ?? 0) <= 0.5) { groundedArea += qp.area; groundedCount++; }
+            else { elevatedArea += qp.area; lowestElevated = Math.min(lowestElevated, q.minHeight ?? 0); }
+          });
+          if ((groundedCount >= 2 && groundedArea > poly.area * 0.42) || groundedArea > poly.area * 0.62) {
+            hiddenBuildings.add(bi);
+          } else if (elevatedArea > poly.area * 0.12 && lowestElevated >= 3 && lowestElevated < b.height) {
+            (adjusted[bi] as Building).height = lowestElevated;
+          }
         });
-        if ((partCount>=2&&partArea>poly.area*0.42)||partArea>poly.area*0.62) hiddenBuildings.add(bi);
-      });
+        // Support chains: what actually stands under an elevated part's
+        // center — its retained outline, a grounded part, a lower part.
+        data.buildings.forEach((b, bi) => {
+          if (!b.part || (b.minHeight ?? 0) <= 0.5) return;
+          const poly = polys[bi]; if (!poly) return;
+          let support = 0;
+          data.buildings.forEach((q, qi) => {
+            if (qi === bi || hiddenBuildings.has(qi)) return;
+            const qp = polys[qi];
+            if (!qp || poly.cx < qp.minX || poly.cx > qp.maxX || poly.cz < qp.minZ || poly.cz > qp.maxZ) return;
+            if (!pointInPoly(poly.cx, poly.cz, qp.pts)) return;
+            const top = (adjusted[qi] as Building).height;
+            if ((top < b.height || !q.part) && (q.minHeight ?? 0) < (b.minHeight ?? 0)) support = Math.max(support, top);
+          });
+          if (support > 0 && (b.minHeight ?? 0) > support + 0.6)
+            (adjusted[bi] as Building).minHeight = support;
+          else if (support <= 0 && poly.area >= 150 && (b.minHeight ?? 0) > 3)
+            (adjusted[bi] as Building).minHeight = 0;
+        });
+        data = { ...data, buildings: adjusted };
+      }
       for(let i=0;i<data.buildings.length;i++){const a=data.buildings[i] as Building,ap=polys[i];if(!ap||a.part||hiddenBuildings.has(i))continue;
         for(let j=i+1;j<data.buildings.length;j++){const b=data.buildings[j] as Building,bp=polys[j];if(!bp||b.part||hiddenBuildings.has(j))continue;
           if(Math.hypot(ap.cx-bp.cx,ap.cz-bp.cz)<1.2&&Math.abs(ap.area-bp.area)<Math.max(ap.area,bp.area)*0.12){
@@ -5086,6 +5854,11 @@ export function createGame(
           }}}
       data.buildings.forEach((b,bi)=>{ const q=polys[bi];
         if (q && b.height < 32 && Math.hypot(q.cx-536,q.cz-20478) < 34) hiddenBuildings.add(bi); }); // the Wheel's own lot
+      // Drawn geometry and colliders must agree. A suppressed outline
+      // (terminal parts, duplicates, the Wheel lot) used to keep its
+      // full footprint collider: the invisible wall behind Whitehall
+      // boarding, and every courtyard sealed by a building not drawn.
+      for (const bi of hiddenBuildings) { const p = polys[bi]; if (p) p.hidden = true; }
       // The background-tower flicker that survived outline suppression:
       // individual walls still drawn twice on one plane — a building:part
       // street wall over its outline, party walls between neighbors, a
@@ -5145,12 +5918,17 @@ export function createGame(
             const p0 = (b.a[0]-a.a[0]) * a.dx + (b.a[1]-a.a[1]) * a.dz;
             const p1 = (b.b[0]-a.a[0]) * a.dx + (b.b[1]-a.a[1]) * a.dz;
             const overlap = Math.min(a.len, Math.max(p0,p1)) - Math.max(0, Math.min(p0,p1));
-            if (overlap < Math.min(a.len,b.len) * 0.72 || overlap < 2) continue;
-            const wCovers = w.minH <= q.minH + 0.25 && w.h >= q.h - 0.25;
-            const qCovers = q.minH <= w.minH + 0.25 && q.h >= w.h - 0.25;
-            if (wCovers && qCovers) hiddenWalls.add(w.rank >= q.rank ? `${q.bi}:${q.ei}` : `${w.bi}:${w.ei}`);
-            else if (wCovers) hiddenWalls.add(`${q.bi}:${q.ei}`);
-            else if (qCovers) hiddenWalls.add(`${w.bi}:${w.ei}`);
+            if (overlap < 2) continue;
+            // A wall may only vanish when its neighbor covers essentially
+            // ALL of it, length and height. The old 72% rule left up to
+            // 28% of a party wall missing — the walk-through slit on 7th
+            // Avenue. Partial overlaps draw both walls; a hair of
+            // z-fighting on a shared plane beats a hole in the city.
+            const wCoversQ = overlap >= b.len - 0.3 && w.minH <= q.minH + 0.25 && w.h >= q.h - 0.25;
+            const qCoversW = overlap >= a.len - 0.3 && q.minH <= w.minH + 0.25 && q.h >= w.h - 0.25;
+            if (wCoversQ && qCoversW) hiddenWalls.add(w.rank >= q.rank ? `${q.bi}:${q.ei}` : `${w.bi}:${w.ei}`);
+            else if (wCoversQ) hiddenWalls.add(`${q.bi}:${q.ei}`);
+            else if (qCoversW) hiddenWalls.add(`${w.bi}:${w.ei}`);
           }
         }
       }
@@ -5178,12 +5956,12 @@ export function createGame(
         // A mapped skillion on a glass booth is not a suburban gable.
         // Pitched geometry belongs to supported houses, churches and
         // mansards; other urban roofs keep their mapped colour as a cap.
-        const pitched =
-          (buildingContext.house &&
+        const pitched = !poly.holes.length &&
+          ((buildingContext.house &&
             (["gabled", "hipped", "pyramidal", "gambrel", "mansard", "skillion", "half-hipped"].includes(b.roofShape ?? "") ||
               (["house-siding", "house-brick"].includes(styleId) && b.height <= 13 && seeded(b.id * 71) < 0.82))) ||
           (b.kind === "church" && ["gabled", "hipped", "pyramidal", "gambrel", "half-hipped"].includes(b.roofShape ?? "")) ||
-          b.roofShape === "mansard";
+          b.roofShape === "mansard");
         const roofRise = pitched ? Math.min(3.4, Math.max(1.5, b.height * 0.26)) : 0;
         const wallH = Math.max(3, b.height - roofRise) + (b.part ? 0.06 : 0);
         const minH = Math.max(0, Math.min(wallH - 1, b.minHeight ?? 0));
@@ -5316,8 +6094,10 @@ export function createGame(
         } else {
           try {
             const contour = poly.pts.map(([x, z]) => new THREE.Vector2(x, z));
-            for (const tri of THREE.ShapeUtils.triangulateShape(contour, [])) {
-              const [a, c2, d] = tri.map((i): [number, number] => poly.pts[i] ?? [0, 0]);
+            const roofPts = [...poly.pts, ...poly.holes.flat()];
+            for (const tri of THREE.ShapeUtils.triangulateShape(contour,
+              poly.holes.map((h) => h.map(([x, z]) => new THREE.Vector2(x, z))))) {
+              const [a, c2, d] = tri.map((i): [number, number] => roofPts[i] ?? [0, 0]);
               if (!a || !c2 || !d) continue;
               roofBatch.triangle(
                 [a[0], b.height, a[1]], [c2[0], b.height, c2[1]], [d[0], b.height, d[1]],
@@ -5453,6 +6233,7 @@ export function createGame(
               const a: [number, number] = [cx - edge.dx * width / 2 + edge.nx * 0.98, cz - edge.dz * width / 2 + edge.nz * 0.98];
               const c2: [number, number] = [cx + edge.dx * width / 2 + edge.nx * 0.98, cz + edge.dz * width / 2 + edge.nz * 0.98];
               fireEscapeBatch.wall(a, c2, y0, y0 + levels * 3.1, 0, 0, 1, levels, WHITE);
+              fireEscapes.push({id:b.id,x:cx+edge.nx*0.98,z:cz+edge.nz*0.98,dx:edge.dx,dz:edge.dz,nx:edge.nx,nz:edge.nz,width,y0,levels,height:b.height,cx:poly.cx,cz:poly.cz,name:b.name});
               for (let l = 0; l <= levels; l++) {
                 const y = y0 + l * 3.1 + 0.12;
                 trim.quad(
@@ -5465,27 +6246,31 @@ export function createGame(
         }
 
         // Rooftop kit: bulkheads, HVAC, and water towers on the older stock
-        if (!pitched && poly.area > 260 && pointInPoly(poly.cx, poly.cz, poly.pts)) {
-          const spot = (salt: number, spread: number): [number, number] | null => {
+        if (!pitched && poly.area > 260) {
+          // The whole object lands on the roof, not just its center: a
+          // water tower whose legs overhang a narrow or irregular part
+          // reads as floating, which is exactly what Broad Street showed.
+          const spot = (salt: number, spread: number, clearance = 1.6): [number, number] | null => {
             const x = poly.cx + (seeded(b.id * salt + 1) - 0.5) * (poly.maxX - poly.minX) * spread;
             const z = poly.cz + (seeded(b.id * salt + 2) - 0.5) * (poly.maxZ - poly.minZ) * spread;
-            return pointInPoly(x, z, poly.pts) ? [x, z] : null;
+            return pointInBuilding(x, z, poly) && closestOnBuilding(x, z, poly).dist >= clearance
+              ? [x, z] : null;
           };
-          const bulk = spot(47, 0.45);
+          const bulk = spot(47, 0.45, 2.8);
           if (bulk && b.height > 12) {
             solid.box(bulk[0], b.height + 1.35, bulk[1], 4.4, 2.7, 3.4, new THREE.Color(def.base).multiply(tint).multiplyScalar(0.82), seeded(b.id) * 0.4);
             solid.box(bulk[0], b.height + 2.85, bulk[1], 4.7, 0.3, 3.7, C(0x3c3e42), seeded(b.id) * 0.4);
           }
           const hvacCount = poly.area > 1400 ? 4 : poly.area > 600 ? 2 : 1;
           for (let i = 0; i < hvacCount; i++) {
-            const p = spot(53 + i * 6, 0.62);
+            const p = spot(53 + i * 6, 0.62, 1.7);
             if (!p) continue;
             solid.box(p[0], b.height + 0.75, p[1], 2.6, 1.5, 1.8, C(0x8b9096), seeded(b.id + i) * 1.2);
             solid.cyl(p[0], b.height + 1.58, p[1], 0.62, 0.18, C(0x4a4e54), 14);
           }
           const oldStock = (b.year != null && b.year < 1960) || escapeStyles.includes(styleId);
           if (oldStock && b.height > 14 && b.height < 62 && poly.area > 380 && seeded(b.id * 59 + 7) < 0.42) {
-            const p = spot(61, 0.4);
+            const p = spot(61, 0.4, 2.7);
             if (p) {
               const [x, z] = p;
               const deck = b.height + 2.6;
@@ -6697,45 +7482,50 @@ export function createGame(
     };
 
     {
-      const loader = new THREE.TextureLoader();
       for (const facade of PHOTO_FACADES) {
         const bi = data.buildings.findIndex((b) => b.name === facade.building);
         if (bi < 0) continue; // the map changed; no building, no photograph
         const front = streetFront(bi, facade.road);
         if (!front || front.span < 6) continue;
         const width = facade.width ?? front.span;
+        const along = facade.along ?? 0;
+        const x = front.cx + front.rx * along + front.nx * 0.24;
+        const z = front.cz + front.rz * along + front.nz * 0.24;
         // Never bind a plane to a texture that has not decoded: that is
         // exactly how the Apollo became a black monolith. Every landmark
         // starts as a detailed named procedural front and only swaps to
-        // the photograph after a successful load; an error keeps it.
+        // the photograph after a successful load; an error keeps it. The
+        // tile asks for the half-size photograph only — updatePhotoFronts
+        // earns the original back when the player is close enough to see it.
         const fallback = landmarkFallbackTexture(facade.building);
-        const cached = photoTextures.get(facade.image);
-        const mat = new THREE.MeshBasicMaterial({ map: cached ?? fallback });
-        if (cached) fallback.dispose();
-        else {
-          loader.load(facade.image, (texture) => {
-            texture.colorSpace = THREE.SRGBColorSpace;
-            texture.anisotropy = phone ? 4 : 8;
-            photoTextures.set(facade.image, texture);
-            if (mat.map === fallback) {
-              mat.map = texture;
-              mat.needsUpdate = true;
-              fallback.dispose();
-            }
-          }, undefined, () => {
-            // The named procedural facade is the honest, visible fallback.
-          });
-        }
+        const mat = new THREE.MeshBasicMaterial({ map: fallback });
+        const photoFront: PhotoFrontRuntime = {
+          building: facade.building,
+          image: facade.image,
+          imageHalf: facade.imageHalf,
+          mat,
+          fallback,
+          x,
+          z,
+          dx: front.rx,
+          dz: front.rz,
+          halfWidth: width / 2,
+          height: facade.height,
+          tier: "fallback",
+          loading: null,
+          wantFull: false,
+          alive: true,
+          // Not zero: performance.now() starts near zero, and a zero here
+          // would read as a failure fifteen seconds ago at page load.
+          failedAt: { half: -Infinity, full: -Infinity },
+        };
+        photoFronts.push(photoFront);
+        loadPhotoTier(photoFront, "half");
         mat.color.set(mode === "dusk" ? 0xc6cde0 : 0xffffff);
         photoMats.push(mat);
         ownedMats.push(mat);
         const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, facade.height), mat);
-        const along = facade.along ?? 0;
-        mesh.position.set(
-          front.cx + front.rx * along + front.nx * 0.24,
-          (facade.y0 ?? 0) + facade.height / 2,
-          front.cz + front.rz * along + front.nz * 0.24,
-        );
+        mesh.position.set(x, (facade.y0 ?? 0) + facade.height / 2, z);
         mesh.rotation.y = Math.atan2(front.nx, front.nz);
         group.add(mesh);
       }
@@ -6746,7 +7536,7 @@ export function createGame(
     // Exact allocated front/entrance centers, shared with the label pass.
     // A pill computed independently can float over blank wall or asphalt
     // even when the shop itself was built somewhere else.
-    const frontAnchors = new Map<number, { x: number; z: number; nx: number; nz: number }>();
+    const frontAnchors = new Map<number, { x: number; z: number; nx: number; nz: number; width: number }>();
 
     // --- brand-true storefronts ----------------------------------------------------
     // Every chain the map puts on these blocks, in its own colors and
@@ -6787,14 +7577,30 @@ export function createGame(
       // behind American Eagle). Try the street wall, then the host's other
       // walls, narrowing before ever moving far; two fronts on like-facing
       // walls must clear each other's full widths.
-      const allocateFront = (place: { x: number; z: number }, hostIndex: number | undefined, preferred: number) => {
+      const allocateFront = (place: { x: number; z: number; address?: string | null }, hostIndex: number | undefined, preferred: number) => {
         const hit = storefrontHit(place, hostIndex);
-        const candidates: { edge: Edge; penalty: number }[] = [{ edge: hit.edge, penalty: 0 }];
+        const streetKey = (v?: string | null) => (v ?? "").toLowerCase()
+          .replace(/^\d+[a-z]?(?:-\d+)?\s+/, "").replace(/\b(st|street)\b/g, "street")
+          .replace(/\b(ave|av|avenue)\b/g, "avenue").replace(/\b(blvd|boulevard)\b/g, "boulevard")
+          .replace(/\b(pl|place)\b/g, "place").replace(/\b(rd|road)\b/g, "road")
+          .replace(/[^a-z0-9]+/g, " ").trim();
+        const wantedStreet = streetKey(place.address);
+        const addressPenalty = (e: Edge) => !wantedStreet || !e.roadName ? 0
+          : streetKey(e.roadName) === wantedStreet || wantedStreet.includes(streetKey(e.roadName)) ? -90 : 42;
+        const candidates: { edge: Edge; penalty: number }[] = [{ edge: hit.edge, penalty: addressPenalty(hit.edge) }];
         const hostEdges = [...(hostIndex != null ? buildingEdges[hostIndex] ?? [] : [])]
-          .sort((a, b) => Number(b.street) - Number(a.street) || b.len - a.len).slice(0, 8);
+          .sort((a, b) => addressPenalty(a) - addressPenalty(b) || Number(b.street) - Number(a.street) || b.len - a.len).slice(0, 10);
         for (const e of hostEdges) {
           if (Math.hypot(e.mx - hit.edge.mx, e.mz - hit.edge.mz) < 0.5) continue;
-          candidates.push({ edge: e, penalty: e.street ? 16 : 34 });
+          candidates.push({ edge: e, penalty: (e.street ? 16 : 90) + addressPenalty(e) });
+        }
+        // A shopfront belongs on a street wall of its own building.
+        // Side and rear walls made Metropolitan Bar stand sideways
+        // against the next building; they are only a resort when the
+        // host has no street wall at all.
+        if (candidates.some((c) => c.edge.street)) {
+          for (let i = candidates.length - 1; i >= 0; i--)
+            if (!candidates[i]?.edge.street) candidates.splice(i, 1);
         }
         // Oriented footprints, not center distance. The old 2.6 m rule
         // for differently angled fronts let an unbacked corner shop
@@ -6812,7 +7618,7 @@ export function createGame(
           return { x, z, w, nx, nz, back: backed ? 0.25 : 6.6 };
         };
         const rectOf = (q: FrontFootprint) => {
-          const front = 1.3;
+          const front = 2.1; // blade signs and awnings are part of the footprint
           const offset = (front - q.back) / 2;
           return { cx: q.x + q.nx * offset, cz: q.z + q.nz * offset,
             rx: q.nz, rz: -q.nx, nx: q.nx, nz: q.nz,
@@ -6831,6 +7637,7 @@ export function createGame(
         const free = (q: FrontFootprint) => {
           const rx = q.nz, rz = -q.nx;
           if ([-q.w / 2, 0, q.w / 2].some((a) => modeledClearZone(q.x + rx * a, q.z + rz * a, 0.5))) return false;
+          if (hostIndex != null && q.back > 1) return false; // never freestanding when a host stands
           return placed.every((other) => Math.hypot(other.x - q.x, other.z - q.z) > 24 || !frontsOverlap(q, other));
         };
         const widths = [preferred, 6.4, 5.2, 4.2, 3.4, 2.8].filter((w, i, a) => w <= preferred + 0.01 && a.indexOf(w) === i);
@@ -6855,30 +7662,29 @@ export function createGame(
             return { center: { x: best.x, z: best.z }, width: w, edge: best.edge };
           }
         }
-        // Last resort: walk the building line until frontage is free.
-        const edge = hit.edge, rx = edge.nz, rz = -edge.nx, w = 2.8;
-        for (let d = 6; d <= 150; d += 3) {
-          for (const sign of [1, -1]) {
-            const x = edge.mx + rx * d * sign + edge.nx * 0.27;
-            const z = edge.mz + rz * d * sign + edge.nz * 0.27;
+        // Crowded block: a narrow real doorway on its own street wall,
+        // least overlap first — never a volume walked 150 m down the
+        // building line into the intersection (89 Convenience Mart).
+        const w = 2.8;
+        let best: { x: number; z: number; edge: Edge; score: number; fp: FrontFootprint } | null = null;
+        for (const { edge, penalty } of candidates) {
+          const rx = edge.nz, rz = -edge.nx;
+          const room = Math.max(0, edge.len / 2 - w / 2);
+          for (let along = -room; along <= room + 0.01; along += 0.6) {
+            const x = edge.mx + rx * along + edge.nx * 0.34;
+            const z = edge.mz + rz * along + edge.nz * 0.34;
+            if ([-w / 2, 0, w / 2].some((a) => modeledClearZone(x + rx * a, z + rz * a, 0.5))) continue;
             const fp = footprint(x, z, w, edge.nx, edge.nz);
-            if (free(fp)) {
-              placed.push(fp);
-              return { center: { x, z }, width: w, edge };
-            }
+            if (hostIndex != null && fp.back > 1) continue;
+            const overlaps = placed.filter((o) => Math.hypot(o.x - x, o.z - z) <= 24 && frontsOverlap(fp, o)).length;
+            const score = overlaps * 100 + penalty + Math.hypot(place.x - x, place.z - z);
+            if (!best || score < best.score) best = { x, z, edge, score, fp };
           }
         }
-        // Even the last resort never seals a modeled gate or door: walk
-        // the line until the clear zone ends, overlap or not.
-        for (let d = 0; d <= 210; d += 3) for (const sign of [1, -1]) {
-          const x = edge.mx + rx * d * sign + edge.nx * 0.27;
-          const z = edge.mz + rz * d * sign + edge.nz * 0.27;
-          if ([-w / 2, 0, w / 2].some((a) => modeledClearZone(x + rx * a, z + rz * a, 0.5))) continue;
-          placed.push(footprint(x, z, w, edge.nx, edge.nz));
-          return { center: { x, z }, width: w, edge };
-        }
-        placed.push(footprint(edge.mx + edge.nx * 0.27, edge.mz + edge.nz * 0.27, w, edge.nx, edge.nz));
-        return { center: { x: edge.mx + edge.nx * 0.27, z: edge.mz + edge.nz * 0.27 }, width: w, edge };
+        const edge = best?.edge ?? hit.edge;
+        const x = best?.x ?? edge.mx + edge.nx * 0.34, z = best?.z ?? edge.mz + edge.nz * 0.34;
+        placed.push(best?.fp ?? footprint(x, z, w, edge.nx, edge.nz));
+        return { center: { x, z }, width: w, edge };
       };
       /** Real depth around the painted front: piers, cornice, bulkhead,
        * mullions and a recessed entry with cheeks, soffit, glass door and
@@ -6900,10 +7706,16 @@ export function createGame(
           const q = at(along,out); const host = insideBuilding(q.x,q.z);
           return !!host && host.name !== "Yankee Stadium" && host.name !== "Citi Field";
         };
-        const fullyBacked = [-width/2+0.5,-width/4,0,width/4,width/2-0.5]
-          .every((a) => backedAt(a,-0.7) && backedAt(a,-2.2));
-        if (!fullyBacked) {
-          box(0,2.42,-3.4,width+0.2,4.85,6.4,0x8a7a66);
+        const probes = [-width/2+0.5,-width/4,0,width/4,width/2-0.5];
+        const anyBacked = probes.some((a) => backedAt(a,-0.7) || backedAt(a,-2.2));
+        // A partly backed tenant (notched/setback host, big supermarket
+        // behind a plaza) is still IN its building: returns and piers
+        // close the sides. The old all-probes rule dropped a freestanding
+        // dark box in front of Food Emporium. Only a front with no
+        // building anywhere behind it gets its own small shop volume.
+        if (!anyBacked) {
+          box(0,2.42,-3.4,width+0.2,4.85,6.4,0xa08a70);
+          for (const a of [-width/4,width/4]) box(a,3.6,-0.16,1.4,1.1,0.1,0xbfd4de,glowSolid); // lit upper windows, a building not a box
           // The volume is solid, not scenery: a row of colliders through
           // its footprint so cars and people stop at the facade.
           for (let a=-width/2+0.6;a<=width/2-0.4;a+=1.5) for (const o of [-1.2,-3.4,-5.4]) {
@@ -6968,7 +7780,7 @@ export function createGame(
         const probe = storefrontHit(place, host?.index);
         const alloc = allocateFront(place, host?.index, THREE.MathUtils.clamp(probe.edge.len * 0.72, 6, 11.5));
         const { edge, center, width } = alloc;
-        frontAnchors.set(place.id, { x: center.x + edge.nx * 0.5, z: center.z + edge.nz * 0.5, nx: edge.nx, nz: edge.nz });
+        frontAnchors.set(place.id, { x: center.x + edge.nx * 0.5, z: center.z + edge.nz * 0.5, nx: edge.nx, nz: edge.nz, width });
         const rx = edge.nz;
         const rz = -edge.nx;
         let entry = batches.get(brand.id);
@@ -6978,13 +7790,20 @@ export function createGame(
         }
         const left: [number, number] = [center.x - rx * width / 2, center.z - rz * width / 2];
         const right: [number, number] = [center.x + rx * width / 2, center.z + rz * width / 2];
-        entry.batch.wall(left, right, 0.02, 4.62, 0, BRAND_UV.shopV0, 1, 1, WHITE);
+        // Fascia and glass solve aspect separately: a narrow chain front
+        // gets a shorter sign band and cropped side glass, never a
+        // wordmark squeezed sideways.
+        const fasciaH=THREE.MathUtils.clamp(width*154/1024,0.82,1.52);
+        const fasciaV=1-154/672;
+        const crop=THREE.MathUtils.clamp(width/9.24,0.52,1), u0=(1-crop)/2;
+        entry.batch.wall(left,right,0.02,4.62-fasciaH,u0,BRAND_UV.shopV0,1-u0,fasciaV,WHITE);
+        entry.batch.wall(left,right,4.62-fasciaH,4.62,0,fasciaV,1,1,WHITE);
         // Blade sign out over the sidewalk, the fascia reused by UV — how you
         // spot the place from half a block away.
-        const bladeBase: [number, number] = [left[0] + rx * 0.4, left[1] + rz * 0.4];
+        const bladeBase: [number, number] = [left[0] + rx * Math.min(1.4,width*0.22), left[1] + rz * Math.min(1.4,width*0.22)];
         const bladeTip: [number, number] = [
-          bladeBase[0] + edge.nx * 1.7,
-          bladeBase[1] + edge.nz * 1.7,
+          bladeBase[0] + edge.nx * 1.25,
+          bladeBase[1] + edge.nz * 1.25,
         ];
         entry.batch.signWall(bladeBase, bladeTip, 3.38, 4.09, BRAND_UV.blade.u0, BRAND_UV.blade.v0, BRAND_UV.blade.u1, BRAND_UV.blade.v1, WHITE);
         dressFront(center, edge, width, place.kind, place.name, 4.62, 3.24);
@@ -7004,15 +7823,14 @@ export function createGame(
       // walls. Only things that truly have no shopfront are excluded.
       const noFront = new Set([
         "station", "subway_entrance", "school", "college", "university",
-        "kindergarten", "place_of_worship", "hospital", "library", "park",
+        "kindergarten", "park",
         "playground", "pitch", "stadium", "memorial", "monument", "artwork",
-        "cemetery", "fire_station", "police", "townhall", "courthouse",
-        "public_building", "community_centre", "social_facility",
+        "cemetery", 
         "nursing_home", "ruins", "archaeological_site", "shrine", "tomb",
         "wreck", "viewpoint", "fountain", "bench", "parking", "bus_station",
         "ferry_terminal", "pier", "bridge", "neighbourhood", "suburb",
         "quarter", "locality", "island", "square", "garden", "nature_reserve",
-        "sports_centre", "recycling", "post_box", "telephone", "toilets",
+        "recycling", "post_box", "telephone", "toilets",
         "drinking_water", "waste_basket", "bicycle_parking", "charging_station",
         "bicycle_rental", "car_sharing", "car_rental", "boat_rental", "scooter_rental",
         "motorcycle_rental", "taxi", "bus_stop", "tram_stop", "parking_entrance",
@@ -7023,7 +7841,7 @@ export function createGame(
         .sort((a, b) =>
           Math.hypot(a.x - (core.minX + core.maxX) / 2, a.z - (core.minZ + core.maxZ) / 2) -
           Math.hypot(b.x - (core.minX + core.maxX) / 2, b.z - (core.minZ + core.maxZ) / 2));
-      const chosen: { place: (typeof independents)[number]; left: [number, number]; right: [number, number] }[] = [];
+      const chosen: { place: (typeof independents)[number]; left: [number, number]; right: [number, number]; width: number }[] = [];
       let indieN = 0;
       for (const place of independents) {
         if (++indieN % 14 === 0) yield;
@@ -7031,13 +7849,13 @@ export function createGame(
         const probe = storefrontHit(place, host?.index);
         const alloc = allocateFront(place, host?.index, THREE.MathUtils.clamp(probe.edge.len * 0.55, 4.4, 7.4));
         const { edge, center, width } = alloc;
-        frontAnchors.set(place.id, { x: center.x + edge.nx * 0.5, z: center.z + edge.nz * 0.5, nx: edge.nx, nz: edge.nz });
+        frontAnchors.set(place.id, { x: center.x + edge.nx * 0.5, z: center.z + edge.nz * 0.5, nx: edge.nx, nz: edge.nz, width });
         const rx = edge.nz;
         const rz = -edge.nx;
         chosen.push({
           place,
           left: [center.x - rx * width / 2, center.z - rz * width / 2],
-          right: [center.x + rx * width / 2, center.z + rz * width / 2],
+          right: [center.x + rx * width / 2, center.z + rz * width / 2], width,
         });
         dressFront(center, edge, width, place.kind, place.name);
       }
@@ -7068,7 +7886,7 @@ export function createGame(
           );
         });
         const mat = new THREE.MeshBasicMaterial({
-          map: yield* storefrontAtlas(chunk.map((entry) => entry.place)),
+          map: yield* storefrontAtlas(chunk.map((entry) => ({ ...entry.place, frontWidth: entry.width }))),
           vertexColors: true,
         });
         mat.color.set(mode === "dusk" ? 0xc6cde0 : 0xffffff);
@@ -7176,7 +7994,7 @@ export function createGame(
         const hit = anchor ? null : nearestEdge(place.x, place.z, host?.index);
         if (!anchor && (!hit || hit.dist > 66 || hit.edge.len < 5)) continue;
         const edge = anchor
-          ? { nx: anchor.nx, nz: anchor.nz, dx: anchor.nz, dz: -anchor.nx, len: 8, mx: anchor.x - anchor.nx * 0.5, mz: anchor.z - anchor.nz * 0.5 }
+          ? { nx: anchor.nx, nz: anchor.nz, dx: anchor.nz, dz: -anchor.nx, len: anchor.width + 0.6, mx: anchor.x - anchor.nx * 0.5, mz: anchor.z - anchor.nz * 0.5 }
           : (hit as NonNullable<typeof hit>).edge;
         const hx = anchor ? anchor.x : (hit as NonNullable<typeof hit>).x;
         const hz = anchor ? anchor.z : (hit as NonNullable<typeof hit>).z;
@@ -7616,17 +8434,23 @@ export function createGame(
 
       const fence = (pts: [number,number][], h: number, color: THREE.Color, collide = false, cap = 260) => {
         let posts = 0;
+        const solidFence = collide || h >= 1;
+        let gateEdge = -1, gateLen = 0;
+        pts.forEach((a,i)=>{const b=pts[(i+1)%pts.length]??a;const l=Math.hypot(b[0]-a[0],b[1]-a[1]);if(l>gateLen){gateLen=l;gateEdge=i;}});
         pts.forEach((a, i) => {
           const b = pts[(i+1)%pts.length] ?? a;
           const len = Math.hypot(b[0]-a[0], b[1]-a[1]);
           if (len < 1 || len > 700) return;
-          solid.rod([a[0],h,a[1]],[b[0],h,b[1]],0.035,color);
-          solid.rod([a[0],h*0.55,a[1]],[b[0],h*0.55,b[1]],0.025,color);
-          for (let d = 0; d < len && posts < cap; d += 5.5) {
-            const x = a[0] + (b[0]-a[0])*d/len, z = a[1] + (b[1]-a[1])*d/len;
-            if (!inCore(x,z,4)) continue;
-            solid.rod([x,0,z],[x,h+0.08,z],0.045,color); posts++;
-            if (collide) colliders.push({ x, z, r: 0.55, y: 0, h });
+          const ux=(b[0]-a[0])/len, uz=(b[1]-a[1])/len;
+          const gate0 = solidFence && i===gateEdge ? len/2-1.7 : -99, gate1=gate0+3.4;
+          for (let d=0; d<len; d+=5.5) {
+            const e=Math.min(len,d+5.5);
+            if (e>gate0 && d<gate1) continue; // a real gate, in geometry and collision alike
+            const x0=a[0]+ux*d,z0=a[1]+uz*d,x1=a[0]+ux*e,z1=a[1]+uz*e;
+            solid.rod([x0,h,z0],[x1,h,z1],0.035,color);
+            solid.rod([x0,h*0.55,z0],[x1,h*0.55,z1],0.025,color);
+            if (solidFence && inCore((x0+x1)/2,(z0+z1)/2,8)) railings.push({ax:x0,az:z0,bx:x1,bz:z1,ay:0,by:0,top:h});
+            if (posts<cap && inCore(x0,z0,4)) { solid.rod([x0,0,z0],[x0,h+0.08,z0],0.045,color); posts++; }
           }
         });
       };
@@ -7738,13 +8562,13 @@ export function createGame(
         for (let d = 16; d < total && benches < 120; d += 37) {
           const p = pointAt(road.line, d), side = Math.floor(d/37) % 2 ? 1 : -1;
           const x = p.x - p.dz*side*(road.width/2+1.25), z = p.z + p.dx*side*(road.width/2+1.25);
-          if (!greenAt(x,z) || !inCore(x,z) || insideBuilding(x,z) || exclusions.some((a)=>inArea(x,z,a))) continue;
+          if (!greenAt(x,z) || !inCore(x,z) || insideBuilding(x,z) || !laneClear(x,z,0) || exclusions.some((a)=>inArea(x,z,a))) continue;
           bench(x, z, p.dx, p.dz, side); benches++;
         }
         for (let d = 28; d < total && parkLamps < 90; d += 59) {
           const p = pointAt(road.line, d), side = Math.floor(d/59) % 2 ? -1 : 1;
           const x = p.x - p.dz*side*(road.width/2+0.9), z = p.z + p.dx*side*(road.width/2+0.9);
-          if (!greenAt(x,z) || !inCore(x,z) || insideBuilding(x,z)) continue;
+          if (!greenAt(x,z) || !inCore(x,z) || insideBuilding(x,z) || !laneClear(x,z,0)) continue;
           solid.cyl(x, 1.9, z, 0.055, 3.8, C(0x1f2a24), 8, 0.04);
           glowSolid.sphere(x, 4.05, z, 0.24, C(0xffe2b0));
           solid.cone(x, 4.42, z, 0.36, 0.3, C(0x1f2a24), 9);
@@ -7768,12 +8592,30 @@ export function createGame(
       const statue = (x: number, z: number, seed: number) => {
         solid.box(x, 0.25, z, 2.2, 0.5, 2.2, C(0x9a9588));
         solid.box(x, 1.25, z, 1.05, 1.6, 1.05, C(0xaaa496));
-        const bronze = C(0x3d4a42);
-        solid.cyl(x, 2.75, z, 0.24, 1.35, bronze, 10, 0.17);
-        solid.sphere(x, 3.72, z, 0.2, bronze, 1.12);
-        solid.rod([x,3.25,z],[x+0.72,3.75,z+0.18],0.075,bronze);
-        solid.rod([x,3.2,z],[x-0.58,2.72,z-0.12],0.075,bronze);
-        if (seed < 0.3) solid.rod([x+0.72,3.75,z+0.18],[x+0.9,4.7,z+0.22],0.035,bronze);
+        const bronze = C(0x3d4a42), patina = C(0x4d6658);
+        // A figure, not a rod with a ball: boots, legs in stride, coat,
+        // torso, arms, head — pose varies by the mapped feature's seed.
+        const f = seed * Math.PI * 2, fx = Math.sin(f), fz = Math.cos(f), rx = fz, rz = -fx;
+        solid.box(x, 2.12, z, 1.25, 0.14, 1.25, C(0x8f8a7c));
+        solid.box(x + fx * 0.56, 1.25, z + fz * 0.56, 0.62, 0.8, 0.07, C(0x5c5648), f); // plaque
+        for (const [side, stride] of [[-1, 0.28], [1, -0.2]] as [number, number][]) {
+          const hx = x + rx * side * 0.16, hz = z + rz * side * 0.16;
+          const kx = hx + fx * stride * 0.6, kz = hz + fz * stride * 0.6;
+          const ax = hx + fx * stride, az = hz + fz * stride;
+          solid.rod([hx, 3.05, hz], [kx, 2.62, kz], 0.095, bronze);
+          solid.rod([kx, 2.62, kz], [ax, 2.22, az], 0.075, bronze);
+          solid.box(ax + fx * 0.1, 2.2, az + fz * 0.1, 0.13, 0.09, 0.34, bronze, f);
+        }
+        solid.cyl(x - fx * 0.08, 3.18, z - fz * 0.08, 0.3, 0.62, bronze, 12, 0.2); // coat skirt
+        solid.cyl(x, 3.62, z, 0.2, 0.62, patina, 12, 0.26); // torso
+        solid.sphere(x, 3.92, z, 0.24, patina, 0.72); // shoulders
+        solid.sphere(x + fx * 0.03, 4.22, z + fz * 0.03, 0.16, bronze, 1.14); // head
+        if (seed < 0.45) solid.cyl(x, 4.4, z, 0.2, 0.07, bronze, 12); // hat brim
+        const raised = seed < 0.55;
+        solid.rod([x + rx * 0.24, 3.9, z + rz * 0.24], raised ? [x + rx * 0.55 + fx * 0.25, 4.35, z + rz * 0.55 + fz * 0.25] : [x + rx * 0.42 + fx * 0.3, 3.35, z + rz * 0.42 + fz * 0.3], 0.065, bronze);
+        solid.rod([x - rx * 0.24, 3.9, z - rz * 0.24], [x - rx * 0.4 - fx * 0.12, 3.3, z - rz * 0.4 - fz * 0.12], 0.065, bronze);
+        if (seed < 0.28) solid.rod([x + rx * 0.55 + fx * 0.25, 4.3, z + rz * 0.55 + fz * 0.25], [x + rx * 0.62 + fx * 0.3, 5.15, z + rz * 0.62 + fz * 0.3], 0.03, bronze);
+        else if (seed > 0.72) solid.box(x - rx * 0.45, 3.25, z - rz * 0.45, 0.34, 0.44, 0.09, bronze, f); // book
         colliders.push({ x, z, r: 1.15, y: 0, h: 3 });
       };
       const featureSpots: {x:number;z:number}[] = [];
@@ -7784,20 +8626,20 @@ export function createGame(
         if (p.kind === "fountain") { fountain(p.x,p.z); featureSpots.push(p); }
         else if (["artwork","memorial","monument"].includes(p.kind)) { statue(p.x,p.z,seed); featureSpots.push(p); }
         else if (["rock","stone","peak"].includes(p.kind)) rock(p.x,p.z,1.1+seed*1.8,seed);
-        else if (p.kind === "bench" && mappedBenches < 170) {
+        else if (p.kind === "bench" && mappedBenches < 170 && laneClear(p.x,p.z,-0.4)) {
           const hit = nearestSegment(p.x,p.z,(q)=>PED_CLASSES.has(q.cls));
           const len = hit ? Math.hypot(hit.seg.bx-hit.seg.ax,hit.seg.bz-hit.seg.az)||1 : 1;
           bench(p.x,p.z,hit ? (hit.seg.bx-hit.seg.ax)/len : 0,hit ? (hit.seg.bz-hit.seg.az)/len : 1,1); mappedBenches++;
-        } else if (p.kind === "picnic_table") {
+        } else if (p.kind === "picnic_table" && laneClear(p.x,p.z,0)) {
           solid.box(p.x,0.76,p.z,1.9,0.1,1.0,C(0x7a5c40),seed*Math.PI);
           solid.box(p.x,0.46,p.z+0.85,1.9,0.08,0.32,C(0x7a5c40),seed*Math.PI);
           solid.box(p.x,0.46,p.z-0.85,1.9,0.08,0.32,C(0x7a5c40),seed*Math.PI);
           colliders.push({x:p.x,z:p.z,r:1.0,y:0,h:1});
         } else if (p.kind === "drinking_water") {
           solid.cyl(p.x,0.5,p.z,0.22,1.0,C(0x39424a),10);
-          solid.sphere(p.x,1.08,p.z,0.18,C(0x8b959c),0.7);
+          solid.sphere(p.x,1.08,p.z,0.18,C(0x8b959c),0.7); colliders.push({x:p.x,z:p.z,r:0.28,y:0,h:1.1});
         } else if (p.kind === "waste_basket" && greenAt(p.x,p.z)) {
-          solid.cyl(p.x,0.45,p.z,0.32,0.9,C(0x2c463a),12,0.36);
+          solid.cyl(p.x,0.45,p.z,0.32,0.9,C(0x2c463a),12,0.36); colliders.push({x:p.x,z:p.z,r:0.36,y:0,h:0.95});
         } else if (["castle","fort","ruins"].includes(p.kind)) {
           // Only where OSM maps no building footprint of its own
           solid.cyl(p.x,3.2,p.z,2.6,6.4,C(0x8d8678),14);
@@ -7819,18 +8661,33 @@ export function createGame(
     {
       const spots: PropSpot[] = [];
       for (const prop of props.filter((p) => p.kind === "bus_stop")) {
-        const hit = nearestSegment(prop.x, prop.z);
-        const at = settleProp(prop.x, prop.z, 1.15);
-        if (!hit || !at) continue;
+        const hit = nearestSegment(prop.x, prop.z, (q)=>!PED_CLASSES.has(q.cls)&&q.ay<2.5);
+        if (!hit) continue;
         const { seg } = hit;
         const len = Math.hypot(seg.bx - seg.ax, seg.bz - seg.az) || 1;
         const dx = (seg.bx - seg.ax) / len;
         const dz = (seg.bz - seg.az) / len;
-        if (![-2.6, 2.6].every((u) => laneClear(at.x + dx * u, at.z + dz * u, 0.8))) continue;
+        const side=((prop.x-hit.x)*-dz+(prop.z-hit.z)*dx)>=0?1:-1;
+        let at:{x:number;z:number}|null=null;
+        for(const along of [0,7,-7,13,-13,20,-20]){
+          const x=hit.x-dz*side*(seg.width/2+1.05)+dx*along;
+          const z=hit.z+dx*side*(seg.width/2+1.05)+dz*along;
+          if(insideBuilding(x,z)||spots.some(q=>Math.hypot(q.x-x,q.z-z)<18))continue;
+          if(![-2.6,0,2.6].every(u=>laneClear(x+dx*u,z+dz*u,0.25)))continue;
+          // Shelter at curb, never across a mapped doorway/storefront entry.
+          if([...frontAnchors.values()].some(a=>Math.hypot(a.x-x,a.z-z)<7.2))continue;
+          if(subwayEntrances.some(a=>Math.hypot(a.x-x,a.z-z)<8))continue;
+          at={x,z};break;
+        }
+        if(!at)continue;
         spots.push({
           id: `${key}:bus:${prop.id}`, kind: "bus_stop", x: at.x, z: at.z,
           rot: Math.atan2(dx, dz),
-          colliders: [-2.2, 0, 2.2].map((u) => ({ x: at.x + dx * u, z: at.z + dz * u, r: 0.85 })),
+          colliders: [
+            ...[-2.3,-1.65,-1,-0.35,0.35,1,1.65,2.3].map((u) => ({ x: at.x + dx*u + dz*-0.78, z: at.z + dz*u - dx*-0.78, r: 0.2 })),
+            ...[-2.1,-1.4,-0.7,0,0.7,1.4,2.1].map((u) => ({ x: at.x + dx*u + dz*-0.45, z: at.z + dz*u - dx*-0.45, r: 0.24 })),
+            { x: at.x + dx*3.1 + dz*0.6, z: at.z + dz*3.1 - dx*0.6, r: 0.12 },
+          ],
           breakSpeed: 5.2, resistance: 3.0, height: 2.9, restAngle: 1.42,
         });
       }
@@ -7862,7 +8719,7 @@ export function createGame(
         }
       }
       for (const [name, batch] of byName) {
-        const mat = new THREE.MeshBasicMaterial({ map: streetSignTexture(name), vertexColors: true, side: THREE.DoubleSide });
+        const mat = new THREE.MeshBasicMaterial({ map: streetSignTexture(name), vertexColors: true, side: THREE.FrontSide });
         ownedMats.push(mat);
         group.add(batch.build(mat, false, false));
       }
@@ -8010,12 +8867,13 @@ export function createGame(
                 }
               }
             }
+            if ([...frontAnchors.values()].some((a) => Math.hypot(a.x - cx, a.z - cz) < 4.6)) return false;
             return true;
           };
           let fallback: { x: number; z: number } | null = null;
           let done = false;
           for (let t = 0; t <= 15 && !done; t += 0.25) {
-            for (const shift of [0, 2.5, -2.5, 5, -5, 8, -8]) {
+            for (const shift of [0, 2.5, -2.5, 5, -5, 8, -8, 12, -12]) {
               const cx = prop.x + nx * t + dx * shift;
               const cz = prop.z + nz * t + dz * shift;
               if (!clearAt(cx, cz)) continue;
@@ -8027,18 +8885,20 @@ export function createGame(
           if (!done && fallback) { ex = fallback.x; ez = fallback.z; }
         }
         subwayEntrances.push({ x: ex, z: ez, dx, dz, nx, nz, desc: prop.desc ?? undefined });
+        const entranceChoices = stationChoicesAt(ex, ez, prop.desc ?? undefined);
+        const elevatedEntrance = entranceChoices.length > 0 && entranceChoices.every((st) => ELEVATED_STOPS.has(st.id));
         const at = (u: number, v: number, y: number): V3 => [ex + dx * u + nx * v, y, ez + dz * u + nz * v];
         const rotY = Math.atan2(nx, nz);
         solid.box(ex, 0.07, ez, 4.6, 0.14, 2.0, C(0x0c0d10), rotY);
         for (let i = 0; i < 6; i++) {
-          const p = at(1.9 - i * 0.52, 0, 0.13 - i * 0.012);
+          const p = at(1.9 - i * 0.52, 0, elevatedEntrance ? 0.16 + i * 0.24 : 0.13 - i * 0.012);
           solid.box(p[0], p[1], p[2], 0.46, 0.07, 1.8, C(0x45474a).multiplyScalar(1 - i * 0.1), rotY);
-          const nose = at(1.9 - i * 0.52 + 0.2, 0, 0.175 - i * 0.012);
+          const nose = at(1.9 - i * 0.52 + 0.2, 0, elevatedEntrance ? 0.21 + i * 0.24 : 0.175 - i * 0.012);
           solid.box(nose[0], nose[1], nose[2], 0.055, 0.025, 1.8,
             C(i === 0 ? 0xc7a51d : 0x8d8f8c).multiplyScalar(1 - i * 0.1), rotY);
         }
         for (const v of [-1.02, 1.02]) {
-          solid.rod(at(-2.3, v, 1.06), at(2.3, v, 1.06), 0.045, green);
+          solid.rod(at(-2.3, v, elevatedEntrance ? 2.45 : 1.06), at(2.3, v, 1.06), 0.045, green);
           solid.rod(at(-2.3, v, 0.6), at(2.3, v, 0.6), 0.03, green);
           for (let u = -2.3; u <= 2.31; u += 0.92) {
             solid.rod(at(u, v, 0), at(u, v, 1.06), 0.035, green);
@@ -8541,7 +9401,7 @@ export function createGame(
     if (!trim.empty) group.add(trim.build(shared.trim, true, true));
     yield;
 
-    const places: { place: Place; x: number; z: number; nx: number; nz: number }[] = [];
+    const places: { place: Place; x: number; z: number; nx: number; nz: number; width?: number }[] = [];
     for (let i = 0; i < data.places.length; i++) {
       if (i % 24 === 23) yield;
       const p = data.places[i] as Place;
@@ -8550,8 +9410,8 @@ export function createGame(
         const host = insideBuilding(p.x, p.z);
         const edge = host ? nearestEdge(p.x, p.z, host.index) : null;
         anchor = edge
-          ? { x: edge.x + edge.edge.nx * 0.8, z: edge.z + edge.edge.nz * 0.8, nx: edge.edge.nx, nz: edge.edge.nz }
-          : { ...tileStreetPoint(p.x, p.z), nx: 0, nz: 1 };
+          ? { x: edge.x + edge.edge.nx * 0.8, z: edge.z + edge.edge.nz * 0.8, nx: edge.edge.nx, nz: edge.edge.nz, width: 5.2 }
+          : { ...tileStreetPoint(p.x, p.z), nx: 0, nz: 1, width: 5.2 };
       }
       places.push({ place: p, ...anchor });
     }
@@ -8578,10 +9438,10 @@ export function createGame(
     return {
       key, tx, tz, data, group, polys, segments, roadLines, colliders,
       knockables, parked, parkedCars, pedRoutes, pedSamples, trafficRoutes,
-      places, facadeMeshes, shopMeshes, screenMats, photoMats, ownedMats,
+      places, facadeMeshes, shopMeshes, screenMats, photoMats, photoFronts, ownedMats,
       lampGlow, lampPools, steam, landCells, dryPolys, subwayEntrances,
       trafficSignals, signalLamps, railings, plazas, benches: benchSeats,
-      waterPolys, stairs: stairSurfaces, foliage, courts: courtSpots,
+      waterPolys, stairs: stairSurfaces, foliage, fireEscapes, courts: courtSpots,
       polyGrid, segGrid, colliderGrid, knockableGrid, parkedGrid, railingGrid, signalGrid,
     };
   }
@@ -8632,6 +9492,9 @@ export function createGame(
   };
   const unloadTile = (tile: TileRuntime) => {
     tileUnloads++;
+    // A photograph still in flight must not swap itself onto a material
+    // this unload is about to dispose.
+    for (const front of tile.photoFronts) front.alive = false;
     // What you knocked over stays knocked over, even while you are gone
     for (const p of tile.knockables) {
       if (p.state !== "up") {
@@ -8842,6 +9705,7 @@ export function createGame(
   };
 
   const updateStreaming = (dt: number) => {
+    updatePhotoFronts(dt);
     streamTimer += dt;
     if (streamTimer > 0.3) {
       streamTimer = 0;
@@ -9282,6 +10146,9 @@ export function createGame(
     faceSpotT?: number;
     vehicleHitT?: number;
     reactionT?: number; reactionDur?: number; reactionPower?: number;
+    phoneT?: number; phoneKind?: "film" | "call";
+    appearance?: { coat:number; pants:number; skin:number; hair:number; shoes:number; shirt:number; bag:number; accent:number };
+    handX?: number; handY?: number; handZ?: number;
   }
   const PED_COUNT = lowPower ? 58 : phone ? 74 : 224;
   let pedLimit = PED_COUNT;
@@ -9336,6 +10203,14 @@ export function createGame(
       Math.hypot(b.x - (id.home?.x ?? cx), b.z - (id.home?.z ?? cz)))[0];
     if (transit) id.transit = { label: transit.desc ?? "subway entrance", x: transit.x, z: transit.z };
   };
+  const npcInView = (x: number, z: number, maxD = 430) => {
+    const d = Math.hypot(x - pos.x, z - pos.z);
+    if (d < 24) return true;
+    if (d > maxD) return false;
+    let fx = pos.x - camera.position.x, fz = pos.z - camera.position.z;
+    const l = Math.hypot(fx, fz) || 1; fx /= l; fz /= l;
+    return ((x - pos.x) * fx + (z - pos.z) * fz) / d > -0.12;
+  };
   const placePed = (ped: Ped, cx: number, cz: number, minR: number, maxR: number) => {
     anchorLife(ped, cx, cz);
     const pedSamples = [...tiles.values()].flatMap((t) => t.pedSamples);
@@ -9345,7 +10220,7 @@ export function createGame(
     });
     if (!near.length) near = pedSamples.filter((s) => Math.hypot(s.x - cx, s.z - cz) <= maxR + 140);
     const routine = routineDestination(ped);
-    ped.speed = ped.baseSpeed * routine.pace;
+    ped.speed = ped.baseSpeed * routine.pace * (weatherFeel().rain ? 1.22 : weatherFeel().snow ? 0.82 : 1);
     if (routine.at && near.length > 8) {
       // Purposeful flow, not confetti: rush hour gathers at subway
       // entrances, lunch at delis and cafes, evening on home blocks.
@@ -9353,6 +10228,10 @@ export function createGame(
         Math.hypot(a.x - (routine.at?.x ?? cx), a.z - (routine.at?.z ?? cz)) + seeded(Math.round(a.x * 7 + a.z)) * 150 -
         (Math.hypot(b.x - (routine.at?.x ?? cx), b.z - (routine.at?.z ?? cz)) + seeded(Math.round(b.x * 7 + b.z)) * 150),
       ).slice(0, Math.max(8, Math.floor(near.length * 0.38)));
+    }
+    if (minR > 0) {
+      const unseen = near.filter((q) => !npcInView(q.x, q.z, 240));
+      if (unseen.length) near = unseen;
     }
     const sample = near[Math.floor(Math.random() * near.length)] ?? pedSamples[0];
     if (!sample) return;
@@ -9657,9 +10536,12 @@ export function createGame(
       const hair = ped && ped.age > 0.82 ? C(Math.random() < 0.6 ? 0xb9bdc4 : 0x8b9096) : choose(hairs);
       const bag = choose(packs);
       const shoe = choose(shoes);
+      const shirt = choose([0xe8e2d4, 0xc9d2dc, 0x8fa3b8, 0xd8c8b0, 0x5a6b7a, 0xb8b0a0, 0x7a4a42]);
+      const accent = choose(accents);
+      if (ped) ped.appearance = { coat:coat.getHex(), pants:pant.getHex(), skin:skin.getHex(), hair:hair.getHex(), shoes:shoe.getHex(), shirt:shirt.getHex(), bag:bag.getHex(), accent:accent.getHex() };
       meshes.torso.setColorAt(i, coat);
       meshes.detail.setColorAt(i, coat.clone().multiplyScalar(0.58));
-      meshes.shirt.setColorAt(i, choose([0xe8e2d4, 0xc9d2dc, 0x8fa3b8, 0xd8c8b0, 0x5a6b7a, 0xb8b0a0, 0x7a4a42]));
+      meshes.shirt.setColorAt(i, shirt);
       meshes.skirt.setColorAt(i, coat.clone().multiplyScalar(0.94));
       meshes.armL.setColorAt(i, coat);
       meshes.armR.setColorAt(i, coat);
@@ -9680,10 +10562,10 @@ export function createGame(
       meshes.hairLong.setColorAt(i, hair);
       meshes.hairBun.setColorAt(i, hair);
       meshes.hairCurly.setColorAt(i, hair);
-      meshes.cap.setColorAt(i, choose(accents));
+      meshes.cap.setColorAt(i, accent);
       meshes.pack.setColorAt(i, bag);
       meshes.tote.setColorAt(i, bag);
-      meshes.scarf.setColorAt(i, choose(accents));
+      meshes.scarf.setColorAt(i, accent);
     }
     for (const mesh of Object.values(meshes)) {
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -9720,9 +10602,12 @@ export function createGame(
       pedTimer = 0;
       let moved = 0;
       for (const ped of peds) {
+        if ((ped.downT??0)>0 || (ped.hostileT??0)>0 || (ped.fleeT??0)>0 || (ped.phoneT??0)>0 || (ped.faceSpotT??0)>0 || (ped.health??100)<100) continue;
         if (moved >= (phone ? 5 : 10)) break;
-        if (Math.hypot(ped.x - px, ped.z - pz) > 185 || !tiles.has(ped.route.tileKey)) {
-          placePed(ped, px, pz, 52, 155);
+        const dist = Math.hypot(ped.x - px, ped.z - pz);
+        if ((dist > 185 && !npcInView(ped.x, ped.z, 300)) || dist > 320 ||
+            (!tiles.has(ped.route.tileKey) && dist > 150 && !npcInView(ped.x, ped.z, 260))) {
+          placePed(ped, px, pz, 60, 170);
           moved++;
         }
       }
@@ -9750,7 +10635,11 @@ export function createGame(
         for (const mesh of Object.values(pedParts)) setPart(mesh, i, ped.rx, -6, ped.rz, 0, 0, 0.0001);
         return;
       }
-      if (((ped.hostileT ?? 0) > 0 || (ped.fleeT ?? 0) > 0) && !transitState) {
+      if ((ped.phoneT ?? 0) > 0 && (ped.hostileT ?? 0) <= 0 && (ped.fleeT ?? 0) <= 0) {
+        ped.phoneT = Math.max(0, (ped.phoneT ?? 0) - dt);
+        ped.facing = Math.atan2(px - ped.x, pz - ped.z);
+        ped.panic = Math.max(ped.panic, 0.25);
+      } else if (((ped.hostileT ?? 0) > 0 || (ped.fleeT ?? 0) > 0) && !transitState) {
         const hostile = (ped.hostileT ?? 0) > 0;
         if (hostile) ped.hostileT = Math.max(0, (ped.hostileT ?? 0) - dt);
         else ped.fleeT = Math.max(0, (ped.fleeT ?? 0) - dt);
@@ -9770,8 +10659,8 @@ export function createGame(
         ped.facing = Math.atan2(hostile ? dx : -dx, hostile ? dz : -dz);
         ped.panic = Math.max(ped.panic, hostile ? 0.45 : 0.8);
         if ((ped.hostileT ?? 0) <= 0 && (ped.fleeT ?? 0) <= 0) {
-          ped.freeX = undefined; ped.freeZ = undefined;
-          placePed(ped, px, pz, 38, 130);
+          if (npcInView(ped.x, ped.z, 180) && Math.hypot(ped.x - px, ped.z - pz) < 95) ped.fleeT = 2.5;
+          else { ped.freeX = undefined; ped.freeZ = undefined; placePed(ped, px, pz, 65, 170); }
         }
       } else if (ped.cross) {
         const cross = ped.cross;
@@ -9806,10 +10695,8 @@ export function createGame(
         ped.facing = Math.atan2(dx, dz);
         if (ped.y < 4 && buildingAt(ped.x, ped.z)) {
           // A corner the offset line clips: hurry past it along the street
-          ped.dist = THREE.MathUtils.clamp(ped.dist + ped.dir * 4, 2.5, ped.route.total - 2.5);
-          const q = pointAt(ped.route.line, ped.dist);
-          ped.x = q.x;
-          ped.z = q.z;
+          // Step to the route centreline, never teleport 4 m along it
+          ped.x = p.x; ped.z = p.z;
         }
         if (ped.cooldown <= 0 && !ped.route.plaza) {
           for (const at of ped.route.crossings) {
@@ -10113,8 +11000,11 @@ export function createGame(
         side: number, phase: number,
         upper: THREE.InstancedMesh, fore: THREE.InstancedMesh, hand: THREE.InstancedMesh,
       ) => {
-        const shoulder = armsUp * (side < 0 ? 0.78 + ped.gait * 0.22 : 1.08 - ped.gait * 0.16) + Math.sin(phase) * stride * (0.62 + run * 0.3) * ped.gait + (side < 0 ? flail : -flail * 0.7);
-        const elbow = ped.alarm > 0.4 ? 0.22 : 0.24 + run * 0.72 + Math.max(0, Math.sin(phase)) * 0.22;
+        const phonePose = side > 0 && (ped.phoneT ?? 0) > 0 ? ped.phoneKind ?? "film" : null;
+        const shoulder = phonePose ? (phonePose === "call" ? -0.35 : -1.08)
+          : armsUp * (side < 0 ? 0.78 + ped.gait * 0.22 : 1.08 - ped.gait * 0.16) + Math.sin(phase) * stride * (0.62 + run * 0.3) * ped.gait + (side < 0 ? flail : -flail * 0.7);
+        const elbow = phonePose ? (phonePose === "call" ? 2.6 : 0.16)
+          : ped.alarm > 0.4 ? 0.22 : 0.24 + run * 0.72 + Math.max(0, Math.sin(phase)) * 0.22;
         const sx = x + rx * side * 0.225 * sc * ped.build + fx * lean * 0.12 * sc;
         const sz = z + rz * side * 0.225 * sc * ped.build + fz * lean * 0.12 * sc;
         const roll = side * (0.13 + ped.alarm * 0.16 + ped.build * 0.04);
@@ -10135,6 +11025,7 @@ export function createGame(
       };
       arm(-1, ped.phase + Math.PI, pedParts.armL, pedParts.foreL, pedParts.handL);
       const rightHand = arm(1, ped.phase, pedParts.armR, pedParts.foreR, pedParts.handR);
+      ped.handX = rightHand.x; ped.handY = rightHand.y; ped.handZ = rightHand.z;
       setPart(
         pedParts.pack, i,
         x - fx * 0.21 * sc, gy + (1.18 + bob) * sc, z - fz * 0.21 * sc,
@@ -10182,7 +11073,13 @@ export function createGame(
       : hour >= 11 && hour <= 14 ? 1.08
       : hour < 5.5 || hour >= 23 ? 0.58
       : hour < 7 || hour >= 21 ? 0.8 : 1.0;
-    pedLimit = Math.max(24, Math.min(pedQualityCap, Math.round(PED_COUNT * urban * time)));
+    const desiredPedLimit = Math.max(24, Math.min(pedQualityCap, Math.round(PED_COUNT * urban * time)));
+    if (desiredPedLimit >= pedLimit) pedLimit = desiredPedLimit;
+    else while (pedLimit > desiredPedLimit) {
+      const ped = peds[pedLimit - 1];
+      if (ped && Math.hypot(ped.rx - pos.x, ped.rz - pos.z) < 130 && npcInView(ped.rx, ped.rz, 200)) break;
+      pedLimit--;
+    }
     trafficLimit = Math.max(9, Math.min(trafficQualityCap, Math.round(TRAFFIC_COUNT * (0.62 + urban * 0.42) * time)));
     // Hidden people cost no vertices: zero-scaled instances still ran
     // the vertex shader for every body part in the pool.
@@ -10196,11 +11093,11 @@ export function createGame(
     const nearbyTiles = tilesNear(px, pz, 240);
     const spots = nearbyTiles.flatMap((t) => t.places);
     const near = spots
-      .filter((s) => !(matchBrand(s.place.brand ?? "") ?? matchBrand(s.place.name)))
+      .filter((s) => !/^citi ?bike\b/i.test(s.place.name) && !(matchBrand(s.place.brand ?? "") ?? matchBrand(s.place.name)))
       .map((s) => ({ s, d: Math.hypot(s.x - px, s.z - pz) }))
-      .filter(({ d }) => d < 125)
+      .filter(({ d }) => d < 58)
       .sort((a, b) => a.d - b.d)
-      .slice(0, phone ? 18 : 34);
+      .slice(0, phone ? 8 : 14);
     // Pills render without depth testing so a facade can never cut one in
     // half. A cheap footprint line-of-sight test fades the ones behind a
     // building instead, keeping the full name readable without pretending
@@ -10238,8 +11135,13 @@ export function createGame(
       });
     };
     const next: THREE.Sprite[] = [];
+    const keptPills: { x: number; z: number }[] = [];
     let painted = 0;
     for (const { s, d } of near) {
+      // Broadway at 89th: nearest pill wins, neighbors step up a level,
+      // a fourth in the same few meters waits until you are closer.
+      const cluster = keptPills.filter((q) => Math.hypot(q.x - s.x, q.z - s.z) < 13).length;
+      if (cluster >= 2) continue;
       let sprite = signCache.get(s.place.id);
       if (!sprite) {
         // A few new name pills per refresh; the rest arrive next frame
@@ -10251,6 +11153,8 @@ export function createGame(
         signCache.set(s.place.id, sprite);
         scene.add(sprite);
       }
+      keptPills.push({ x: s.x, z: s.z });
+      sprite.position.set(s.x, 5.35 + cluster * 1.15, s.z);
       const occluded = signOccluded(s.x, s.z, d);
       sprite.userData.signOccluded = occluded;
       (sprite.material as THREE.SpriteMaterial).opacity = occluded ? 0.34 : 1;
@@ -10299,7 +11203,7 @@ export function createGame(
   // Contact shadow: follows the character every frame, shrinking and fading
   // as they rise, landing with them. Never the static shadow map's job.
   const blobMat = new THREE.MeshBasicMaterial({
-    map: blobShadowTexture(), transparent: true, opacity: 0.92, depthWrite: false,
+    map: blobShadowTexture(), transparent: true, opacity: 0.92, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -24,
   });
   const blob = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 1.5), blobMat);
   blob.rotation.x = -Math.PI / 2;
@@ -10363,7 +11267,7 @@ export function createGame(
     group: THREE.Group; cars: THREE.Group[];
     key?: string; routeIndex?: number; doorOpen?: number;
     doors?: { mesh: THREE.Mesh; center: number; side: number }[];
-    trackOffset?: number; doorSide?: number; doorChimeState?: string; slotKind?: string; honkT?: number;
+    trackOffset?: number; doorSide?: number; playerCarAlong?: number; doorChimeState?: string; slotKind?: string; honkT?: number;
     riders?: { group: THREE.Group; u: number; v: number; homeU: number; homeV: number; seated: boolean; bumpT?: number; phase?: number; panic?: number; health?: number; downT?: number; fleeT?: number; hostileT?: number; attackT?: number; driver?: boolean }[];
   }
   const advanceVehicle = (v: TransitVehicle, dt: number, maxSpeed: number, dwellTime: number, loop = false) => {
@@ -10586,7 +11490,7 @@ export function createGame(
   const limbOf = (g: THREE.Object3D, name: string): THREE.Object3D | undefined =>
     (g.userData.limbs as Record<string, THREE.Object3D> | undefined)?.[name] ?? g.getObjectByName(name);
   const simplePerson = (coat: number, skin = 0xc99a78,
-    outfit?: { pants?: number; shortSleeves?: boolean; hair?: number; shoes?: number }) => {
+    outfit?: { pants?: number; shortSleeves?: boolean; hair?: number; shoes?: number; faceStyle?: number; hairStyle?: number; shirt?: number; bag?: number; accent?: number; backpack?: boolean; tote?: boolean; scarf?: boolean; coatLong?: boolean }) => {
     // A rider at arm's length, not a capsule: painted coat and denim,
     // neck, jaw, hair with strands, a face that wraps, bent knees, hands
     // and shoes. Materials are cached by colour: an interior full of
@@ -10610,7 +11514,7 @@ export function createGame(
     torso.position.y = 1.15; torso.scale.set(1.04, 1, 0.74); group.add(torso);
     const waist = new THREE.Mesh(personGeo("new THREE.CylinderGeometry(0.168, 0.178, 0.16, 14)", () => new THREE.CylinderGeometry(0.168, 0.178, 0.16, 14)), coatMat);
     waist.position.y = 0.96; waist.scale.set(1.05, 1, 0.76); group.add(waist);
-    const shirt = new THREE.Mesh(personGeo("new THREE.CapsuleGeometry(0.056, 0.09, 5, 10)", () => new THREE.CapsuleGeometry(0.056, 0.09, 5, 10)), paintedMat(0xd8d2c6, "knit"));
+    const shirt = new THREE.Mesh(personGeo("new THREE.CapsuleGeometry(0.056, 0.09, 5, 10)", () => new THREE.CapsuleGeometry(0.056, 0.09, 5, 10)), paintedMat(outfit?.shirt ?? 0xd8d2c6, "knit"));
     shirt.position.set(0, 1.39, 0.112); shirt.scale.set(0.78, 1, 0.34); shirt.rotation.x = -0.1; group.add(shirt);
     const zipper = new THREE.Mesh(personGeo("new THREE.BoxGeometry(0.016, 0.34, 0.014)", () => new THREE.BoxGeometry(0.016, 0.34, 0.014)), transitMat(0x20242c, 0.55));
     zipper.position.set(0, 1.13, 0.132); group.add(zipper);
@@ -10630,7 +11534,7 @@ export function createGame(
     jaw.position.set(0, 1.58, 0.018); jaw.scale.set(0.9, 0.92, 0.9); group.add(jaw);
     const face = new THREE.Mesh(
       personGeo("new THREE.CylinderGeometry(0.121, 0.11, 0.18, 16, 1, true, -0.78, 1.56)", () => new THREE.CylinderGeometry(0.121, 0.11, 0.18, 16, 1, true, -0.78, 1.56)),
-      faceMat(Math.abs(coat) % 6));
+      faceMat(outfit?.faceStyle ?? Math.abs(coat) % 6));
     face.position.set(0, 1.648, 0.007); group.add(face);
     const nose = new THREE.Mesh(personGeo("new THREE.SphereGeometry(0.013, 9, 7)", () => new THREE.SphereGeometry(0.013, 9, 7)), skinMat);
     nose.position.set(0, 1.638, 0.122); nose.scale.set(0.85, 1.3, 0.8); group.add(nose);
@@ -10675,6 +11579,13 @@ export function createGame(
       const thumb = new THREE.Mesh(personGeo("new THREE.CapsuleGeometry(0.012, 0.035, 4, 7)", () => new THREE.CapsuleGeometry(0.012, 0.035, 4, 7)), skinMat);
       thumb.position.set(Math.sign(x) * -0.036, -0.35, 0.022); thumb.rotation.z = Math.sign(x) * 0.45; elbow.add(thumb);
     }
+    if (outfit?.coatLong) { const skirt=new THREE.Mesh(new THREE.CylinderGeometry(0.19,0.24,0.46,14,1,true),coatMat); skirt.position.y=0.78; skirt.scale.set(1.08,1,0.78); group.add(skirt); }
+    if (outfit?.scarf) { const sc=new THREE.Mesh(new THREE.TorusGeometry(0.105,0.038,8,18),paintedMat(outfit.accent??0xc43a32,"knit")); sc.position.y=1.5; sc.rotation.x=Math.PI/2-0.15; group.add(sc); }
+    if (outfit?.backpack) { const bp=new THREE.Mesh(new THREE.CapsuleGeometry(0.145,0.22,6,12),paintedMat(outfit.bag??0x374151,"knit")); bp.position.set(0,1.18,-0.2); bp.scale.set(1.08,1,0.58); group.add(bp); }
+    if (outfit?.tote && !outfit.backpack) { const tote=new THREE.Mesh(new THREE.BoxGeometry(0.35,0.39,0.12),paintedMat(outfit.bag??0x374151,"knit")); tote.position.set(-0.34,0.86,0); group.add(tote); }
+    if ((outfit?.hairStyle??0)===1) { const long=new THREE.Mesh(new THREE.CapsuleGeometry(0.12,0.34,6,12),paintedMat(outfit?.hair??0x3a2c22,"hair")); long.position.set(0,1.47,-0.07); long.scale.set(1.04,1,0.6); group.add(long); }
+    if ((outfit?.hairStyle??0)===2) { const bun=new THREE.Mesh(new THREE.SphereGeometry(0.072,12,9),paintedMat(outfit?.hair??0x3a2c22,"hair")); bun.position.set(0,1.8,-0.11); group.add(bun); }
+    if ((outfit?.hairStyle??0)===4) { const cap=new THREE.Mesh(new THREE.SphereGeometry(0.14,16,10,0,Math.PI*2,0,Math.PI*0.52),paintedMat(outfit?.accent??0xc43a32,"knit")); cap.position.y=1.7; group.add(cap); const brim=new THREE.Mesh(new THREE.BoxGeometry(0.175,0.022,0.15),paintedMat(outfit?.accent??0xc43a32,"knit")); brim.position.set(0,1.71,0.16); group.add(brim); }
     const limbs: Record<string, THREE.Object3D> = {};
     for (const n of ["legL","legR","kneeL","kneeR","armL","armR","elbowL","elbowR"]) {
       const o = group.getObjectByName(n); if (o) limbs[n] = o;
@@ -10691,6 +11602,8 @@ export function createGame(
     set("armL", -swing * 0.8, -0.13 - Math.abs(amount) * 0.05); set("armR", swing * 0.8, 0.13 + Math.abs(amount) * 0.05);
     set("elbowL", -0.2 - Math.max(0, swing) * 0.55 - Math.abs(amount) * 0.1);
     set("elbowR", -0.2 - Math.max(0, -swing) * 0.55 - Math.abs(amount) * 0.1);
+    if (g.userData.phonePose === "film") { set("armR", -1.12, 0.08); set("elbowR", -0.28); }
+    else if (g.userData.phonePose === "call") { set("armR", -0.45, 0.35); set("elbowR", -2.25); }
   };
   // One body language for every non-instanced person. A hit is a timed
   // pose, never a teleport from upright to flat: snap back, stagger and
@@ -11375,6 +12288,11 @@ export function createGame(
   const buses: TransitVehicle[] = [];
   let busStopGroup: THREE.Group | null = null;
   let busStopCenter = { x: 1e9, z: 1e9 };
+  // GTFS stops are rebuilt around the player, so their poles, glass,
+  // benches, ad panels and waiting people carry matching dynamic solids.
+  // Tile shelter collision alone left this whole class walk-through.
+  let busStopSolids: { x: number; z: number; rot: number; hw: number; hd: number; top: number; y: number }[] = [];
+  let busStopPeople: { x: number; z: number; y: number }[] = [];
   let busPoolTimer = 0;
   let busBoardCooldown = 0;
   const settleCurb = (x: number, z: number) => {
@@ -11396,6 +12314,7 @@ export function createGame(
     busStopGroup = new THREE.Group();
     scene.add(busStopGroup);
     busStopCenter = { x: pos.x, z: pos.z };
+    busStopSolids = []; busStopPeople = [];
     const clusters: { x: number; z: number; entries: BusEntry[] }[] = [];
     for (const e of nearbyBusEntries(pos.x, pos.z, 275)) {
       const hit = clusters.find((c) => Math.hypot(c.x - e.stop.x, c.z - e.stop.z) < 11);
@@ -11412,6 +12331,15 @@ export function createGame(
       g.position.set(spot.x, surfaceAt(spot.x, spot.z, 0)?.y ?? 0, spot.z);
       g.rotation.y = Math.atan2(next.x - prev.x, next.z - prev.z);
       busStopGroup?.add(g);
+      const stopLocal = (lx: number, lz: number) => ({
+        x: spot.x + lx * Math.cos(g.rotation.y) + lz * Math.sin(g.rotation.y),
+        z: spot.z - lx * Math.sin(g.rotation.y) + lz * Math.cos(g.rotation.y),
+      });
+      const stopSolid = (lx: number, lz: number, hw: number, hd: number, top: number) => {
+        const q = stopLocal(lx, lz);
+        busStopSolids.push({ ...q, rot: g.rotation.y, hw, hd, top, y: g.position.y });
+      };
+      stopSolid(0, 0, 0.075, 0.075, 3.4);
       // Yellow curb paint, sign pole with every route here, shelter where
       // the stop earns one, and people actually waiting.
       tBox(g, -0.55, 0.16, 0, 0.38, 0.035, 13, 0xf6c90e);
@@ -11432,15 +12360,20 @@ export function createGame(
         tBox(g, 1.35, 0.62, 0, 0.45, 0.1, 4.4, 0x5a4a38);
         const ad = textSign([names.join(" · "), "Simulated headways"], 1.25, 1.55, "#e9edf2", "#17456e");
         ad.position.set(1.15, 1.35, 2.55); g.add(ad);
+        for (const z of [-2.4, 2.4]) for (const x of [0.55, 1.75]) stopSolid(x, z, 0.07, 0.07, 2.5);
+        stopSolid(1.78, 0, 0.05, 2.5, 2.2); // full glass back
+        stopSolid(1.35, 0, 0.24, 2.2, 0.68); // bench, jumpable only when actually above it
+        stopSolid(1.15, 2.55, 0.64, 0.05, 2.15); // ad panel
       }
       if (ci < 15) {
         const count = seededStop % 3 + (names.length > 2 ? 1 : 0);
         for (let i = 0; i < count; i++) {
           const person = simplePerson(passengerColors[(ci * 2 + i * 3) % passengerColors.length] ?? 0x333333,
             [0xe8c39a, 0xc99a78, 0x8a5c40, 0x5f3d2c][(ci + i) % 4]);
-          person.position.set(0.75 + (i % 2) * 0.45, 0, -1.6 + i * 1.25);
+          person.position.set(0.22 + (i % 2) * 0.38, 0, -1.6 + i * 1.25);
           person.rotation.y = -Math.PI / 2 + (i - 1) * 0.25;
           g.add(person);
+          busStopPeople.push({ ...stopLocal(person.position.x, person.position.z), y: g.position.y });
         }
       }
     });
@@ -11480,10 +12413,16 @@ export function createGame(
     if (approaching) return approaching;
     // Waiting must reliably produce a bus: the next one is put on the
     // real shape a few blocks back, never conjured at the curb.
-    let bus = buses.find((b) => b.key === key && transitState?.kind !== "bus");
+    // Never recycle a bus the player can see. The old pool teleported the
+    // bus that had just pulled in back down the route as soon as it passed
+    // the stop by two metres; a second bus is spawned out of sight instead.
+    let bus = buses.find((b) => b.key === key && transitState?.kind !== "bus" &&
+      Math.hypot(b.group.position.x - pos.x, b.group.position.z - pos.z) > 340 &&
+      Math.abs(b.dist - target) > 280);
     if (!bus) {
       if (buses.length >= (phone || lowPower ? 9 : 14)) {
-        const far = [...buses].filter((b) => !(transitState && "vehicle" in transitState && transitState.vehicle === b))
+        const far = [...buses].filter((b) => !(transitState && "vehicle" in transitState && transitState.vehicle === b) &&
+            Math.hypot(b.group.position.x - pos.x, b.group.position.z - pos.z) > 340)
           .sort((a, b) => Math.hypot(b.group.position.x - pos.x, b.group.position.z - pos.z) - Math.hypot(a.group.position.x - pos.x, a.group.position.z - pos.z))[0];
         if (far) { disposeGroup(far.group); buses.splice(buses.indexOf(far), 1); }
       }
@@ -11516,6 +12455,7 @@ export function createGame(
     busBoardCooldown = transitTime + 4;
     pos.x = spot.x; pos.z = spot.z; pos.y = 0; vy = 0;
     groundY = surfaceAt(pos.x, pos.z, bus.group.position.y)?.y ?? bus.group.position.y;
+    safeLanding();
     player.root.visible = true; blob.visible = true;
     collide();
   };
@@ -11600,8 +12540,23 @@ export function createGame(
         let blocked = false;
         if (bus.atStop == null && started && !interiorState && transitState?.kind !== "station" && transitState?.kind !== "train") {
           const local = busLocal(bus, pos.x, pos.z);
-          const ahead = local.u - 6.2;
-          if (Math.abs(bus.group.position.y - groundY) < 3.5 && ahead > -0.5 && ahead < 22 && Math.abs(local.v) < (driving ? 2.3 : 1.8)) {
+          // Brake for the whole driven footprint, not its centre: a player
+          // bus stopped perpendicular can have its centre outside this lane
+          // while six metres of bodywork are directly in it.
+          let nearestU = local.u, laneHit = Math.abs(local.v) < 1.8;
+          if (driving) {
+            laneHit = false; nearestU = Infinity;
+            const hl = driving.bus ? 6.2 : driving.vehicleType ? 1.05 : 2.5;
+            const hw = driving.bus ? 1.38 : driving.vehicleType ? 0.38 : 1.02;
+            const dfx = Math.sin(driving.rot), dfz = Math.cos(driving.rot);
+            for (const a of [-hl, -hl / 2, 0, hl / 2, hl]) for (const b of [-hw, hw]) {
+              const q = busLocal(bus, driving.x + dfx * a + dfz * b, driving.z + dfz * a - dfx * b);
+              if (Math.abs(q.v) < 1.55) { laneHit = true; nearestU = Math.min(nearestU, q.u); }
+            }
+            if (!Number.isFinite(nearestU)) nearestU = local.u;
+          }
+          const ahead = nearestU - 6.2;
+          if (Math.abs(bus.group.position.y - groundY) < 3.5 && ahead > -0.5 && ahead < 24 && laneHit) {
             const allowed = Math.max(0, (ahead - 1.6) * 0.75);
             if (bus.speed > allowed) bus.speed = Math.max(allowed, bus.speed - 6.5 * dt);
             blocked = ahead < 3.2;
@@ -11811,9 +12766,22 @@ export function createGame(
   let evasionT = 0;
   let bustT = 0;
   let lastGroundY = 0;
+  let fallGraceUntil = 0;
+  /** Scripted arrivals are not falls: ferry gangways, ride platforms,
+   * train/bus/tram doors, interior exits and teleports all land the
+   * player safely and reset the fall baseline. Genuine drops in free
+   * movement still hurt. */
+  const safeLanding = () => { lastGroundY = groundY; fallGraceUntil = gameplayTime + 1.5; };
   let attackAnim: { kind: "punch" | "kick"; t: number } | null = null;
   let eatT = 0;
   let mealT = 0;
+  // Impairment is a state with consequences, not a filter: drink, weed
+  // and a nicotine buzz stack differently, bend the controls and the
+  // camera, slow the feet, drift the wheel, and make driving a crime
+  // the police can see. Food, coffee, sleep and time bring it down.
+  const impairment = { alcohol: 0, weed: 0, nicotine: 0, sickT: 0, warnedDriving: false };
+  let consumedCartDog = false;
+  const impairmentLevel = () => Math.min(1.6, impairment.alcohol + impairment.weed * 0.75 + impairment.nicotine * 0.22);
   let showT = 0;
   const RADIO_NAMES = ["City Soul 98.7", "Borough Beats 103.5", "Harbor Jazz 88.3"];
   const MEMORIAL_POOLS: [number, number][][] = [
@@ -11846,13 +12814,63 @@ export function createGame(
     gear: { label: "gear", price: 28, heal: 0, damage: 16, wanted: 0.4, color: 0x2f6e5a, edible: false },
     gadget: { label: "gadget", price: 35, heal: 0, damage: 12, wanted: 0.4, color: 0x22262e, edible: false },
     record: { label: "record", price: 22, heal: 0, damage: 14, wanted: 0.35, color: 0x17181c, edible: false },
+    alcohol: { label: "drink", price: 9, heal: 0, damage: 12, wanted: 0.4, color: 0x8a5a2a, edible: true, splat: 0xc9a45c },
+    vape: { label: "vape", price: 18, heal: 0, damage: 5, wanted: 0.2, color: 0x31556b, edible: false },
+    cannabis: { label: "cannabis", price: 24, heal: 0, damage: 4, wanted: 0.2, color: 0x2f5a3a, edible: false },
+    prints: { label: "prints", price: 8, heal: 0, damage: 4, wanted: 0.2, color: 0xe4e0d4, edible: false },
     "traffic-cone": { label: "traffic cone", price: 0, heal: 0, damage: 24, wanted: 0.45, color: 0xd96a1e, edible: false },
     "trash-can": { label: "trash can", price: 0, heal: 0, damage: 38, wanted: 0.6, color: 0x2f5a44, edible: false },
+    "wine-bottle": { label: "wine bottle", price: 0, heal: 0, damage: 52, wanted: 0.85, color: 0x1e3a26, edible: false, splat: 0x5c1220 },
+    chair: { label: "chair", price: 0, heal: 0, damage: 44, wanted: 0.7, color: 0x5a4030, edible: false },
+    "floor-lamp": { label: "floor lamp", price: 0, heal: 0, damage: 34, wanted: 0.6, color: 0x39424a, edible: false },
+    pan: { label: "sauté pan", price: 0, heal: 0, damage: 46, wanted: 0.7, color: 0x2c3138, edible: false },
+    "ice-cream": { label: "ice cream cone", price: 6, heal: 16, damage: 5, wanted: 0.25, color: 0xf3c6d4, edible: true, splat: 0xf3c6d4 },
+    "ramen-bowl": { label: "ramen bowl", price: 16, heal: 38, damage: 18, wanted: 0.5, color: 0x20242c, edible: true, splat: 0xd98a32 },
+    sandwich: { label: "deli sandwich", price: 12, heal: 34, damage: 9, wanted: 0.35, color: 0xd8b878, edible: true },
+    can: { label: "can", price: 3, heal: 8, damage: 22, wanted: 0.45, color: 0xc43a32, edible: false },
+    bottle: { label: "bottle", price: 4, heal: 0, damage: 34, wanted: 0.6, color: 0x2f6a72, edible: false },
+    plate: { label: "plate", price: 0, heal: 0, damage: 20, wanted: 0.45, color: 0xf2f0e8, edible: false },
+    glass: { label: "glass", price: 0, heal: 0, damage: 16, wanted: 0.4, color: 0xcfe0ea, edible: false },
+    mug: { label: "mug", price: 0, heal: 0, damage: 18, wanted: 0.4, color: 0xe4e0d4, edible: false },
+    tray: { label: "tray", price: 0, heal: 0, damage: 14, wanted: 0.35, color: 0x39424a, edible: false },
+    phone: { label: "phone", price: 0, heal: 0, damage: 10, wanted: 0.7, color: 0x171a20, edible: false },
+    laptop: { label: "laptop", price: 0, heal: 0, damage: 24, wanted: 0.85, color: 0x39424a, edible: false },
+    "game-case": { label: "game case", price: 0, heal: 0, damage: 8, wanted: 0.55, color: 0x24507f, edible: false },
+    controller: { label: "game controller", price: 0, heal: 0, damage: 14, wanted: 0.6, color: 0x20242c, edible: false },
+    headphones: { label: "headphones", price: 0, heal: 0, damage: 8, wanted: 0.5, color: 0x22262e, edible: false },
+    clippers: { label: "hair clippers", price: 0, heal: 0, damage: 18, wanted: 0.55, color: 0x9aa1ab, edible: false },
+    scissors: { label: "scissors", price: 0, heal: 0, damage: 22, wanted: 0.6, color: 0xb9c0c8, edible: false },
+    "nail-polish": { label: "nail polish", price: 0, heal: 0, damage: 7, wanted: 0.35, color: 0xc2184d, edible: false },
+    "first-aid": { label: "first-aid kit", price: 12, heal: 55, damage: 8, wanted: 0.3, color: 0xf2f0e8, edible: true },
+    toothbrush: { label: "toothbrush", price: 4, heal: 0, damage: 4, wanted: 0.2, color: 0x2b6cb0, edible: false },
+    shoes: { label: "shoes", price: 0, heal: 0, damage: 12, wanted: 0.5, color: 0xc43a32, edible: false },
+    hanger: { label: "hanger", price: 0, heal: 0, damage: 6, wanted: 0.2, color: 0x9aa1ab, edible: false },
+    dumbbell: { label: "dumbbell", price: 0, heal: 0, damage: 58, wanted: 0.85, color: 0x20242c, edible: false },
+    ball: { label: "ball", price: 0, heal: 0, damage: 12, wanted: 0.3, color: 0xc25e24, edible: false },
+    "pool-cue": { label: "pool cue", price: 0, heal: 0, damage: 34, wanted: 0.65, color: 0xc9a878, edible: false },
+    "pool-ball": { label: "pool ball", price: 0, heal: 0, damage: 30, wanted: 0.6, color: 0x20242c, edible: false },
+    dart: { label: "dart", price: 0, heal: 0, damage: 16, wanted: 0.45, color: 0xc43a32, edible: false },
+    remote: { label: "remote", price: 0, heal: 0, damage: 7, wanted: 0.25, color: 0x20242c, edible: false },
+    plant: { label: "potted plant", price: 0, heal: 0, damage: 18, wanted: 0.4, color: 0x2f5a3a, edible: false },
+    toy: { label: "toy", price: 0, heal: 0, damage: 9, wanted: 0.35, color: 0xd98a32, edible: false },
+    "paint-can": { label: "paint can", price: 0, heal: 0, damage: 32, wanted: 0.6, color: 0x31556b, edible: false },
+    towel: { label: "towel", price: 0, heal: 0, damage: 4, wanted: 0.15, color: 0xdde8ea, edible: false },
+    umbrella: { label: "umbrella", price: 0, heal: 0, damage: 20, wanted: 0.35, color: 0x31556b, edible: false },
+    stool: { label: "stool", price: 0, heal: 0, damage: 40, wanted: 0.65, color: 0x6e2230, edible: false },
+    basket: { label: "shopping basket", price: 0, heal: 0, damage: 16, wanted: 0.35, color: 0xc43a32, edible: false },
+    clipboard: { label: "clipboard", price: 0, heal: 0, damage: 9, wanted: 0.25, color: 0x8a6a45, edible: false },
+    stethoscope: { label: "stethoscope", price: 0, heal: 0, damage: 8, wanted: 0.4, color: 0x31556b, edible: false },
+    "pet-supplies": { label: "pet supplies", price: 0, heal: 0, damage: 10, wanted: 0.35, color: 0x2f855a, edible: false },
+    baseball: { label: "baseball", price: 0, heal: 0, damage: 34, wanted: 0.65, color: 0xf6f2e8, edible: false },
+    "baseball-bat": { label: "baseball bat", price: 0, heal: 0, damage: 72, wanted: 0.9, color: 0xc9a878, edible: false },
   };
   const cloneProgress = (): PlayerProgress => ({
     ...progress,
     achievements: [...progress.achievements], unlocks: [...progress.unlocks],
     inventory: { ...progress.inventory }, stats: { ...progress.stats },
+    memory: progress.memory ? Object.fromEntries(Object.entries(progress.memory).map(([k, v]) => [k, { ...v }])) : undefined,
+    passport: progress.passport ? { ...progress.passport } : undefined,
+    ghosts: progress.ghosts ? Object.fromEntries(Object.entries(progress.ghosts).map(([k, v]) => [k, { seconds: v.seconds, path: [...v.path] }])) : undefined,
   });
   const emitProgress = () => options.onProgress?.(cloneProgress());
   const say = (text: string, seconds = 3.4) => { notice = text; noticeT = seconds; };
@@ -11866,6 +12884,68 @@ export function createGame(
     addScore(250);
     say(`Achievement — ${name}`);
     audio.chirp();
+  };
+  // --- the city remembers you ----------------------------------------------
+  // One small durable record per person or counter with reason to remember:
+  // the hot dog man you buy from every day, the shopkeeper whose shift you
+  // worked, the stranger you punched. Affinity moves with what you actually
+  // do, decays toward neutral over real days, and changes behavior in the
+  // street — a wave and a regular's price at one end, crossing the street
+  // to avoid you at the other. People are the game's own simulated New
+  // Yorkers; no real person is tracked or claimed.
+  let nyClockCache = { at: 0, date: "", weekday: "", now: "" };
+  const nyClock = () => {
+    if (Date.now() - nyClockCache.at < 30_000 && nyClockCache.date) return nyClockCache;
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+    }).formatToParts(new Date());
+    const get = (type: string) => parts.find((q) => q.type === type)?.value ?? "00";
+    const date = `${get("year")}-${get("month")}-${get("day")}`;
+    nyClockCache = {
+      at: Date.now(), date,
+      weekday: new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short" }).format(new Date()),
+      now: `${date}T${get("hour") === "24" ? "00" : get("hour")}:${get("minute")}:${get("second")}`,
+    };
+    return nyClockCache;
+  };
+  const nyDateKey = () => nyClock().date;
+  const nyWeekday = () => nyClock().weekday;
+  type MemoryEntry = NonNullable<PlayerProgress["memory"]>[string];
+  const memoryOf = (key: string): MemoryEntry | null => {
+    const entry = progress.memory?.[key.slice(0, 160)];
+    if (!entry) return null;
+    // Grudges and warmth both cool over real days; a regular who vanishes
+    // for a month is a familiar face, not family. Decay is computed as a
+    // view of the saved entry, never applied again on every look.
+    const days = Math.max(0, (Date.parse(nyDateKey()) - Date.parse(entry.last)) / 86400000 || 0);
+    return days > 2
+      ? { ...entry, affinity: Math.round(entry.affinity * Math.pow(0.94, days - 2) * 100) / 100 }
+      : { ...entry };
+  };
+  const rememberMe = (key: string, name: string, kind: string, delta: number, note: string, visit = false) => {
+    progress.memory ??= {};
+    const safeKey = key.slice(0, 160);
+    const entry = memoryOf(safeKey) ?? { name, kind, affinity: 0, visits: 0, last: nyDateKey(), note: "" };
+    entry.name = name.slice(0, 120); entry.kind = kind;
+    entry.affinity = THREE.MathUtils.clamp(Math.round((entry.affinity + delta) * 100) / 100, -12, 12);
+    if (visit) entry.visits = Math.min(100000, entry.visits + 1);
+    entry.last = nyDateKey(); entry.note = note.slice(0, 200);
+    progress.memory[safeKey] = entry;
+    const keys = Object.keys(progress.memory);
+    if (keys.length > 240) {
+      // The city forgets the faintest faces first.
+      keys.sort((a, b) => Math.abs(progress.memory?.[a]?.affinity ?? 0) - Math.abs(progress.memory?.[b]?.affinity ?? 0));
+      for (const k of keys.slice(0, keys.length - 240)) delete progress.memory[k];
+    }
+    return entry;
+  };
+  const pedMemoryKey = (ped: Ped) => `person:${ped.identity.name}`;
+  const greetedAt = new Map<string, number>();
+  const greetOnce = (key: string, seconds = 240) => {
+    if (gameplayTime - (greetedAt.get(key) ?? -1e9) < seconds) return false;
+    greetedAt.set(key, gameplayTime);
+    return true;
   };
   let heatIncidentUntil = 0;
   let heatIncidentCap = 0.94;
@@ -11900,6 +12980,25 @@ export function createGame(
       say(`Heat building — ${why}. No star yet; stop and it cools.`, 3.2);
     }
     emitProgress();
+  };
+  /** A bottle, not a colored cylinder: body, shoulder, neck, capsule
+   * and a paper label, in dark glass. Origin at its base. */
+  const makeWineBottle = (glass = 0x1e3a26, capsule = 0x6e1224) => {
+    const g = new THREE.Group();
+    const gm = new THREE.MeshStandardMaterial({ color: glass, roughness: 0.22 });
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.046, 0.19, 12), gm);
+    body.position.y = 0.095; g.add(body);
+    const shoulder = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.046, 0.07, 12), gm);
+    shoulder.position.y = 0.225; g.add(shoulder);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.075, 10), gm);
+    neck.position.y = 0.29; g.add(neck);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.055, 10),
+      new THREE.MeshStandardMaterial({ color: capsule, roughness: 0.4 }));
+    cap.position.y = 0.305; g.add(cap);
+    const label = new THREE.Mesh(new THREE.CylinderGeometry(0.0475, 0.0475, 0.09, 12, 1, true),
+      new THREE.MeshStandardMaterial({ color: 0xf0e6d2, roughness: 0.85 }));
+    label.position.y = 0.1; g.add(label);
+    return g;
   };
   const itemMesh = (id: string) => {
     const def = ITEMS[id] ?? ITEMS.snack as ItemDef;
@@ -11963,6 +13062,62 @@ export function createGame(
       bag.scale.set(1, 0.38, 1); bag.position.y = 0.42; g.add(bag);
       const paper = new THREE.Mesh(new THREE.SphereGeometry(0.09, 9, 7), pale);
       paper.position.set(0.13, 0.52, 0.05); g.add(paper);
+    } else if (id === "wine-bottle") {
+      const b = makeWineBottle(); b.position.y = -0.3; g.add(b); // gripped by the neck
+    } else if (id === "chair") {
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.1, 0.55), mat); seat.position.y = -0.05; g.add(seat);
+      const back = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.8, 0.09), mat); back.position.set(0, 0.32, 0.27); g.add(back);
+      for (const a of [-0.23, 0.23]) for (const b of [-0.2, 0.2]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.5, 0.06), mat);
+        leg.position.set(a, -0.32, b); g.add(leg);
+      }
+    } else if (id === "floor-lamp") {
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.55, 8), mat); g.add(stem);
+      const shade = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.36, 14), pale); shade.position.y = 0.86; g.add(shade);
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.05, 14), mat); base.position.y = -0.78; g.add(base);
+    } else if (id === "pan") {
+      const pan = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.16, 0.06, 18), mat); pan.position.y = 0.12; g.add(pan);
+      const handle = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.3, 0.02), mat); handle.position.y = -0.08; g.add(handle);
+    } else if (["phone","game-case","remote","clipboard","laptop","tray","plate"].includes(id)) {
+      const flat = id === "plate"
+        ? new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.12, 0.035, 18), mat)
+        : new THREE.Mesh(new THREE.BoxGeometry(id === "laptop" || id === "tray" ? 0.38 : 0.16, id === "tray" ? 0.035 : 0.28, 0.045), mat);
+      g.add(flat);
+      if (id === "phone" || id === "laptop") {
+        const screen = new THREE.Mesh(new THREE.BoxGeometry(id === "laptop" ? 0.32 : 0.13, id === "laptop" ? 0.22 : 0.24, 0.012),
+          new THREE.MeshBasicMaterial({ color: 0x7ad4ff })); screen.position.z = 0.032; g.add(screen);
+      }
+    } else if (["can","bottle","glass","mug","nail-polish","paint-can"].includes(id)) {
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(id === "nail-polish" ? 0.045 : 0.085, id === "nail-polish" ? 0.045 : 0.075, id === "nail-polish" ? 0.13 : 0.24, 14), mat); g.add(body);
+      if (id === "bottle" || id === "nail-polish") { const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.04, 0.12, 10), pale); neck.position.y = 0.16; g.add(neck); }
+      if (id === "mug") { const h = new THREE.Mesh(new THREE.TorusGeometry(0.07, 0.014, 7, 16, Math.PI), mat); h.position.x = 0.1; h.rotation.z = -Math.PI / 2; g.add(h); }
+    } else if (["ball","pool-ball","plant","toy"].includes(id)) {
+      const q = new THREE.Mesh(new THREE.SphereGeometry(id === "pool-ball" ? 0.07 : 0.17, 14, 10), mat); q.position.y = id === "plant" ? 0.14 : 0; g.add(q);
+      if (id === "plant") { const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.1, 0.2, 12), pale); pot.position.y = -0.12; g.add(pot); }
+    } else if (["pool-cue","umbrella","clippers","scissors","dart","toothbrush"].includes(id)) {
+      const len = id === "pool-cue" ? 1.25 : id === "umbrella" ? 0.8 : 0.28;
+      const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.028, len, 8), mat); rod.rotation.z = 0.7; g.add(rod);
+      if (id === "umbrella") { const top = new THREE.Mesh(new THREE.ConeGeometry(0.34, 0.18, 14), mat); top.position.set(0.28, 0.34, 0); g.add(top); }
+    } else if (id === "ice-cream") {
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.24, 12), pale); cone.rotation.x = Math.PI; cone.position.y = -0.08; g.add(cone);
+      const scoop = new THREE.Mesh(new THREE.SphereGeometry(0.11, 14, 10), mat); scoop.position.y = 0.1; g.add(scoop);
+    } else if (id === "ramen-bowl") {
+      const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.11, 0.12, 18), mat); g.add(bowl);
+      const broth = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.025, 18), new THREE.MeshStandardMaterial({ color: 0xd98a32, roughness: 0.5 })); broth.position.y = 0.065; g.add(broth);
+    } else if (id === "dumbbell") {
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.42, 8), pale); bar.rotation.z = Math.PI / 2; g.add(bar);
+      for (const x of [-0.18, 0.18]) { const w = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.09, 14), mat); w.rotation.z = Math.PI / 2; w.position.x = x; g.add(w); }
+    } else if (id === "stool") {
+      const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.13, 16), mat); seat.position.y = 0.32; g.add(seat);
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.72, 8), pale); post.position.y = -0.05; g.add(post);
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.28, 0.05, 14), pale); base.position.y = -0.42; g.add(base);
+    } else if (id === "baseball") {
+      g.add(new THREE.Mesh(new THREE.SphereGeometry(0.11, 16, 12), mat));
+      for (const a of [-0.6, 0.6]) { const seam = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.008, 6, 20), new THREE.MeshStandardMaterial({ color: 0xa51f28, roughness: 0.7 })); seam.rotation.set(a, a * 0.7, 0.4); g.add(seam); }
+    } else if (id === "baseball-bat") {
+      const bat = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.022, 0.92, 12), mat); bat.position.y = 0.22; g.add(bat);
+      const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.035, 12), pale); knob.position.y = -0.25; g.add(knob);
+      const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.027, 0.024, 0.24, 10), new THREE.MeshStandardMaterial({ color: 0x2c2118, roughness: 0.9 })); grip.position.y = -0.12; g.add(grip);
     } else if (id === "tool") {
       const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 0.34, 8),
         new THREE.MeshStandardMaterial({ color: 0x8a622e, roughness: 0.85 })); g.add(handle);
@@ -11981,10 +13136,19 @@ export function createGame(
     }
     if (progress.heldItem) {
       heldMesh = itemMesh(progress.heldItem);
-      const bulky = progress.heldItem === "traffic-cone" || progress.heldItem === "trash-can";
-      heldMesh.position.set(bulky ? 0.08 : 0, bulky ? -0.78 : -0.46, bulky ? 0.24 : 0.06);
-      heldMesh.rotation.x = bulky ? 0.14 : 0.5;
-      heldMesh.scale.setScalar(bulky ? 0.92 : 1);
+      const bulky = isBulkyItem(progress.heldItem);
+      // Gripped, not levitating: a cone hangs by its top from the palm
+      // (hand at y -0.335 in arm space), a trash can by its rim beside
+      // the leg, a chair by its top rail, a lamp by its stem. No forward
+      // offset — that was the cone floating in front of the hand.
+      if (progress.heldItem === "traffic-cone") heldMesh.position.set(0.02, -0.72, 0);
+      else if (progress.heldItem === "trash-can") heldMesh.position.set(0.28, -0.74, 0);
+      else if (progress.heldItem === "chair") { heldMesh.position.set(0.08, -0.91, 0.22); heldMesh.rotation.y = Math.PI; }
+      else if (progress.heldItem === "floor-lamp") heldMesh.position.set(0.04, -0.43, 0);
+      else if (progress.heldItem === "stool") heldMesh.position.set(0.14, -0.36, 0.02);
+      else heldMesh.position.set(0, -0.46, 0.06);
+      heldMesh.rotation.x = progress.heldItem === "chair" ? -0.32 : bulky ? 0.05 : 0.5;
+      heldMesh.scale.setScalar(progress.heldItem === "chair" ? 0.8 : bulky ? 0.92 : 1);
       player.armR.mid.add(heldMesh);
     }
   };
@@ -11996,6 +13160,8 @@ export function createGame(
   const consumeHeld = () => {
     const id = progress.heldItem;
     if (!id) return null;
+    consumedCartDog = id === "hot-dog" && (progress.stats.cartHotDogs ?? 0) > 0;
+    if (consumedCartDog) progress.stats.cartHotDogs = Math.max(0, (progress.stats.cartHotDogs ?? 1) - 1);
     progress.inventory[id] = Math.max(0, (progress.inventory[id] ?? 1) - 1);
     if (!progress.inventory[id]) delete progress.inventory[id];
     progress.heldItem = null;
@@ -12003,11 +13169,18 @@ export function createGame(
     return id;
   };
 
-  const isBulkyItem = (id: string | null | undefined) => id === "traffic-cone" || id === "trash-can";
+  const isBulkyItem = (id: string | null | undefined) => id === "traffic-cone" || id === "trash-can" || id === "chair" || id === "floor-lamp" || id === "stool";
+  /** Durable things remain in the world after Use or a throw. Food and
+   * drink can splat; a pan, phone, book, chair or pair of clippers may
+   * not evaporate because a projectile animation ended. */
+  const isDurableItem = (id: string) => {
+    const def = ITEMS[id];
+    return !!def && !def.edible && !["vape","cannabis","flowers"].includes(id);
+  };
   interface LooseProp { item: string; group: THREE.Group; x: number; z: number; y: number; rot: number; tilt: number; vx: number; vz: number; cool: number }
   const looseProps: LooseProp[] = [];
   const poseLooseProp = (p: LooseProp) => {
-    p.group.position.set(p.x, p.y + (p.tilt > 0.5 ? 0.3 : 0.47), p.z);
+    p.group.position.set(p.x, p.y + (isBulkyItem(p.item) ? (p.tilt > 0.5 ? 0.3 : 0.47) : 0.16), p.z);
     p.group.rotation.set(p.tilt, p.rot, 0);
   };
   const dropLooseProp = (item: string, x: number, z: number, tilt = 0, rot = facing) => {
@@ -12042,8 +13215,8 @@ export function createGame(
   };
   const pickupStreetProp = () => {
     const found = nearestStreetPickup();
-    if (!found) { say("No cone or trash can close enough."); return; }
-    if ((progress.inventory["traffic-cone"] ?? 0) || (progress.inventory["trash-can"] ?? 0)) {
+    if (!found) { say("Nothing close enough to pick up."); return; }
+    if (isBulkyItem(found.item) && Object.keys(progress.inventory).some((k) => isBulkyItem(k) && (progress.inventory[k] ?? 0) > 0)) {
       say("Your hands are already full — THROW what you are carrying, or USE to set it down.", 4);
       return;
     }
@@ -12063,7 +13236,8 @@ export function createGame(
     giveItem(found.item);
     addScore(0, "propsPickedUp");
     if ((progress.stats.propsPickedUp ?? 0) >= 3) achievement("Street Furniture, Portable");
-    say(`${found.item === "trash-can" ? "Trash can" : "Traffic cone"} in hand · THROW it, swing it, or USE to set it down.`, 4.2);
+    const label = ITEMS[found.item]?.label ?? found.item;
+    say(`${label[0]?.toUpperCase()}${label.slice(1)} in hand · THROW it, swing it, or USE to set it down.`, 4.2);
     emitProgress();
   };
 
@@ -12072,7 +13246,9 @@ export function createGame(
   type SeatState =
     | { kind: "bench"; x: number; z: number; fx: number; fz: number }
     | { kind: "train"; u: number; v: number }
-    | { kind: "bus"; u: number; v: number };
+    | { kind: "bus"; u: number; v: number }
+    | { kind: "ferry"; lx: number; lz: number }
+    | { kind: "interior"; u: number; v: number; fx: number; fz: number; label: string };
   let seatState: SeatState | null = null;
   /** Standing like a New Yorker: one hand on a real pole, rail or strap in the
    * vehicle, braced against its motion, until you move or let go. */
@@ -12115,7 +13291,20 @@ export function createGame(
       .map((q) => ({ ...q, d: Math.hypot(q.u - st.u, q.v - st.v) }))
       .filter((q) => q.d < 3.4).sort((a, b) => a.d - b.d)[0] ?? null;
   };
+  const nearestFerryBench = () => {
+    if (transitState?.kind !== "ferry") return null;
+    const st = transitState;
+    const spots = [-1, 1].flatMap((sx) => [-18, -12, -6, 6, 12, 18].map((lz) => ({ lx: sx * 5.8, lz })));
+    return spots.map((q) => ({ ...q, d: Math.hypot(q.lx - st.lx, q.lz - st.lz) }))
+      .filter((q) => q.d < 3.6).sort((a, b) => a.d - b.d)[0] ?? null;
+  };
   const sitDown = () => {
+    if (transitState?.kind === "ferry") {
+      const seat = nearestFerryBench(); if (!seat) { say("No deck bench close enough."); return; }
+      transitState.lx = seat.lx; transitState.lz = seat.lz;
+      seatState = { kind: "ferry", lx: seat.lx, lz: seat.lz }; handholdState = null;
+      say("On a deck bench · energy coming back while the harbor does the work.", 3.5); return;
+    }
     if (transitState?.kind === "train") {
       const seat = nearestTrainSeat(); if (!seat) { say("No free seat close enough."); return; }
       transitState.u = seat.u; transitState.v = seat.v;
@@ -12145,6 +13334,12 @@ export function createGame(
       transitState.v = seat.v > 0 ? 0.45 : -0.45;
     } else if (seat.kind === "bus" && transitState?.kind === "bus") {
       transitState.v = seat.v > 0 ? 0.22 : -0.22;
+    } else if (seat.kind === "ferry" && transitState?.kind === "ferry") {
+      transitState.lx = Math.sign(seat.lx || 1) * 3.5; transitState.lz = seat.lz;
+    } else if (seat.kind === "interior" && interiorState) {
+      interiorState.u = THREE.MathUtils.clamp(seat.u + seat.fx * 0.9, -interiorState.w / 2 + 0.7, interiorState.w / 2 - 0.7);
+      interiorState.v = THREE.MathUtils.clamp(seat.v + seat.fz * 0.9, -interiorState.d / 2 + 0.7, interiorState.d / 2 - 0.75);
+      syncInteriorPlayer();
     }
   };
   const nearestHandhold = (grip: "pole" | "strap" | "rail"): HandholdState | null => {
@@ -12248,16 +13443,27 @@ export function createGame(
     emitProgress();
     return outfit;
   };
-  const buyItem = (id: string, source: string) => {
+  const buyItem = (id: string, source: string, memoryKey?: string, memoryKind = "counter") => {
     const def = ITEMS[id];
     if (!def) return false;
-    if (progress.cash < def.price) { say(`Not enough cash for a ${def.label} — drive a taxi fare, work a shift in a store, or take a delivery run.`); return false; }
-    progress.cash -= def.price;
+    const known = memoryKey ? memoryOf(memoryKey) : null;
+    // A regular's price, and a grudge's: the cart you wrecked last week
+    // charges you for the memory. Game cash either way.
+    const price = Math.max(1, Math.round(def.price *
+      ((known?.affinity ?? 0) >= 6 ? 0.7 : (known?.affinity ?? 0) >= 3 ? 0.85 : (known?.affinity ?? 0) <= -4 ? 1.3 : 1)));
+    if (progress.cash < price) { say(`Not enough cash for a ${def.label} — drive a taxi fare, work a shift in a store, or take a delivery run.`); return false; }
+    progress.cash -= price;
     giveItem(id);
+    if (id === "hot-dog" && memoryKind === "vendor") progress.stats.cartHotDogs = (progress.stats.cartHotDogs ?? 0) + 1;
     addScore(15, "purchases");
-    say(id === "clothes"
-      ? `New clothes from ${source} · -$${def.price} · press USE to put them on`
-      : `${def.label[0]?.toUpperCase()}${def.label.slice(1)} from ${source} · -$${def.price} · it is in your hand — USE it or THROW it`, 4.5);
+    const entry = memoryKey ? rememberMe(memoryKey, source.replace(/^the /, ""), memoryKind, 1.2, `Bought a ${def.label}`, true) : null;
+    const regular = entry && entry.affinity >= 3
+      ? entry.affinity >= 6 ? ` · “For you? Regular's price.” Visit ${entry.visits}.` : ` · “Hey, you're back.” Visit ${entry.visits}.`
+      : entry && entry.affinity <= -4 ? " · They remember you, and not fondly." : "";
+    if (entry && entry.affinity >= 6) achievement("A Regular Somewhere in New York");
+    say((id === "clothes"
+      ? `New clothes from ${source} · -$${price} · press USE to put them on`
+      : `${def.label[0]?.toUpperCase()}${def.label.slice(1)} from ${source} · -$${price} · it is in your hand — USE it or THROW it`) + regular, 4.5);
     audio.cash();
     emitProgress();
     return true;
@@ -12265,7 +13471,7 @@ export function createGame(
   const clearTransientEvents = () => {
     notice = null; noticeT = 0; setback = null; setbackT = 0;
     attackAnim = null; mealT = 0; showT = 0; eatT = 0; bustT = 0; evasionT = 0; seatState = null; handholdState = null;
-    clearPolice(); clearProjectiles(); for (const p of looseProps) disposeGroup(p.group); looseProps.length = 0; personReactions.clear(); clearFare(); deliveryState = null; deliveryBeacon.visible = false; guideTarget = null;
+    clearPolice(); clearProjectiles(); for (const p of looseProps) disposeGroup(p.group); looseProps.length = 0; personReactions.clear(); clearFare(); deliveryState = null; deliveryBeacon.visible = false; guideTarget = null; clearGhostFigure();
     for (const ped of peds) {
       ped.health = 100; ped.hostileT = 0; ped.fleeT = 0; ped.downT = 0; ped.attackT = 0;
       ped.panic = 0; ped.alarm = 0; ped.stumble = 0; ped.escVX = 0; ped.escVZ = 0;
@@ -12283,7 +13489,7 @@ export function createGame(
       health: 100, lives: 3, score: 0, cash: 80, wanted: 0,
       achievements: [], unlocks: [], inventory: {}, heldItem: null, stats: {},
     };
-    swimming = false; swimEnergy = 100; roofRide = null;
+    swimming = false; swimEnergy = 100; roofRide = null; player.root.visible = true; blob.visible = true;
     clearTransientEvents(); restoreOutfit();
     if (interiorState) { disposeGroup(interiorState.group); interiorState = null; }
     refreshHeld();
@@ -12314,6 +13520,8 @@ export function createGame(
   const damagePed = (ped: Ped, amount: number, cause: string, splat?: number, byPlayer = true) => {
     if ((ped.downT ?? 0) > 0) return;
     ped.health = Math.max(0, (ped.health ?? 100) - amount);
+    if (byPlayer) rememberMe(pedMemoryKey(ped), ped.identity.name, "person",
+      amount >= 30 ? -6 : -4, `You hurt them — ${cause}`);
     ped.freeX = ped.rx; ped.freeZ = ped.rz;
     ped.panic = 1; ped.alarm = 1; ped.stumble = Math.max(ped.stumble, 0.7);
     ped.reactionDur = amount >= 30 ? 1.05 : 0.55; ped.reactionT = ped.reactionDur;
@@ -12342,9 +13550,13 @@ export function createGame(
     if (ped.health <= 0) {
       ped.downT = 9; ped.hostileT = 0; ped.fleeT = 0;
       if (!downedGroups.has(ped)) {
-        const body = simplePerson(passengerColors[Math.abs(hashText(ped.identity.name)) % passengerColors.length] ?? 0x333333,
-          [0xe8c39a, 0xc99a78, 0x8a5c40, 0x5f3d2c][ped.faceStyle % 4]);
-        body.position.set(ped.rx, ped.y, ped.rz); body.rotation.set(0, ped.facing, 0, "YXZ");
+        const a = ped.appearance;
+        const body = simplePerson(a?.coat ?? 0x333333, a?.skin ?? 0xc99a78, {
+          pants:a?.pants, hair:a?.hair, shoes:a?.shoes, shirt:a?.shirt, bag:a?.bag, accent:a?.accent,
+          faceStyle:ped.faceStyle, hairStyle:ped.hairStyle, backpack:ped.backpack, tote:ped.bag>0,
+          scarf:ped.scarf, coatLong:ped.coatLong });
+        body.scale.set(ped.scale*ped.build, ped.scale, ped.scale);
+        body.position.set(ped.rx, ped.y, ped.rz); body.rotation.set(0, ped.yaw, 0, "YXZ");
         startPersonReaction(body, "fall", Math.min(1.3, 0.7 + amount / 80), 8.62);
         scene.add(body); downedGroups.set(ped, body);
       }
@@ -12421,7 +13633,12 @@ export function createGame(
         .filter((x)=>x.d<(kind==="kick"?3:2.6)&&x.dot>-0.05).sort((a,b)=>a.d-b.d)[0];
       audio.punch();
       if (!hit) return;
-      const q=hit.q; q.health -= kind==="kick"?36:26;
+      const q=hit.q;
+      const held0 = progress.heldItem ? ITEMS[progress.heldItem] : undefined;
+      const bottleHit = kind === "punch" && progress.heldItem === "wine-bottle";
+      q.health -= (kind==="kick"?36:26) + (held0 && kind === "punch" ? held0.damage * 0.55 : 0);
+      if (bottleHit) { consumeHeld(); audio.clang(0.9); effects.debris(pos.x, 1.6, pos.z, 0.7); }
+      else if (held0 && kind === "punch" && held0.edible) consumeHeld();
       q.g.position.x = Math.max(-s.w/2+0.8,Math.min(s.w/2-0.8,q.g.position.x+lu*0.8));
       q.g.position.z = Math.max(-s.d/2+0.8,Math.min(s.d/2-0.8,q.g.position.z+lv*0.8));
       if (q.health<=0) { q.downT=8; q.fleeT=0; q.hostileT=0; startPersonReaction(q.g,"fall",1.05,7.65); say(`Down inside ${s.name}. Everyone saw that.`,4); }
@@ -12430,7 +13647,9 @@ export function createGame(
       if (q.downT<=0) startPersonReaction(q.g,kind==="kick"?"stagger":"flinch",kind==="kick"?1.1:0.9);
       for (const other of people) if (other!==q && other.downT<=0 && !other.staff) other.fleeT=Math.max(other.fleeT,4);
       addScore(50,"fights");
-      addWanted(q.downT>0?0.85:0.45,`fighting inside ${s.name}`);
+      if (s.residential) rememberMe(s.id, s.name, "building", -6, "You fought inside");
+      else rememberMe(`place:${s.id}`, s.name, "shopkeeper", -6, "You fought inside");
+      addWanted(bottleHit ? 0.9 : q.downT>0?0.85:0.45, bottleHit ? `breaking a bottle over someone in ${s.name}` : `fighting inside ${s.name}`);
       emitProgress(); return;
     }
     if (transitState?.kind === "station" && stationVisual) {
@@ -12722,20 +13941,102 @@ export function createGame(
     if ((progress.stats.fights ?? 0) >= 5) achievement("Full Reactive Street Fighter");
     emitProgress();
   };
+  const itemRestY = (id: string, tilt = 0) => tilt > 0.5 ? 0.3
+    : id === "chair" ? 0.69 : id === "floor-lamp" ? 0.93 : isBulkyItem(id) ? 0.58 : 0.28;
+  const dropRoomProp = (item: string, u: number, v: number, tilt = 0, ry = 0) => {
+    const s = interiorState;
+    if (!s) return false;
+    const cu = THREE.MathUtils.clamp(u, -s.w / 2 + 0.55, s.w / 2 - 0.55);
+    const cv = THREE.MathUtils.clamp(v, -s.d / 2 + 0.55, s.d / 2 - 0.55);
+    const mesh = itemMesh(item);
+    mesh.position.set(cu, itemRestY(item, tilt), cv);
+    mesh.rotation.set(tilt, ry, 0); s.group.add(mesh);
+    const obstacle = isBulkyItem(item) ? { u: cu, v: cv, r: 0.3 } : undefined;
+    if (obstacle) s.obstacles.push(obstacle);
+    const prop: ChaosProp = { item, label: ITEMS[item]?.label ?? item, g: mesh, u: cu, v: cv, obstacle };
+    chaosOf(s.group).props.push(prop);
+    if ((item === "chair" || item === "stool") && tilt <= 0.5)
+      addRoomSeat(s.group, ITEMS[item]?.label ?? item, cu, cv, -Math.sin(ry), -Math.cos(ry), prop);
+    return true;
+  };
+  interface TransitProp { item: string; group: THREE.Group; kind: string; u: number; v: number; parent: THREE.Object3D }
+  const transitProps: TransitProp[] = [];
+  const transitLocalPoint = (x = pos.x, z = pos.z): { kind: string; u: number; v: number } | null => {
+    if (transitState?.kind === "station" && stationVisual) {
+      const dx = x - stationVisual.cx, dz = z - stationVisual.cz;
+      return { kind: "station", u: dx * stationVisual.tx + dz * stationVisual.tz,
+        v: dx * stationVisual.tz - dz * stationVisual.tx };
+    }
+    if (transitState?.kind === "train") {
+      const dx = x - trainFrame.x, dz = z - trainFrame.z;
+      return { kind: "train", u: THREE.MathUtils.clamp(dx * trainFrame.tx + dz * trainFrame.tz, -7, 7),
+        v: THREE.MathUtils.clamp(dx * trainFrame.tz - dz * trainFrame.tx, -1.2, 1.2) };
+    }
+    if (transitState?.kind === "bus") {
+      const q = busLocal(transitState.vehicle, x, z);
+      return { kind: "bus", u: THREE.MathUtils.clamp(q.u, -5.3, 5.2), v: THREE.MathUtils.clamp(q.v, -0.95, 0.95) };
+    }
+    if (transitState?.kind === "ferry") {
+      const p = ferryPose(transitState.boat), dx = x - p.x, dz = z - p.z;
+      return { kind: "ferry", u: THREE.MathUtils.clamp(dx * Math.sin(p.rot) + dz * Math.cos(p.rot), -28, 28),
+        v: THREE.MathUtils.clamp(dx * Math.cos(p.rot) - dz * Math.sin(p.rot), -7.2, 7.2) };
+    }
+    return null;
+  };
+  const dropTransitProp = (item: string, x = pos.x, z = pos.z, tilt = 0) => {
+    const local = transitLocalPoint(x, z);
+    if (!local) return false;
+    const parent = local.kind === "station" ? stationVisual?.group
+      : local.kind === "train" ? trainInterior?.group
+      : local.kind === "bus" && transitState?.kind === "bus" ? transitState.vehicle.group
+      : local.kind === "ferry" && transitState?.kind === "ferry" ? ferryBoats?.[transitState.boat] : null;
+    if (!parent) return false;
+    const mesh = itemMesh(item);
+    const y = local.kind === "station" ? groundY + itemRestY(item, tilt)
+      : local.kind === "bus" ? 0.56 + itemRestY(item, tilt)
+      : local.kind === "ferry" ? 8.55 + itemRestY(item, tilt) : itemRestY(item, tilt);
+    mesh.position.set(local.v, y, local.u); mesh.rotation.x = tilt; parent.add(mesh);
+    transitProps.push({ item, group: mesh, kind: local.kind, u: local.u, v: local.v, parent });
+    while (transitProps.length > 40) {
+      const old = transitProps.shift(); if (old) old.parent.remove(old.group);
+    }
+    return true;
+  };
+  const nearestTransitProp = () => {
+    const local = transitLocalPoint();
+    if (!local) return null;
+    return transitProps.filter((q) => q.kind === local.kind && q.group.parent)
+      .map((q) => ({ q, d: Math.hypot(q.u - local.u, q.v - local.v) }))
+      .filter((x) => x.d < 3).sort((a, b) => a.d - b.d)[0]?.q ?? null;
+  };
+  const transitPropActions = () => {
+    const q = nearestTransitProp();
+    return q ? [{ id: "pickup-transit-prop", label: `Pick up the ${ITEMS[q.item]?.label ?? q.item}` }] : [];
+  };
+  const dropItemHere = (item: string, tilt = 0, x = pos.x + Math.sin(facing) * 1.05,
+    z = pos.z + Math.cos(facing) * 1.05) => {
+    if (interiorState) {
+      const s = interiorState, dx = x - s.cx, dz = z - s.cz;
+      return dropRoomProp(item, dx * Math.cos(s.rot) - dz * Math.sin(s.rot),
+        dx * Math.sin(s.rot) + dz * Math.cos(s.rot), tilt, facing - s.rot);
+    }
+    if (transitState && dropTransitProp(item, x, z, tilt)) return true;
+    dropLooseProp(item, x, z, tilt, facing);
+    return true;
+  };
   const useItem = () => {
     const id = progress.heldItem;
     const def = id ? ITEMS[id] : undefined;
     if (!id || !def) { say("Nothing in hand — buy something at a cart or counter."); return; }
     if (driving) { say(id === "clothes" ? "Not while driving — the clothes stay in hand. Get out and press USE." : "Not while driving — it stays in hand.", 3.4); return; }
-    if (isBulkyItem(id)) {
-      if (interiorState || transitState) { say("Too bulky to set down in here — carry it outside."); return; }
+    if ((isBulkyItem(id) || isDurableItem(id)) && id !== "tool" && id !== "clothes") {
       consumeHeld();
-      dropLooseProp(id, pos.x + Math.sin(facing) * 1.05, pos.z + Math.cos(facing) * 1.05, 0, facing);
+      dropItemHere(id);
       say(`${def.label[0]?.toUpperCase()}${def.label.slice(1)} set down. Pick it up again whenever.`, 3.4);
     } else if (id === "tool") {
       const car = dynamicCars.filter((c) => Math.hypot(c.x - pos.x, c.z - pos.z) < 7 && c.damage.total > 0.05)
         .sort((a, b) => Math.hypot(a.x - pos.x, a.z - pos.z) - Math.hypot(b.x - pos.x, b.z - pos.z))[0];
-      if (!car) { say("No damaged car close enough to repair."); return; }
+      if (!car) { consumeHeld(); dropItemHere(id); say("Tool set down. Pick it up again whenever.", 3.2); emitProgress(); return; }
       car.damage.total = Math.max(0, car.damage.total - 0.45);
       car.damage.front *= 0.55; car.damage.rear *= 0.55; car.damage.left *= 0.55; car.damage.right *= 0.55;
       car.damage.dead = car.damage.total >= 1;
@@ -12743,12 +14044,38 @@ export function createGame(
     } else if (id === "clothes") {
       consumeHeld();
       applyOutfit("the bag");
+    } else if (id === "alcohol" || id === "vape" || id === "cannabis") {
+      consumeHeld(); eatT = 0.8;
+      if (id === "alcohol") impairment.alcohol = Math.min(1.5, impairment.alcohol + 0.38);
+      else if (id === "cannabis") impairment.weed = Math.min(1.2, impairment.weed + 0.55);
+      else impairment.nicotine = Math.min(1, impairment.nicotine + 0.7);
+      progress.health = Math.max(8, progress.health - (id === "alcohol" ? 3 : id === "cannabis" ? 1 : 2));
+      addScore(15, "indulgences");
+      const lvl = impairmentLevel();
+      say(id === "vape" ? "A nicotine buzz — hands a little quick, head a little light. It passes."
+        : id === "cannabis" ? `The city goes soft at the edges${lvl > 0.8 ? " and the controls with it" : ""}. Food helps. Driving like this is a crime.`
+        : lvl < 0.45 ? "One drink. Warm, loose, fine."
+        : lvl < 0.9 ? "The sidewalk has opinions now. Food and time help; driving like this is a crime."
+        : "Properly drunk. The city will not hold still, and neither will you.", 5);
     } else if (def.edible) {
       consumeHeld(); eatT = 0.8; audio.eat();
-      progress.health = Math.min(100, progress.health + def.heal);
-      swimEnergy = Math.min(100, swimEnergy + def.heal * 0.5);
+      impairment.alcohol = Math.max(0, impairment.alcohol - (id === "coffee" ? 0.08 : 0.16));
+      impairment.weed = Math.max(0, impairment.weed - 0.12);
+      const dirtyWater = id === "hot-dog" && consumedCartDog && Math.random() < 0.07;
+      if (dirtyWater) {
+        impairment.sickT = Math.max(impairment.sickT, 75);
+        progress.health = Math.max(12, progress.health - 10);
+        swimEnergy = Math.max(20, swimEnergy - 18);
+        progress.stats.dirtyWaterDogs = (progress.stats.dirtyWaterDogs ?? 0) + 1;
+        say("Dirty-water-dog roulette: that one was a mistake. Queasy and slow for a bit — water, food, a bench or a pharmacy will help.", 6);
+        achievement("Dirty Water Dog Roulette");
+      } else {
+        progress.health = Math.min(100, progress.health + def.heal);
+        swimEnergy = Math.min(100, swimEnergy + def.heal * 0.5);
+        if (id !== "hot-dog") impairment.sickT = Math.max(0, impairment.sickT - 25);
+        say(id === "hot-dog" ? "Hot dog on the street. Pure New York." : `${def.label} · health ${Math.round(progress.health)}`);
+      }
       addScore(10, "meals");
-      say(id === "hot-dog" ? "Hot dog on the street. Pure New York." : `${def.label} · health ${Math.round(progress.health)}`);
       if (id === "hot-dog") achievement("Pure New York");
     } else {
       consumeHeld();
@@ -12768,9 +14095,6 @@ export function createGame(
   };
   const throwItem = () => {
     if (!started || driving || cycloneRide) return;
-    if (isBulkyItem(progress.heldItem) && (interiorState || transitState)) {
-      say("Too bulky to throw in here — take it outside."); return;
-    }
     const id = consumeHeld();
     if (!id) { say("Nothing in hand to throw."); return; }
     const group = itemMesh(id);
@@ -12779,15 +14103,16 @@ export function createGame(
     const fx = Math.sin(facing), fz = Math.cos(facing);
     projectiles.push({
       id, group, x: pos.x + fx * 0.6, y: groundY + 1.55, z: pos.z + fz * 0.6,
-      vx: fx * (id === "trash-can" ? 10.5 : id === "traffic-cone" ? 13 : interiorState || transitState ? 10 : 17) + playerVel.x * 0.4,
+      vx: fx * (id === "trash-can" ? 10.5 : id === "traffic-cone" ? 13 : id === "baseball" ? 30 : id === "baseball-bat" ? 15 : interiorState || transitState ? 10 : 17) + playerVel.x * 0.4,
       vy: id === "trash-can" ? 4.7 : id === "traffic-cone" ? 5.2 : 4.6,
-      vz: fz * (id === "trash-can" ? 10.5 : id === "traffic-cone" ? 13 : interiorState || transitState ? 10 : 17) + playerVel.z * 0.4, t: 0,
+      vz: fz * (id === "trash-can" ? 10.5 : id === "traffic-cone" ? 13 : id === "baseball" ? 30 : id === "baseball-bat" ? 15 : interiorState || transitState ? 10 : 17) + playerVel.z * 0.4, t: 0,
       floor: groundY, enclosed: !!(interiorState || transitState),
     });
     attackAnim = { kind: "punch", t: 0.32 };
     emitProgress();
   };
   const updateProjectiles = (dt: number) => {
+    if (dt > 0.017) { const n = Math.ceil(dt / 0.017); for (let k = 0; k < n; k++) updateProjectiles(dt / n); return; }
     for (let i = projectiles.length - 1; i >= 0; i--) {
       const p = projectiles[i] as Projectile;
       const def = ITEMS[p.id] as ItemDef;
@@ -12806,11 +14131,52 @@ export function createGame(
         if (p.id === "frozen-bagel") achievement("Frozen Bagel, Serious Projectile");
         if (p.id === "pizza-slice") achievement("Slice in the Face");
         done = true;
-      } else if (!p.enclosed && neighbors.some((n) => (n.downT ?? 0) <= 0 && Math.hypot(n.x - p.x, n.z - p.z) < 0.85 && Math.abs(groundY + 1.1 - p.y) < 1.3)) {
-        const n = neighbors.find((q) => (q.downT ?? 0) <= 0 && Math.hypot(q.x - p.x, q.z - p.z) < 0.85) as Neighbor;
+      } else if (!p.enclosed && neighbors.some((n) => {
+          if ((n.downT ?? 0) > 0 || Math.hypot(n.x - p.x, n.z - p.z) >= (isBulkyItem(p.id) ? 0.62 : 0.45)) return false;
+          const base = n.group.position.y;
+          const top = base + (n.kind === "resting" || n.kind === "encampment" ? 0.55 : n.kind === "sitting" ? 1.18 : 1.78);
+          return p.y >= base + 0.12 && p.y <= top;
+        })) {
+        const n = neighbors.find((q) => (q.downT ?? 0) <= 0 && Math.hypot(q.x - p.x, q.z - p.z) < (isBulkyItem(p.id) ? 0.62 : 0.45)) as Neighbor;
         const sp = Math.hypot(p.vx, p.vz) || 1;
         hurtNeighbor(n, def.damage, p.vx / sp, p.vz / sp, "throwing things at a neighbor");
         done = true;
+      } else if (p.enclosed && interiorState && (() => {
+          const s = interiorState, dx = p.x - s.cx, dz = p.z - s.cz;
+          const u = dx * Math.cos(s.rot) - dz * Math.sin(s.rot);
+          const v = dx * Math.sin(s.rot) + dz * Math.cos(s.rot);
+          const q = ((s.group.userData.people ?? []) as InteriorPerson[]).find((person) =>
+            person.downT <= 0 && Math.hypot(person.g.position.x - u, person.g.position.z - v) < (isBulkyItem(p.id) ? 0.82 : 0.58) &&
+            p.y > 0.35 && p.y < 2.05);
+          if (!q) return false;
+          q.health -= def.damage;
+          if (q.health <= 0) { q.downT = 9; q.fleeT = 0; q.hostileT = 0; startPersonReaction(q.g, "fall", 1.05, 8.6); }
+          else if (q.staff) { q.hostileT = Math.max(q.hostileT, 12); q.fleeT = 0; startPersonReaction(q.g, "stagger", 1); }
+          else { q.fleeT = Math.max(q.fleeT, 7); startPersonReaction(q.g, "stagger", 1); }
+          for (const other of (s.group.userData.people ?? []) as InteriorPerson[]) {
+            if (other === q || other.downT > 0) continue;
+            if (other.staff) other.hostileT = Math.max(other.hostileT, 9); else other.fleeT = Math.max(other.fleeT, 5);
+          }
+          audio.thud(0.55); addScore(70, "thrownHits");
+          chaosConsequence(s, `throwing a ${def.label} at someone in ${s.name}`, Math.max(0.45, def.wanted), `You threw a ${def.label}`);
+          say(`The ${def.label} hits. The room reacts — staff coming, customers running, someone filming.`, 4);
+          return true;
+        })()) {
+        done = true;
+      } else if (p.enclosed && interiorState && (() => {
+          const st = interiorState, dx = Math.sin(st.rot), dz = Math.cos(st.rot);
+          const ox = p.x - st.cx, oz = p.z - st.cz;
+          const u = ox * dz - oz * dx, v = ox * dx + oz * dz;
+          if (Math.abs(u) > st.w / 2 - 0.25 || Math.abs(v) > st.d / 2 - 0.25 || p.y > st.h - 0.2) return true;
+          return st.obstacles.some((o) => p.y < 2.4 && (o.hw != null
+            ? Math.abs(u - o.u) < o.hw + 0.12 && Math.abs(v - o.v) < (o.hd ?? o.r) + 0.12
+            : Math.hypot(u - o.u, v - o.v) < o.r + 0.1));
+        })()) {
+        audio.thud(0.2); done = true;
+      } else if (!p.enclosed && tilesNear(p.x, p.z, 25).some((tile) =>
+          collidersNear(tile, p.x, p.z).some((c) => p.y >= (c.y ?? 0) - 0.2 && p.y <= (c.y ?? 0) + (c.h ?? 4) &&
+            Math.hypot(c.x - p.x, c.z - p.z) < c.r + 0.1))) {
+        effects.dust(p.x, p.z, 0.2, 0.4); audio.thud(0.18); done = true;
       } else if (!p.enclosed && buildingAt(p.x, p.z) && p.y < (buildingAt(p.x, p.z)?.height ?? 0)) {
         effects.dust(p.x, p.z, 0.25, 0.5); done = true;
       } else if (!p.enclosed && [...trafficCars.filter((c) => c.route), ...dynamicCars].some((c) =>
@@ -12821,12 +14187,15 @@ export function createGame(
         done = true;
       }
       if (done) {
-        if (isBulkyItem(p.id) && !p.enclosed) {
+        if (isDurableItem(p.id) && p.id !== "wine-bottle") {
           let lx = p.x, lz = p.z;
           const sp = Math.hypot(p.vx, p.vz) || 1;
-          if (buildingAt(lx, lz)) { lx -= p.vx / sp * 1.5; lz -= p.vz / sp * 1.5; }
-          dropLooseProp(p.id, lx, lz, 1.38, Math.atan2(p.vx, p.vz));
-          if (p.id === "trash-can") audio.clang(0.55); else audio.thud(0.18);
+          if (!p.enclosed && buildingAt(lx, lz)) { lx -= p.vx / sp * 1.5; lz -= p.vz / sp * 1.5; }
+          if (p.enclosed) dropItemHere(p.id, isBulkyItem(p.id) ? 1.25 : 0.65, lx, lz);
+          else dropLooseProp(p.id, lx, lz, isBulkyItem(p.id) ? 1.38 : 0.65, Math.atan2(p.vx, p.vz));
+          if (p.id === "trash-can" || p.id === "pan") audio.clang(0.55); else audio.thud(0.18);
+        } else if (p.id === "wine-bottle") {
+          audio.clang(0.7); effects.debris(p.x, Math.max(0.3, p.y), p.z, 0.35);
         }
         disposeGroup(p.group); projectiles.splice(i, 1); emitProgress();
       }
@@ -12853,21 +14222,71 @@ export function createGame(
     const policeSaw = police.some((u) =>
       (Math.hypot(u.x - x, u.z - z) < 72 && lineOfSight(u.x, u.z, x, z)) ||
       (u.officerOut && Math.hypot(u.officerX - x, u.officerZ - z) < 48 && lineOfSight(u.officerX, u.officerZ, x, z)));
-    let civilians = 0;
+    let civilians = 0; const people: Ped[] = [];
     for (const ped of peds.slice(0, pedLimit)) {
       if ((ped.downT ?? 0) > 0) continue;
       const dx = x - ped.rx, dz = z - ped.rz;
       const d = Math.hypot(dx, dz);
       if (d > 26 || Math.abs(ped.y - groundY) > 5) continue;
       const facingDot = d < 4 ? 1 : (dx * Math.sin(ped.facing) + dz * Math.cos(ped.facing)) / d;
-      if (facingDot > -0.15 && lineOfSight(ped.rx, ped.rz, x, z)) civilians++;
+      if (facingDot > -0.15 && lineOfSight(ped.rx, ped.rz, x, z)) { civilians++; people.push(ped); }
     }
-    return { policeSaw, civilians };
+    return { policeSaw, civilians, people };
+  };
+  const delayedCalls: { t: number; amount: number; why: string }[] = [];
+  const phoneMarkers: THREE.Group[] = [];
+  const updatePhoneReactions = (dt: number) => {
+    for (let i = delayedCalls.length - 1; i >= 0; i--) {
+      const c = delayedCalls[i] as typeof delayedCalls[number]; c.t -= dt;
+      if (c.t <= 0) { delayedCalls.splice(i, 1); addWanted(c.amount, c.why); say("Somebody's call got through — police attention is rising.", 3.2); }
+    }
+    const active = peds.slice(0, pedLimit).filter((q) => (q.phoneT ?? 0) > 0 && (q.downT ?? 0) <= 0).slice(0, 8);
+    while (phoneMarkers.length < active.length) {
+      const g = new THREE.Group();
+      tBox(g, 0, 0, 0, 0.11, 0.2, 0.025, 0x101820);
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.025, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff2438 }));
+      dot.position.set(0.035, 0.07, 0.025); g.add(dot); scene.add(g); phoneMarkers.push(g);
+    }
+    phoneMarkers.forEach((g, i) => {
+      const ped = active[i]; g.visible = !!ped && !interiorState && !transitState;
+      if (!ped) return;
+      g.position.set(ped.handX ?? ped.rx, (ped.handY ?? ped.y+1.3) + 0.07, ped.handZ ?? ped.rz);
+      g.rotation.set(-0.12, ped.yaw, 0);
+    });
+  };
+  const umbrellaMarkers: THREE.Group[] = [];
+  const updateUmbrellas = (raining: boolean) => {
+    const active = raining ? peds.slice(0, pedLimit).filter((q) => (q.downT ?? 0) <= 0 && Math.hypot(q.rx - pos.x, q.rz - pos.z) < 70).slice(0, phone || lowPower ? 10 : 18) : [];
+    while (umbrellaMarkers.length < active.length) {
+      const g = new THREE.Group();
+      const canopy = new THREE.Mesh(new THREE.ConeGeometry(0.72, 0.28, 14, 1, true),
+        new THREE.MeshStandardMaterial({ color: [0x20242c, 0x6e2230, 0x17456e, 0x2c463a][umbrellaMarkers.length % 4], roughness: 0.8, side: THREE.DoubleSide }));
+      canopy.position.y = 0.32; g.add(canopy);
+      tBox(g, 0, 0, 0, 0.025, 0.75, 0.025, 0x39424a);
+      scene.add(g); umbrellaMarkers.push(g);
+    }
+    umbrellaMarkers.forEach((g, i) => {
+      const ped = active[i]; g.visible = !!ped;
+      if (!ped) return;
+      g.position.set(ped.handX ?? ped.rx, (ped.handY ?? ped.y+0.9) + 0.42, ped.handZ ?? ped.rz);
+      g.rotation.set(0.18 + Math.sin(gameplayTime * 0.45) * 0.1 * weatherFeel().wind, ped.facing, 0.08);
+    });
+  };
+  const startWitnessPhones = (people: Ped[], why: string, severity: number) => {
+    people.slice(0, 7).forEach((ped, i) => {
+      if ((ped.hostileT ?? 0) > 0 || (ped.fleeT ?? 0) > 0) return;
+      ped.phoneKind = i === 0 || (i === 3 && severity > 0.55) ? "call" : "film";
+      ped.phoneT = ped.phoneKind === "call" ? 7 : 9;
+      rememberMe(pedMemoryKey(ped), ped.identity.name, "person", -Math.min(5, 1 + severity * 4), `Filmed you: ${why}`);
+    });
+    if (people.length && severity > 0.12)
+      delayedCalls.push({ t: 4.5 + Math.random() * 3, amount: Math.min(0.55, severity * 0.45), why: `a witness called in ${why}` });
   };
   const reportCrime = (x: number, z: number, why: string, levels: { police: number; crowd: number; some: number; none?: number }) => {
     const seen = witnessesAt(x, z);
     const amount = seen.policeSaw ? levels.police : seen.civilians >= 4 ? levels.crowd : seen.civilians > 0 ? levels.some : levels.none ?? 0;
     if (amount > 0) addWanted(amount, why);
+    startWitnessPhones(seen.people, why, Math.max(levels.some, amount));
     return { ...seen, amount };
   };
   const reportEmptyVehicle = (x: number, z: number, label: string) => {
@@ -13066,8 +14485,251 @@ export function createGame(
     w: number; d: number; h: number; u: number; v: number; exitX: number; exitZ: number;
     group: THREE.Group; obstacles: { u: number; v: number; r: number; hw?: number; hd?: number }[];
     actionU: number; actionV: number; enteredAt: number; detail: string;
+    residential?: { stage: string; floor?: number; unit?: string };
+    office?: { stage: "lobby" | "floor" | "meeting"; floor: number };
+    closed?: boolean;
+    kitchen?: boolean; upper?: boolean; parent?: InteriorState;
+    restaurant?: { tier: string; label: string; price: number; health: number; score: number;
+      seatU: number; seatV: number; mealU: number; mealV: number };
   }
   let interiorState: InteriorState | null = null;
+  // Go anywhere, do anything: a room's grabbable furniture, cloth
+  // tables, bottle sources and kitchen door, registered as it is built
+  // so chaos actions point at real geometry with real colliders.
+  interface ChaosProp { item: string; label: string; g: THREE.Object3D; u: number; v: number;
+    obstacle?: { u: number; v: number; r: number; hw?: number; hd?: number }; taken?: boolean }
+  interface ChaosTable { g: THREE.Group; cloth: THREE.Object3D | null; items: THREE.Object3D[];
+    u: number; v: number; r: number; state: "set" | "bare" | "flipped"; obstacle?: {u:number;v:number;r:number;hw?:number;hd?:number} }
+  interface RoomFixture { kind: string; label: string; u: number; v: number; on: boolean;
+    screen?: THREE.Mesh; indicator?: THREE.Mesh; channel?: number }
+  interface RoomSeat { label: string; u: number; v: number; fx: number; fz: number; prop?: ChaosProp }
+  interface RoomChaos { props: ChaosProp[]; tables: ChaosTable[];
+    bottles: { u: number; v: number }[]; kitchenDoor: { u: number; v: number } | null;
+    plancha: { u: number; v: number } | null; fixtures: RoomFixture[]; seats: RoomSeat[] }
+  const chaosOf = (g: THREE.Group): RoomChaos => {
+    const c = (g.userData.chaos ??= { props: [], tables: [], bottles: [], kitchenDoor: null,
+      plancha: null, fixtures: [], seats: [] }) as RoomChaos;
+    c.fixtures ??= []; c.seats ??= [];
+    return c;
+  };
+  const addRoomProp = (g: THREE.Group, item: string, label: string, u: number, v: number,
+    y = 1.08, ry = 0) => {
+    const c = chaosOf(g);
+    const existing = c.props.find((q) => !q.taken && q.item === item && q.label === label &&
+      Math.hypot(q.u - u, q.v - v) < 0.35);
+    if (existing) return existing;
+    const mesh = itemMesh(item);
+    mesh.position.set(u, y, v); mesh.rotation.y = ry; g.add(mesh);
+    const prop: ChaosProp = { item, label, g: mesh, u, v };
+    c.props.push(prop);
+    return prop;
+  };
+  const addRoomSeat = (g: THREE.Group, label: string, u: number, v: number,
+    fx = 0, fz = -1, prop?: ChaosProp) => {
+    const c = chaosOf(g);
+    if (c.seats.some((q) => Math.hypot(q.u - u, q.v - v) < 0.32)) return;
+    const len = Math.hypot(fx, fz) || 1;
+    c.seats.push({ label, u, v, fx: fx / len, fz: fz / len, prop });
+  };
+  const addRoomFixture = (g: THREE.Group, kind: string, label: string, u: number, v: number,
+    screen?: THREE.Mesh, indicator?: THREE.Mesh) => {
+    const c = chaosOf(g);
+    const existing = c.fixtures.find((q) => q.kind === kind && Math.hypot(q.u - u, q.v - v) < 0.5);
+    if (existing) return existing;
+    const fixture: RoomFixture = { kind, label, u, v, on: false, screen, indicator, channel: 0 };
+    c.fixtures.push(fixture);
+    return fixture;
+  };
+  const roomScreen = (g: THREE.Group, u: number, y: number, v: number,
+    width: number, height: number, ry = 0) => {
+    const screen = new THREE.Mesh(new THREE.PlaneGeometry(width, height),
+      new THREE.MeshBasicMaterial({ color: 0x101820, side: THREE.DoubleSide }));
+    screen.position.set(u, y, v); screen.rotation.y = ry; g.add(screen);
+    return screen;
+  };
+  type RoomCatalog = { items: [string, string][]; fixtures: [string, string][] };
+  const roomCatalog = (kind: string, name: string, detail = ""): RoomCatalog => {
+    const q = `${kind} ${name} ${detail}`.toLowerCase();
+    const make = (items: [string, string][], fixtures: [string, string][]): RoomCatalog => ({ items, fixtures });
+    if (/office lobby|lobby/.test(q)) return make(
+      [["clipboard","visitor clipboard"],["laptop","laptop"],["mug","mug"],["book","directory binder"],["plant","potted plant"],["umbrella","umbrella"]],
+      [["tv","lobby TV"],["computer","reception computer"],["security","security screen"],["coffee","coffee machine"]]);
+    if (/office meeting|meeting room/.test(q)) return make(
+      [["laptop","laptop"],["clipboard","agenda clipboard"],["mug","mug"],["remote","screen remote"],["book","binder"],["plant","potted plant"]],
+      [["tv","meeting screen"],["computer","conference computer"],["projector","projector"],["coffee","coffee machine"],["speaker","speakerphone"]]);
+    if (/office floor|office/.test(q)) return make(
+      [["laptop","laptop"],["clipboard","clipboard"],["mug","mug"],["book","binder"],["phone","phone"],["plant","potted plant"]],
+      [["tv","TV"],["computer","computer"],["printer","printer"],["coffee","coffee machine"],["fridge","kitchenette fridge"],["microwave","microwave"]]);
+    if (/hallway|corridor/.test(q)) return make(
+      [["book","book"],["clipboard","clipboard"],["plant","potted plant"],["umbrella","umbrella"]],
+      [["security","hallway security screen"],["computer","intercom"]]);
+    if (/apartment|residential|home/.test(q)) return make(
+      [["remote","remote"],["book","book"],["mug","mug"],["pan","sauté pan"],["plant","potted plant"],["towel","towel"]],
+      [["tv","TV"],["computer","computer"],["fridge","fridge"],["stove","stove"],["microwave","microwave"],["coffee","coffee maker"]]);
+    if (/ramen|noodle/.test(q)) return make(
+      [["ramen-bowl","ramen bowl"],["mug","tea cup"],["tray","tray"],["pan","ladle pan"],["can","drink can"]],
+      [["tv","TV"],["computer","register"],["stove","ramen range"],["cooler","drinks cooler"]]);
+    if (/sushi|sashimi|omakase/.test(q)) return make(
+      [["plate","sushi plate"],["glass","glass"],["mug","tea cup"],["tray","tray"],["bottle","sake bottle"]],
+      [["tv","TV"],["computer","register"],["cooler","chilled case"],["rice-cooker","rice cooker"]]);
+    if (/ice_cream|ice cream|creamery|gelato|confectionery|chocolate|dessert/.test(q)) return make(
+      [["ice-cream","ice cream cone"],["mug","sundae cup"],["tray","tray"],["can","soda can"],["bottle","syrup bottle"]],
+      [["tv","menu TV"],["computer","register"],["freezer","dipping cabinet"],["soft-serve","soft-serve machine"]]);
+    if (/pharmacy|chemist/.test(q)) return make(
+      [["remedy","medicine bottle"],["first-aid","first-aid kit"],["toothbrush","toothbrush"],["basket","shopping basket"],["bottle","vitamin bottle"]],
+      [["tv","TV"],["computer","pharmacy computer"],["cooler","medicine cooler"],["printer","label printer"]]);
+    if (/gamestop|video game|electronics|phone|mobile|computer|apple/.test(q)) return make(
+      [["phone","phone"],["game-case","game case"],["controller","game controller"],["headphones","headphones"],["laptop","laptop"]],
+      [["tv","demo TV"],["computer","computer"],["console","game console"],["register","register"]]);
+    if (/hairdresser|barber|hair salon/.test(q)) return make(
+      [["clippers","hair clippers"],["scissors","scissors"],["bottle","spray bottle"],["towel","towel"],["mug","mug"]],
+      [["tv","TV"],["computer","reception computer"],["dryer","hair dryer"],["washer","towel washer"]]);
+    if (/nail|beauty|massage|spa/.test(q)) return make(
+      [["nail-polish","nail polish"],["towel","towel"],["bottle","lotion bottle"],["mug","mug"],["plant","potted plant"]],
+      [["tv","TV"],["computer","reception computer"],["lamp","UV lamp"],["washer","towel warmer"]]);
+    if (/clothes|shoes|department|mall|boutique|fashion|sports/.test(q)) return make(
+      [["clothes","shirt"],["clothes","jacket"],["shoes","shoes"],["hanger","hanger"],["basket","shopping basket"]],
+      [["tv","display TV"],["computer","register"],["steamer","garment steamer"],["security","security screen"]]);
+    if (/supermarket|convenience|greengrocer|deli|market|health_food|butcher|seafood|fuel|variety/.test(q)) return make(
+      [["sandwich","deli sandwich"],["can","can"],["bottle","bottle"],["groceries","groceries"],["basket","shopping basket"]],
+      [["tv","menu TV"],["computer","register"],["cooler","drinks cooler"],["coffee","coffee machine"],["oven","deli oven"]]);
+    if (/bar|pub|nightclub|alcohol|brewery|karaoke/.test(q)) return make(
+      [["wine-bottle","wine bottle"],["glass","glass"],["pool-cue","pool cue"],["pool-ball","pool ball"],["dart","dart"]],
+      [["tv","TV"],["computer","register"],["cooler","beer cooler"],["jukebox","jukebox"]]);
+    if (/bakery|bagel|cafe|coffee|espresso/.test(q)) return make(
+      [["croissant","croissant"],["coffee","coffee"],["mug","mug"],["tray","tray"],["bagel","bagel"]],
+      [["tv","menu TV"],["computer","register"],["coffee","espresso machine"],["oven","oven"]]);
+    if (/restaurant|fast_food|food|diner|pizza|kitchen/.test(q)) return make(
+      [["plate","plate"],["glass","glass"],["tray","tray"],["pan","sauté pan"],["bottle","bottle"]],
+      [["tv","TV"],["computer","register"],["oven","oven"],["cooler","cooler"],["coffee","coffee machine"]]);
+    if (/laundry/.test(q)) return make(
+      [["towel","towel"],["basket","laundry basket"],["bottle","detergent bottle"],["clothes","folded clothes"],["can","soda can"]],
+      [["tv","TV"],["computer","register"],["washer","washer"],["dryer","dryer"]]);
+    if (/fitness|gym|sports_centre/.test(q)) return make(
+      [["dumbbell","dumbbell"],["ball","ball"],["towel","towel"],["bottle","water bottle"],["gear","gym gear"]],
+      [["tv","TV"],["computer","front-desk computer"],["treadmill","treadmill"],["cooler","drinks cooler"]]);
+    if (/library|books|stationery|school|college|university|kindergarten/.test(q)) return make(
+      [["book","book"],["clipboard","clipboard"],["laptop","laptop"],["mug","mug"],["plant","potted plant"]],
+      [["tv","display screen"],["computer","computer"],["projector","projector"],["printer","printer"]]);
+    if (/clinic|dentist|hospital|veterinary|optician/.test(q)) return make(
+      [["clipboard","clipboard"],["stethoscope","stethoscope"],["first-aid","first-aid kit"],["toothbrush","toothbrush"],["towel","towel"]],
+      [["tv","waiting-room TV"],["computer","computer"],["exam-light","exam light"],["cooler","medicine cooler"]]);
+    if (/bank|office|public|police|fire_station|townhall|courthouse|post_office|ticket/.test(q)) return make(
+      [["clipboard","clipboard"],["laptop","laptop"],["mug","mug"],["book","binder"],["plant","potted plant"]],
+      [["tv","TV"],["computer","computer"],["printer","printer"],["coffee","coffee machine"],["atm","ATM"]]);
+    if (/hardware|repair|car_|bicycle|dealership/.test(q)) return make(
+      [["tool","hammer"],["paint-can","paint can"],["tool","wrench"],["clipboard","work order"],["can","spray can"]],
+      [["tv","TV"],["computer","service computer"],["lift","shop lift"],["coffee","coffee machine"]]);
+    if (/theatre|cinema|arts|museum|gallery|amusement|arcade/.test(q)) return make(
+      [["souvenir","souvenir"],["book","program"],["tray","tray"],["can","drink can"],["toy","toy"]],
+      [["tv","screen"],["computer","box-office computer"],["projector","projector"],["popcorn","popcorn machine"]]);
+    if (/hotel|hostel/.test(q)) return make(
+      [["remote","remote"],["towel","towel"],["mug","mug"],["book","book"],["plant","potted plant"]],
+      [["tv","TV"],["computer","reception computer"],["coffee","coffee machine"],["cooler","minibar cooler"]]);
+    if (/florist|garden/.test(q)) return make(
+      [["flowers","flowers"],["plant","potted plant"],["scissors","floral scissors"],["bottle","spray bottle"],["basket","basket"]],
+      [["tv","TV"],["computer","register"],["cooler","flower cooler"],["coffee","kettle"]]);
+    if (/pet/.test(q)) return make(
+      [["pet-supplies","pet supplies"],["toy","pet toy"],["ball","pet ball"],["basket","basket"],["can","pet-food can"]],
+      [["tv","TV"],["computer","register"],["cooler","food cooler"],["washer","pet wash"]]);
+    if (/toys|gift|souvenir|jewelry|music/.test(q)) return make(
+      [["toy","toy"],["souvenir","souvenir"],["record","record"],["basket","shopping basket"],["book","book"]],
+      [["tv","display TV"],["computer","register"],["speaker","speaker"],["security","security screen"]]);
+    if (/worship|church/.test(q)) return make(
+      [["book","hymnal"],["mug","mug"],["plant","potted plant"],["clipboard","notice clipboard"],["towel","towel"]],
+      [["computer","office computer"],["organ","organ"],["coffee","coffee urn"],["projector","projector"]]);
+    return make(
+      [["book","book"],["mug","mug"],["clipboard","clipboard"],["plant","potted plant"],["basket","basket"]],
+      [["tv","TV"],["computer","computer"],["coffee","coffee machine"],["cooler","cooler"]]);
+  };
+  /** The universal room pass. Branch builders register the furniture they
+   * draw; this guarantees the category's small real things, a seat and
+   * working fixtures even in a room whose branch was mostly merged
+   * display geometry. It searches for wall space instead of dropping a
+   * table in a doorway, kitchen approach or another fixture. */
+  const ensureRoomInteractions = (g: THREE.Group, w: number, d: number,
+    obstacles: InteriorState["obstacles"], kind: string, name: string, detail = "",
+    avoid: { u: number; v: number; r?: number }[] = []) => {
+    const c = chaosOf(g);
+    const catalog = roomCatalog(kind, name, detail);
+    const missingItems = catalog.items.filter(([item, label]) =>
+      !c.props.some((q) => !q.taken && q.item === item && q.label === label));
+    const missingFixtures = catalog.fixtures.filter(([fixture]) =>
+      !c.fixtures.some((q) => q.kind === fixture));
+    if (!missingItems.length && !missingFixtures.length && c.seats.length) return;
+    const clearance = (u: number, v: number) => Math.min(9, ...obstacles.map((o) =>
+      o.hw && o.hd
+        ? Math.max(Math.abs(u - o.u) - o.hw, Math.abs(v - o.v) - o.hd)
+        : Math.hypot(u - o.u, v - o.v) - o.r));
+    type Spot = { u: number; v: number; wall: "east" | "west" | "back"; score: number };
+    const spots: Spot[] = [];
+    const consider = (u: number, v: number, wall: Spot["wall"]) => {
+      if (Math.abs(u) < 2.4 && v > d / 2 - 3.2) return; // entrance corridor
+      if (c.kitchenDoor && Math.hypot(u - c.kitchenDoor.u, v - c.kitchenDoor.v) < 2.6) return;
+      if (avoid.some((a) => Math.hypot(u - a.u, v - a.v) < (a.r ?? 2.2))) return;
+      if (c.props.some((q) => !q.taken && Math.hypot(u - q.u, v - q.v) < 0.75)) return;
+      spots.push({ u, v, wall, score: clearance(u, v) - (wall === "back" ? 0.15 : 0) - Math.max(0, v - d / 4) * 0.08 });
+    };
+    for (let v = -d / 2 + 1.8; v <= d / 2 - 1.8; v += 0.8) {
+      consider(-w / 2 + 1.0, v, "west"); consider(w / 2 - 1.0, v, "east");
+    }
+    for (let u = -w / 2 + 1.8; u <= w / 2 - 1.8; u += 0.8) consider(u, -d / 2 + 1.0, "back");
+    const spot = spots.sort((a, b) => b.score - a.score)[0] ?? { u: -w / 2 + 1.0, v: 0, wall: "west" as const, score: 0 };
+    const alongZ = spot.wall !== "back";
+    const inward = spot.wall === "west" ? { x: 1, z: 0 } : spot.wall === "east" ? { x: -1, z: 0 } : { x: 0, z: 1 };
+    // A sideboard / display counter, never a floating inventory menu.
+    tBox(g, spot.u, 0.46, spot.v, alongZ ? 0.72 : 2.5, 0.82, alongZ ? 2.5 : 0.72, 0x4a4038);
+    tBox(g, spot.u, 0.92, spot.v, alongZ ? 0.86 : 2.66, 0.09, alongZ ? 2.66 : 0.86, 0xd8d2c4);
+    obstacles.push({ u: spot.u, v: spot.v, r: 1.3, hw: alongZ ? 0.42 : 1.3, hd: alongZ ? 1.3 : 0.42 });
+    missingItems.slice(0, 6).forEach(([item, label], i) => {
+      const t = missingItems.length <= 1 ? 0 : -1.0 + i * (2.0 / Math.max(1, Math.min(6, missingItems.length) - 1));
+      addRoomProp(g, item, label, spot.u + (alongZ ? 0 : t), spot.v + (alongZ ? t : 0),
+        item === "pool-cue" ? 1.02 : 1.1, alongZ ? Math.PI / 2 : 0);
+    });
+    let applianceIndex = 0;
+    missingFixtures.forEach(([fixture, label], i) => {
+      const t = -0.85 + (i % 3) * 0.85;
+      const u = spot.u + (alongZ ? -inward.x * 0.18 : t);
+      const v = spot.v + (alongZ ? t : -inward.z * 0.18);
+      if (fixture === "tv" || fixture === "projector" || fixture === "security") {
+        const ry = spot.wall === "west" ? Math.PI / 2 : spot.wall === "east" ? -Math.PI / 2 : 0;
+        const su = spot.wall === "west" ? -w / 2 + 0.28 : spot.wall === "east" ? w / 2 - 0.28 : spot.u;
+        const sv = spot.wall === "back" ? -d / 2 + 0.28 : spot.v;
+        tBox(g, su, 2.55, sv, alongZ ? 0.1 : 1.75, 1.05, alongZ ? 1.75 : 0.1, 0x101820);
+        const screen = roomScreen(g, su + inward.x * 0.07, 2.55, sv + inward.z * 0.07, 1.58, 0.9, ry);
+        addRoomFixture(g, fixture, label, spot.u + inward.x * 0.7, spot.v + inward.z * 0.7, screen);
+      } else if (fixture === "computer" || fixture === "register" || fixture === "atm" || fixture === "console") {
+        const ry = spot.wall === "west" ? Math.PI / 2 : spot.wall === "east" ? -Math.PI / 2 : 0;
+        tBox(g, u, 1.18, v, alongZ ? 0.08 : 0.62, 0.44, alongZ ? 0.62 : 0.08, 0x20242c);
+        const screen = roomScreen(g, u + inward.x * 0.06, 1.18, v + inward.z * 0.06, 0.54, 0.36, ry);
+        addRoomFixture(g, fixture, label, u + inward.x * 0.55, v + inward.z * 0.55, screen);
+      } else {
+        // Appliance body at the end of the counter, with a real indicator
+        // light whose color changes when it runs.
+        const offset = [-1.65, 1.65, -2.55, 2.55][applianceIndex++ % 4] as number;
+        const au = THREE.MathUtils.clamp(spot.u + (alongZ ? 0 : offset), -w / 2 + 0.7, w / 2 - 0.7);
+        const av = THREE.MathUtils.clamp(spot.v + (alongZ ? offset : 0), -d / 2 + 0.7, d / 2 - 0.7);
+        const tall = /fridge|cooler|freezer|washer|dryer|oven|stove|lift|treadmill/.test(fixture);
+        tBox(g, au, tall ? 0.75 : 1.16, av, alongZ ? 0.68 : 0.82, tall ? 1.5 : 0.48,
+          alongZ ? 0.82 : 0.68, fixture === "stove" || fixture === "oven" ? 0x39424a : 0xb9c0c8);
+        const indicator = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8),
+          new THREE.MeshBasicMaterial({ color: 0x39424a }));
+        indicator.position.set(au + inward.x * 0.42, tall ? 1.28 : 1.32, av + inward.z * 0.42); g.add(indicator);
+        if (tall) obstacles.push({ u: au, v: av, r: 0.55, hw: 0.42, hd: 0.42 });
+        addRoomFixture(g, fixture, label, au + inward.x * 0.75, av + inward.z * 0.75, undefined, indicator);
+      }
+    });
+    if (!c.seats.length) {
+      const su = spot.u + inward.x * 1.25, sv = spot.v + inward.z * 1.25;
+      const chair = itemMesh("chair");
+      chair.position.set(su, 0.58, sv); chair.rotation.y = Math.atan2(-inward.x, -inward.z); g.add(chair);
+      const ob = { u: su, v: sv, r: 0.28 }; obstacles.push(ob);
+      const prop: ChaosProp = { item: "chair", label: "chair", g: chair, u: su, v: sv, obstacle: ob };
+      c.props.push(prop);
+      addRoomSeat(g, "chair", su, sv, -inward.x, -inward.z, prop);
+    }
+  };
+
   let gardenShot: {
     t: number; flight: number; made: boolean; points: number; dist: number; reported: boolean;
     from: { u: number; y: number; v: number }; to: { u: number; y: number; v: number };
@@ -13130,6 +14792,30 @@ export function createGame(
   const exitInterior = () => {
     if (!interiorState) return;
     const s = interiorState;
+    if (s.kitchen && s.parent) {
+      disposeGroup(s.group);
+      interiorState = s.parent;
+      s.parent.group.visible = true;
+      const door = chaosOf(s.parent.group).kitchenDoor;
+      if (door) { s.parent.u = door.u - 0.6; s.parent.v = door.v; }
+      s.parent.enteredAt = gameplayTime;
+      syncInteriorPlayer();
+      say(`Back in the dining room at ${s.parent.name}.`, 2.4);
+      return;
+    }
+    if (s.upper && s.parent) {
+      disposeGroup(s.group);
+      interiorState = s.parent;
+      s.parent.group.visible = true;
+      const lift = s.parent.group.userData.vertical as { u: number; v: number } | undefined;
+      if (lift) { s.parent.u = lift.u; s.parent.v = lift.v; }
+      s.parent.enteredAt = gameplayTime;
+      syncInteriorPlayer();
+      say(`Elevator ding — back on the ground floor at ${s.parent.name}.`, 2.6);
+      return;
+    }
+    if (s.residential && residentialBack(s)) return;
+    if (s.office && officeBack(s)) return;
     disposeGroup(s.group);
     interiorState = null; gardenShot = null;
     interiorCooldown = gameplayTime + 1.2;
@@ -13140,6 +14826,7 @@ export function createGame(
     }
     pos.x = s.exitX; pos.z = s.exitZ; pos.y = 0; vy = 0;
     groundY = surfaceAt(pos.x, pos.z, 0)?.y ?? 0;
+    safeLanding();
     blob.visible = true;
     collide();
   };
@@ -13155,17 +14842,17 @@ export function createGame(
     if (s.v > s.d / 2 - 0.75 && Math.abs(s.u) > 1.8) s.v = s.d / 2 - 0.75;
     for (const o of s.obstacles) {
       if (o.hw && o.hd) {
-        const dx=s.u-o.u, dz=s.v-o.v, px=o.hw+0.38-Math.abs(dx), pz=o.hd+0.38-Math.abs(dz);
+        const dx=s.u-o.u, dz=s.v-o.v, px=o.hw+0.32-Math.abs(dx), pz=o.hd+0.32-Math.abs(dz);
         if (px>0 && pz>0) {
-          if (px<pz) s.u=o.u+Math.sign(dx||1)*(o.hw+0.38);
-          else s.v=o.v+Math.sign(dz||1)*(o.hd+0.38);
+          if (px<pz) s.u=o.u+Math.sign(dx||1)*(o.hw+0.32);
+          else s.v=o.v+Math.sign(dz||1)*(o.hd+0.32);
         }
         continue;
       }
       const dx = s.u - o.u, dz = s.v - o.v;
       const d = Math.hypot(dx, dz);
-      if (d > 0.001 && d < o.r + 0.38) { s.u = o.u + dx / d * (o.r + 0.38); s.v = o.v + dz / d * (o.r + 0.38); }
-      else if (d <= 0.001) s.v = o.v + o.r + 0.38;
+      if (d > 0.001 && d < o.r + 0.32) { s.u = o.u + dx / d * (o.r + 0.32); s.v = o.v + dz / d * (o.r + 0.32); }
+      else if (d <= 0.001) s.v = o.v + o.r + 0.32;
     }
     }
     syncInteriorPlayer();
@@ -13236,7 +14923,10 @@ export function createGame(
     if (kind === "bakery") return "croissant";
     if (["restaurant", "fast_food", "deli", "food_court", "butcher", "seafood"].includes(kind)) return "meal";
     if (kind === "ice_cream" || kind === "confectionery" || kind === "chocolate") return "snack";
-    if (["bar", "pub", "nightclub", "alcohol", "wine"].includes(kind)) return "drink";
+    if (kind === "copyshop" || /copy shop|printing|print shop|fedex office|ups store|staples/.test(n)) return "prints";
+    if (kind === "cannabis" || /dispensary|cannabis|weed/.test(n) && ["cannabis","tobacco","e-cigarette","convenience","general"].includes(kind)) return "cannabis";
+    if (["tobacco","e-cigarette"].includes(kind) || /vape|smoke shop|smokeshop|tobacco/.test(n)) return "vape";
+    if (["bar", "pub", "nightclub", "alcohol", "wine", "beverages"].includes(kind)) return "alcohol";
     if (kind === "pharmacy" || kind === "chemist") return "remedy";
     if (["supermarket", "greengrocer", "convenience", "health_food", "organic", "marketplace"].includes(kind)) return "groceries";
     if (kind === "fuel" || kind === "variety_store") return "snack";
@@ -13249,12 +14939,17 @@ export function createGame(
     if (["sports", "outdoor", "bicycle", "pet", "fishing", "hunting"].includes(kind)) return "gear";
     if (["electronics", "mobile_phone", "computer", "video_games", "camera", "hifi"].includes(kind)) return "gadget";
     if (kind === "music" || kind === "musical_instrument") return "record";
+    if (["furniture","interior_decoration","kitchen","bathroom_furnishing","carpet","curtain","lighting","houseware","appliance","electrical","paint","glaziery","doors","windows","bed","fireplace"].includes(kind)) return "gear";
+    if (["baby_goods","bag","leather","perfumery","cosmetics","jewelry","watches","antiques","art","craft","hobby","model","games","video","anime","comic"].includes(kind)) return "souvenir";
+    if (["medical_supply","hearing_aids","mobility","orthopedic","optician"].includes(kind)) return "remedy";
+    if (["car","motorcycle","boat","car_parts","tyres","fuel"].includes(kind)) return "tool";
+    if (["general","variety_store","kiosk","newsagent","lottery","pawnbroker","second_hand","charity","outdoor","sports","pet","toys"].includes(kind)) return "souvenir";
     return null;
   };
   /** The one named thing a place does for you, priced and with its effect
    * stated, or null. This replaces "Do the real thing here", an $8 button
    * whose only feedback was a notice nobody could read. */
-  const placeService = (kind: string): { label: string; price: number; score: number; health: number; note: string } | null => {
+  const placeService = (kind: string, name = ""): { label: string; price: number; score: number; health: number; note: string } | null => {
     if (kind === "laundry" || kind === "dry_cleaning") return { label: "Wash and fold", price: 9, score: 60, health: 4, note: "Clean clothes, warm from the dryer" };
     if (kind === "nail_salon") return { label: "Get a manicure", price: 16, score: 90, health: 6, note: "Manicure done, polish still shining" };
     if (kind === "beauty_salon") return { label: "Get a beauty treatment", price: 20, score: 90, health: 8, note: "You leave looking like the city agrees with you" };
@@ -13267,6 +14962,17 @@ export function createGame(
     if (kind === "ticket_office") return { label: "Book tickets", price: 20, score: 110, health: 0, note: "Tickets booked. Somewhere to be, later" };
     if (kind === "car_repair" || kind === "car_wash" || kind === "bicycle") return { label: "Talk shop with the mechanics", price: 0, score: 40, health: 0, note: "Grease, radio, and the state of the streets" };
     if (kind === "place_of_worship" || kind === "church") return { label: "Sit quietly a while", price: 0, score: 40, health: 12, note: "Quiet, in the middle of everything" };
+    if (kind === "police") return { label: "File a report at the precinct desk", price: 0, score: 80, health: 0, note: "Report taken, copy stamped, desk officer unimpressed by everything" };
+    if (kind === "fire_station") return { label: "Ask the crew about the apparatus floor", price: 0, score: 90, health: 4, note: "Truck, tools, kitchen upstairs and a smoke-alarm lecture that lands" };
+    if (kind === "courthouse") return { label: "Check the clerk's calendar", price: 0, score: 80, health: 0, note: "Security, marble, calendars and a courtroom in session" };
+    if (kind === "townhall" || kind === "public_building") return { label: "Do the counter paperwork", price: 0, score: 70, health: 0, note: "Number called, form stamped, city machinery turning" };
+    if (kind === "community_centre") return { label: "Join what is on today", price: 0, score: 100, health: 8, note: "Class, bulletin board, neighbors and coffee that knows everyone" };
+    if (kind === "social_facility") return { label: "Talk to the help desk", price: 0, score: 90, health: 12, note: "Practical help, handled without a speech" };
+    if (kind === "veterinary") return { label: "Help in the exam rooms", price: 0, score: 90, health: 6, note: "Carriers, kennels and one cat with strong opinions" };
+    if (kind === "parking_garage") return { label: "Pay the booth and check the decks", price: 8, score: 70, health: 0, note: "Ticket validated, ramp echoing, attendant knows every regular" };
+    if (kind === "warehouse") return { label: "Work the loading dock", price: 0, score: 90, health: -2, note: "Pallets squared, forklift beeping, freight moving" };
+    if (kind === "construction") return { label: "Check in at the site office", price: 0, score: 90, health: 0, note: "Hard hat, drawings, hoist and a building becoming itself" };
+    if (kind === "embassy") return { label: "Ask at the consular window", price: 0, score: 80, health: 0, note: "Security, flags and paperwork in two languages" };
     if (["community_centre", "social_centre", "social_facility", "townhall", "courthouse", "public_building", "fire_station", "police", "embassy", "veterinary", "animal_boarding"].includes(kind)) {
       return { label: "Look around and talk to people", price: 0, score: 40, health: 2, note: "The real place, and the people who keep it running" };
     }
@@ -13275,7 +14981,50 @@ export function createGame(
     if (kind === "funeral") return { label: "Pay your respects quietly", price: 0, score: 30, health: 4, note: "Quiet room, handled with care" };
     if (kind === "car_dealership") return { label: "Walk the showroom", price: 0, score: 45, health: 0, note: "Chrome, glass, and sticker shock" };
     if (kind === "casino" || kind === "gambling") return { label: "Watch the floor", price: 0, score: 40, health: 0, note: "All that noise, and your cash stays yours" };
-    return null;
+    const n = name.toLowerCase();
+    const table: [RegExp, string, number, number, number, string][] = [
+      [/copyshop|copy|printing|print/, "Print and bind a job", 8, 70, 0, "Warm pages, squared and bound"],
+      [/tattoo|piercing/, "Get inked", 45, 160, -3, "New ink, wrapped and stinging a little"],
+      [/bowling/, "Bowl a game", 14, 130, 6, "Ten frames and rental shoes"],
+      [/billiards|pool_hall|snooker/, "Rack a game of pool", 10, 110, 2, "Chalk, felt, and a close last ball"],
+      [/arcade|amusement|escape_game|laser/, "Play the machines", 10, 130, 2, "Tokens gone, high score argued with"],
+      [/karaoke/, "Sing a song", 12, 140, 4, "The room applauded. Mostly"],
+      [/sauna|public_bath|spa|banya/, "Take the heat", 22, 90, 24, "Steam, cold plunge, new person"],
+      [/swimming|ice_rink|skating/, "Get in and move", 12, 120, 18, "Laps done, lungs open"],
+      [/dance|dojo|martial|yoga|pilates|climbing/, "Take a class", 16, 140, 16, "A real class, corrected kindly"],
+      [/music_school|language_school|driving_school|school|college|university|kindergarten/, "Learn something", 0, 120, 2, "A lesson at a real address"],
+      [/studio|arts_centre|gallery|art/, "Look at the work", 0, 90, 4, "The work on the walls, taken slowly"],
+      [/internet_cafe|coworking/, "Rent a desk and get things done", 10, 90, 0, "Inbox zero, or close enough"],
+      [/storage/, "Sort a storage unit", 12, 60, 0, "Boxes labelled at last"],
+      [/pawnbroker|money_lender|bureau_de_change|bank/, "Do the counter business", 0, 50, 0, "Paperwork, stamps, done"],
+      [/travel|ticket/, "Book the trip", 20, 110, 0, "Somewhere to be, later"],
+      [/estate|insurance|lawyer|accountant|office|company/, "Take the meeting", 0, 70, 0, "Real work, at a real address"],
+      [/veterinary|animal|pet/, "Help with the animals", 0, 90, 6, "Fed, walked, and thanked in fur"],
+      [/fuel|car_wash|car_repair|repair|bicycle|tyres|car_parts/, "Get it fixed", 14, 80, 0, "Fixed properly, by someone who knows the work"],
+      [/furniture|kitchen|lighting|houseware|appliance|hardware|garden/, "Plan the room", 0, 60, 0, "Measured twice, bought once"],
+      [/clothes|shoes|fashion|boutique|department|mall|bag|leather|jewelry|watches|perfumery|cosmetics/, "Try things on", 0, 60, 4, "The mirror had opinions"],
+      [/books|stationery|newsagent|comic/, "Browse the shelves", 0, 70, 2, "Three chapters standing up"],
+      [/supermarket|greengrocer|convenience|deli|butcher|seafood|bakery|marketplace|organic|health_food/, "Do the shopping", 0, 50, 4, "The good stuff, found"],
+      [/hotel|hostel|guest_house|motel/, "Rest a while", 35, 60, 40, "A real bed in the middle of it all"],
+      [/hospital|clinic|dentist|doctors|pharmacy|optician|medical/, "Get checked out", 18, 70, 30, "Patched up and sent back out"],
+      [/theatre|cinema|nightclub|concert|music/, "Catch the show", 25, 180, 4, "House lights down"],
+      [/museum|library|aquarium|zoo|attraction|tourism/, "Take it in", 0, 120, 4, "The real place, slowly"],
+      [/place_of_worship|church|mosque|synagogue|temple/, "Sit quietly a while", 0, 40, 12, "Quiet, in the middle of everything"],
+      [/police|fire_station|townhall|courthouse|post_office|public|community|social|embassy/, "Talk to the people who run it", 0, 60, 2, "The city, keeping itself running"],
+      [/tobacco|e-cigarette|vape|smoke/, "Ask what is behind the counter", 0, 40, 0, "Glass cases and strong opinions"],
+      [/cannabis|dispensary/, "Ask the budtender", 0, 50, 0, "Licensed, labelled, explained"],
+      [/alcohol|wine|beverages|bar|pub/, "Ask what is pouring", 0, 50, 0, "The good bottle, pointed out"],
+      [/laundry|dry_clean/, "Wash and fold", 9, 60, 4, "Clean clothes, warm from the dryer"],
+      [/hair|beauty|nail|massage|tanning/, "Get yourself sorted", 18, 90, 10, "You leave looking like the city agrees with you"],
+      [/funeral/, "Pay your respects quietly", 0, 30, 4, "Quiet room, handled with care"],
+      [/restaurant|cafe|fast_food|food|ice_cream/, "Order at the counter", 10, 70, 24, "Fed, properly"],
+    ];
+    for (const [re, label, price, score, health, note] of table)
+      if (re.test(kind) || re.test(n)) return { label, price, score, health, note };
+    // Last resort, still a real thing to do in a real place: the counter,
+    // the people, and what this address actually does all day.
+    return { label: `Look around and talk to the people at ${name || "the counter"}`, price: 0, score: 45, health: 2,
+      note: "The real place, and the people who keep it running" };
   };
   const freeServicesDone = new Set<string>();
   const enterInterior = (s: Omit<InteriorState, "u" | "v" | "enteredAt">) => {
@@ -13290,11 +15039,207 @@ export function createGame(
     syncInteriorPlayer();
     say(s.name, 2.4);
   };
-  const buildShopInterior = (place: Place, anchorX: number, anchorZ: number, doorNx?: number, doorNz?: number, deferred = false) => {
+  // -- real type, not category alone --------------------------------------
+  // A restaurant's room follows its mapped service: OSM stars, seating,
+  // takeaway, reservations, level, hours and cuisine, plus the Health
+  // Department record when the name match is confident. Price is game
+  // cash by tier, never a claimed menu price.
+  const traitValue = (place: Place, key: string) =>
+    (place.traits ?? []).find((t) => t.startsWith(`${key}:`))?.slice(key.length + 1) ?? null;
+  /** Conservative OSM opening_hours, evaluated on the scene clock:
+   * Day is 12:36 today, Dusk 18:42 today, Live is real New York now.
+   * Unknown or unparseable is never invented as closed. */
+  const openingState = (place: Place): { state: "open" | "closed" | "unknown"; raw: string | null } => {
+    const raw = traitValue(place, "opening_hours");
+    if (!raw) return { state: "unknown", raw: null };
+    const text = raw.replace(/"[^"]*"/g, " ").trim();
+    if (/^24\/7$/i.test(text)) return { state: "open", raw };
+    const date = nyDate();
+    const dayNames = ["Mo","Tu","We","Th","Fr","Sa","Su"];
+    const today = Math.max(0, ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].indexOf(date.weekday));
+    const prev = (today + 6) % 7;
+    const months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+    let parsed = false, open = false, dayOff = false, holidayOff = false, anyInterval = false;
+    for (const rule0 of text.split(";")) {
+      const rule = rule0.trim(); if (!rule) continue;
+      if (/^24\/7$/i.test(rule)) { parsed = true; open = true; continue; }
+      // Month selector, when present and readable
+      const monthHit = rule.match(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)(?:\s*-\s*(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec))?\b/);
+      if (monthHit) {
+        const a = months.indexOf(monthHit[1] as string) + 1;
+        const b = monthHit[2] ? months.indexOf(monthHit[2]) + 1 : a;
+        const inMonth = a <= b ? date.month >= a && date.month <= b : date.month >= a || date.month <= b;
+        if (!inMonth) continue;
+      }
+      const days = new Set<number>();
+      let hasDays = false;
+      for (const m of rule.matchAll(/\b(Mo|Tu|We|Th|Fr|Sa|Su)(?:\s*-\s*(Mo|Tu|We|Th|Fr|Sa|Su))?\b/g)) {
+        hasDays = true;
+        const a = dayNames.indexOf(m[1] as string), b = m[2] ? dayNames.indexOf(m[2]) : a;
+        for (let d = a; ; d = (d + 1) % 7) { days.add(d); if (d === b) break; }
+      }
+      const isPH = /\bPH\b/.test(rule);
+      const off = /\b(off|closed)\b/i.test(rule);
+      const intervals = [...rule.matchAll(/(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/g)]
+        .map((m) => [Number(m[1]) + Number(m[2]) / 60, Number(m[3]) + Number(m[4]) / 60] as [number, number]);
+      if (!off && !intervals.length) continue;
+      parsed = true;
+      if (isPH && liveCity?.holiday && off) { holidayOff = true; continue; }
+      if (isPH && !hasDays) continue;
+      const coversToday = !hasDays || days.has(today);
+      const coversPrev = !hasDays || days.has(prev);
+      if (off && coversToday) dayOff = true;
+      for (const [a, b] of intervals) {
+        if (coversToday || coversPrev) anyInterval = true;
+        if (b > a) { if (coversToday && sceneHour >= a && sceneHour < b) open = true; }
+        else {
+          if (coversToday && sceneHour >= a) open = true;
+          if (coversPrev && sceneHour < b) open = true;
+        }
+      }
+    }
+    if (!parsed) return { state: "unknown", raw };
+    if (holidayOff) return { state: "closed", raw };
+    if (open) return { state: "open", raw };
+    return { state: dayOff || anyInterval || parsed ? "closed" : "unknown", raw };
+  };
+  const nameTokens = (name: string) => new Set(name.toLowerCase().normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9 ]/g, " ").split(/\s+/)
+    .filter((w) => w.length >= 2 && !["the", "and", "of", "new", "york"].includes(w)));
+  const confidentMatch = (place: Place, name: string, x: number, z: number, maxDist: number) => {
+    const dist = Math.hypot(x - place.x, z - place.z);
+    if (dist > maxDist) return null;
+    const mine = nameTokens(place.name), theirs = nameTokens(name);
+    const hits = [...mine].filter((w) => theirs.has(w)).length;
+    const exact = [...mine].join(" ") === [...theirs].join(" ");
+    return exact || hits >= 2 || (mine.size > 0 && hits === mine.size) ? { dist, hits } : null;
+  };
+  const matchedFoodGrade = (place: Place) => (liveCity?.nearby.foodGrades ?? [])
+    .flatMap((f) => { const m = confidentMatch(place, f.name, f.x, f.z, 140); return m ? [{ f, ...m }] : []; })
+    .sort((a, b) => b.hits - a.hits || a.dist - b.dist)[0]?.f ?? null;
+  /** One classification decision from every source the room has:
+   * OSM kind/subtype, the confident Overture kind carried in traits,
+   * DOHMH cuisine, mapped cuisine and unmistakable name words. Specific
+   * evidence beats broad restaurant/cafe/shop; generic Japanese never
+   * beats explicit ramen. */
+  const resolvedPlaceKind = (place: Place): string => {
+    let kind = normalizedPlaceKind(place);
+    const grade = matchedFoodGrade(place);
+    const overture = traitValue(place, "overture_kind") ?? "";
+    const evidence = `${place.sub ?? ""} ${traitValue(place, "cuisine") ?? ""} ${grade?.cuisine ?? ""} ${overture}`.toLowerCase();
+    const broad = ["restaurant","cafe","fast_food","food","shop","yes","general","convenience"].includes(kind);
+    if (/ice[_ ]?cream|gelato|frozen yogurt|\bices\b/.test(evidence)) return "ice_cream";
+    if (broad && /confectionery|chocolate|candy|dessert/.test(evidence)) return "confectionery";
+    if (broad && /delicatessen|\bdeli\b|sandwich/.test(evidence)) return "deli";
+    if (broad && /supermarket|grocery/.test(evidence)) return "supermarket";
+    if (broad && /bakery|pastry|bagels?/.test(evidence)) return "bakery";
+    if (broad && /food[_ ]?court/.test(evidence)) return "food_court";
+    if (broad && overture && !["restaurant","cafe","shop","yes"].includes(overture)) kind = normalizedPlaceKind({ ...place, kind: overture });
+    return kind;
+  };
+  const matchedSchool = (place: Place) => {
+    const schools = liveCity?.nearby.schools ?? [];
+    const ref = traitValue(place, "ref");
+    return schools.find((sc) => ref && sc.code === ref)
+      ?? schools.flatMap((sc) => { const m = confidentMatch(place, sc.name, sc.x, sc.z, 220); return m ? [{ sc, ...m }] : []; })
+        .sort((a, b) => b.hits - a.hits || a.dist - b.dist)[0]?.sc
+      ?? null;
+  };
+  interface RestaurantProfile {
+    tier: "fine" | "upscale" | "casual" | "cafe" | "takeout" | "fast" | "bar";
+    label: string; cuisineLabel: string; price: number; health: number; score: number;
+    capacity: number | null; outdoor: boolean; reservation: boolean;
+    grade: ReturnType<typeof matchedFoodGrade>; detail: string;
+    barStyle: "dive" | "cocktail" | "pub" | "sports" | "brewery" | "arcade" | "karaoke" | null;
+    pizzaBar: boolean;
+  }
+  const restaurantProfile = (place: Place, kind: string): RestaurantProfile => {
+    const grade = matchedFoodGrade(place);
+    const cuisineRaw = `${place.sub ?? ""} ${traitValue(place, "cuisine") ?? ""} ${grade?.cuisine ?? ""}`.toLowerCase();
+    const name = place.name.toLowerCase();
+    const stars = Number.parseFloat(traitValue(place, "stars") ?? "") || 0;
+    const capacity = Number.parseInt(traitValue(place, "capacity:persons") ?? traitValue(place, "capacity") ?? "", 10) || null;
+    const takeaway = traitValue(place, "takeaway"), indoor = traitValue(place, "indoor_seating");
+    const reservation = /yes|required|recommended/.test(traitValue(place, "reservation") ?? "");
+    const level = Number.parseFloat(traitValue(place, "level") ?? traitValue(place, "floor") ?? "");
+    const hours = traitValue(place, "opening_hours") ?? "";
+    const dinnerOnly = /1[6-9]:|2[0-2]:/.test(hours) && !/0[6-9]:|1[0-4]:/.test(hours.replace(/-\d{2}:\d{2}/g, ""));
+    const formalCue = /french|omakase|tasting|steakhouse|new american|contemporary|haute/.test(cuisineRaw)
+      || /per se|le bernardin|eleven madison|masa|chef's table|atomix|jungsik|asaka|yoshino/.test(name);
+    // Known places and unmistakable words beat a cuisine tag: Alligator
+    // Lounge serves pizza, but it is a dive bar, not a slice shop;
+    // Barcade is an arcade with taps, not a generic room.
+    const description = (traitValue(place, "description") ?? "").toLowerCase();
+    const pizzaBar = /alligator lounge|crocodile lounge/.test(name);
+    const ollies = /ollie'?s/.test(name); // Chinese, to go, some seats — not coffee, not a burger counter
+    const arcadeCue = /barcade|arcade|pinball/.test(`${name} ${description} ${place.sub ?? ""}`);
+    const karaokeCue = /karaoke/.test(`${name} ${description}`);
+    const barWord = /\b(lounge|tavern|saloon|speakeasy|taproom|ale house|beer hall|dive)\b/.test(name)
+      && !/sushi|oyster|raw bar|coffee|juice/.test(name);
+    let tier: RestaurantProfile["tier"];
+    if (["ice_cream","confectionery","deli","food_court"].includes(kind)) tier = "takeout";
+    else if (kind === "bakery") tier = "cafe";
+    else if (pizzaBar || arcadeCue || karaokeCue || kind === "bar" || kind === "pub"
+      || (barWord && ["restaurant", "cafe", "fast_food"].includes(kind))) tier = "bar";
+    else if (ollies || (/to go|takeout|take out/.test(name) && kind !== "cafe")) tier = "takeout";
+    else if (kind === "cafe" || kind === "coffee" || kind === "tea" || /coffee|tea/.test(cuisineRaw) && kind !== "restaurant") tier = "cafe";
+    else if (kind === "fast_food" && /burger|fried|chicken|hot dog|sandwich|taco|mexican|pizza/.test(cuisineRaw + name)) tier = "fast";
+    else if (kind === "fast_food") tier = "takeout";
+    else if (takeaway === "only" || indoor === "no" || traitValue(place, "drive_through") === "yes"
+      || (capacity != null && capacity <= 10)) tier = "takeout";
+    else if (stars >= 2 || (stars >= 1 && (reservation || dinnerOnly || formalCue))
+      || /per se|le bernardin|eleven madison park|chef's table|atomix/.test(name)) tier = "fine";
+    else if (stars >= 1 || reservation || (formalCue && (dinnerOnly || level >= 2 || (capacity ?? 0) >= 60))
+      || (level >= 3 && kind === "restaurant" && takeaway !== "yes")) tier = "upscale";
+    else tier = "casual";
+    const cuisineLabel = ollies ? "Chinese" : (grade?.cuisine ?? (place.sub ?? "").replace(/[_;]/g, " ")).trim();
+    const money: Record<RestaurantProfile["tier"], [number, number, number, string]> = {
+      fine: [115, 70, 320, "Fine dining"], upscale: [58, 60, 190, "Upscale dining"],
+      casual: [22, 50, 90, "Seated dining"], cafe: [11, 32, 60, "Cafe"],
+      takeout: [10, 36, 55, "Takeout counter"], fast: [10, 34, 50, "Fast food"],
+      bar: [16, 30, 80, kind === "pub" ? "Pub" : "Bar"],
+    };
+    let [price, health, score, label] = money[tier];
+    const barStyle: RestaurantProfile["barStyle"] = tier !== "bar" ? null
+      : arcadeCue ? "arcade" : karaokeCue ? "karaoke" : pizzaBar ? "dive"
+      : traitValue(place, "microbrewery") === "yes" || /brew|taproom|beer hall/.test(name) ? "brewery"
+      : /sports bar|sportspub/.test(name) || traitValue(place, "sport") ? "sports"
+      : stars >= 1 || reservation || level >= 2 || /cocktail|speakeasy|lounge|wine bar|tiki|rooftop/.test(name) ? "cocktail"
+      : kind === "pub" || /irish|pub|tavern|ale house/.test(name) ? "pub" : "dive";
+    if (barStyle === "cocktail") { price = 26; label = "Cocktail bar"; }
+    else if (barStyle === "dive") { price = 11; label = "Dive bar"; }
+    else if (barStyle === "sports") label = "Sports bar";
+    else if (barStyle === "brewery") label = "Brewery taproom";
+    else if (barStyle === "pub") label = "Pub";
+    else if (barStyle === "arcade") { price = 13; label = "Arcade bar"; }
+    else if (barStyle === "karaoke") { price = 15; label = "Karaoke bar"; }
+    if (pizzaBar) label = "Dive bar · pizza with a drink";
+    const specific = `${name} ${cuisineRaw}`;
+    if (kind === "ice_cream") { label = "Ice cream counter"; price = 7; health = 18; }
+    else if (kind === "confectionery") { label = "Dessert and candy counter"; price = 9; health = 16; }
+    else if (kind === "deli") { label = "Deli counter"; price = 13; health = 38; }
+    else if (kind === "food_court") { label = "Food court"; price = 14; health = 38; }
+    else if (tier !== "bar" && /ramen|noodle/.test(specific)) label = "Ramen counter";
+    else if (tier !== "bar" && /sushi|sashimi|omakase/.test(specific)) label = "Sushi bar";
+    else if (tier !== "bar" && /pizza|slice/.test(specific)) label = "Slice counter";
+    else if (tier !== "bar" && /bagel/.test(specific)) label = "Bagel counter";
+    else if (kind === "bakery") label = "Bakery";
+    const bits = [label, cuisineLabel || null,
+      stars ? `${stars} star${stars > 1 ? "s" : ""} on the map` : null,
+      reservation ? "reservations" : null,
+      capacity ? `${capacity} seats mapped` : null,
+      traitValue(place, "outdoor_seating") === "yes" ? "outdoor seating" : null,
+      grade ? `DOHMH grade ${grade.grade}${grade.score != null ? `, score ${grade.score}` : ""}, inspected ${grade.date}` : null,
+    ].filter(Boolean);
+    return { tier, label, cuisineLabel, price, health, score, capacity,
+      outdoor: traitValue(place, "outdoor_seating") === "yes", reservation, grade,
+      detail: bits.join(" · "), barStyle, pizzaBar };
+  };
+  const buildShopInterior = (place: Place, anchorX: number, anchorZ: number, doorNx?: number, doorNz?: number, deferred = false, breakIn = false) => {
     if ((phone || lowPower) && !deferred) {
       if (pendingInterior) return;
       prepareEnclosedMemory(anchorX, anchorZ, 2);
-      deferInterior(() => buildShopInterior(place, anchorX, anchorZ, doorNx, doorNz, true));
+      deferInterior(() => buildShopInterior(place, anchorX, anchorZ, doorNx, doorNz, true, breakIn));
       return;
     }
     if (!deferred) prepareEnclosedMemory(anchorX, anchorZ, 2);
@@ -13306,19 +15251,24 @@ export function createGame(
     const len = Math.hypot(ox, oz) || 1;
     ox /= len; oz /= len;
     const rot = Math.atan2(ox, oz);
-    const kind = normalizedPlaceKind(place);
+    const kind = resolvedPlaceKind(place);
     const theatreLike = ["theatre","cinema","arts_centre"].includes(kind);
     const identitySeed = Math.abs(hashText(`${place.id}|${place.name}|${place.address ?? ""}|${place.localName ?? ""}|${place.sub ?? ""}|${(place.traits??[]).join(",")}|${Math.round(place.x)},${Math.round(place.z)}`));
     const asianJewels = /asian jewels/i.test(place.name);
     const royalSeafood = /royal seafood/i.test(place.name);
     const schoolLike = ["school","college","university","kindergarten"].includes(kind);
-    const w = asianJewels ? 26 : royalSeafood ? 21 : theatreLike ? 26 : schoolLike ? 28 : ["hotel","fitness_centre","sports_centre","supermarket","department_store","museum","library","place_of_worship"].includes(kind) ? 20 : 16;
-    const d = asianJewels ? 19 : royalSeafood ? 16 : theatreLike ? 24 : schoolLike ? 20 : w === 20 ? 16 : 12;
-    const h = asianJewels ? 6.8 : royalSeafood ? 5.3 : theatreLike ? 8.5 : schoolLike ? 6.4 : w === 20 ? 5.6 : 4.6;
+    const rest = ["restaurant","fast_food","cafe","bakery","deli","bar","pub","food_court","ice_cream","confectionery"].includes(kind)
+      ? restaurantProfile(place, kind) : null;
+    const bigRoom = rest && (rest.tier === "fine" || rest.tier === "upscale" || (rest.capacity ?? 0) >= 80);
+    const industrialRoom = ["parking_garage","warehouse","construction"].includes(kind);
+    const civicRoom = ["police","fire_station","courthouse","townhall","public_building","community_centre","social_facility","post_office","embassy"].includes(kind);
+    const w = asianJewels ? 26 : royalSeafood ? 21 : theatreLike ? 26 : schoolLike ? 28 : kind === "hospital" || industrialRoom ? 30 : civicRoom ? 24 : bigRoom || ["hotel","fitness_centre","sports_centre","supermarket","department_store","museum","library","place_of_worship","mall","marketplace","food_court"].includes(kind) ? 20 : 16;
+    const d = asianJewels ? 19 : royalSeafood ? 16 : theatreLike ? 24 : schoolLike || w === 30 ? 20 : w === 24 ? 18 : w === 20 ? 16 : 12;
+    const h = asianJewels ? 6.8 : royalSeafood ? 5.3 : theatreLike ? 8.5 : industrialRoom ? 7.2 : schoolLike || kind === "hospital" ? 6.4 : civicRoom ? 6 : w === 20 ? 5.6 : 4.6;
     const cx = anchorX - ox * d / 2, cz = anchorZ - oz * d / 2;
     const g = new THREE.Group();
     g.position.set(cx, 0, cz); g.rotation.y = rot; scene.add(g);
-    const food = ["restaurant","fast_food","cafe","bakery","deli","bar","pub","food_court","ice_cream"].includes(kind);
+    const food = ["restaurant","fast_food","cafe","bakery","deli","bar","pub","food_court","ice_cream","confectionery"].includes(kind);
     const palette: Record<string,[number,number,string]> = {
       nail_salon:[0xf3d9df,0x8a6a72,"#7a2e4d"], beauty_salon:[0xf0dbe4,0x7a6872,"#6e3355"],
       hairdresser:[0xdde3e8,0x39424a,"#20242c"], laundry:[0xd7e6ea,0x6b7c84,"#17657a"],
@@ -13327,39 +15277,291 @@ export function createGame(
       bank:[0xdde3ea,0x5a6672,"#17456e"], pharmacy:[0xe2eee8,0x6a7a72,"#17624a"],
       library:[0xe0d2b8,0x5a4634,"#4a3220"], museum:[0xe8e2d4,0x7a7264,"#39424a"],
       place_of_worship:[0xe4dcc8,0x6a5a44,"#4a3a28"],
+      hospital:[0xe6eef0,0x8fa3aa,"#8e1f2f"], clinic:[0xe2ecec,0x7c8d90,"#17657a"],
+      police:[0xd8dde6,0x4c5566,"#17243f"], fire_station:[0xe4d8cc,0x6a5a4c,"#8e1f1f"],
+      post_office:[0xdde3ea,0x5a6672,"#17456e"], courthouse:[0xe4dcc8,0x6a5f4c,"#39424a"],
+      townhall:[0xe0d8c8,0x665c4c,"#31556b"], public_building:[0xdde0d8,0x626a62,"#39424a"],
+      community_centre:[0xe6dcc8,0x6a6250,"#2f5a3a"], social_facility:[0xe0e2d4,0x62685c,"#31556b"],
+      parking_garage:[0xb9bcc0,0x555b62,"#20242c"], warehouse:[0xcac2b2,0x66605a,"#39424a"],
+      construction:[0xc9c2b4,0x6a6258,"#8a4a12"], veterinary:[0xe2ece4,0x728078,"#2f5a3a"],
     };
     const identityPalettes: [number,number,string][] = [
       [0xe4d6c2,0x6a4a3a,"#5a2c20"],[0xdde5df,0x46534e,"#17453c"],[0xe8dfd2,0x74624a,"#6e2230"],
       [0xd8dde8,0x4c5566,"#243c5e"],[0xead9c8,0x7a5638,"#7a3a1e"],[0xe2d8e4,0x5c4c62,"#4a2c55"],
       [0xdfe8ea,0x3f5a62,"#14505e"],[0xe6e0ce,0x66583c,"#39424a"],
     ];
-    const [wall,floor,signBg]: [number,number,string] = asianJewels ? [0xeee3cc,0x7a6a50,"#6e4a1e"]
+    const [wall,floor,signBg]: [number,number,string] = rest?.tier === "bar"
+        ? (rest.barStyle === "cocktail" ? [0x2c2a33,0x1d1a20,"#17141c"] : [0x3a2e26,0x2a2019,"#201712"])
+      : rest?.tier === "fine" ? [0xe8dfd0,0x5a4a3e,"#2c2620"]
+      : rest?.tier === "upscale" ? [0xded2c0,0x4c3e34,"#33261e"]
+      : asianJewels ? [0xeee3cc,0x7a6a50,"#6e4a1e"]
       : royalSeafood ? [0xe8d8c4,0x6e2f35,"#6e1224"]
       : palette[kind] ?? identityPalettes[identitySeed%identityPalettes.length] as [number,number,string];
     interiorShell(g, w, d, h, wall, floor);
     const signW = Math.min(10.5, w - 2);
     tBox(g, 0, h - 1.05, -d / 2 + 0.78, signW + 0.24, 1.32, 0.12, 0x20242c);
     for (const x of [-signW / 2 + 0.5, signW / 2 - 0.5]) tBox(g, x, h - 0.28, -d / 2 + 0.78, 0.06, 0.55, 0.06, 0x39424a);
-    const sign = textSign([place.name, kindLabel(kind)], signW, 1.15, signBg, "#ffffff");
+    const sign = textSign([place.name, rest ? [rest.cuisineLabel, rest.label].filter(Boolean).join(" · ") : kindLabel(kind)], signW, 1.15, signBg, "#ffffff");
     sign.position.set(0, h-1.05, -d/2+0.92); g.add(sign); // mounted clear of columns and tanks
     const obstacles: {u:number;v:number;r:number;hw?:number;hd?:number}[] = [];
     const solid=(u:number,v:number,r:number)=>obstacles.push({u,v,r});
     const solidRect=(u:number,v:number,hw:number,hd:number)=>obstacles.push({u,v,r:Math.max(hw,hd),hw,hd});
-    const chair=(x:number,z:number,c=0x39424a,ry=0)=>{const q=new THREE.Group();q.position.set(x,0.12,z);q.rotation.y=ry;g.add(q);tBox(q,0,0.48,0,0.58,0.12,0.55,c);tBox(q,0,0.88,0.28,0.58,0.85,0.1,c);for(const a of[-0.23,0.23])for(const b of[-0.2,0.2])tBox(q,a,0.23,b,0.06,0.46,0.06,0x2c3138);return q;};
-    const table=(x:number,z:number,r=0.72,c=0xe4d6c2)=>{const t=new THREE.Mesh(new THREE.CylinderGeometry(r,r,0.09,18),transitMat(c));t.position.set(x,0.82,z);g.add(t);tBox(g,x,0.42,z,0.12,0.8,0.12,0x39424a);solid(x,z,r+0.12);};
+    const chair=(x:number,z:number,c=0x39424a,ry=0)=>{const q=new THREE.Group();q.position.set(x,0.12,z);q.rotation.y=ry;g.add(q);tBox(q,0,0.48,0,0.58,0.12,0.55,c);tBox(q,0,0.88,0.28,0.58,0.85,0.1,c);for(const a of[-0.23,0.23])for(const b of[-0.2,0.2])tBox(q,a,0.23,b,0.06,0.46,0.06,0x2c3138);
+      const ob={u:x,v:z,r:0.27}; obstacles.push(ob);
+      const prop: ChaosProp={item:"chair",label:"chair",g:q,u:x,v:z,obstacle:ob};
+      chaosOf(g).props.push(prop); addRoomSeat(g,"chair",x,z,-Math.sin(ry),-Math.cos(ry),prop); return q;};
+    const table=(x:number,z:number,r=0.72,c=0xe4d6c2)=>{const tg=new THREE.Group();tg.position.set(x,0,z);g.add(tg);
+      const t=new THREE.Mesh(new THREE.CylinderGeometry(r,r,0.09,18),transitMat(c));t.position.y=0.82;tg.add(t);
+      tBox(tg,0,0.42,0,0.12,0.8,0.12,0x39424a);const ob={u:x,v:z,r:r+0.12};obstacles.push(ob);
+      chaosOf(g).tables.push({g:tg,cloth:null,items:[],u:x,v:z,r,state:"set",obstacle:ob});};
     const counter=(label:string,x=0,z=-d/2+2.3,c=0x5a4634)=>{tBox(g,x,0.65,z,7.2,1.1,1.1,c);tBox(g,x,1.24,z,7.4,0.1,1.25,0xd8d2c4);const b=textSign([label],3.2,0.5,"#20242c","#ffffff");b.position.set(x,0.72,z+0.68);g.add(b); // counter front, never staff faces
+      tBox(g,x+2.65,1.52,z-0.18,0.62,0.44,0.07,0x20242c);
+      addRoomFixture(g,"computer",/reception|front|tellers|postal|tickets/i.test(label)?"desk computer":"register",x+2.65,z+0.85,roomScreen(g,x+2.65,1.52,z-0.12,0.54,0.36,0));
       solidRect(x,z,3.7,0.65);return z;};
     const shelves=(colors:number[],label?:string)=>{for(const x of[-w/2+1.1,w/2-1.1]){tBox(g,x,1.5,-1,0.7,3,Math.min(8,d-4),0x4a3a2c);for(let y=0.55;y<2.9;y+=0.58){tBox(g,x*0.94,y,-1,0.55,0.07,Math.min(7.6,d-4.4),0xd8d2c4);for(let i=0;i<12;i++)tBox(g,x*0.92,y+0.2,-4.2+i*0.58,0.34,0.36,0.4,colors[(i+Math.round(y*3))%colors.length] as number);}solidRect(x,-1,0.45,Math.min(8,d-4)/2);}if(label){const b=textSign([label],4,0.7,"#20242c","#fff");b.position.set(-w/2+0.35,3.35,-1);b.rotation.y=Math.PI/2;g.add(b);}};
     let actionU=0, actionV=-d/2+3.8, detail=`${kindLabel(kind)} · walk to the counter · door behind you`;
     let peopleSpots:[number,number,number?][]=[[-1.4,-d/2+1.1,0],[1.5,-d/2+1.1,0],[-4.8,3.2,2.6],[4.6,3.6,-2.2],[2.8,-1.2,Math.PI]];
+    let restSeat = { seatU: 0, seatV: 3.55, mealU: 0, mealV: 2.2 };
     const lname = place.name.toLowerCase();
-    const cuisine = (place.sub ?? "").toLowerCase();
-    const booth=(x:number,z:number,c=0x6e2f35)=>{for(const s of[-1,1]){tBox(g,x+s*1.05,0.62,z,0.55,0.75,1.7,c);tBox(g,x+s*1.35,1.05,z,0.16,1.6,1.7,c);}tBox(g,x,0.82,z,1.35,0.1,1.5,0xe4d6c2);solidRect(x,z,1.45,0.9);};
-    const stools=(z:number,n=7,c=0xc43a32)=>{for(let i=0;i<n;i++){const x=-4.5+i*(9/Math.max(1,n-1));const seat=new THREE.Mesh(new THREE.CylinderGeometry(0.34,0.34,0.14,16),transitMat(c));seat.position.set(x,0.78,z);g.add(seat);tBox(g,x,0.38,z,0.1,0.75,0.1,0x9aa1ab);}};
+    const cuisine = `${place.sub ?? ""} ${traitValue(place, "cuisine") ?? ""} ${rest?.grade?.cuisine ?? ""} ${traitValue(place, "overture_kind") ?? ""}`.toLowerCase();
+    const booth=(x:number,z:number,c=0x6e2f35)=>{for(const s of[-1,1]){tBox(g,x+s*1.05,0.62,z,0.55,0.75,1.7,c);tBox(g,x+s*1.35,1.05,z,0.16,1.6,1.7,c);addRoomSeat(g,"booth",x+s*1.05,z,-s,0);}tBox(g,x,0.82,z,1.35,0.1,1.5,0xe4d6c2);solidRect(x,z,1.45,0.9);};
+    const stools=(z:number,n=7,c=0xc43a32)=>{for(let i=0;i<n;i++){const x=-4.5+i*(9/Math.max(1,n-1));const q=new THREE.Group();q.position.set(x,0.12,z);g.add(q);const seat=new THREE.Mesh(new THREE.CylinderGeometry(0.34,0.34,0.14,16),transitMat(c));seat.position.y=0.66;q.add(seat);tBox(q,0,0.32,0,0.1,0.64,0.1,0x9aa1ab);const ob={u:x,v:z,r:0.24};obstacles.push(ob);const prop:ChaosProp={item:"stool",label:"stool",g:q,u:x,v:z,obstacle:ob};chaosOf(g).props.push(prop);addRoomSeat(g,"stool",x,z,0,-1,prop);}};
     const inChinatown = Math.hypot(place.x + 906, place.z - 4621) < 650 || Math.hypot(place.x - 13118, place.z + 181) < 700;
     const chineseFood = food && (/chinese|cantonese|dim_sum|dim sum|sichuan|shanghai|taiwanese|hotpot|hot_pot/.test(cuisine) ||
       /dim sum|hot pot|dumpling|wonton|congee|seafood/.test(lname) && inChinatown);
-    if (chineseFood || (food && /seafood/.test(lname))) {
+    const couch = (x: number, z: number, ry = 0, c = 0x31556b) => {
+      const q = new THREE.Group(); q.position.set(x, 0.12, z); q.rotation.y = ry; g.add(q);
+      tBox(q, 0, 0.42, 0, 2.5, 0.62, 0.95, c); tBox(q, 0, 0.82, 0.42, 2.5, 0.9, 0.2, c);
+      for (const sx of [-1.18, 1.18]) tBox(q, sx, 0.62, 0, 0.24, 0.8, 0.95, c);
+      solidRect(x, z, Math.abs(Math.sin(ry)) > 0.7 ? 0.55 : 1.3, Math.abs(Math.sin(ry)) > 0.7 ? 1.3 : 0.55);
+      addRoomSeat(g, "couch", x, z, -Math.sin(ry), -Math.cos(ry));
+      return q;
+    };
+    const wallSign = (text: string, x: number, y: number, z: number, width = 3.6, ry = 0, bg = "#20242c", fg = "#ffffff") => {
+      const q = textSign([text], width, Math.min(0.85, width * 0.2), bg, fg);
+      q.position.set(x, y, z); q.rotation.y = ry; g.add(q); return q;
+    };
+    const elevatorBank = (x: number, z: number, ry = 0, label = "ELEVATORS") => {
+      const q = new THREE.Group(); q.position.set(x, 0, z); q.rotation.y = ry; g.add(q);
+      tBox(q, 0, 1.65, 0, 3.7, 3.3, 0.24, 0x39424a);
+      for (const dx of [-0.92, 0.92]) {
+        tBox(q, dx - 0.4, 1.35, 0.16, 0.76, 2.7, 0.08, 0xb9c0c8);
+        tBox(q, dx + 0.4, 1.35, 0.16, 0.76, 2.7, 0.08, 0xaab2ba);
+        tBox(q, dx, 2.92, 0.18, 0.62, 0.2, 0.06, 0x101114);
+        tBox(q, dx, 2.92, 0.23, 0.28, 0.11, 0.03, 0xffb020);
+      }
+      const sign = textSign([label], 2.5, 0.42, "#101820", "#ffffff");
+      sign.position.set(0, 3.55, 0.18); q.add(sign);
+      const alongZ = Math.abs(Math.sin(ry)) > 0.7;
+      solidRect(x, z, alongZ ? 0.24 : 1.9, alongZ ? 1.9 : 0.24);
+      g.userData.vertical = { u: x + Math.sin(ry) * 1.8, v: z + Math.cos(ry) * 1.8, kind: "elevator" };
+    };
+    const escalator = (x: number, z: number, ry = 0) => {
+      const q = new THREE.Group(); q.position.set(x, 0, z); q.rotation.y = ry; g.add(q);
+      for (let i = 0; i < 13; i++) tBox(q, 0, 0.22 + i * 0.2, 2.7 - i * 0.45, 1.25, 0.16, 0.48, i % 2 ? 0x6d767e : 0x8b959c);
+      for (const sx of [-0.72, 0.72]) {
+        const rail = tBox(q, sx, 1.75, 0, 0.12, 0.16, 6.4, 0x20242c); rail.rotation.x = -0.42;
+        const glass = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.75, 6.2),
+          new THREE.MeshStandardMaterial({ color: 0x9fc0d4, transparent: true, opacity: 0.3, roughness: 0.15 }));
+        glass.position.set(sx, 1.35, 0); glass.rotation.x = -0.42; q.add(glass);
+      }
+      const sign = textSign(["ESCALATOR ↑"], 2.2, 0.42, "#101820", "#ffffff");
+      sign.position.set(0, 3.4, 2.9); q.add(sign);
+      const alongZ = Math.abs(Math.cos(ry)) > 0.7;
+      solidRect(x, z, alongZ ? 0.85 : 3.2, alongZ ? 3.2 : 0.85);
+      if (!g.userData.vertical) g.userData.vertical = {
+        u: x + Math.sin(ry) * 4.1, v: z + Math.cos(ry) * 4.1, kind: "escalator",
+      };
+    };
+    const hospitalBed = (x: number, z: number, ry = 0) => {
+      const q = new THREE.Group(); q.position.set(x, 0, z); q.rotation.y = ry; g.add(q);
+      tBox(q, 0, 0.72, 0, 1.05, 0.22, 2.35, 0xe9edf2);
+      tBox(q, 0, 0.88, -0.72, 1.0, 0.18, 0.85, 0x9fc0d4).rotation.x = -0.28;
+      tBox(q, 0, 0.92, 0.35, 1.02, 0.1, 1.25, 0x7fa8bc);
+      for (const sx of [-0.58, 0.58]) tBox(q, sx, 0.95, 0, 0.06, 0.45, 1.5, 0x9aa1ab);
+      for (const [dx, dz] of [[-0.45,-1],[0.45,-1],[-0.45,1],[0.45,1]] as [number,number][]) {
+        const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.07, 12), transitMat(0x20242c));
+        wheel.rotation.z = Math.PI / 2; wheel.position.set(dx, 0.16, dz); q.add(wheel);
+      }
+      tBox(q, 0.82, 1.15, -0.9, 0.05, 2.1, 0.05, 0x9aa1ab);
+      tBox(q, 0.82, 1.95, -0.9, 0.24, 0.38, 0.08, 0xd7e6ea);
+      tBox(q, -0.85, 1.55, -0.9, 0.62, 0.45, 0.08, 0x101820);
+      tBox(q, -0.85, 1.55, -0.84, 0.5, 0.08, 0.03, 0x2fbf71);
+      solidRect(x, z, Math.abs(Math.sin(ry)) > 0.7 ? 1.25 : 0.65, Math.abs(Math.sin(ry)) > 0.7 ? 0.65 : 1.25);
+    };
+    const workDesk = (x: number, z: number, ry = 0, c = 0x5a6672) => {
+      const q = new THREE.Group(); q.position.set(x, 0, z); q.rotation.y = ry; g.add(q);
+      tBox(q, 0, 0.78, 0, 2.3, 0.1, 1.0, 0xd8d2c4);
+      tBox(q, 0, 0.4, 0, 2.0, 0.68, 0.82, c);
+      tBox(q, -0.45, 1.18, -0.18, 0.72, 0.46, 0.06, 0x20242c);
+      tBox(q, -0.45, 0.88, 0.18, 0.72, 0.05, 0.28, 0x39424a);
+      tBox(q, 0.65, 0.9, 0.05, 0.55, 0.12, 0.42, 0xe4e0d4);
+      solidRect(x, z, Math.abs(Math.sin(ry)) > 0.7 ? 0.58 : 1.2, Math.abs(Math.sin(ry)) > 0.7 ? 1.2 : 0.58);
+    };
+    const lockerRow = (x: number, z: number, n: number, ry = 0, c = 0x31556b) => {
+      const q = new THREE.Group(); q.position.set(x, 0, z); q.rotation.y = ry; g.add(q);
+      for (let i = 0; i < n; i++) {
+        const dx = (i - (n - 1) / 2) * 0.52;
+        tBox(q, dx, 1.05, 0, 0.48, 2.1, 0.42, c);
+        tBox(q, dx, 1.78, 0.24, 0.3, 0.18, 0.04, 0x20242c);
+        tBox(q, dx + 0.16, 1.05, 0.25, 0.05, 0.28, 0.04, 0xc7ccd3);
+      }
+      solidRect(x, z, Math.abs(Math.sin(ry)) > 0.7 ? 0.3 : n * 0.27, Math.abs(Math.sin(ry)) > 0.7 ? n * 0.27 : 0.3);
+    };
+    const parkedCarBody = (x: number, z: number, ry: number, c: number) => {
+      const q = new THREE.Group(); q.position.set(x, 0, z); q.rotation.y = ry; g.add(q);
+      tBox(q, 0, 0.58, 0, 1.85, 0.62, 4.55, c);
+      tBox(q, 0, 1.08, -0.15, 1.65, 0.58, 2.25, 0x1b2838);
+      tBox(q, 0, 0.62, 2.3, 1.5, 0.18, 0.08, 0xfff0c0);
+      tBox(q, 0, 0.62, -2.3, 1.5, 0.16, 0.08, 0xc42a24);
+      for (const [dx, dz] of [[-0.88,1.55],[0.88,1.55],[-0.88,-1.55],[0.88,-1.55]] as [number,number][]) {
+        const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.22, 16), transitMat(0x141519));
+        wheel.rotation.z = Math.PI / 2; wheel.position.set(dx, 0.38, dz); q.add(wheel);
+      }
+      solidRect(x, z, Math.abs(Math.sin(ry)) > 0.7 ? 2.35 : 1.0, Math.abs(Math.sin(ry)) > 0.7 ? 1.0 : 2.35);
+    };
+    const palletRack = (x: number, z: number, ry = 0) => {
+      const q = new THREE.Group(); q.position.set(x, 0, z); q.rotation.y = ry; g.add(q);
+      for (const dx of [-2.6, 0, 2.6]) for (const dz of [-0.55, 0.55]) tBox(q, dx, 2.2, dz, 0.14, 4.4, 0.14, 0x31556b);
+      for (const y of [0.35, 1.65, 2.95, 4.2]) {
+        tBox(q, 0, y, -0.55, 5.4, 0.14, 0.12, 0xd96a1e);
+        tBox(q, 0, y, 0.55, 5.4, 0.14, 0.12, 0xd96a1e);
+        for (let i = 0; i < 4; i++) if ((i + Math.round(y)) % 5 !== 0)
+          tBox(q, -1.95 + i * 1.3, y + 0.42, 0, 1.08, 0.72, 0.92, [0xb8a888,0x8a6a48,0xd8d2c4,0x7c8a94][(i + Math.round(y * 2)) % 4] as number);
+      }
+      solidRect(x, z, Math.abs(Math.sin(ry)) > 0.7 ? 0.7 : 2.8, Math.abs(Math.sin(ry)) > 0.7 ? 2.8 : 0.7);
+    };
+    const retailRoom = (detailText: string, counterLabel: string, colors: number[], signs: string[]) => {
+      detail = detailText; counter(counterLabel, 0, -d / 2 + 2.2, 0x39424a); actionV = -d / 2 + 3.8;
+      shelves(colors, signs[0]);
+      signs.slice(1, 4).forEach((label, i) => {
+        const sign = textSign([label], 2.7, 0.62, "#20242c", "#ffffff");
+        sign.position.set(-4 + i * 4, 2.85, -d / 2 + 0.42); g.add(sign);
+      });
+      for (const x of [-3.8, 3.8]) {
+        tBox(g, x, 0.72, 1.6, 2.5, 1.25, 0.9, 0x4a5058);
+        for (let r = 0; r < 3; r++) for (let i = 0; i < 6; i++)
+          tBox(g, x - 0.95 + i * 0.38, 0.55 + r * 0.42, 2.12, 0.28, 0.32, 0.12, colors[(i + r) % colors.length] as number);
+        solidRect(x, 1.6, 1.3, 0.55);
+      }
+      chair(-5.8, 4.2, 0x39424a, Math.PI); chair(5.8, 4.2, 0x39424a, Math.PI);
+    };
+    if (kind === "ice_cream" || kind === "confectionery") {
+      detail = kind === "ice_cream" ? "Ice cream counter · dipping cabinet · cones · small tables" : "Dessert counter · chocolate and candy cases · small tables";
+      counter(kind === "ice_cream" ? "ICE CREAM" : "DESSERTS", 0, -3.7, 0xe8c8d2); actionV = -2.1;
+      const glass = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.62, 0.82),
+        new THREE.MeshStandardMaterial({ color: 0x9fc0d4, transparent: true, opacity: 0.3, roughness: 0.12 }));
+      glass.position.set(0, 1.58, -3.7); g.add(glass);
+      const flavors = [0xf3c6d4, 0x6e4a2c, 0xf4ead2, 0x9fd4a8, 0xc2184d, 0xd98a32, 0x7a3a6e, 0xe4c15c];
+      for (let i = 0; i < 16; i++) {
+        const tub = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.12, 14), transitMat(flavors[i % flavors.length] as number));
+        tub.position.set(-3 + (i % 8) * 0.86, 1.42 + Math.floor(i / 8) * 0.18, -3.7); g.add(tub);
+      }
+      for (const x of [-5.8, 5.8]) {
+        tBox(g, x, 1.0, -3.7, 1.0, 2.0, 0.8, 0xb9c0c8); solid(x, -3.7, 0.65);
+        for (let i = 0; i < 5; i++) { const cone = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.34, 10), transitMat(0xd8a45c)); cone.rotation.x = Math.PI; cone.position.set(x - 0.3 + i * 0.15, 1.55, -3.2); g.add(cone); }
+      }
+      const menu = textSign(["FLAVORS", "cones · cups · sundaes · pints"], 4.8, 0.9, "#7a2e4d", "#ffffff");
+      menu.position.set(0, 2.9, -d / 2 + 0.42); g.add(menu);
+      for (const [x, z] of [[-4.4, 0.6], [0, 1.2], [4.4, 0.6], [-2.2, 3.8], [2.2, 3.8]] as [number, number][]) {
+        table(x, z, 0.58, 0xf2e6ea); chair(x - 0.9, z, 0xc2184d); chair(x + 0.9, z, 0x31556b, Math.PI);
+      }
+      restSeat = { seatU: 0.9, seatV: 1.2, mealU: 0, mealV: 1.2 };
+    } else if (kind === "deli") {
+      detail = "Deli counter · sandwiches · salads · groceries · ticket line";
+      counter("DELI", -1.2, -3.7, 0x6e2230); actionU = -1.2; actionV = -2.1;
+      const glass = new THREE.Mesh(new THREE.BoxGeometry(6.4, 0.68, 0.82),
+        new THREE.MeshStandardMaterial({ color: 0x9fc0d4, transparent: true, opacity: 0.3, roughness: 0.12 }));
+      glass.position.set(-1.2, 1.6, -3.7); g.add(glass);
+      for (let i = 0; i < 18; i++) tBox(g, -4 + (i % 9) * 0.7, 1.42 + Math.floor(i / 9) * 0.24, -3.7, 0.52, 0.14, 0.5,
+        [0xd8b878, 0x9e4a35, 0x5a7a3a, 0xe4c15c, 0xf0e2d4][i % 5] as number);
+      for (let i = 0; i < 8; i++) { const m = new THREE.Mesh(new THREE.CapsuleGeometry(0.16, 0.58, 5, 10), transitMat(i % 2 ? 0x7a2e2a : 0x9e4a35)); m.position.set(-4.8 + i * 0.9, 2.65, -5.25); g.add(m); }
+      shelves([0xc43a32, 0x2b6cb0, 0xe8b64c, 0x4a7c2f, 0xe8e4da], "GROCERIES");
+      for (const [x, z] of [[-3.6, 1.2], [0.4, 1.6], [3.8, 1.2], [-1.6, 4.0], [2.4, 4.0]] as [number, number][]) {
+        table(x, z, 0.62, 0xe4d6c2); chair(x - 0.95, z, 0x6e2230); chair(x + 0.95, z, 0x6e2230, Math.PI);
+      }
+      const tix = textSign(["TAKE A TICKET"], 2.6, 0.6, "#ffd166", "#20242c");
+      tix.position.set(-6.5, 2.2, 3); tix.rotation.y = Math.PI / 2; g.add(tix);
+      restSeat = { seatU: 1.35, seatV: 1.6, mealU: 0.4, mealV: 1.6 };
+    } else if (kind === "food_court" || kind === "marketplace") {
+      detail = kind === "food_court" ? "Food court · counters around shared tables" : "Market hall · food stalls · produce · shared tables";
+      const stalls = ["NOODLES", "TACOS", "PIZZA", "COFFEE", "BAKERY"];
+      stalls.forEach((label, i) => {
+        const x = -6 + i * 3;
+        tBox(g, x, 0.65, -d / 2 + 1.5, 2.6, 1.1, 1.0, [0x6e2230, 0xd96a1e, 0x8a2c20, 0x4a3220, 0xc9a45c][i] as number);
+        const sign = textSign([label], 2.3, 0.58, "#20242c", "#ffffff");
+        sign.position.set(x, 2.35, -d / 2 + 0.65); g.add(sign); solidRect(x, -d / 2 + 1.5, 1.35, 0.58);
+      });
+      for (const x of [-5, -1.7, 1.7, 5]) for (const z of [-0.6, 2.6]) {
+        table(x, z, 0.72, 0xe8e2d4); chair(x - 1.05, z); chair(x + 1.05, z, 0x39424a, Math.PI);
+      }
+      actionV = -d / 2 + 3.2;
+    } else if (kind === "alcohol") {
+      detail = "Liquor store · wine walls · spirits behind the counter";
+      counter("COUNTER", 0, -4.1, 0x33261e); actionV = -2.5;
+      for (const side of [-1, 1]) {
+        tBox(g, side * (w / 2 - 0.65), 1.55, -0.4, 0.65, 3.1, 8.2, 0x2c2118); solidRect(side * (w / 2 - 0.65), -0.4, 0.42, 4.15);
+        for (let r = 0; r < 4; r++) for (let i = 0; i < 14; i++) {
+          const b = makeWineBottle([0x1e3a26, 0x4a3418, 0x2a1c10, 0x3a2a12][(i + r) % 4] as number);
+          b.position.set(side * (w / 2 - 1.08), 0.35 + r * 0.72, -4 + i * 0.55); g.add(b);
+        }
+      }
+      chaosOf(g).bottles.push({ u: -w / 2 + 1.7, v: -0.4 }, { u: w / 2 - 1.7, v: -0.4 });
+      for (const x of [-3.2, 3.2]) { tBox(g, x, 0.8, 1.2, 1.0, 1.6, 5.2, 0x4a3220); solidRect(x, 1.2, 0.58, 2.65); }
+      chair(0, 4.4, 0x33261e, Math.PI);
+    } else if (kind === "nightclub" || kind === "amusement_arcade") {
+      const arcade = kind === "amusement_arcade";
+      detail = arcade ? "Arcade · cabinets · pinball · prizes" : "Nightclub · dance floor · DJ · bar · couches";
+      counter(arcade ? "TOKENS" : "BAR", 0, -d / 2 + 2.0, 0x20242c); actionV = -d / 2 + 3.6;
+      tBox(g, 0, 0.16, 1.2, 8.5, 0.05, 6.5, arcade ? 0x241e33 : 0x1d2433);
+      if (arcade) {
+        for (let i = 0; i < 12; i++) {
+          const side = i < 6 ? -1 : 1, z = -2.6 + (i % 6) * 1.35, x = side * (w / 2 - 0.85);
+          tBox(g, x, 1.0, z, 0.82, 1.9, 0.78, [0x20242c, 0x6e2230, 0x17456e, 0x2c1c4a][i % 4] as number);
+          const screen = roomScreen(g, x - side * 0.45, 1.35, z, 0.56, 0.5, side < 0 ? Math.PI / 2 : -Math.PI / 2);
+          (screen.material as THREE.MeshBasicMaterial).color.set([0x1d4e89, 0x6e2230, 0x14532d, 0xd98a32][i % 4] as number);
+          if (i === 0) addRoomFixture(g, "console", "arcade cabinet", x + 1.1, z, screen);
+          solid(x, z, 0.58);
+        }
+      } else {
+        tBox(g, 0, 0.65, -d / 2 + 4.0, 4.2, 1.1, 1.0, 0x17141c); solidRect(0, -d / 2 + 4.0, 2.15, 0.58);
+        const dj = textSign(["DJ"], 2.2, 0.7, "#17141c", "#ff5a7a"); dj.position.set(0, 2.2, -d / 2 + 3.45); g.add(dj);
+        for (let i = 0; i < 18; i++) { const light = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), new THREE.MeshBasicMaterial({ color: [0xff5a7a, 0x7ad4ff, 0xffd166][i % 3] })); light.position.set(-5 + (i % 6) * 2, 3.5, -1 + Math.floor(i / 6) * 2.2); g.add(light); }
+        couch(-5.6, 3.8, Math.PI / 2, 0x3a2455); couch(5.6, 3.8, -Math.PI / 2, 0x3a2455);
+      }
+      chair(-3.5, 4.6, 0x20242c, Math.PI); chair(3.5, 4.6, 0x20242c, Math.PI);
+    } else if (kind === "mall") {
+      detail = "Mall atrium · kiosks · storefronts · benches";
+      for (const side of [-1, 1]) for (let i = 0; i < 4; i++) {
+        const z = -4.5 + i * 3;
+        tBox(g, side * (w / 2 - 0.45), 1.7, z, 0.35, 3.4, 2.5, [0x31556b, 0xc43a32, 0x2f855a, 0xc9a45c][i] as number);
+        const sign = textSign([["CLOTHES", "SHOES", "PHONES", "COFFEE"][i] as string], 2.2, 0.55, "#20242c", "#ffffff");
+        sign.position.set(side * (w / 2 - 0.72), 3.15, z); sign.rotation.y = side < 0 ? Math.PI / 2 : -Math.PI / 2; g.add(sign);
+      }
+      for (const [x, z] of [[-3.5, -1.5], [3.5, 1.5], [0, 4.2]] as [number, number][]) {
+        tBox(g, x, 0.65, z, 2.6, 1.1, 1.4, 0x39424a); solidRect(x, z, 1.35, 0.78);
+      }
+      couch(-4.5, 4.4, 0, 0x5a6672); couch(4.5, -4.2, Math.PI, 0x5a6672); actionV = 2.8;
+    } else if (["pet","toys","variety_store","stationery","butcher","seafood","fuel","gift","health_food"].includes(kind)) {
+      const rooms: Record<string, [string, string, number[], string[]]> = {
+        pet: ["Pet store · food · toys · tanks", "CHECKOUT", [0x2f855a,0xd98a32,0x31556b,0xe4d6c2], ["PETS","FOOD","TOYS","TANKS"]],
+        toys: ["Toy store · games · plush · models", "CHECKOUT", [0xc43a32,0xffd166,0x2b6cb0,0x2f855a], ["TOYS","GAMES","PLUSH","MODELS"]],
+        variety_store: ["Variety store · household · snacks · small everything", "CHECKOUT", [0xc43a32,0x2b6cb0,0xd8a45c,0x2f855a], ["EVERYTHING","HOME","SNACKS","SEASONAL"]],
+        stationery: ["Stationery · paper · pens · cards", "COUNTER", [0xe4e0d4,0x31556b,0xc43a32,0xc9a45c], ["PAPER","PENS","CARDS","ART"]],
+        butcher: ["Butcher · chilled case · block · scales", "BUTCHER", [0x9e4a35,0xf0e2d4,0x6e2230,0xd8b878], ["MEAT","POULTRY","SAUSAGE","DELI"]],
+        seafood: ["Seafood market · ice · tanks · scales", "SEAFOOD", [0x9fc0d4,0x31556b,0xe8eef0,0xd98a32], ["FISH","SHELLFISH","TANKS","ICE"]],
+        fuel: ["Service-station shop · coffee · coolers · snacks", "REGISTER", [0xc43a32,0x2b6cb0,0xd8a45c,0x2f855a], ["COFFEE","COLD DRINKS","SNACKS","AUTO"]],
+        gift: ["Gift shop · cards · souvenirs · local things", "CHECKOUT", [0xc2184d,0xc9a45c,0x31556b,0xe4d6c2], ["GIFTS","CARDS","LOCAL","SOUVENIRS"]],
+        health_food: ["Health-food market · produce · grains · supplements", "CHECKOUT", [0x2f855a,0xd8a45c,0xe4d6c2,0x5a7a3a], ["PRODUCE","GRAINS","TEA","SUPPLEMENTS"]],
+      };
+      const room = rooms[kind] as [string, string, number[], string[]];
+      retailRoom(room[0], room[1], room[2], room[3]);
+      if (kind === "seafood" || kind === "pet") for (const x of [-5.8, 5.8]) {
+        const tank = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.25, 0.75),
+          new THREE.MeshStandardMaterial({ color: 0x31556b, transparent: true, opacity: 0.55, roughness: 0.15 }));
+        tank.position.set(x, 1.25, -3.8); g.add(tank); solid(x, -3.8, 0.8);
+      }
+    } else if ((chineseFood || (food && /seafood/.test(lname))) && rest?.tier !== "bar" && rest?.tier !== "takeout" && rest?.tier !== "fast") {
       // Category is only the starting point. Researched rooms keep their
       // documented character; every other room gets a layout, palette,
       // lighting, tank wall, partitions and table rhythm from its mapped
@@ -13501,7 +15703,7 @@ export function createGame(
       const wheel=new THREE.Mesh(new THREE.TorusGeometry(0.42,0.05,8,20),transitMat(0xc7ccd3));
       wheel.position.set(6.7,1.5,-4.3); g.add(wheel);
       for (const x of [-4,0,4]) tBox(g,x,3.3,-5.65,2.6,0.14,0.1,0xffe2b0);
-    } else if (["supermarket","convenience","greengrocer","pharmacy"].includes(kind)) {
+    } else if (["supermarket","convenience","greengrocer","pharmacy","health_food"].includes(kind)) {
       detail = kind==="pharmacy" ? "Pharmacy aisles · counter · remedy shelves" : "Market aisles · produce · checkout";
       counter("CHECKOUT",-4.5,4.2,0x39424a); actionU=-4.5; actionV=2.6;
       for (const x of [-5.5,-1.8,1.8,5.5]) {
@@ -13517,7 +15719,7 @@ export function createGame(
           f.position.set(x-1.25+(i%8)*0.36,1.18+Math.floor(i/8)*0.16,3.3+(i%3)*0.3); g.add(f); }
         solidRect(x,3.6,1.55,0.65);
       }
-    } else if (/ichiran/.test(lname)) {
+    } else if (/ichiran/.test(lname) && rest?.tier !== "bar") {
       // The solo-booth ramen room people know: partitioned counters,
       // bamboo blinds, call buttons, water taps, ticket machine.
       detail="Solo ramen booths · bamboo blinds · order at your booth"; actionV=0.5;
@@ -13532,43 +15734,43 @@ export function createGame(
           chair(x,z+1.05,0x34241a,Math.PI);}
         solidRect(1.2,z,4.75,0.6);} // open aisle down the left side
       peopleSpots=[[-1.4,-5,0],[1.5,-5,0],[-3,1.8,Math.PI],[3.5,-2,Math.PI]];
-    } else if (/\bdiner\b/.test(lname) && food) {
+    } else if (/\bdiner\b/.test(lname) && food && rest?.tier !== "bar") {
       detail="Diner · chrome counter · booths · pie case";counter("DINER COUNTER",0,-4,0x9aa1ab);stools(-2.7,8,0xc43a32);
       for(const x of[-5.5,5.5])for(const z of[-0.5,2.2,4.7])booth(x,z,0x2f6a72);
       tBox(g,6.5,1.1,-4,1.4,2.2,1,0xc43a32);for(let i=0;i<5;i++)tBox(g,6.5,0.5+i*0.38,-3.45,1,0.16,0.12,[0xffd166,0xc2184d,0xe4d6c2][i%3] as number);
       tBox(g,-6.7,0.9,4.6,1.2,1.8,0.8,0x31556b);const arch=new THREE.Mesh(new THREE.TorusGeometry(0.55,0.09,8,18,Math.PI),transitMat(0xffd166));arch.position.set(-6.7,1.8,4.15);g.add(arch);
-    } else if ((/sushi|sashimi|omakase/.test(lname)||/sushi|japanese/.test(cuisine)) && food) {
+    } else if (!/ramen|noodle/.test(`${lname} ${cuisine}`) && (/sushi|sashimi|omakase/.test(lname)||/sushi|sashimi|omakase/.test(cuisine)) && food && rest?.tier !== "bar") {
       detail="Sushi bar · chef counter · chilled case";counter("SUSHI BAR",0,-3.6,0x34241a);stools(-2.2,8,0x20242c);
       const caseG=new THREE.Mesh(new THREE.BoxGeometry(6.5,0.55,0.7),new THREE.MeshStandardMaterial({color:0x9fc0d4,transparent:true,opacity:0.32}));caseG.position.set(0,1.55,-3.7);g.add(caseG);
       for(let i=0;i<18;i++)tBox(g,-3+i*0.36,1.38,-3.7,0.26,0.1,0.4,[0xff7a6e,0xc2184d,0xf2e6ea,0xd98a32][i%4] as number);
       for(const x of[-4.5,0,4.5]){table(x,2.2,0.85,0x34241a);chair(x-1.1,2.2);chair(x+1.1,2.2);}
       for(let i=0;i<6;i++)tBox(g,-5+i*2,2.6,-5.5,0.7,1.3,0.06,i%2?0xc2184d:0xe4d6c2);
-    } else if ((/ramen|noodle/.test(lname)||/ramen|noodle/.test(cuisine)) && food) {
+    } else if ((/ramen|noodle/.test(lname)||/ramen|noodle/.test(cuisine)) && food && rest?.tier !== "bar") {
       detail="Ramen counter · steam · noodle bowls";counter("RAMEN",0,-3.8,0x4a3220);stools(-2.4,8,0x6e2230);
       for(const x of[-4,-1.5,1.5,4]){const pot=new THREE.Mesh(new THREE.CylinderGeometry(0.55,0.55,0.7,18),transitMat(0x9aa1ab));pot.position.set(x,1.15,-5);g.add(pot);}
       for(const x of[-4,0,4]){table(x,2);chair(x-1,2);chair(x+1,2);}
-    } else if ((/pizza|slice/.test(lname)||/pizza/.test(cuisine)) && food) {
+    } else if ((/pizza|slice/.test(lname)||/pizza/.test(cuisine)) && food && rest?.tier !== "bar") {
       detail="Slice counter · deck ovens · standing ledge";counter("SLICES",0,-3.6,0x8a2c20);
       for(let i=0;i<6;i++){const pie=new THREE.Mesh(new THREE.CylinderGeometry(0.48,0.48,0.07,20),transitMat(0xe0a13e));pie.position.set(-3+i*1.2,1.38,-3.6);g.add(pie);for(let j=0;j<5;j++)tBox(g,-3+i*1.2+Math.cos(j*2.4)*0.25,1.45,-3.6+Math.sin(j*2.4)*0.25,0.13,0.04,0.13,0x9e2b22);}
       for(const x of[-4.5,0,4.5]){tBox(g,x,1.5,-5.4,3.4,2.4,0.8,0x39424a);tBox(g,x,1.35,-4.95,2.7,0.65,0.08,0x1c1008);tBox(g,x,1.2,-4.9,2.4,0.12,0.05,0xff7a32);}
       tBox(g,-6.8,1.05,1.5,0.7,0.1,7,0xd8d2c4);tBox(g,6.8,1.05,1.5,0.7,0.1,7,0xd8d2c4);
       for(const x of[-3,3])table(x,2.5,0.7);
-    } else if ((/bagel/.test(lname)||kind==="bakery") && food) {
+    } else if ((/bagel/.test(lname)||kind==="bakery") && food && rest?.tier !== "bar") {
       detail=kind==="bakery"?"Bakery cases · ovens · coffee":"Bagel baskets · toasters · schmear counter";counter("COUNTER",0,-3.8,0x6a4a2c);
       for(let r=0;r<3;r++)for(let i=0;i<8;i++){const x=-5.2+i*1.45,z=-5.2; tBox(g,x,0.8+r*0.75,z,1.15,0.35,0.65,0x8a622e);for(let j=0;j<4;j++){const b=new THREE.Mesh(new THREE.TorusGeometry(0.13,0.06,7,14),transitMat([0xd8a45c,0xb97a35,0xe4c15c][(i+j)%3] as number));b.rotation.x=Math.PI/2;b.position.set(x-0.35+j*0.24,1.05+r*0.75,z+0.15);g.add(b);}}
       for(const x of[-4,0,4]){table(x,2);chair(x-1,2);chair(x+1,2);}
-    } else if (/starbucks|coffee|espresso|cafe|café/.test(lname) && food) {
+    } else if (/starbucks|coffee|espresso|cafe|café/.test(lname) && food && rest?.tier !== "bar") {
       detail="Espresso bar · menu boards · communal tables";counter("ESPRESSO",-1,-3.8,/starbucks/.test(lname)?0x14532d:0x4a3220);
       for(const x of[-4,0,4]){const m=textSign(["MENU","coffee · tea · pastry"],2.8,1,"#20242c","#ffffff");m.position.set(x,2.65,-5.45);g.add(m);}
       for(const x of[-3.5,0.5]){tBox(g,x,1.45,-4.7,1.4,0.75,0.8,0x9aa1ab);tBox(g,x,1.15,-4.25,0.8,0.25,0.2,0x20242c);}
       for(const x of[-3.6,3.6]){tBox(g,x,0.82,1.5,4.4,0.12,1.4,0x6a4a2c);solidRect(x,1.5,2.2,0.75);for(let i=0;i<4;i++){chair(x-1.6+i*1.05,0.45,0x39424a,0);chair(x-1.6+i*1.05,2.55,0x39424a,Math.PI);}}
       for(const x of[-5.5,5.5]){tBox(g,x,0.55,4,2.4,0.7,1,0x31556b);solid(x,4,1.1);}
-    } else if (/katz|deli|delicatessen/.test(lname) && food) {
+    } else if (/katz|deli|delicatessen/.test(lname) && food && rest?.tier !== "bar") {
       detail="Long deli counter · ticket line · hanging meats";counter("DELI",0,-3.4,0x6e2230);
       for(let i=0;i<10;i++){const m=new THREE.Mesh(new THREE.CapsuleGeometry(0.18,0.65,5,10),transitMat(i%2?0x7a2e2a:0x9e4a35));m.position.set(-5.5+i*1.2,2.55,-5.2);g.add(m);}
       for(const x of[-5,0,5])for(const z of[0.5,3.5]){table(x,z,0.8);chair(x-1,z);chair(x+1,z);}
       const tix=textSign(["TAKE A TICKET"],2.6,0.6,"#ffd166","#20242c");tix.position.set(-6.5,2.2,3);tix.rotation.y=Math.PI/2;g.add(tix);
-    } else if (kind==="fast_food") {
+    } else if (kind==="fast_food" && rest?.tier === "fast") {
       detail="Order counter · kiosks · tray tables";counter("ORDER",0,-4,0xc43a32);
       for(const x of[-4,0,4]){const m=textSign(["MENU"],2.6,0.9,"#20242c","#ffd166");m.position.set(x,2.65,-5.45);g.add(m);}
       for(const x of[-6.5,6.5]){tBox(g,x,1.1,0,0.8,2.2,0.5,0x20242c);tBox(g,x,1.55,0.28,0.65,0.9,0.06,0x9fd4e8);solid(x,0,0.7);}
@@ -13673,7 +15875,7 @@ export function createGame(
       for(const [x,z] of [[-5,0],[5,0],[-5,4],[5,4]] as [number,number][]){tBox(g,x,0.55,z,3,0.7,1.1,0x31556b);tBox(g,x,1,z+0.5,3,0.9,0.18,0x243c4f);solid(x,z,1.4);}
       for(const x of[-8,8]){tBox(g,x,1.6,-4,1.6,3.2,0.25,0xc9a45c);tBox(g,x,1.6,-3.82,1.25,2.8,0.08,0x39424a);}
       table(0,1.5,0.9,0xc9a45c);
-    } else if (["library","books"].includes(kind)) {
+    } else if (["library","books","stationery"].includes(kind)) {
       counter(kind==="library"?"CIRCULATION":"BOOKS",0,-d/2+2.2,0x4a3220);shelves([0x6e2230,0x17456e,0x14532d,0xc9a45c,0xe4d6c2]);
       for(const x of[-3.8,3.8]){tBox(g,x,1.35,0.5,0.65,2.7,5.5,0x4a3220);for(let y=0.5;y<2.6;y+=0.52)for(let i=0;i<10;i++)tBox(g,x,y+0.18,-1.8+i*0.5,0.72,0.38,0.32,[0x6e2230,0x17456e,0x14532d,0xc9a45c][(i+Math.round(y*2))%4] as number);solid(x,0.5,1.2);}
       for(const x of[-3,3]){table(x,4.6,1,0x6a4a2c);chair(x-1.2,4.6);chair(x+1.2,4.6);}
@@ -13685,10 +15887,58 @@ export function createGame(
       tBox(g,0,0.8,-6,5,1.2,1.4,0xe8e2d4);tBox(g,0,2.6,-7.4,3.2,3.6,0.15,0x31556b);for(const x of[-1.2,0,1.2])tBox(g,x,2.6,-7.28,0.7,3.2,0.06,[0xc43a32,0xffd166,0x2b6cb0][Math.round(x+1.2)] ?? 0x2b6cb0 as number);
       for(let r=0;r<5;r++)for(const x of[-4.5,4.5]){tBox(g,x,0.55,-2.5+r*1.6,6,0.5,0.7,0x5a4030);tBox(g,x,1,-2.1+r*1.6,6,0.8,0.15,0x5a4030);solid(x,-2.5+r*1.6,1.5);}
       actionV=-4.2;detail="Quiet inside · pews · stained glass";
-    } else if (["clinic","dentist","hospital","veterinary"].includes(kind)) {
-      counter("RECEPTION",0,-4.2,0xdde8ea);for(const x of[-5,5]){tBox(g,x,0.75,-0.5,1.1,0.2,2.6,0x9fc0d4);tBox(g,x,1.25,-1.7,1.1,1.2,0.18,0x7fa8bc);tBox(g,x+1.2,1.3,-0.5,0.15,2,0.15,0x39424a);tBox(g,x+0.7,2.25,-0.5,0.9,0.1,0.35,0xfff2cf);solid(x,-0.5,1.1);}
+    } else if (kind === "hospital") {
+      detail = "Emergency department · triage · waiting · treatment bays · elevators to the wards";
+      wallSign("EMERGENCY", -7, 4.15, -d / 2 + 0.28, 6.4, 0, "#8e1f2f");
+      wallSign("AMBULANCE BAY →", -w / 2 + 0.28, 3.2, 4.5, 4.2, Math.PI / 2, "#8e1f2f");
+      wallSign("TRIAGE · REGISTRATION", -7, 3.15, -d / 2 + 0.3, 5.4, 0, "#17456e");
+      counter("TRIAGE", -7, -7.2, 0xdde8ea); actionU = -7; actionV = -5.3;
+      // Nurses' station, monitors and a real treatment floor rather than
+      // a clinic reception with two decorative beds.
+      tBox(g, 3.2, 0.62, -7.2, 5.6, 1.05, 1.15, 0x7fa8bc);
+      tBox(g, 3.2, 1.2, -7.2, 5.8, 0.1, 1.3, 0xe9edf2);
+      for (const x of [1.2, 3.2, 5.2]) { tBox(g, x, 1.65, -7.45, 0.9, 0.58, 0.07, 0x101820); tBox(g, x, 1.65, -7.38, 0.68, 0.08, 0.03, 0x2fbf71); }
+      solidRect(3.2, -7.2, 2.9, 0.7);
+      elevatorBank(11.8, -d / 2 + 0.42, 0, "WARDS · ELEVATORS");
+      for (const [x, z] of [[8.2,-3.8],[12.2,-3.8],[8.2,0.4],[12.2,0.4],[8.2,4.6],[12.2,4.6]] as [number,number][]) {
+        hospitalBed(x, z, 0);
+        const curtain = new THREE.Mesh(new THREE.BoxGeometry(0.05, 2.25, 2.7),
+          new THREE.MeshStandardMaterial({ color: 0x9fc0d4, transparent: true, opacity: 0.62, roughness: 0.9 }));
+        curtain.position.set(x - 1.55, 1.45, z); g.add(curtain);
+        tBox(g, x - 1.55, 2.68, z, 0.06, 0.06, 2.9, 0x9aa1ab);
+      }
+      wallSign("TREATMENT BAYS", 10.2, 3.5, -6.2, 4.6, 0, "#17456e");
+      for (const z of [1.2, 3.2, 5.2, 7.2]) for (const x of [-11.5, -9.6, -7.7, -5.8]) chair(x, z, 0x31556b, Math.PI);
+      for (const x of [-2.8, 2.8]) { couch(x, 6.8, 0, 0x4c6a78); }
+      for (const [x, z] of [[-12.8,-2.5],[-12.8,-0.6],[4.8,7.8]] as [number,number][]) {
+        chair(x, z, 0x20242c, Math.PI / 2);
+        for (const dz of [-0.38, 0.38]) {
+          const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.035, 8, 20), transitMat(0x39424a));
+          wheel.position.set(x, 0.42, z + dz); wheel.rotation.y = Math.PI / 2; g.add(wheel);
+        }
+      }
+      for (const x of [-12.5, -10.5, -8.5]) { tBox(g, x, 1.15, -5.2, 1.35, 2.3, 0.55, 0xdde8ea); tBox(g, x, 1.7, -4.9, 1.0, 0.65, 0.06, 0x9fd4e8); solidRect(x, -5.2, 0.72, 0.35); }
+      peopleSpots = [[-8.2,-8.6,0],[-5.8,-8.6,0],[2.2,-8.6,0],[4.4,-8.6,0],[6.2,-1.5,2.6],[-3.5,1.5,Math.PI],[-10.5,6.2,0.4],[0,4.2,-2.4]];
+    } else if (kind === "veterinary") {
+      detail = "Veterinary reception · exam rooms · kennels · carriers";
+      counter("RECEPTION", 0, -4.2, 0xdde8e0); actionV = -2.6;
+      for (const x of [-4.8, 4.8]) { tBox(g, x, 0.9, -0.6, 1.15, 0.16, 2.2, 0xb9c0c8); tBox(g, x, 0.42, -0.6, 0.85, 0.8, 1.7, 0x7c8a94); solidRect(x, -0.6, 0.65, 1.15); }
+      for (let r = 0; r < 3; r++) for (let i = 0; i < 5; i++) {
+        const x = -6.8 + i * 0.82, y = 0.55 + r * 0.82;
+        tBox(g, x, y, 3.8, 0.74, 0.74, 0.7, 0xd8dbe0);
+        for (const dx of [-0.24, 0, 0.24]) tBox(g, x + dx, y, 3.42, 0.035, 0.62, 0.035, 0x39424a);
+      }
+      solidRect(-5.2, 3.8, 2.1, 0.45);
+      for (const x of [2.5, 4.3, 6.1]) chair(x, 3.6, 0x2f5a3a, Math.PI);
+      shelves([0x2f5a3a,0xd8cfc0,0x31556b,0xc9a45c], "FOOD · MEDICINE");
+      peopleSpots = [[-1.2,-5.4,0],[1.3,-5.4,0],[-3.2,0.8,2.4],[3.4,1.6,-2.2]];
+    } else if (["clinic","dentist"].includes(kind)) {
+      detail = kind === "dentist" ? "Dental reception · operatories · sterilization · waiting" : "Clinic reception · exam rooms · waiting · pharmacy window";
+      counter("RECEPTION",0,-4.2,0xdde8ea); actionV=-2.6;
+      for(const x of[-5,5]){hospitalBed(x,-0.5,0); tBox(g,x+1.25,1.3,-0.5,0.15,2,0.15,0x39424a); tBox(g,x+0.75,2.25,-0.5,0.9,0.1,0.35,0xfff2cf);}
       for(const x of[-4,-1.5,1.5,4])chair(x,3.4,0x31556b,Math.PI);
-    } else if (["clothes","shoes","department_store"].includes(kind)) {
+      wallSign(kind === "dentist" ? "OPERATORIES" : "EXAM ROOMS", 0, 3.2, -d / 2 + 0.3, 4.2, 0, "#17657a");
+    } else if (["clothes","shoes","department_store","mall"].includes(kind)) {
       counter("CHECKOUT");shelves([0xc43a32,0x31556b,0xe4d6c2,0x2f855a,0x20242c]);
       for(const x of[-4,0,4]){tBox(g,x,1.7,1.5,2.8,0.08,0.08,0x9aa1ab);for(const s of[-1.3,1.3])tBox(g,x+s,0.85,1.5,0.08,1.7,0.08,0x39424a);for(let i=0;i<8;i++)tBox(g,x-1.15+i*0.33,1.15,1.5,0.26,1.05,0.12,[0xc43a32,0x31556b,0xe4d6c2,0x2f855a,0xd98a32][i%5] as number);solid(x,1.5,1.2);}
       for(const x of[-5.5,5.5]){const m=simplePerson(0xc43a32,0xe8c39a);m.position.set(x,0.35,4);g.add(m);tBox(g,x,0.17,4,0.9,0.25,0.9,0xd8d2c4);}
@@ -13701,12 +15951,400 @@ export function createGame(
       if(kind==="car_repair"||kind==="car_dealership"){tBox(g,3.9,0.65,4,1.9,0.65,4.4,0x31556b);tBox(g,3.9,1.15,3.8,1.7,0.55,2.2,0x1b2838);for(const [x,z] of [[3,2.6],[4.8,2.6],[3,5.4],[4.8,5.4]] as [number,number][]){const wh=new THREE.Mesh(new THREE.CylinderGeometry(0.38,0.38,0.22,16),transitMat(0x171a20));wh.rotation.z=Math.PI/2;wh.position.set(x,0.4,z);g.add(wh);}solid(3.9,4,1.6);}
     } else if (kind==="florist") {
       counter("FLOWERS");for(const [x,z] of [[-5,0],[-2,2],[1,0],[4,2],[6,-1]] as [number,number][]){tBox(g,x,0.45,z,1.3,0.9,1.3,0x39424a);for(let i=0;i<14;i++){const f=new THREE.Mesh(new THREE.SphereGeometry(0.13,8,6),transitMat([0xc2184d,0xffd166,0xff7a9e,0xe4e0d4,0x7a3a6e][i%5] as number));f.position.set(x+Math.cos(i*2.4)*0.45,1.15+(i%3)*0.14,z+Math.sin(i*2.4)*0.45);g.add(f);}solid(x,z,0.9);}
-    } else if (food) {
-      const z=counter(kind==="bar"||kind==="pub"?"BAR":"COUNTER");
-      const glass=new THREE.Mesh(new THREE.BoxGeometry(3.4,0.65,0.8),new THREE.MeshStandardMaterial({color:0x9fc0d4,transparent:true,opacity:0.35,roughness:0.15}));glass.position.set(-1.5,1.55,z);g.add(glass);
-      for(let i=0;i<8;i++)tBox(g,-2.9+i*0.4,1.38,z,0.28,0.16,0.5,[0xd98a32,0xb33a22,0xe4d6c2,0x5a7a3a][i%4] as number);
-      for(let i=0;i<12;i++)tBox(g,-4.5+i*0.8,2.5+(i%2)*0.5,-d/2+0.55,0.18,0.55,0.18,[0x2f5a3a,0x6e2230,0xc9a45c,0x31556b][i%4] as number);
-      for(const [x,zz] of [[-4.2,1.2],[0,2.2],[4.2,1.2],[-2.2,4.2],[2.6,4.2]] as [number,number][]){table(x,zz);for(const a of[0.4,2.5,4.4])chair(x+Math.cos(a),zz+Math.sin(a),0x6e2f35,-a);}
+    } else if (food && rest) {
+      // The room this place's own record describes. Fine dining gets a
+      // host stand, wine wall and widely spaced white cloths; a takeout
+      // counter gets a queue and a pickup shelf and no dining room it
+      // does not have; a dive and a cocktail bar share almost nothing.
+      detail = rest.detail;
+      const seed = identitySeed;
+      const clothTable = (x: number, z: number, r = 0.92, cloth = 0xf4f0e6, chairC = 0x3a322c) => {
+        const tg = new THREE.Group(); tg.position.set(x, 0, z); g.add(tg);
+        const base = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.94, r * 0.94, 0.08, 20), transitMat(0x4a3826));
+        base.position.y = 0.79; tg.add(base); // top 0.83, safely under the cloth
+        tBox(tg, 0, 0.42, 0, 0.16, 0.82, 0.16, 0x33261e);
+        const clothMesh = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.86, 0.78, 20), transitMat(cloth));
+        clothMesh.position.y = 0.51; tg.add(clothMesh); // top 0.90: no coplanar z-fighting
+        const items: THREE.Object3D[] = [];
+        for (let i = 0; i < 4; i++) {
+          const a = i / 4 * Math.PI * 2 + 0.4;
+          chair(x + Math.cos(a) * (r + 0.42), z + Math.sin(a) * (r + 0.42), chairC, -a + Math.PI / 2);
+          const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.12, 0.03, 12), transitMat(0xffffff));
+          plate.position.set(Math.cos(a) * r * 0.68, 0.94, Math.sin(a) * r * 0.68); tg.add(plate); items.push(plate);
+          const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.03, 0.14, 9),
+            new THREE.MeshStandardMaterial({ color: 0xcfe0ea, roughness: 0.15, transparent: true, opacity: 0.55 }));
+          glass.position.set(Math.cos(a + 0.35) * r * 0.8, 0.99, Math.sin(a + 0.35) * r * 0.8); tg.add(glass); items.push(glass);
+        }
+        const candle = new THREE.Mesh(new THREE.SphereGeometry(0.07, 9, 7), new THREE.MeshBasicMaterial({ color: 0xffd9a0 }));
+        candle.position.y = 1.07; tg.add(candle); items.push(candle);
+        tBox(tg, 0, 0.97, 0, 0.09, 0.12, 0.09, 0x8a6a35);
+        const ob = { u: x, v: z, r: r + 0.14 }; obstacles.push(ob);
+        chaosOf(g).tables.push({ g: tg, cloth: clothMesh, items, u: x, v: z, r, state: "set", obstacle: ob });
+      };
+      const bottleWall = (x0: number, x1: number, z: number, rows = 3) => {
+        tBox(g, (x0 + x1) / 2, 1.7, z - 0.18, x1 - x0, 3.0, 0.22, 0x2c2118);
+        for (let r = 0; r < rows; r++) {
+          tBox(g, (x0 + x1) / 2, 0.75 + r * 0.85, z, x1 - x0 - 0.2, 0.07, 0.42, 0x6a4a2c);
+          for (let x = x0 + 0.35; x < x1 - 0.2; x += 0.34) {
+            if (seeded(seed + Math.round(x * 10) + r * 31) > 0.92) continue;
+            const b = makeWineBottle(
+              [0x1e3a26, 0x2a1c10, 0x3a2a12, 0x14261c, 0x4a3418][Math.abs(Math.round(x * 3) + r) % 5] as number,
+              [0x6e1224, 0xc9a45c, 0x20242c, 0x8a5a2a][Math.abs(Math.round(x * 5) + r) % 4] as number);
+            b.position.set(x, 0.79 + r * 0.85, z); g.add(b);
+          }
+        }
+        solidRect((x0 + x1) / 2, z - 0.05, (x1 - x0) / 2, 0.32);
+        chaosOf(g).bottles.push({ u: (x0 + x1) / 2, v: z + 0.9 });
+      };
+      const menuBoards = (labels: string[], bg = "#20242c", fg = "#ffffff") => {
+        labels.forEach((label, i) => {
+          const m = textSign([label], 2.7, 0.95, bg, fg);
+          m.position.set((i - (labels.length - 1) / 2) * 3.2, 2.75, -d / 2 + 0.42); g.add(m);
+        });
+      };
+      if (rest.tier === "fine" || rest.tier === "upscale") {
+        const fine = rest.tier === "fine";
+        tBox(g, 0, 0.16, 0, w - 1.4, 0.04, d - 1.4, fine ? 0x6e5c4c : 0x54443a); // carpet
+        // Host stand and coat check by the door; nobody orders at a counter.
+        actionU = -3.4; actionV = d / 2 - 2.4;
+        tBox(g, -3.4, 0.62, d / 2 - 1.5, 1.5, 1.24, 0.7, 0x33261e);
+        tBox(g, -3.4, 1.3, d / 2 - 1.5, 1.3, 0.08, 0.6, 0xc9a45c);
+        solidRect(-3.4, d / 2 - 1.5, 0.8, 0.42);
+        const host = textSign([rest.reservation ? "HOST · RESERVATIONS" : "HOST"], 2.4, 0.5, "#2c2620", "#e8d8b0");
+        host.position.set(-3.4, 1.85, d / 2 - 1.2); host.rotation.y = Math.PI; g.add(host);
+        tBox(g, 3.6, 1.1, d / 2 - 0.7, 2.4, 2.2, 0.5, 0x4a3a2e);
+        for (let i = 0; i < 5; i++) tBox(g, 2.8 + i * 0.4, 1.35, d / 2 - 1.0, 0.26, 1.05, 0.14,
+          [0x39424a, 0x6e2230, 0x2c2620, 0x5a4a6e][(seed + i) % 4] as number);
+        solidRect(3.6, d / 2 - 0.7, 1.25, 0.35);
+        bottleWall(fine ? -7.5 : -8.5, fine ? 1.5 : -1, -d / 2 + 0.62, 3);
+        const wine = textSign(["WINE"], 1.6, 0.42, "#2c2620", "#e8d8b0");
+        wine.position.set(fine ? -3 : -4.7, 3.55, -d / 2 + 0.5); g.add(wine);
+        if (!fine) { // an upscale room keeps a real bar
+          tBox(g, 5.2, 0.62, -d / 2 + 1.7, 6.4, 1.15, 0.95, 0x33261e);
+          tBox(g, 5.2, 1.24, -d / 2 + 1.7, 6.6, 0.09, 1.1, 0xd8cfbc);
+          solidRect(5.2, -d / 2 + 1.7, 3.3, 0.6);
+          bottleWall(2.4, 8.4, -d / 2 + 0.62, 2);
+          for (let i = 0; i < 6; i++) {
+            const x = 2.7 + i * 1.0;
+            const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.13, 14), transitMat(0x6e2230));
+            seat.position.set(x, 0.8, -d / 2 + 2.75); g.add(seat);
+            tBox(g, x, 0.4, -d / 2 + 2.75, 0.09, 0.78, 0.09, 0xc9a45c);
+          }
+        } else { // service station and a quiet art wall instead
+          tBox(g, 6.8, 0.55, -d / 2 + 1.2, 3.4, 1.0, 0.8, 0x4a3a2e);
+          solidRect(6.8, -d / 2 + 1.2, 1.75, 0.48);
+          for (let i = 0; i < 6; i++) tBox(g, 5.6 + i * 0.48, 1.12, -d / 2 + 1.2, 0.3, 0.1, 0.3, 0xf4f0e6);
+        }
+        for (const side of [-1, 1]) { // banquettes
+          tBox(g, side * (w / 2 - 0.75), 0.55, 0.4, 0.85, 0.7, 7.5, fine ? 0x7a6a58 : 0x6e2230);
+          tBox(g, side * (w / 2 - 0.38), 1.0, 0.4, 0.22, 1.55, 7.5, fine ? 0x6e5c4c : 0x5c1c28);
+          solidRect(side * (w / 2 - 0.75), 0.4, 0.5, 3.8);
+          for (const z of [-2.2, 0.4, 3.0]) clothTable(side * (w / 2 - 2.1), z, 0.72, 0xf4f0e6);
+        }
+        const tables: [number, number][] = fine
+          ? [[-3.6, -2.6], [2.2, -2.8], [-3.4, 1.6], [2.4, 1.4], [-0.6, 4.6]]
+          : [[-4.2, -2.2], [0.4, -2.6], [4.6, -1.6], [-4.2, 1.8], [0.4, 1.4], [4.6, 2.2], [-1.8, 5.0], [2.8, 5.2]];
+        tables.forEach(([x, z]) => clothTable(x, z, fine ? 0.98 : 0.86));
+        const seatTable = tables[tables.length - 1] as [number, number];
+        restSeat = { seatU: seatTable[0], seatV: seatTable[1] + 1.55, mealU: seatTable[0], mealV: seatTable[1] + 0.35 };
+        for (const [x, z] of tables.slice(0, 4)) { // low pendants over the cloths
+          tBox(g, x, (h + 2.7) / 2, z, 0.04, h - 2.7, 0.04, 0x2c2620);
+          const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.17, 12, 9), new THREE.MeshBasicMaterial({ color: 0xffe2b0 }));
+          bulb.position.set(x, 2.62, z); g.add(bulb);
+        }
+        peopleSpots = [[-3.4, d / 2 - 0.55, Math.PI], [6.8, -d / 2 + 2.2, 0.4], [-6.5, -4.6, 2.6], [0.8, -0.6, Math.PI], [5.6, 4.4, -2.2]];
+      } else if (rest.tier === "bar") {
+        const style = rest.barStyle ?? "dive";
+        const cocktail = style === "cocktail";
+        const wood = cocktail ? 0x2c242c : 0x4a3220;
+        tBox(g, 0, 0.15, 0, w - 0.8, 0.035, d - 0.8, cocktail ? 0x241e28 : 0x3a2a1e); // dark floor, low light
+        // The long bar down the west wall, back bar behind it, taps on it.
+        const barX = -w / 2 + 1.75, barLen = d - 3.2;
+        tBox(g, barX, 0.62, -0.4, 0.95, 1.15, barLen, wood);
+        tBox(g, barX, 1.24, -0.4, 1.18, 0.09, barLen + 0.2, cocktail ? 0xd8cfbc : 0x6a4a2c);
+        tBox(g, barX + 0.62, 0.28, -0.4, 0.07, 0.07, barLen, 0xc9a45c); // foot rail
+        solidRect(barX, -0.4, 0.62, barLen / 2 + 0.1);
+        tBox(g, -w / 2 + 0.42, 1.8, -0.4, 0.3, 3.1, barLen, 0x241a12);
+        for (let r = 0; r < 3; r++) {
+          tBox(g, -w / 2 + 0.66, 0.9 + r * 0.82, -0.4, 0.36, 0.07, barLen - 0.3, 0x6a4a2c);
+          for (let z = -0.4 - barLen / 2 + 0.4; z < -0.4 + barLen / 2 - 0.2; z += 0.36) {
+            if (seeded(seed + Math.round(z * 10) + r * 37) > 0.9) continue;
+            const b = makeWineBottle(
+              [0x1e3a26, 0x4a3418, 0x2a1c10, 0x3a2a12, 0x14261c][Math.abs(Math.round(z * 3) + r) % 5] as number,
+              [0xc9a45c, 0x6e1224, 0x20242c][Math.abs(Math.round(z * 5) + r) % 3] as number);
+            b.position.set(-w / 2 + 0.68, 0.94 + r * 0.82, z); g.add(b);
+          }
+        }
+        const taps = style === "brewery" ? 10 : cocktail ? 3 : 6;
+        for (let i = 0; i < taps; i++) {
+          const z = -0.4 - (taps - 1) * 0.28 + i * 0.56;
+          tBox(g, barX - 0.28, 1.5, z, 0.09, 0.5, 0.09, 0xb9c0c8);
+          tBox(g, barX - 0.1, 1.72, z, 0.34, 0.07, 0.07, 0xb9c0c8);
+          tBox(g, barX - 0.28, 1.86, z, 0.07, 0.24, 0.12,
+            [0xc43a32, 0x2f855a, 0xd98a32, 0x31556b, 0xe4ded2][(seed + i) % 5] as number);
+        }
+        for (let i = 0; i < 8; i++) {
+          const z = -0.4 - barLen / 2 + 0.7 + i * ((barLen - 1.4) / 7);
+          const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.33, 0.33, 0.14, 14),
+            transitMat(cocktail ? 0x5a4a6e : 0x6e2230));
+          seat.position.set(barX + 1.05, 0.8, z); g.add(seat);
+          tBox(g, barX + 1.05, 0.4, z, 0.09, 0.78, 0.09, 0x39424a);
+        }
+        chaosOf(g).bottles.push({ u: barX + 1.1, v: -0.4 });
+        actionU = barX + 1.6; actionV = 0.6;
+        restSeat = { seatU: barX + 1.05, seatV: 0.6, mealU: barX + 0.25, mealV: 0.6 };
+        for (let i = 0; i < 5; i++) { // pendants low over the bar
+          const z = -0.4 - barLen / 2 + 1 + i * ((barLen - 2) / 4);
+          tBox(g, barX, (h + 2.5) / 2, z, 0.035, h - 2.5, 0.035, 0x17141c);
+          const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), new THREE.MeshBasicMaterial({ color: 0xffc98a }));
+          bulb.position.set(barX, 2.42, z); g.add(bulb);
+        }
+        if (cocktail) {
+          for (const z of [-3.2, 0.2, 3.4]) {
+            tBox(g, w / 2 - 0.8, 0.55, z, 0.9, 0.7, 2.6, 0x4a3a55);
+            tBox(g, w / 2 - 0.4, 1.05, z, 0.22, 1.7, 2.6, 0x3e3049);
+            solidRect(w / 2 - 0.8, z, 0.52, 1.35);
+            clothTable(w / 2 - 2.2, z, 0.58, 0x2c242c, 0x4a3a55);
+          }
+          for (const [x, z] of [[0.6, -2.4], [0.6, 1.8]] as [number, number][]) clothTable(x, z, 0.62, 0x2c242c, 0x4a3a55);
+          const sign = textSign([place.name], 3.4, 0.6, "#17141c", "#e8d8b0");
+          sign.position.set(w / 2 - 0.35, 3.1, 0); sign.rotation.y = -Math.PI / 2; g.add(sign);
+        } else {
+          for (const z of [-3.4, 3.6]) booth(w / 2 - 1.7, z, style === "pub" ? 0x2f4a34 : 0x6e2230);
+          const barTables: [number, number][] = (style === "dive" || style === "sports" || style === "arcade" || style === "karaoke")
+            ? [[0.8, -3.9], [0.8, 4.1]] : [[0.8, -3.6], [0.8, 3.8], [3.4, 0.2]];
+          for (const [x, z] of barTables) {
+            table(x, z, 0.62, 0x4a3220); chair(x - 0.95, z, 0x33261e); chair(x + 0.95, z, 0x33261e, Math.PI);
+          }
+          const neon = textSign([style === "brewery" ? "ON TAP" : style === "sports" ? "GAME ON" : "BAR"], 2.2, 0.65, "#17141c",
+            style === "dive" ? "#ff5a7a" : "#7ad4ff");
+          neon.position.set(w / 2 - 0.35, 3.0, -1.5); neon.rotation.y = -Math.PI / 2; g.add(neon);
+          if (style === "sports" || style === "dive") for (const z of [-3.4, 1.8]) {
+            tBox(g, w / 2 - 0.32, 2.7, z, 0.1, 1.15, 1.9, 0x101820);
+            addRoomFixture(g, "tv", "TV", w / 2 - 1.2, z, roomScreen(g, w / 2 - 0.42, 2.7, z, 1.72, 0.98, -Math.PI / 2));
+          }
+          if (style === "dive" || style === "sports") { // pool table and darts
+            tBox(g, 1.6, 0.78, -0.2, 2.7, 0.16, 1.5, 0x1d5a3a);
+            tBox(g, 1.6, 0.68, -0.2, 2.9, 0.14, 1.7, 0x33261e);
+            for (const a of [-1.25, 1.25]) for (const b of [-0.7, 0.7]) tBox(g, 1.6 + a, 0.32, -0.2 + b, 0.14, 0.64, 0.14, 0x241a12);
+            for (let i = 0; i < 7; i++) {
+              const ball = new THREE.Mesh(new THREE.SphereGeometry(0.055, 9, 7),
+                transitMat([0xffffff, 0xc43a32, 0xd98a32, 0x31556b, 0x20242c][i % 5] as number));
+              ball.position.set(0.7 + seeded(seed + i * 13) * 1.8, 0.92, -0.75 + seeded(seed + i * 29) * 1.1); g.add(ball);
+            }
+            solidRect(1.6, -0.2, 1.5, 0.9);
+            const dart = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.07, 20), transitMat(0x20242c));
+            dart.rotation.z = Math.PI / 2; dart.position.set(w / 2 - 0.35, 2.0, 4.6); g.add(dart);
+            const bull = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.09, 14), transitMat(0xc43a32));
+            bull.rotation.z = Math.PI / 2; bull.position.set(w / 2 - 0.38, 2.0, 4.6); g.add(bull);
+            tBox(g, 5.9, 0.75, -d / 2 + 0.75, 1.2, 1.5, 0.7, 0x6e2230); // jukebox
+            const arch = new THREE.Mesh(new THREE.TorusGeometry(0.52, 0.08, 8, 18, Math.PI), new THREE.MeshBasicMaterial({ color: 0xffd166 }));
+            arch.position.set(5.9, 1.5, -d / 2 + 0.45); g.add(arch);
+            solid(5.9, -d / 2 + 0.75, 0.7);
+          }
+          if (style === "arcade") { // cabinets in rows, pinball, glow
+            const cabinet = (x: number, z: number, ry: number, i: number) => {
+              const q = new THREE.Group(); q.position.set(x, 0.12, z); q.rotation.y = ry; g.add(q);
+              const body = [0x20242c, 0x6e2230, 0x17456e, 0x2c1c4a, 0x14504e][(seed + i) % 5] as number;
+              tBox(q, 0, 0.9, 0, 0.78, 1.8, 0.82, body);
+              tBox(q, 0, 1.72, 0.36, 0.68, 0.22, 0.08, 0x101820);
+              const marquee = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.16),
+                new THREE.MeshBasicMaterial({ color: [0xffd166, 0xff5a7a, 0x7ad4ff, 0x8affc1][(seed + i) % 4] }));
+              marquee.position.set(0, 1.72, 0.41); q.add(marquee);
+              const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.48),
+                new THREE.MeshBasicMaterial({ color: [0x1d4e89, 0x6e2230, 0x14532d, 0x3a2455, 0xd98a32][(seed + i * 2) % 5] }));
+              screen.position.set(0, 1.28, 0.4); screen.rotation.x = -0.18; q.add(screen);
+              for (let k = 0; k < 6; k++) tBox(q, -0.24 + (k % 3) * 0.24, 0.92, 0.44, 0.07, 0.05, 0.07,
+                [0xc43a32, 0xffd166, 0x2f855a, 0x31556b][k % 4] as number);
+              tBox(q, -0.28, 1.0, 0.46, 0.035, 0.18, 0.035, 0xb9c0c8);
+              const knob = new THREE.Mesh(new THREE.SphereGeometry(0.055, 9, 7), transitMat(0xc43a32));
+              knob.position.set(-0.28, 1.12, 0.46); q.add(knob);
+              solid(x, z, 0.55);
+            };
+            for (let i = 0; i < 6; i++) cabinet(w / 2 - 0.75, -3.6 + i * 1.35, -Math.PI / 2, i);
+            for (let i = 0; i < 4; i++) { cabinet(0.4 + i * 0.05, -3.4 + i * 1.35, Math.PI / 2, i + 6); }
+            for (let i = 0; i < 3; i++) { // pinball
+              const x = 2.6 + i * 1.15;
+              const play = tBox(g, x, 0.92, -d / 2 + 1.35, 0.78, 0.14, 1.5, [0x31556b, 0x6e2230, 0x2f5a3a][i % 3] as number);
+              play.rotation.x = 0.1;
+              tBox(g, x, 1.55, -d / 2 + 0.62, 0.8, 0.95, 0.16, 0x20242c);
+              const back = new THREE.Mesh(new THREE.PlaneGeometry(0.66, 0.8),
+                new THREE.MeshBasicMaterial({ color: [0xffd166, 0xff5a7a, 0x7ad4ff][i % 3] }));
+              back.position.set(x, 1.55, -d / 2 + 0.72); g.add(back);
+              for (const a of [-0.32, 0.32]) for (const b of [-0.65, 0.65]) tBox(g, x + a, 0.42, -d / 2 + 1.35 + b, 0.07, 0.84, 0.07, 0xb9c0c8);
+              solidRect(x, -d / 2 + 1.2, 0.45, 0.85);
+            }
+            const tokens = textSign(["TOKENS · NO COVER"], 2.6, 0.55, "#17141c", "#ffd166");
+            tokens.position.set(3.4, 3.0, -d / 2 + 0.4); g.add(tokens);
+          }
+          if (style === "karaoke") {
+            tBox(g, 3.4, 0.35, -d / 2 + 1.3, 5.2, 0.5, 1.8, 0x2c242c);
+            solidRect(3.4, -d / 2 + 1.3, 2.65, 0.95);
+            tBox(g, 3.4, 2.5, -d / 2 + 0.35, 3.2, 1.7, 0.1, 0x101820);
+            const lyrics = textSign(["♪ ♪ ♪"], 2.6, 0.8, "#17456e", "#ffffff");
+            lyrics.position.set(3.4, 2.5, -d / 2 + 0.46); g.add(lyrics);
+            tBox(g, 3.4, 1.05, -d / 2 + 1.5, 0.05, 1.1, 0.05, 0x20242c);
+          }
+          if (rest.pizzaBar) { // the oven at the back of the dive
+            tBox(g, 4.6, 1.15, -d / 2 + 0.85, 4.4, 2.3, 1.0, 0x39424a);
+            tBox(g, 4.6, 1.25, -d / 2 + 1.38, 3.4, 0.7, 0.08, 0x1c1008);
+            tBox(g, 4.6, 1.08, -d / 2 + 1.42, 3.0, 0.14, 0.05, 0xff7a32);
+            solidRect(4.6, -d / 2 + 0.85, 2.25, 0.58);
+            for (let i = 0; i < 4; i++) {
+              const pie = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.06, 18), transitMat(0xe0a13e));
+              pie.position.set(3.2 + i * 0.95, 1.32, -d / 2 + 1.85); g.add(pie);
+              for (let j = 0; j < 5; j++) tBox(g, 3.2 + i * 0.95 + Math.cos(j * 2.4) * 0.22, 1.38,
+                -d / 2 + 1.85 + Math.sin(j * 2.4) * 0.22, 0.12, 0.04, 0.12, 0x9e2b22);
+            }
+            const free = textSign(["PIZZA WITH A DRINK"], 3.0, 0.6, "#17141c", "#ffd166");
+            free.position.set(4.6, 2.75, -d / 2 + 0.45); g.add(free);
+          }
+          if (style === "brewery") for (let i = 0; i < 3; i++) {
+            const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.85, 2.7, 18), transitMat(0xb9c0c8));
+            tank.position.set(2.2 + i * 2.0, 1.5, -d / 2 + 1.1); g.add(tank);
+            solid(2.2 + i * 2.0, -d / 2 + 1.1, 0.95);
+          }
+        }
+        peopleSpots = [[barX - 0.95, -1.6, Math.PI / 2], [barX - 0.95, 2.2, Math.PI / 2],
+          [barX + 1.05, -2.6, -Math.PI / 2], [3.2, -3.4, 2.4], [4.4, 3.2, -2.0], [0.6, 4.6, Math.PI]];
+      } else if (rest.tier === "takeout") {
+        const z = counter("ORDER HERE", -0.8, -d / 2 + 2.2, 0x8a4a2a);
+        menuBoards(["MENU", rest.cuisineLabel || "TODAY", "PICKUP →"]);
+        tBox(g, 5.6, 0.62, -d / 2 + 2.2, 2.6, 1.15, 0.9, 0x39424a); // pickup shelf
+        solidRect(5.6, -d / 2 + 2.2, 1.35, 0.52);
+        for (let i = 0; i < 6; i++) tBox(g, 4.7 + (i % 3) * 0.85, 1.42 + Math.floor(i / 3) * 0.55, -d / 2 + 2.2,
+          0.52, 0.48, 0.36, i % 2 ? 0xd8c4a0 : 0xe4ded2);
+        const glass = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.6, 0.75),
+          new THREE.MeshStandardMaterial({ color: 0x9fc0d4, transparent: true, opacity: 0.32, roughness: 0.15 }));
+        glass.position.set(-2.4, 1.58, z); g.add(glass);
+        for (let i = 0; i < 8; i++) tBox(g, -3.8 + i * 0.4, 1.42, z, 0.28, 0.15, 0.48,
+          [0xd98a32, 0xb33a22, 0xe4d6c2, 0x5a7a3a][i % 4] as number);
+        for (const x of [-2.2, 0.6]) for (const zz of [-0.6, 1.6]) { // queue stanchions
+          tBox(g, x, 0.48, zz, 0.07, 0.95, 0.07, 0x39424a);
+          const knob = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), transitMat(0xc9a45c));
+          knob.position.set(x, 1.0, zz); g.add(knob);
+          solid(x, zz, 0.16);
+        }
+        tBox(g, -0.8, 0.92, -0.6, 2.8, 0.07, 0.07, 0x6e2230);
+        tBox(g, -w / 2 + 0.65, 1.05, 1.6, 0.65, 0.09, 5.2, 0xd8d2c4); // standing ledge
+        solidRect(-w / 2 + 0.65, 1.6, 0.38, 2.65);
+        for (let i = 0; i < 3; i++) {
+          const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.12, 12), transitMat(0xc43a32));
+          seat.position.set(-w / 2 + 1.45, 0.78, 0.2 + i * 1.4); g.add(seat);
+          tBox(g, -w / 2 + 1.45, 0.39, 0.2 + i * 1.4, 0.08, 0.76, 0.08, 0x39424a);
+        }
+        tBox(g, 6.4, 1.05, 1.8, 1.1, 2.1, 0.8, 0x31556b); // drinks cooler
+        for (let r = 0; r < 4; r++) for (let i = 0; i < 4; i++)
+          tBox(g, 6.05 + i * 0.24, 0.45 + r * 0.45, 1.36, 0.16, 0.3, 0.08,
+            [0xc43a32, 0x2f855a, 0xd98a32, 0x9fd4e8][(i + r) % 4] as number);
+        solid(6.4, 1.8, 0.75);
+        if (/chinese|cantonese|sichuan|dim/i.test(rest.cuisineLabel) || /ollie/.test(lname)) {
+          // Chinese takeout, with the few real tables these places keep:
+          // steam table, woks behind glass, menu photos, lanterns.
+          for (let i = 0; i < 5; i++) {
+            const wok = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.28, 0.22, 14), transitMat(0x2c3138));
+            wok.position.set(-4.4 + i * 1.15, 1.18, -d / 2 + 1.0); g.add(wok);
+          }
+          for (let i = 0; i < 10; i++) tBox(g, -5 + i * 1.05, 2.35, -d / 2 + 0.42, 0.82, 0.62, 0.06,
+            [0xd98a32, 0xb33a22, 0x5a7a3a, 0xe4c15c, 0x8a4a2a][i % 5] as number);
+          for (const x of [-4.5, 0, 4.5]) {
+            const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.32, 12, 10), transitMat(0xc2182e));
+            lamp.scale.y = 0.78; lamp.position.set(x, 3.35, 1.2); g.add(lamp);
+            tBox(g, x, 3.85, 1.2, 0.04, 0.7, 0.04, 0x20242c);
+          }
+          for (const [x, zz] of [[1.8, 2.6], [4.9, 2.6], [3.3, 4.7]] as [number, number][]) {
+            table(x, zz, 0.62, 0xe8e2d4); chair(x - 0.95, zz, 0x6e2230); chair(x + 0.95, zz, 0x6e2230, Math.PI);
+            tBox(g, x, 0.92, zz, 0.18, 0.16, 0.18, 0xc2182e); // napkin dispenser
+          }
+          restSeat = { seatU: 0.85, seatV: 2.6, mealU: 1.8, mealV: 2.6 };
+        } else restSeat = { seatU: -w / 2 + 1.45, seatV: 1.6, mealU: -w / 2 + 0.65, mealV: 1.6 };
+        actionU = -0.8; actionV = -d / 2 + 3.6;
+        peopleSpots = [[-2.2, -d / 2 + 1.0, 0], [0.6, -d / 2 + 1.0, 0], [-0.8, 0.4, Math.PI], [3.4, 1.2, -2.4], [5.2, 4.2, 2.8]];
+      } else if (rest.tier === "cafe") {
+        counter("ESPRESSO", -1.2, -d / 2 + 2.2, 0x4a3220);
+        menuBoards(["COFFEE", "TEA · PASTRY", "TODAY"]);
+        const glass = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.62, 0.8),
+          new THREE.MeshStandardMaterial({ color: 0x9fc0d4, transparent: true, opacity: 0.3, roughness: 0.12 }));
+        glass.position.set(2.6, 1.58, -d / 2 + 2.2); g.add(glass);
+        for (let i = 0; i < 10; i++) tBox(g, 1.6 + (i % 5) * 0.5, 1.4 + Math.floor(i / 5) * 0.3, -d / 2 + 2.2,
+          0.34, 0.14, 0.4, [0xd8a45c, 0xb97a35, 0xe4c15c, 0x8a5a3a][i % 4] as number);
+        for (const x of [-3.6, -0.4]) { tBox(g, x, 1.5, -d / 2 + 1.2, 1.3, 0.7, 0.7, 0x9aa1ab); tBox(g, x, 1.18, -d / 2 + 1.62, 0.8, 0.2, 0.18, 0x20242c); }
+        tBox(g, 0, 0.82, 0.6, 5.2, 0.12, 1.4, 0x6a4a2c); // communal table
+        solidRect(0, 0.6, 2.65, 0.78);
+        for (let i = 0; i < 5; i++) { chair(-2.1 + i * 1.05, -0.45, 0x39424a, 0); chair(-2.1 + i * 1.05, 1.65, 0x39424a, Math.PI); }
+        for (const [x, z] of [[-5.6, 3.4], [-1.8, 3.8], [2.2, 3.6], [5.8, 3.2], [5.8, -0.4]] as [number, number][]) {
+          table(x, z, 0.58, 0xe4d6c2); chair(x - 0.9, z); chair(x + 0.9, z, 0x39424a, Math.PI);
+          tBox(g, x + 0.18, 0.94, z, 0.34, 0.04, 0.26, 0x39424a); // a laptop, as is law
+        }
+        tBox(g, -5.8, 0.55, -0.6, 1.0, 0.7, 3.2, 0x31556b);
+        solidRect(-5.8, -0.6, 0.56, 1.65);
+        actionU = -1.2; actionV = -d / 2 + 3.6;
+        restSeat = { seatU: 2.2, seatV: 4.65, mealU: 2.2, mealV: 3.6 };
+        peopleSpots = [[-2.4, -d / 2 + 1.0, 0], [0.4, -d / 2 + 1.0, 0], [-1.2, 1.9, Math.PI], [4.6, 2.2, -2.2], [-4.4, 4.4, 2.6]];
+      } else {
+        // Casual seated dining, themed by the cuisine on record and
+        // sized by mapped seats when the map knows them.
+        const c = `${rest.cuisineLabel} ${place.sub ?? ""}`.toLowerCase();
+        const theme = /italian|pasta/.test(c) ? { accent: 0x9e2b22, cloth: 0xf0e2d4, sign: "TRATTORIA" }
+          : /mexican|taco/.test(c) ? { accent: 0xd96a1e, cloth: 0xf4e3c8, sign: "COCINA" }
+          : /indian|pakistani|bangladeshi/.test(c) ? { accent: 0xb97a35, cloth: 0xead9c0, sign: "KITCHEN" }
+          : /thai|vietnamese/.test(c) ? { accent: 0x2f6a5a, cloth: 0xe6dcc4, sign: "KITCHEN" }
+          : /korean/.test(c) ? { accent: 0x39424a, cloth: 0x4a3a2e, sign: "GRILL" }
+          : /steak/.test(c) ? { accent: 0x5c2c20, cloth: 0xf0e8da, sign: "STEAKHOUSE" }
+          : /mediterranean|greek|turkish|middle/.test(c) ? { accent: 0x2b6a8a, cloth: 0xf2eee0, sign: "KITCHEN" }
+          : /seafood/.test(c) ? { accent: 0x2b5a72, cloth: 0xe8eef0, sign: "RAW BAR" }
+          : { accent: 0x6e4a2c, cloth: 0xece2d0, sign: "DINING ROOM" };
+        tBox(g, 0, 0.155, 0, w - 1.2, 0.035, d - 1.2, theme.accent);
+        actionU = -3.2; actionV = d / 2 - 2.3;
+        tBox(g, -3.2, 0.62, d / 2 - 1.4, 1.3, 1.2, 0.65, 0x4a3220);
+        solidRect(-3.2, d / 2 - 1.4, 0.72, 0.4);
+        const host = textSign(["PLEASE WAIT TO BE SEATED"], 2.6, 0.48, "#20242c", "#ffffff");
+        host.position.set(-3.2, 1.8, d / 2 - 1.1); host.rotation.y = Math.PI; g.add(host);
+        bottleWall(-6.5, -0.5, -d / 2 + 0.62, 2);
+        tBox(g, 3.8, 0.62, -d / 2 + 1.6, 5.6, 1.12, 0.9, 0x4a3220); // bar / pass
+        tBox(g, 3.8, 1.22, -d / 2 + 1.6, 5.8, 0.08, 1.05, 0xd8cfbc);
+        solidRect(3.8, -d / 2 + 1.6, 2.9, 0.58);
+        const pass = textSign([theme.sign], 2.6, 0.55, "#20242c", "#ffd166");
+        pass.position.set(3.8, 2.6, -d / 2 + 0.5); g.add(pass);
+        for (let i = 0; i < 5; i++) {
+          const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.12, 12), transitMat(theme.accent));
+          seat.position.set(1.6 + i * 1.1, 0.8, -d / 2 + 2.6); g.add(seat);
+          tBox(g, 1.6 + i * 1.1, 0.4, -d / 2 + 2.6, 0.08, 0.76, 0.08, 0x39424a);
+        }
+        if (/korean/.test(c)) { // grill tables with hoods
+          for (const [x, z] of [[-4.4, -1.4], [0, -1.6], [4.4, -0.6], [-4.4, 2.6], [0.4, 2.4], [4.6, 3.2]] as [number, number][]) {
+            tBox(g, x, 0.78, z, 1.7, 0.1, 1.2, 0x33261e);
+            const grill = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.06, 18), transitMat(0x20242c));
+            grill.position.set(x, 0.87, z); g.add(grill);
+            tBox(g, x, 2.5, z, 0.16, 1.6, 0.16, 0x9aa1ab);
+            const hood = new THREE.Mesh(new THREE.ConeGeometry(0.5, 0.5, 14), transitMat(0xb9c0c8));
+            hood.position.set(x, 1.85, z); g.add(hood);
+            solidRect(x, z, 0.92, 0.68);
+            chair(x, z - 1.05, 0x39424a, 0); chair(x, z + 1.05, 0x39424a, Math.PI);
+          }
+          restSeat = { seatU: 0.4, seatV: 3.55, mealU: 0.4, mealV: 2.4 };
+        } else {
+          const many = (rest.capacity ?? 48) >= 70;
+          for (const side of [-1, 1]) for (const z of many ? [-2.4, 0.6, 3.4] : [-1.6, 2.2])
+            booth(side * (w / 2 - 1.8), z, theme.accent);
+          const tables: [number, number][] = many
+            ? [[-3.4, -2.6], [0.6, -2.8], [-3.4, 0.8], [0.8, 0.6], [-2.6, 3.8], [1.6, 3.6]]
+            : [[-2.8, -1.8], [1.2, -2.0], [-2.6, 1.8], [1.4, 1.6], [-0.4, 4.2]];
+          tables.forEach(([x, z]) => clothTable(x, z, 0.78, theme.cloth, 0x4a3220));
+          const seatTable = tables[tables.length - 1] as [number, number];
+          restSeat = { seatU: seatTable[0], seatV: seatTable[1] + 1.35, mealU: seatTable[0], mealV: seatTable[1] + 0.3 };
+          if (/italian/.test(c)) for (let i = 0; i < 8; i++)
+            tBox(g, -6.2 + i * 0.5, 2.9, -d / 2 + 0.55, 0.16, 0.5, 0.16, i % 2 ? 0x2f5a3a : 0xc9a45c);
+          if (/mexican/.test(c)) for (let i = 0; i < 9; i++)
+            tBox(g, -5 + i * 1.25, 3.15 - Math.abs(i - 4) * 0.08, 0.4, 0.7, 0.5, 0.04,
+              [0xc43a32, 0xd98a32, 0x2f855a, 0x31556b, 0xc2184d][i % 5] as number);
+          if (/indian/.test(c)) for (let i = 0; i < 7; i++) {
+            const tin = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.3, 12), transitMat(0xc9a45c));
+            tin.position.set(1.8 + i * 0.55, 1.42, -d / 2 + 1.6); g.add(tin);
+          }
+        }
+        peopleSpots = [[-3.2, d / 2 - 0.55, Math.PI], [3.8, -d / 2 + 0.85, 0], [-5.6, -3.6, 2.6], [2.6, -0.4, Math.PI], [5.4, 4.2, -2.2]];
+      }
     } else if (schoolLike) {
       // A school, not an office with a school sign: main hall with lockers
       // and a trophy case, a real classroom on one side, library and
@@ -13716,14 +16354,36 @@ export function createGame(
       // of the same school do not share one room. The center hall stays
       // walkable from the door to the main office.
       const seed = identitySeed;
+      // The DOE's own record first, the map second, a generic school
+      // never: type, grades, enrollment, capacity, the building's real
+      // room functions and whoever shares the building.
+      const doe = matchedSchool(place);
+      const coLocated = doe ? (liveCity?.nearby.schools ?? []).filter((q) => q.building && q.building === doe.building && q.code !== doe.code) : [];
+      const gradesText = doe?.grades ?? traitValue(place, "grades");
+      const category = (doe?.category ?? "").toLowerCase();
+      const college = kind === "college" || kind === "university";
+      const elementary = kind === "kindergarten" || /elementary|early/.test(category)
+        || (!doe && /\b(p\.?s\.?|elementary|primary)\b/i.test(place.name));
+      const middle = /middle|junior|intermediate/.test(category) || (!doe && /\b(m\.?s\.?|i\.?s\.?|j\.?h\.?s\.?|middle)\b/i.test(place.name));
+      const high = /high/.test(category) || (!doe && /high school/i.test(place.name));
+      const rooms = doe?.rooms ?? null;
+      const programs = rooms ? [
+        rooms.science ? "SCIENCE" : null, rooms.art ? "ART STUDIO" : null,
+        rooms.music ? "MUSIC" : null, rooms.computer ? "COMPUTER LAB" : null,
+        rooms.culinary ? "CULINARY" : null, rooms.shop ? "SHOP" : null,
+        rooms.dance ? "DANCE" : null,
+      ].filter(Boolean) as string[] : [];
       const trevor = /trevor day/i.test(place.name);
       const eastCampus = place.x > 600;
       const flip = trevor ? (eastCampus ? 1 : -1) : seed % 2 ? 1 : -1;
       const lockerColors = [0x31556b, 0x6e2230, 0x14532d, 0x8a6a2a, 0x39424a, 0x5a2c55];
       const lockerC = trevor ? (eastCampus ? 0x14532d : 0x6e2230) : lockerColors[seed % lockerColors.length] as number;
       const bannerC = lockerColors[(seed >> 3) % lockerColors.length] as number;
-      const young = kind === "kindergarten";
-      const subjects = young ? ["READING", "ART", "MUSIC", "BLOCKS"] : ["SCIENCE", "MATHEMATICS", "HISTORY", "ENGLISH", "ART STUDIO", "MUSIC"];
+      const young = elementary;
+      const subjects = programs.length ? programs
+        : young ? ["READING", "ART", "MUSIC", "BLOCKS"]
+        : college ? ["SEMINAR", "LECTURE", "SCIENCE", "HISTORY"]
+        : ["SCIENCE", "MATHEMATICS", "HISTORY", "ENGLISH", "ART STUDIO", "MUSIC"];
       const subject = trevor ? (eastCampus ? "SCIENCE" : "ART STUDIO") : subjects[(seed >> 5) % subjects.length] as string;
       const roomSign = (label: string, x: number, z: number, ry = 0, bg = "#20242c") => {
         const b = textSign([label], Math.max(2.2, label.length * 0.34), 0.55, bg, "#ffffff");
@@ -13747,9 +16407,10 @@ export function createGame(
       banner.position.set(0, h - 2.2, d / 2 - 0.3); banner.rotation.y = Math.PI; g.add(banner);
       // Lockers lining both sides of the hall, vents and handles and all.
       for (const side of [-1, 1]) {
-        for (let i = 0; i < 9; i++) {
+        for (let i = 0; i < (college ? 4 : 9); i++) {
           const z = -2.5 + i * 1.02, x = side * 3.6;
-          tBox(g, x, 1.05, z, 0.45, 2.1, 0.95, lockerC);
+          tBox(g, x, young ? 0.72 : 1.05, z, 0.45, young ? 1.35 : 2.1, 0.95,
+            young ? [0xc43a32, 0xd98a32, 0x2f855a, 0x31556b, 0xc9a45c][(i + (side > 0 ? 2 : 0)) % 5] as number : lockerC);
           tBox(g, x - side * 0.24, 1.82, z, 0.03, 0.3, 0.62, 0x20242c);
           tBox(g, x - side * 0.24, 0.35, z, 0.03, 0.24, 0.62, 0x20242c);
           tBox(g, x - side * 0.26, 1.15, z + 0.32, 0.05, 0.3, 0.07, 0xc9a45c);
@@ -13796,8 +16457,9 @@ export function createGame(
       globe.position.set(cs * 11.6, 1.45, -4.5); globe.rotation.z = 0.4; g.add(globe);
       tBox(g, cs * 11.6, 1.12, -4.5, 0.3, 0.1, 0.3, 0x39424a);
       const deskC = young ? 0xd98a32 : 0xcbb894;
-      for (let r = 0; r < 3; r++) for (let c = 0; c < 4; c++) {
-        const x = cs * (6.2 + r * 1.7), z = -6.2 + c * 1.85;
+      const crowded = (doe?.utilization ?? 0) >= 100;
+      for (let r = 0; r < (crowded ? 4 : 3); r++) for (let c = 0; c < 4; c++) {
+        const x = cs * (5.6 + r * (crowded ? 1.45 : 1.7)), z = -6.2 + c * 1.85;
         tBox(g, x, 0.74, z, 0.95, 0.07, 0.7, deskC);
         for (const a of [-0.4, 0.4]) for (const b of [-0.28, 0.28]) tBox(g, x + a, 0.37, z + b, 0.06, 0.72, 0.06, 0x39424a);
         tBox(g, x + ((seed + r + c) % 3 - 1) * 0.15, 0.82, z, 0.34, 0.06, 0.26,
@@ -13822,8 +16484,29 @@ export function createGame(
         tBox(g, x + 0.45, 0.75, 1.05, 0.07, 1.6, 0.07, 0x6a4a2c);
         solid(x, 0.95, 0.55);
       }
+      if (subject === "COMPUTER LAB") for (let i = 0; i < 6; i++) {
+        const x = cs * (6.2 + (i % 3) * 1.8), z = -7.4 + Math.floor(i / 3) * 8.2;
+        tBox(g, x, 1.08, z, 0.68, 0.46, 0.06, 0x20242c);
+        tBox(g, x, 1.08, z + 0.05, 0.6, 0.38, 0.03, 0x31556b);
+        tBox(g, x, 0.8, z + 0.3, 0.55, 0.04, 0.22, 0x39424a);
+      }
+      if (subject === "MUSIC") {
+        tBox(g, cs * 11.8, 0.68, 0.4, 0.75, 1.3, 1.7, 0x1c1410); // upright piano
+        tBox(g, cs * 11.3, 0.78, 0.4, 0.24, 0.07, 1.4, 0xf4f0e4);
+        solidRect(cs * 11.8, 0.4, 0.45, 0.9);
+        for (let i = 0; i < 5; i++) {
+          tBox(g, cs * (6.4 + i * 1.1), 0.75, 0.9, 0.05, 1.1, 0.05, 0x39424a);
+          tBox(g, cs * (6.4 + i * 1.1), 1.35, 0.9, 0.5, 0.38, 0.04, 0xf2eee4);
+        }
+      }
+      if (subject === "CULINARY" || subject === "SHOP") for (const z of [-7.6, 0.6]) {
+        tBox(g, cs * 8.4, 0.55, z, 4.6, 0.95, 1.1, 0x9aa1ab);
+        solidRect(cs * 8.4, z, 2.35, 0.62);
+        for (let i = 0; i < 5; i++) tBox(g, cs * 8.4 - 1.7 + i * 0.85, 1.12, z, 0.5, 0.16, 0.6,
+          subject === "CULINARY" ? 0x20242c : 0xd98a32);
+      }
       // Library corner, front of the classroom side: stacks and reading tables.
-      roomSign("LIBRARY", cs * 8.6, 3.0);
+      roomSign(rooms && !rooms.library ? "READING ROOM" : "LIBRARY", cs * 8.6, 3.0);
       for (const x of [cs * 12.6, cs * 10.2]) {
         tBox(g, x, 1.35, 6.4, 0.65, 2.7, 5.2, 0x4a3220);
         for (let y = 0.5; y < 2.6; y += 0.52) for (let i = 0; i < 9; i++)
@@ -13834,7 +16517,7 @@ export function createGame(
       for (const z of [4.6, 7.6]) { table(cs * 7.4, z, 1.0, 0x6a4a2c); chair(cs * 6.1, z); chair(cs * 8.7, z, 0x39424a, Math.PI); }
       // Gym at the back of the other side: court floor, hoop, folded bleachers.
       const gs = -flip;
-      roomSign("GYMNASIUM", gs * 8.6, -6.4);
+      roomSign(rooms && !rooms.gym ? (rooms.auditorium ? "AUDITORIUM" : "MULTIPURPOSE") : "GYMNASIUM", gs * 8.6, -6.4);
       tBox(g, gs * 8.7, 0.16, -3.6, 9.4, 0.05, 8.6, 0xc8a06a);
       for (let i = 0; i < 7; i++) tBox(g, gs * 8.7, 0.195, -7.4 + i * 1.25, 9.4, 0.012, 0.06, 0xa87f4e);
       tBox(g, gs * 8.7, 0.2, -3.6, 8.6, 0.014, 0.12, 0xf2eee4);
@@ -13869,7 +16552,7 @@ export function createGame(
       }
       solidRect(gs * 12.4, -3.6, 1.0, 3.8);
       // Cafeteria, front of the gym side: long tables, benches, serving line.
-      roomSign("CAFETERIA", gs * 8.6, 2.2);
+      roomSign(college ? "COMMONS" : rooms && !rooms.cafeteria ? "LUNCH ROOM" : "CAFETERIA", gs * 8.6, 2.2);
       tBox(g, gs * 12.7, 0.65, 6.2, 1.2, 1.1, 6.4, 0x9aa1ab);
       tBox(g, gs * 12.7, 1.55, 6.2, 1.0, 0.07, 6.4, 0xdde3e8);
       for (let i = 0; i < 6; i++) tBox(g, gs * 12.7, 1.28, 3.8 + i * 0.95, 0.7, 0.14, 0.7,
@@ -13882,22 +16565,281 @@ export function createGame(
         for (let i = 0; i < 4; i++) if ((seed + i + Math.round(z)) % 3) tBox(g, gs * 8.2 - 1.6 + i * 1.05, 0.87, z + (i % 2 ? 0.28 : -0.28), 0.42, 0.05, 0.3, 0xc43a32);
         solidRect(gs * 8.2, z, 2.4, 0.75);
       }
+      {
+        // The directory by the main office says what the record says.
+        const lines = doe ? [
+          `${doe.code} · ${doe.category ?? doe.type ?? "Public school"}`,
+          [gradesText ? `Grades ${gradesText}` : null,
+           doe.enrollment ? `${doe.enrollment.toLocaleString()} students` : null,
+           doe.utilization ? `${doe.utilization}% of capacity` : null].filter(Boolean).join(" · "),
+          [doe.building ? `Building ${doe.building}` : null,
+           rooms ? `${rooms.classrooms} classrooms` : null,
+           programs.length ? programs.slice(0, 3).join(" · ").toLowerCase() : null].filter(Boolean).join(" · "),
+          coLocated.length ? `Shares the building: ${coLocated.map((q) => q.code).join(", ")}` : (doe.enrollmentAsOf ? `DOE record ${doe.enrollmentAsOf}` : "DOE record"),
+        ] : [
+          place.name,
+          [traitValue(place, "operator"), gradesText ? `Grades ${gradesText}` : null,
+           traitValue(place, "religion")].filter(Boolean).join(" · ") || kindLabel(kind),
+          place.address ?? "",
+        ];
+        const board = textSign(lines.filter(Boolean), 5.2, 1.5, "#171c24", "#e8e2d2");
+        board.position.set(-3.55, 2.5, -6.2); board.rotation.y = Math.PI / 2; g.add(board);
+        if (rooms?.nurse) {
+          const nurse = textSign(["NURSE"], 1.4, 0.42, "#e8e2d2", "#9e2b22");
+          nurse.position.set(3.55, 2.6, -6.2); nurse.rotation.y = -Math.PI / 2; g.add(nurse);
+          tBox(g, 3.5, 2.05, -6.2, 0.06, 0.5, 0.16, 0xc43a32);
+          tBox(g, 3.5, 2.05, -6.2, 0.06, 0.16, 0.5, 0xc43a32);
+        }
+        if (rooms?.guidance) {
+          const gd = textSign(["GUIDANCE"], 1.8, 0.42, "#20242c", "#ffffff");
+          gd.position.set(3.55, 2.6, -4.4); gd.rotation.y = -Math.PI / 2; g.add(gd);
+        }
+      }
       peopleSpots = [
         [-1.2, -d / 2 + 1.0, 0], [1.4, -d / 2 + 1.0, 0],
         [cs * 10.6, -3.4, cs > 0 ? -Math.PI / 2 : Math.PI / 2],
         [cs * 7.4, 5.9, 2.4], [gs * 8.7, -4.6, Math.PI], [gs * 6.2, 5.4, -1.2],
         [1.6, 3.4, Math.PI], [-1.7, 6.8, 0.4],
       ];
-      detail = `${place.name} · lockers · ${subject.toLowerCase()} classroom · library · gym · cafeteria`;
-    } else if (["office","public_building","police","fire_station","townhall","courthouse","community_centre","social_facility","post_office","ticket_office","optician","photo_studio"].includes(kind)) {
-      counter(kind==="post_office"?"POSTAL COUNTER":kind==="ticket_office"?"TICKETS":"RECEPTION");
-      for(const x of[-4.5,4.5])for(const z of[0,3]){tBox(g,x,0.78,z,2.6,0.1,1.1,0xd8d2c4);tBox(g,x,0.4,z,2.3,0.7,0.9,0x5a6672);tBox(g,x-0.5,1.2,z-0.2,0.75,0.5,0.06,0x20242c);chair(x+0.6,z+0.9,0x39424a,Math.PI);solidRect(x,z,1.3,0.6);}
+      detail = doe
+        ? `${doe.code} · ${doe.category ?? doe.type ?? "public school"}${gradesText ? ` · grades ${gradesText}` : ""}${doe.enrollment ? ` · ${doe.enrollment.toLocaleString()} students${doe.utilization ? `, ${doe.utilization}% of capacity` : ""}` : ""}${doe.building ? ` · building ${doe.building}` : ""}${coLocated.length ? ` · shares it with ${coLocated.map((q) => q.name).join(", ")}` : ""} · ${subject.toLowerCase()}${rooms ? ` · ${rooms.classrooms} classrooms in the DOE room record` : ""}`
+        : `${place.name} · ${college ? "seminar rooms · library · commons" : young ? "cubbies · reading rug · gym · cafeteria" : high ? `lockers · ${subject.toLowerCase()} · library · gym · cafeteria` : middle ? `lockers · ${subject.toLowerCase()} · library · gym · cafeteria` : `lockers · ${subject.toLowerCase()} classroom · library · gym · cafeteria`}${traitValue(place, "operator") ? ` · ${traitValue(place, "operator")}` : ""}${gradesText ? ` · grades ${gradesText}` : ""}`;
+    } else if (kind === "police") {
+      detail = "Precinct desk · report room · holding cells · lockers · evidence door";
+      wallSign("PRECINCT", 0, 4.2, -d / 2 + 0.28, 5.2, 0, "#17243f");
+      counter("DESK OFFICER", -4.5, -6.6, 0x2c3a55); actionU = -4.5; actionV = -4.7;
+      elevatorBank(8.8, -d / 2 + 0.42);
+      for (const [x,z] of [[-8.5,-1.5],[-5.2,-1.5],[-8.5,2.2],[-5.2,2.2],[-6.8,5.8]] as [number,number][]) workDesk(x,z,0,0x39424a);
+      lockerRow(-w / 2 + 0.45, 1.5, 10, Math.PI / 2, 0x2c3a55);
+      for (const z of [-2.8, 0.6, 4.0]) {
+        tBox(g, 9.6, 1.45, z, 3.4, 2.9, 0.18, 0x9aa1ab);
+        for (let i = 0; i < 11; i++) tBox(g, 7.9, 1.45, z - 1.45 + i * 0.29, 0.06, 2.9, 0.06, 0x39424a);
+        tBox(g, 9.8, 0.45, z, 2.6, 0.18, 0.8, 0x6d767e);
+        solidRect(9.6, z, 1.8, 1.65);
+      }
+      wallSign("HOLDING", 9.5, 3.35, -4.7, 3.4, 0, "#17243f");
+      wallSign("EVIDENCE · AUTHORIZED", 2.5, 3.1, -d / 2 + 0.3, 4.6, 0, "#17243f");
+      for (const x of [-1.5, 0.5, 2.5]) chair(x, 5.8, 0x2c3a55, Math.PI);
+      peopleSpots = [[-5.8,-8,0],[-3.2,-8,0],[-6.8,0.4,2.6],[0,-3.5,Math.PI],[4.8,3.5,-2.2],[-1,3.8,0.5]];
+    } else if (kind === "fire_station") {
+      detail = "Apparatus floor · engine · lockers · watch desk · day room · pole";
+      for (const x of [-6.5, 0, 6.5]) {
+        tBox(g, x, 2.15, -d / 2 + 0.28, 5.2, 4.3, 0.18, 0x8b959c);
+        for (let i = 0; i < 6; i++) tBox(g, x, 0.45 + i * 0.68, -d / 2 + 0.42, 5.0, 0.08, 0.06, 0x5a6672);
+        for (const dx of [-1.6, 0, 1.6]) tBox(g, x + dx, 3.25, -d / 2 + 0.44, 1.15, 0.7, 0.05, 0x22384a);
+      }
+      counter("WATCH DESK", -8, 5.8, 0x5a2c24); actionU = -8; actionV = 3.9;
+      // Engine on the apparatus floor: cab, body, ladder, hose bed, wheels.
+      const truck = new THREE.Group(); truck.position.set(2.8, 0, -0.5); truck.rotation.y = 0.04; g.add(truck);
+      tBox(truck, 0, 1.15, -1.2, 2.45, 1.85, 6.6, 0xb42318);
+      tBox(truck, 0, 1.25, 3.25, 2.35, 2.05, 2.3, 0xc42a24);
+      tBox(truck, 0, 1.75, 4.42, 1.9, 0.85, 0.08, 0x1b2838);
+      tBox(truck, 0, 2.35, -1.2, 1.7, 0.28, 6.2, 0xd8dbe0);
+      for (let i = 0; i < 12; i++) tBox(truck, 0, 2.58, -4 + i * 0.52, 1.15, 0.07, 0.08, 0x9aa1ab);
+      for (const sx of [-1.26, 1.26]) for (const z of [-3.4, -1.2, 1.0]) tBox(truck, sx, 1.05, z, 0.06, 1.15, 1.65, 0xd8dbe0);
+      for (const [x,z] of [[-1.15,3.2],[1.15,3.2],[-1.15,-2.8],[1.15,-2.8]] as [number,number][]) {
+        const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.52,0.52,0.34,18), transitMat(0x141519));
+        wheel.rotation.z = Math.PI / 2; wheel.position.set(x, 0.55, z); truck.add(wheel);
+      }
+      const fdny = textSign(["FIRE"], 2.4, 0.55, "#8e1f1f", "#ffffff");
+      fdny.position.set(1.3, 1.75, -0.5); fdny.rotation.y = Math.PI / 2; truck.add(fdny);
+      solidRect(2.8, -0.5, 1.35, 4.7);
+      lockerRow(-w / 2 + 0.45, -1, 12, Math.PI / 2, 0x6e2f28);
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.055,0.055,5.6,12), transitMat(0xc9a45c));
+      pole.position.set(8.8, 2.8, 4.8); g.add(pole); solid(8.8, 4.8, 0.18);
+      couch(8.5, 7.2, 0, 0x6e2f28); table(8.5, 5.6, 0.85, 0x8a6a48);
+      for (const x of [-4.5, -2.5, 7.5, 9.5]) { tBox(g, x, 0.65, 7.6, 0.75, 1.3, 0.55, 0x20242c); tBox(g, x, 1.45, 7.6, 0.62, 0.28, 0.48, 0xd96a1e); }
+      peopleSpots = [[-8.8,7.2,Math.PI],[-6.8,4.2,2.6],[0,4.8,Math.PI],[6.2,1.5,-2.4],[8.5,3.2,0.4]];
+    } else if (kind === "post_office") {
+      detail = "Postal counter · queue · PO boxes · parcel carts · self-service";
+      wallSign("UNITED STATES POSTAL SERVICE", 0, 4.15, -d / 2 + 0.28, 8.2, 0, "#17456e");
+      counter("POSTAL COUNTER", 0, -6.6, 0x31556b); actionV = -4.7;
+      for (const side of [-1, 1]) for (let r = 0; r < 6; r++) for (let i = 0; i < 12; i++) {
+        tBox(g, side * (w / 2 - 0.28), 0.55 + r * 0.42, -4.8 + i * 0.72, 0.16, 0.34, 0.62, (i + r) % 3 ? 0xb9c0c8 : 0x8b959c);
+      }
+      for (const x of [-2.2, 2.2]) for (const z of [-2.8, -0.6, 1.6, 3.8]) {
+        tBox(g, x, 0.5, z, 0.09, 1.0, 0.09, 0x39424a); solid(x, z, 0.14);
+      }
+      for (const z of [-1.7, 0.5, 2.7]) tBox(g, -2.2, 0.92, z, 0.06, 0.08, 2.1, 0x17456e);
+      for (const [x,z] of [[-7.5,4.8],[-5.2,5.6],[6.8,4.8],[8.8,6.2]] as [number,number][]) {
+        tBox(g, x, 0.65, z, 1.5, 1.05, 1.0, 0x8b959c);
+        for (let i = 0; i < 5; i++) tBox(g, x - 0.5 + (i % 3) * 0.5, 1.35 + Math.floor(i / 3) * 0.42, z, 0.42, 0.36, 0.55, 0xb8a888);
+        solidRect(x, z, 0.82, 0.58);
+      }
+      for (const x of [-7.5, 7.5]) { tBox(g, x, 1.1, -6.4, 1.15, 2.2, 0.65, 0x17456e); tBox(g, x, 1.55, -6.02, 0.82, 0.62, 0.06, 0x9fd4e8); solidRect(x,-6.4,0.65,0.4); }
+      peopleSpots = [[-1.5,-8,0],[1.5,-8,0],[0,-1.8,Math.PI],[0,0.8,Math.PI],[-5.5,2.5,2.4],[5.5,1.5,-2.4]];
+    } else if (kind === "courthouse") {
+      detail = "Security · clerk windows · courtroom · jury box · elevators";
+      wallSign("COURT", 0, 4.5, -d / 2 + 0.28, 4.6, 0, "#39424a");
+      counter("CLERK", -7.5, -6.6, 0x4a3a2c); actionU = -7.5; actionV = -4.7;
+      elevatorBank(9.2, -d / 2 + 0.42);
+      for (const x of [-3.2, 3.2]) {
+        tBox(g, x - 0.65, 1.25, 6.8, 0.18, 2.5, 0.55, 0x39424a);
+        tBox(g, x + 0.65, 1.25, 6.8, 0.18, 2.5, 0.55, 0x39424a);
+        tBox(g, x, 2.58, 6.8, 1.5, 0.18, 0.55, 0x20242c);
+        solidRect(x - 0.65, 6.8, 0.16, 0.35); solidRect(x + 0.65, 6.8, 0.16, 0.35);
+      }
+      wallSign("SECURITY", 0, 3.25, 6.8, 3.4, Math.PI, "#20242c");
+      tBox(g, 3.5, 0.85, -6.8, 5.8, 1.45, 1.15, 0x4a3220);
+      tBox(g, 3.5, 1.75, -7.5, 2.2, 1.1, 0.55, 0x5a4030);
+      const seal = new THREE.Mesh(new THREE.CylinderGeometry(0.72,0.72,0.08,24), transitMat(0xc9a45c));
+      seal.rotation.x = Math.PI / 2; seal.position.set(3.5, 3.35, -d / 2 + 0.35); g.add(seal);
+      solidRect(3.5, -6.8, 3.0, 0.7);
+      for (const z of [-3.8, -1.8, 0.2, 2.2]) for (const x of [0.5, 6.5]) {
+        tBox(g, x, 0.55, z, 4.6, 0.5, 0.7, 0x5a4030); tBox(g, x, 1.0, z + 0.38, 4.6, 0.85, 0.14, 0x4a3220);
+        solidRect(x, z, 2.35, 0.45);
+      }
+      for (let i = 0; i < 6; i++) chair(10.2, -3.5 + i * 1.05, 0x39424a, -Math.PI / 2);
+      tBox(g, 9.2, 0.65, -0.9, 0.16, 1.1, 6.4, 0x4a3220); solidRect(9.2,-0.9,0.14,3.2);
+      peopleSpots = [[-8.5,-8,0],[-6.3,-8,0],[3.5,-5.2,0],[-2.2,5.4,Math.PI],[2.2,5.4,Math.PI],[-6.5,1.5,2.4]];
+    } else if (["townhall","public_building","embassy"].includes(kind)) {
+      detail = kind === "embassy" ? "Security · consular windows · flags · waiting · elevators" : "Public counter · service windows · directory · waiting · elevators";
+      counter(kind === "embassy" ? "CONSULAR WINDOWS" : "PUBLIC COUNTER", -3.5, -6.6, 0x4c5566);
+      actionU = -3.5; actionV = -4.7; elevatorBank(8.8, -d / 2 + 0.42);
+      for (let i = 0; i < 5; i++) {
+        const x = -7.5 + i * 2.0;
+        tBox(g, x, 2.0, -6.7, 1.65, 1.55, 0.08, 0x9fc0d4);
+        wallSign(String(i + 1), x, 3.05, -6.55, 0.7, 0, "#101820", "#ffd166");
+      }
+      wallSign("DIRECTORY", -w / 2 + 0.3, 2.7, 0, 3.2, Math.PI / 2, "#101820");
+      for (const [x,z] of [[-7.5,0],[-4,0],[-7.5,3.5],[-4,3.5],[5,2.5]] as [number,number][]) workDesk(x,z,0,0x5a6672);
+      for (const z of [1.2, 3.2, 5.2]) for (const x of [1.5, 3.3, 8.5, 10.2]) chair(x,z,0x31556b,Math.PI);
+      for (const x of [-1.2, 1.2]) { tBox(g, x, 1.8, -8.2, 0.06, 3.6, 0.06, 0x8a6a42); tBox(g, x + 0.55, 3.15, -8.2, 1.05, 0.68, 0.04, x < 0 ? 0x31556b : 0xc43a32); }
+      peopleSpots = [[-5,-8,0],[-2,-8,0],[-6,1.8,2.6],[0,-2.5,Math.PI],[6.5,5,-2.2],[2.5,6.5,0.4]];
+    } else if (["community_centre","social_facility"].includes(kind)) {
+      detail = kind === "social_facility" ? "Help desk · pantry · counseling rooms · waiting" : "Front desk · classrooms · bulletin board · pantry · neighbors";
+      counter(kind === "social_facility" ? "HELP DESK" : "FRONT DESK", -5, -6.6, 0x2f5a3a);
+      actionU = -5; actionV = -4.7; elevatorBank(9.2, -d / 2 + 0.42);
+      wallSign("THIS WEEK", -w / 2 + 0.3, 2.8, 0.5, 3.6, Math.PI / 2, "#2f5a3a");
+      for (let i = 0; i < 18; i++) tBox(g, -w / 2 + 0.38, 1.35 + (i % 3) * 0.62, -1.8 + Math.floor(i / 3) * 0.78, 0.05, 0.48, 0.58,
+        [0xffd166,0x9fd4e8,0xffb3c1,0xe4e0d4,0xb7e4c7][i % 5] as number);
+      for (const [x,z] of [[-5.5,0],[-1.5,0],[-5.5,4],[-1.5,4]] as [number,number][]) {
+        tBox(g, x, 0.78, z, 2.7, 0.1, 1.25, 0xd8d2c4); solidRect(x,z,1.4,0.7);
+        chair(x - 0.8, z - 1.05, 0x2f5a3a, 0); chair(x + 0.8, z + 1.05, 0x31556b, Math.PI);
+      }
+      shelves([0xc43a32,0xd8a45c,0x2f855a,0x31556b,0xe4e0d4], "PANTRY");
+      couch(6.5, 6.5, 0, 0x2f5a3a); couch(1.5, 6.5, 0, 0x31556b);
+      peopleSpots = [[-6.2,-8,0],[-3.8,-8,0],[-3.5,2,2.6],[3.5,0.5,-2.4],[6.5,4,Math.PI],[0,4.8,0.5]];
+    } else if (kind === "parking_garage") {
+      detail = "Parking deck · booth · ramps · parked cars · elevator and stairs";
+      wallSign("PARKING", 0, 4.6, -d / 2 + 0.28, 5.4, 0, "#17456e");
+      tBox(g, -8.5, 1.25, 6.8, 2.4, 2.5, 2.0, 0xd8dbe0);
+      tBox(g, -8.5, 1.65, 5.75, 1.8, 0.85, 0.08, 0x22384a);
+      wallSign("PAY HERE", -8.5, 2.85, 5.7, 2.2, Math.PI, "#17456e");
+      solidRect(-8.5, 6.8, 1.3, 1.1); actionU = -8.5; actionV = 4.4;
+      elevatorBank(12.2, -d / 2 + 0.42, 0, "DECKS · ELEVATOR");
+      for (const x of [-10, -3.5, 3.5, 10]) for (const z of [-5, 1.5, 7]) {
+        tBox(g, x, 3.2, z, 0.72, 6.4, 0.72, 0x9aa1ab);
+        tBox(g, x, 0.65, z, 0.8, 1.3, 0.8, 0xf6c90e); solid(x,z,0.52);
+      }
+      for (let i = 0; i < 9; i++) {
+        const x = -12 + i * 3.0;
+        tBox(g, x, 0.16, -7.4, 0.1, 0.025, 4.8, 0xf2eee4);
+        if (i % 4 !== 2 && x < 8) parkedCarBody(x + 1.45, -7.2, 0, [0x31556b,0xb9bdc4,0x20242c,0x6e2230,0x2f5a3a][i % 5] as number);
+        tBox(g, x, 0.16, 3.8, 0.1, 0.025, 4.8, 0xf2eee4);
+        if (i % 3 !== 1 && x > -7) parkedCarBody(x + 1.45, 3.8, Math.PI, [0xe4e0d4,0x17456e,0x8a6a48,0x39424a][i % 4] as number);
+      }
+      const ramp = tBox(g, 8.5, 1.15, 7.6, 8.5, 0.22, 3.4, 0x6d767e); ramp.rotation.z = -0.18;
+      wallSign("UP ↑", 8.5, 3.4, 5.7, 2.4, Math.PI, "#20242c", "#ffd166");
+      solidRect(8.5, 7.6, 4.3, 1.8);
+      peopleSpots = [[-6.5,5.2,2.6],[0,-1.5,Math.PI],[6.5,-1.5,-2.4],[11,1.5,0.4]];
+    } else if (kind === "warehouse") {
+      detail = "Warehouse · rack aisles · loading dock · forklift · cage office";
+      for (const x of [-9, -3, 3, 9]) {
+        tBox(g, x, 2.0, -d / 2 + 0.28, 4.4, 4.0, 0.18, 0x8b959c);
+        for (let i = 0; i < 6; i++) tBox(g, x, 0.4 + i * 0.64, -d / 2 + 0.42, 4.2, 0.07, 0.06, 0x5a6672);
+      }
+      counter("DOCK OFFICE", -10.5, 6.8, 0x39424a); actionU = -10.5; actionV = 4.9;
+      elevatorBank(13.2, -d / 2 + 0.42, 0, "FREIGHT ELEVATOR");
+      for (const x of [-8.5, -2.8, 2.8, 8.5]) { palletRack(x, -2.5, Math.PI / 2); palletRack(x, 4.2, Math.PI / 2); }
+      // Forklift in the cross aisle.
+      const fork = new THREE.Group(); fork.position.set(0, 0, 0.8); fork.rotation.y = Math.PI / 2; g.add(fork);
+      tBox(fork, 0, 0.65, -0.4, 1.15, 0.85, 2.0, 0xd96a1e);
+      for (const x of [-0.52, 0.52]) for (const z of [-1.15, 0.35]) tBox(fork, x, 1.55, z, 0.08, 1.9, 0.08, 0x20242c);
+      tBox(fork, 0, 2.55, -0.4, 1.2, 0.1, 1.7, 0x20242c);
+      for (const x of [-0.48, 0.48]) { tBox(fork, x, 1.65, 0.75, 0.1, 3.3, 0.1, 0x39424a); tBox(fork, x, 0.12, 1.55, 0.14, 0.06, 1.7, 0x9aa1ab); }
+      for (const [x,z] of [[-0.58,0.35],[0.58,0.35],[-0.58,-1.1],[0.58,-1.1]] as [number,number][]) {
+        const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.34,0.34,0.22,14), transitMat(0x141519));
+        wheel.rotation.z = Math.PI / 2; wheel.position.set(x,0.36,z); fork.add(wheel);
+      }
+      solidRect(0, 0.8, 1.8, 0.75);
+      peopleSpots = [[-11.5,8.2,Math.PI],[-5.5,0.8,2.6],[5.5,0.8,-2.6],[11.5,5,0.4],[0,7.5,Math.PI]];
+    } else if (kind === "construction") {
+      detail = "Construction site · site office · scaffold · hoist · materials · barriers";
+      tBox(g, -10.5, 1.45, 6.5, 6.4, 2.9, 2.5, 0xd8dbe0);
+      tBox(g, -10.5, 1.8, 5.18, 1.2, 2.1, 0.08, 0x31556b);
+      for (const x of [-12.8, -8.2]) tBox(g, x, 1.9, 5.18, 1.25, 0.8, 0.06, 0x22384a);
+      wallSign("SITE OFFICE", -10.5, 3.25, 5.15, 3.4, Math.PI, "#20242c", "#ffd166");
+      solidRect(-10.5, 6.5, 3.3, 1.35); actionU = -10.5; actionV = 4.2;
+      elevatorBank(13.2, -d / 2 + 0.42, 0, "HOIST");
+      for (let level = 0; level < 4; level++) {
+        tBox(g, 3.5, 0.35 + level * 1.55, -7.8, 15, 0.16, 1.25, 0x8a6a48);
+        for (let i = 0; i < 8; i++) tBox(g, -3.5 + i * 2.0, 0.8 + level * 1.55, -7.8, 0.09, 1.65, 0.09, 0x6d767e);
+        tBox(g, 3.5, 1.25 + level * 1.55, -7.15, 15, 0.07, 0.07, 0xd96a1e);
+      }
+      solidRect(3.5, -7.8, 7.6, 0.75);
+      for (const [x,z,c] of [[-7,-2,0xb8a888],[-3.5,-2.5,0x8b959c],[1,-2,0xd8d2c4],[7,-2.5,0x6d767e],[10.5,1,0xb8a888]] as [number,number,number][]) {
+        for (let i = 0; i < 4; i++) tBox(g, x, 0.35 + i * 0.42, z, 2.7 - i * 0.18, 0.36, 1.25, c);
+        solidRect(x,z,1.45,0.72);
+      }
+      for (let i = 0; i < 9; i++) {
+        const x = -6 + i * 1.8;
+        const cone = new THREE.Mesh(new THREE.ConeGeometry(0.28,0.72,14), transitMat(0xd96a1e));
+        cone.position.set(x,0.48,2.8 + (i % 2) * 0.25); g.add(cone); solid(x,2.8,0.22);
+      }
+      for (const x of [-1, 4, 9]) { tBox(g, x, 0.65, 6.8, 3.2, 1.1, 0.35, 0x39424a); tBox(g, x, 0.85, 6.58, 3.0, 0.28, 0.06, 0xf6c90e); solidRect(x,6.8,1.65,0.25); }
+      peopleSpots = [[-8,4.2,2.6],[-2,0.8,Math.PI],[4.5,0.5,-2.4],[10,4.5,0.4],[0,5.2,Math.PI]];
+    } else if (["office","ticket_office","optician","photo_studio"].includes(kind)) {
+      counter(kind==="ticket_office"?"TICKETS":kind==="optician"?"OPTICIAN":kind==="photo_studio"?"PHOTO COUNTER":"RECEPTION");
+      for(const x of[-4.5,4.5])for(const z of[0,3])workDesk(x,z,0,0x5a6672);
       shelves([0xe4e0d4,0x31556b,0x39424a]);
+    } else if (kind === "copyshop" || /copy shop|printing|print shop|fedex office|ups store/.test(lname)) {
+      detail = "Copiers · paper · binding · pickup shelf — print something";
+      counter("PRINTING", 0, -d / 2 + 2.2, 0x31556b);
+      for (const [x, z, ry] of [[-5.6, -1, 0], [-5.6, 2.2, 0], [5.6, -1, 0], [5.6, 2.2, 0], [0, -d / 2 + 0.9, 0]] as [number, number, number][]) {
+        void ry;
+        tBox(g, x, 0.58, z, 2.2, 1.05, 1.0, 0xd8dbe0);
+        tBox(g, x, 1.16, z, 1.9, 0.12, 0.85, 0x39424a);
+        tBox(g, x + 0.6, 1.32, z + 0.3, 0.55, 0.08, 0.4, 0x20242c);
+        tBox(g, x - 0.3, 1.26, z, 0.7, 0.05, 0.5, 0xffffff);
+        for (let i = 0; i < 3; i++) tBox(g, x, 0.25 + i * 0.28, z + 0.52, 1.7, 0.05, 0.06, 0x9aa1ab);
+        solidRect(x, z, 1.15, 0.58);
+      }
+      const menu = textSign(["COPIES · PRINTING · BINDING", "posters · scans · shipping"], 6.4, 0.9, "#17456e", "#ffffff");
+      menu.position.set(0, 2.9, -d / 2 + 0.35); g.add(menu);
+      for (let i = 0; i < 8; i++) tBox(g, -6.8 + (i % 4) * 0.55, 0.5 + Math.floor(i / 4) * 0.55, 4.6, 0.45, 0.45, 0.6, 0xe4e0d4);
+      for (let i = 0; i < 5; i++) tBox(g, 4.4 + i * 0.62, 1.5, 4.8, 0.5, 0.75, 0.08,
+        [0xc43a32, 0x2b6cb0, 0xd8a45c, 0x2f855a, 0x7a3a6e][i] as number);
+      actionV = -d / 2 + 3.8;
+    } else if (["tobacco", "e-cigarette", "cannabis"].includes(kind) || /vape|smoke shop|dispensary|tobacco/.test(lname)) {
+      const weedShop = kind === "cannabis" || /dispensary|cannabis/.test(lname);
+      detail = weedShop ? "Licensed dispensary · glass cases · budtender counter" : "Vape and smoke shop · glass counter · wall of small boxes";
+      counter(weedShop ? "BUDTENDER" : "COUNTER", 0, -d / 2 + 2.2, weedShop ? 0x2f5a3a : 0x22262e);
+      const glass = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.65, 0.9),
+        new THREE.MeshStandardMaterial({ color: 0x9fc0d4, transparent: true, opacity: 0.28, roughness: 0.12 }));
+      glass.position.set(0, 1.62, -d / 2 + 2.2); g.add(glass);
+      for (let r = 0; r < 5; r++) for (let i = 0; i < 18; i++)
+        tBox(g, -6.4 + i * 0.75, 0.7 + r * 0.52, -d / 2 + 0.55, 0.5, 0.38, 0.22,
+          (weedShop ? [0x2f5a3a, 0xd8cfc0, 0xc9a45c, 0x39424a, 0x5a7a3a] : [0xc43a32, 0x2b6cb0, 0xd98a32, 0x7a3a6e, 0x2f855a])[(i + r) % 5] as number);
+      const neon = textSign([weedShop ? "LICENSED · 21+" : "VAPE · SMOKE · 21+"], 4.6, 0.7, "#101820", weedShop ? "#7ac74f" : "#4dd4e8");
+      neon.position.set(0, 3.35, -d / 2 + 0.35); g.add(neon);
+      shelves(weedShop ? [0x2f5a3a, 0xd8cfc0, 0xc9a45c] : [0xc43a32, 0x2b6cb0, 0xd98a32, 0x7a3a6e]);
+      actionV = -d / 2 + 3.8;
     } else {
       // Retail that really is retail: grocery, pharmacy, gifts, sports.
       counter("CHECKOUT");
       shelves(kind==="pharmacy"?[0xe4e0d4,0x2f855a,0x9fd4e8,0xc43a32]:[0xc43a32,0x2b6cb0,0xd8a45c,0x2f855a,0xe4e0d4]);
       for(const x of[-3.8,3.8]){tBox(g,x,0.75,1.8,2.4,1.3,0.8,0x39424a);for(let i=0;i<6;i++)tBox(g,x-0.9+i*0.36,1.55,1.8,0.28,0.42,0.55,[0xc43a32,0x2b6cb0,0xd8a45c,0x2f855a][i%4] as number);solid(x,1.8,1.15);}
+    }
+    // Vertical circulation where a real New York building of this size
+    // has it. Small storefronts stay one room; hotels, libraries, museums,
+    // markets, gyms, theatres and schools get a working elevator, and the
+    // big public floors get an escalator too.
+    if (!g.userData.vertical && ["hotel","hostel","library","museum","gallery","mall","department_store","supermarket","fitness_centre","sports_centre","theatre","cinema","school","college","university","marketplace","food_court"].includes(kind)) {
+      elevatorBank(w / 2 - 0.42, d / 2 - 3.0, -Math.PI / 2);
+      if (["mall","department_store","museum","library","marketplace"].includes(kind))
+        escalator(-w / 2 + 1.25, d / 2 - 4.2, 0);
+      detail += " · elevator";
     }
     {
       // This place, not the category alone: its mapped name, local name,
@@ -13913,19 +16855,20 @@ export function createGame(
       const wainscot=0.75+(seed%4)*0.22;
       for(const side of[-1,1]){
         tBox(g,side*(w/2-0.2),wainscot/2+0.12,0,0.12,wainscot,d-0.7,accent);
-        for(let i=0;i<3+(seed%3);i++){const z=-d/2+2+i*((d-4)/Math.max(1,2+(seed%3)));
-          tBox(g,side*(w/2-0.42),h/2,z,0.34,h-0.4,0.34,seed%2?0x6a6258:0x39424a);
-          tBox(g,side*(w/2-0.42),h-0.45,z,0.55,0.22,0.55,accent);}
+        // No decorative columns in a small New York room: the old ones
+        // stood exactly in front of kitchen doors, signs and pictures,
+        // and had no collider. Flush corner pilasters keep the rhythm.
+        for(const z of[-d/2+0.45,d/2-0.45]) tBox(g,side*(w/2-0.2),h/2,z,0.1,h-0.4,0.42,seed%2?0x6a6258:0x39424a);
       }
       for(let i=0;i<3+(seed>>3)%4;i++){const z=-d/2+2+i*((d-4)/Math.max(1,2+(seed>>3)%4));tBox(g,0,h-0.22,z,w-0.8,0.18,0.24,seed%2?0x4a3a2c:0x39424a);}
-      tBox(g,(seed%3-1)*1.4,0.165,0,w*(0.34+(seed%4)*0.07),0.018,d*(0.3+(seed>>4)%4*0.06),accent);
+      tBox(g,(seed%3-1)*1.4,0.19,0,w*(0.34+(seed%4)*0.07),0.018,d*(0.3+(seed>>4)%4*0.06),accent);
       if((place.traits??[]).length){
         const board=textSign([place.name,(place.traits??[]).slice(0,3).join(" · ").replace(/_/g," ")],4.6,0.9,"#101820","#ffffff");
         board.position.set(-w/2+0.3,2.75,d/4);board.rotation.y=Math.PI/2;g.add(board);
       }
       if((place.traits??[]).some(t=>/wheelchair:yes/.test(t))) tBox(g,2.1,0.2,d/2-1.2,1.5,0.08,1.5,0x2b6cb0);
       if((place.traits??[]).some(t=>/internet_access/.test(t))) {const wf=textSign(["WI-FI"],1.1,0.42,"#17456e","#ffffff");wf.position.set(w/2-0.3,3.25,-d/4);wf.rotation.y=-Math.PI/2;g.add(wf);}
-      tBox(g,0,0.15,d/2-2.2,2.2+(seed%3)*0.5,0.05,4.2,accent);
+      tBox(g,0,0.225,d/2-2.2,2.2+(seed%3)*0.5,0.05,4.2,accent);
       const plaque=textSign([
         place.localName || place.name,
         [place.address, (place.sub ?? kind).replace(/_/g," ")].filter(Boolean).join(" · ") || kindLabel(kind),
@@ -13959,12 +16902,201 @@ export function createGame(
         num.position.set(0,3.15,d/2-0.22); num.rotation.y=Math.PI; g.add(num);
       }
     }
-    obstacles.push(...interiorPeople(g, peopleSpots, obstacles, {w,d}));
+    if (rest?.grade && !detail.includes("DOHMH"))
+      detail += ` · DOHMH grade ${rest.grade.grade}${rest.grade.score != null ? `, score ${rest.grade.score}` : ""}, inspected ${rest.grade.date}`;
+    if (rest) {
+      // Every restaurant has a kitchen, and the door is chosen after the
+      // room is furnished: the clearest back/east/west wall spot, with a
+      // real approach, never behind a booth, pool table or counter.
+      const clearAt = (u: number, v: number) => Math.min(8, ...obstacles.map((o) =>
+        o.hw && o.hd ? Math.max(Math.abs(u - o.u) - o.hw, Math.abs(v - o.v) - o.hd)
+          : Math.hypot(u - o.u, v - o.v) - o.r));
+      type DoorSpot = { u: number; v: number; ix: number; iz: number; ry: number; score: number };
+      const doorSpots: DoorSpot[] = [];
+      const tryDoor = (u: number, v: number, ix: number, iz: number, ry: number) => {
+        if (Math.hypot(u - actionU, v - actionV) < 2.0) return;
+        // A door is only a door with a walkable corridor: sample the
+        // full approach, both shoulders included, so booths, pool
+        // tables, jukeboxes and counters cannot stand in it.
+        let worst = 8;
+        for (const t of [0.55, 1.1, 1.7, 2.3, 2.9, 3.5])
+          for (const lat of [-0.55, 0, 0.55])
+            worst = Math.min(worst, clearAt(u + ix * t - iz * lat, v + iz * t + ix * lat) + (lat ? 0.25 : 0));
+        doorSpots.push({ u, v, ix, iz, ry, score: worst * 3 + clearAt(u + ix * 1.1, v + iz * 1.1) - Math.max(0, v + d / 2 - 5) * 0.04 });
+      };
+      for (let u = -w / 2 + 1.6; u <= w / 2 - 1.6; u += 0.4) tryDoor(u, -d / 2 + 0.32, 0, 1, 0);
+      for (let v = -d / 2 + 1.6; v <= d / 2 - 3.2; v += 0.4) {
+        tryDoor(w / 2 - 0.32, v, -1, 0, -Math.PI / 2);
+        tryDoor(-w / 2 + 0.32, v, 1, 0, Math.PI / 2);
+      }
+      const kd = doorSpots.sort((a, b) => b.score - a.score)[0] ?? { u: w / 2 - 0.32, v: -d / 2 + 2.1, ix: -1, iz: 0, ry: -Math.PI / 2, score: 0 };
+      const door = new THREE.Group(); door.position.set(kd.u, 0, kd.v); door.rotation.y = kd.ry; g.add(door);
+      tBox(door, 0, 1.25, 0, 1.25, 2.5, 0.14, 0x8b959c);
+      tBox(door, 0, 0.35, 0.09, 1.15, 0.6, 0.05, 0x6d767e);
+      const port = new THREE.Mesh(new THREE.CircleGeometry(0.24, 18), transitMat(0x22384a));
+      port.position.set(0, 1.75, 0.1); door.add(port);
+      const ksign = textSign(["KITCHEN"], 1.3, 0.34, "#20242c", "#ffffff");
+      ksign.position.set(0, 2.75, 0.12); door.add(ksign);
+      chaosOf(g).kitchenDoor = { u: kd.u + kd.ix * 1.1, v: kd.v + kd.iz * 1.1 };
+    }
+    ensureRoomInteractions(g, w, d, obstacles, kind, place.name, detail,
+      [{ u: actionU, v: actionV, r: 2.4 }, ...peopleSpots.map((q) => ({ u: q[0], v: q[1], r: 1.2 }))]);
+    if (breakIn) {
+      detail = `CLOSED · ${openingState(place).raw ?? "mapped hours"} · shutter forced · alarm chirping · no staff, no service`;
+      for (let i = 0; i < 9; i++) tBox(g, 0, 0.35 + i * 0.32, d / 2 - 0.55, 3.4, 0.2, 0.08, i % 2 ? 0x6d767e : 0x8b959c);
+      const closedSign = textSign(["CLOSED"], 1.6, 0.5, "#20242c", "#ffd166");
+      closedSign.position.set(0, 2.4, d / 2 - 0.72); closedSign.rotation.y = Math.PI; g.add(closedSign);
+    } else {
+      const uniform: Record<string, [number, number, number]> = {
+        hospital: [0x2f6f7a, 0x24505e, 4], clinic: [0x2f6f7a, 0x24505e, 2],
+        police: [0x1d2c4a, 0x17243f, 4], fire_station: [0x2c2f35, 0x20242c, 4],
+        post_office: [0x31556b, 0x39424a, 3], courthouse: [0x2c3138, 0x20242c, 4],
+        parking_garage: [0x39424a, 0x2c3138, 2], warehouse: [0xd8e021, 0x39424a, 4],
+        construction: [0xd96a1e, 0x39424a, 5], veterinary: [0x2f5a3a, 0x24503a, 2],
+        hotel: [0x20242c, 0x171a20, 2], library: [0x4a3220, 0x39424a, 2],
+        museum: [0x20242c, 0x171a20, 2], laundry: [0x17657a, 0x39424a, 2],
+      };
+      const kit = uniform[kind];
+      obstacles.push(...interiorPeople(g, peopleSpots, obstacles, {w,d}, kit ? (i) => i < kit[2] ? {
+        coat: kind === "hospital" && i === 2 ? 0xf2f0e9 : kit[0], pants: kit[1], staff: true,
+        dress: (person: THREE.Group) => {
+          if (kind === "construction" || kind === "warehouse") {
+            const hat = new THREE.Mesh(new THREE.SphereGeometry(0.16, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.55),
+              transitMat(kind === "construction" ? 0xf6c90e : 0xf2eee4));
+            hat.position.y = 1.72; person.add(hat);
+            tBox(person, 0, 1.69, 0.08, 0.36, 0.035, 0.3, kind === "construction" ? 0xf6c90e : 0xf2eee4);
+          } else if (kind === "police" || kind === "fire_station") {
+            tBox(person, 0, 1.76, 0, 0.3, 0.12, 0.3, kind === "police" ? 0x17243f : 0x20242c);
+            tBox(person, 0, 1.7, 0.18, 0.32, 0.035, 0.18, 0x101114);
+            tBox(person, -0.12, 1.28, 0.19, 0.09, 0.11, 0.03, 0xc9a45c);
+          } else if (kind === "hospital" || kind === "clinic") {
+            tBox(person, 0.12, 1.22, 0.2, 0.12, 0.16, 0.03, 0xf2eee4);
+          }
+        },
+      } : undefined : undefined));
+    }
     enterInterior({
-      id: `place:${place.id}`, name: place.name, kind, cx, cz, rot, w, d, h,
+      id: `place:${place.id}`, name: place.name, kind, cx, cz, rot, w, d, h, closed: breakIn,
       exitX: anchorX + ox * 2.4, exitZ: anchorZ + oz * 2.4, group: g, obstacles,
       actionU, actionV, detail,
+      restaurant: rest ? { tier: rest.tier, label: rest.label, price: rest.price,
+        health: rest.health, score: rest.score, ...restSeat } : undefined,
     });
+    if (breakIn) {
+      rememberMe(`place:place:${place.id}`, place.name, "shopkeeper", -9, "You forced the shutter after hours");
+      addWanted(1.15, `breaking into ${place.name}`);
+      audio.clang(0.9);
+      say(`Shutter forced at ${place.name}. Alarm chirping, camera light on, nobody here to serve you — and the city will remember.`, 5.5);
+      emitProgress();
+    }
+  };
+  /** The floor the elevator actually serves: wards over an ER, rooms
+   * over a hotel lobby, another deck over a garage, stacks, galleries,
+   * classrooms, courtrooms and mezzanines. One walkable floor, pooled
+   * like every interior, with the lift door behind you. */
+  const buildUpperFloor = (parent: InteriorState) => {
+    const { w, d, kind } = parent;
+    const h = 5.8;
+    const g = new THREE.Group();
+    g.position.set(parent.cx, 0, parent.cz); g.rotation.y = parent.rot; scene.add(g);
+    const palette: Record<string, [number, number]> = {
+      hospital: [0xe6eef0, 0x8fa3aa], parking_garage: [0xb9bcc0, 0x555b62],
+      warehouse: [0xcac2b2, 0x66605a], construction: [0xc9c2b4, 0x6a6258],
+      hotel: [0xe4d6c2, 0x6e2f35], library: [0xe0d2b8, 0x5a4634],
+      museum: [0xe8e2d4, 0x7a7264], theatre: [0x4a2028, 0x2a161c],
+    };
+    const [wall, floor] = palette[kind] ?? [0xdde0d8, 0x626a62];
+    interiorShell(g, w, d, h, wall, floor);
+    const obstacles: InteriorState["obstacles"] = [];
+    const rect = (u: number, v: number, hw: number, hd: number) => obstacles.push({ u, v, r: Math.max(hw, hd), hw, hd });
+    const sign = (text: string, x: number, y: number, z: number, width = 5, ry = 0, bg = "#20242c") => {
+      const q = textSign([text], width, 0.72, bg, "#ffffff"); q.position.set(x, y, z); q.rotation.y = ry; g.add(q);
+    };
+    const titles: Record<string, string> = {
+      hospital: "WARDS", hotel: "GUEST ROOMS", hostel: "ROOMS", parking_garage: "DECK 2",
+      warehouse: "MEZZANINE", construction: "WORKING DECK", library: "STACKS",
+      museum: "GALLERIES", gallery: "GALLERY", mall: "LEVEL 2", department_store: "SECOND FLOOR",
+      courthouse: "COURTROOMS", police: "SQUAD ROOM", school: "CLASSROOMS",
+      college: "SEMINAR ROOMS", university: "SEMINAR ROOMS", theatre: "BALCONY",
+      cinema: "UPPER SCREENS", fitness_centre: "TRAINING FLOOR", sports_centre: "TRACK AND ROOMS",
+      supermarket: "STOCK AND OFFICES", marketplace: "MEZZANINE", food_court: "MEZZANINE",
+    };
+    const title = titles[kind] ?? "SECOND FLOOR";
+    sign(`${parent.name} · ${title}`, 0, 4.35, -d / 2 + 0.3, Math.min(11, w - 3));
+    sign("ELEVATOR ↓", 0, 3.25, d / 2 - 0.3, 3.2, Math.PI, "#101820");
+    let detail = `${title.toLowerCase()} · elevator behind you`;
+    if (kind === "hospital") {
+      detail = "Wards · nurses' station · beds · quiet corridor · elevator behind you";
+      tBox(g, 0, 0.62, -6.8, 6.4, 1.05, 1.15, 0x7fa8bc); rect(0,-6.8,3.3,0.7);
+      for (const x of [-11,-7.5,7.5,11]) for (const z of [-4,0,4]) {
+        tBox(g,x,0.72,z,1.05,0.22,2.35,0xe9edf2); tBox(g,x,0.9,z+0.3,1.0,0.12,1.3,0x7fa8bc);
+        tBox(g,x,1.0,z-0.85,0.9,0.35,0.45,0xffffff); rect(x,z,0.65,1.25);
+        tBox(g,x+0.85,1.5,z-0.8,0.55,0.42,0.07,0x101820);
+      }
+    } else if (["hotel","hostel"].includes(kind)) {
+      detail = "Guest corridor · numbered doors · housekeeping cart · one room being turned";
+      for (const side of [-1,1]) for (let i = 0; i < 6; i++) {
+        const z = -6 + i * 2.35;
+        tBox(g, side*(w/2-0.28), 1.25, z, 0.16, 2.5, 1.15, 0x4a3220);
+        sign(String(201 + i + (side > 0 ? 10 : 0)), side*(w/2-0.42), 2.25, z, 0.72, side < 0 ? Math.PI/2 : -Math.PI/2, "#39424a");
+      }
+      tBox(g,-5.5,0.55,-4.5,2.2,0.65,3.2,0xe9edf2); tBox(g,-5.5,0.95,-5.8,2.0,0.35,0.7,0xffffff);
+      tBox(g,-5.5,0.82,-3.8,2.15,0.14,1.7,0x31556b); rect(-5.5,-4.5,1.2,1.7);
+      tBox(g,4.5,0.8,2.5,1.5,1.35,0.8,0x8b959c); rect(4.5,2.5,0.85,0.5);
+      for (let i=0;i<6;i++) tBox(g,3.95+(i%3)*0.5,1.65+Math.floor(i/3)*0.3,2.5,0.42,0.24,0.55,0xf2eee4);
+    } else if (kind === "parking_garage") {
+      detail = "Deck 2 · painted bays · columns · ramp down · elevator behind you";
+      for (const x of [-10,-3.5,3.5,10]) for (const z of [-5,1.5,7]) { tBox(g,x,2.8,z,0.72,5.6,0.72,0x9aa1ab); obstacles.push({u:x,v:z,r:0.52}); }
+      for (let i=0;i<9;i++) {
+        const x=-12+i*3;
+        tBox(g,x,0.16,-7.2,0.1,0.025,4.8,0xf2eee4); tBox(g,x,0.16,3.8,0.1,0.025,4.8,0xf2eee4);
+        if (i%3!==0) { tBox(g,x+1.45,0.58,-7.2,1.85,0.62,4.55,[0x31556b,0xb9bdc4,0x20242c,0x6e2230][i%4] as number); tBox(g,x+1.45,1.08,-7.35,1.65,0.58,2.25,0x1b2838); rect(x+1.45,-7.2,1,2.35); }
+        if (i%4!==1) { tBox(g,x+1.45,0.58,3.8,1.85,0.62,4.55,[0xe4e0d4,0x17456e,0x39424a][i%3] as number); tBox(g,x+1.45,1.08,3.65,1.65,0.58,2.25,0x1b2838); rect(x+1.45,3.8,1,2.35); }
+      }
+    } else if (["library","museum","gallery","mall","department_store","marketplace","food_court","supermarket"].includes(kind)) {
+      detail = kind === "library" ? "Stacks · reading tables · quiet floor" : kind === "museum" || kind === "gallery" ? "Galleries · cases · benches · quiet floor" : "Upper floor · aisles · displays · elevator behind you";
+      for (const x of [-7,-3.5,3.5,7]) {
+        tBox(g,x,1.35,-1,0.75,2.7,8.5,kind==="library"?0x4a3220:0x39424a); rect(x,-1,0.5,4.4);
+        for (let y=0.5;y<2.6;y+=0.52) for (let i=0;i<13;i++)
+          tBox(g,x+(i%2?0.43:-0.43),y+0.16,-4.6+i*0.62,0.3,0.36,0.42,[0x6e2230,0x17456e,0x14532d,0xc9a45c,0xe4d6c2][(i+Math.round(y*2))%5] as number);
+      }
+      for (const x of [-4,4]) { tBox(g,x,0.78,5.2,3.2,0.1,1.3,0x6a4a2c); rect(x,5.2,1.65,0.75); }
+    } else if (["theatre","cinema"].includes(kind)) {
+      detail = "Balcony · raked seats · rail · stage below in the game presentation";
+      for (let r=0;r<6;r++) for (let i=0;i<13;i++) {
+        const x=-7.2+i*1.2, z=-1+r*1.25, y=0.35+r*0.22;
+        tBox(g,x,y+0.35,z,0.82,0.55,0.72,0x6e2230); tBox(g,x,y+0.78,z+0.36,0.82,0.85,0.14,0x5a1a28);
+      }
+      for (let r=0;r<6;r++) rect(0,-1+r*1.25,7.8,0.45);
+      tBox(g,0,1.05,-2.2,16,0.12,0.12,0xc9a45c); rect(0,-2.2,8,0.16);
+      tBox(g,0,2.2,-d/2+0.7,13,4.4,0.25,0x3a0f1c);
+    } else if (["fitness_centre","sports_centre"].includes(kind)) {
+      detail = "Training floor · racks · cardio · mats · elevator behind you";
+      for (const x of [-7,-3.5,3.5,7]) { tBox(g,x,0.25,-4,1.1,0.25,2.4,0x20242c); tBox(g,x,1.25,-5,1.1,1.4,0.15,0x31556b); rect(x,-4,0.7,1.3); }
+      for (const x of [-6,-2,2,6]) { tBox(g,x,1.2,1.5,0.18,2.4,0.18,0x39424a); tBox(g,x,2.35,1.5,2.4,0.12,0.12,0x9aa1ab); rect(x,1.5,1.2,0.35); }
+      for (let i=0;i<8;i++) tBox(g,-6+i*1.7,0.18,5.2,1.25,0.08,2.2,[0x31556b,0x6e2230,0x2f5a3a][i%3] as number);
+    } else {
+      detail = kind === "warehouse" ? "Mezzanine · cage storage · dock below" : kind === "construction" ? "Working deck · scaffold · materials · hoist behind you" : `${title.toLowerCase()} · desks · rooms · elevator behind you`;
+      for (const x of [-7.5,-3.8,3.8,7.5]) for (const z of [-4.5,0,4.5]) {
+        if (["warehouse","construction"].includes(kind)) {
+          for (let i=0;i<4;i++) tBox(g,x,0.35+i*0.55,z,2.5-i*0.15,0.48,1.2,[0xb8a888,0x8b959c,0xd8d2c4][i%3] as number);
+        } else {
+          tBox(g,x,0.78,z,2.3,0.1,1.0,0xd8d2c4); tBox(g,x,0.4,z,2.0,0.68,0.82,0x5a6672);
+          tBox(g,x-0.4,1.18,z-0.18,0.72,0.46,0.06,0x20242c);
+        }
+        rect(x,z,1.3,0.7);
+      }
+    }
+    ensureRoomInteractions(g, w, d, obstacles, kind, parent.name, detail, [{u:0,v:d/2-1.5,r:2.6}]);
+    obstacles.push(...interiorPeople(g, [[-3,-6,0],[3,-6,0],[-5,2,2.6],[5,2,-2.6],[0,4,Math.PI]], obstacles, {w,d}));
+    parent.group.visible = false;
+    enterInterior({
+      id: `${parent.id}:upper`, name: parent.name, kind, cx: parent.cx, cz: parent.cz,
+      rot: parent.rot, w, d, h, exitX: parent.exitX, exitZ: parent.exitZ, group: g,
+      obstacles, actionU: 0, actionV: -5.2, detail, upper: true, parent,
+    });
+    audio.chirp();
+    say(`Elevator ding — ${title.toLowerCase()} at ${parent.name}.`, 3.6);
   };
   const LANDMARK_INTERIORS = [
     { id: "grand-central", name: "Grand Central Terminal", kind: "grand-central", x: 700, z: 676, cx: 688, cz: 635, w: 84, d: 76, h: 24, detail: "Main concourse · celestial ceiling · clock · Oyster Bar", nx: 0, nz: 1, snapped: false },
@@ -14305,7 +17437,8 @@ export function createGame(
       tBox(g,0,15.2,0,8.6,0.35,6.2,0x22262e);
       tBox(g,0,12.9,0,8.2,4.2,5.8,0x101820);
       for(const s of [-1,1]){
-        const board=textSign(["MADISON SQUARE GARDEN","Game presentation · not a live event"],7.8,2.7,"#0d2c4f","#ffb020");
+        const gardenGame=sportFor(/knicks|rangers/i);
+        const board=textSign(gardenGame?["MADISON SQUARE GARDEN",gardenGame.title.slice(0,54),`${sportLine(gardenGame).slice(0,62)} · live feed`]:["MADISON SQUARE GARDEN","No Knicks or Rangers game in the live feed","Game presentation inside"],7.8,2.7,"#0d2c4f","#ffb020");
         board.position.set(0,12.9,s*3.05); if(s<0)board.rotation.y=Math.PI; g.add(board);
         const end=textSign(["THE GARDEN"],5.2,2.2,"#0d2c4f","#ffffff");
         end.position.set(s*4.25,12.9,0); end.rotation.y=s*Math.PI/2; g.add(end);
@@ -14350,6 +17483,21 @@ export function createGame(
       tBox(g,16.8,1.08,9.6,2.5,0.08,0.55,0x39424a);
       for(const x of[-0.75,0,0.75]) makeBall(16.8+x,1.36,9.6);
       actionU=11; actionV=d/2-5.5;
+    }
+    { // Accessible concourse/arena things, not a sideboard behind the bowl
+      const ku = actionU + (door.kind === "msg" ? -5 : 4.5), kv = actionV + 1.5;
+      tBox(g, ku, 0.52, kv, 3.2, 0.95, 0.85, 0x39424a);
+      obstacles.push({ u: ku, v: kv, r: 0.75 });
+      addRoomProp(g, "souvenir", "souvenir", ku - 1.1, kv, 1.12);
+      addRoomProp(g, "mug", "mug", ku - 0.35, kv, 1.12);
+      addRoomProp(g, "book", "program", ku + 0.4, kv, 1.12);
+      addRoomProp(g, "can", "drink can", ku + 1.1, kv, 1.12);
+      addRoomFixture(g, "tv", "departures screen", ku, kv + 1.0, roomScreen(g, ku, 2.2, kv - 0.35, 2.4, 1.0, 0));
+      addRoomFixture(g, "computer", "information computer", ku + 1.2, kv + 1.0, roomScreen(g, ku + 1.2, 1.35, kv - 0.1, 0.6, 0.4, 0));
+      addRoomFixture(g, "coffee", "coffee machine", ku - 1.5, kv + 1.0);
+      tBox(g, ku, 0.48, kv + 2.4, 2.6, 0.55, 0.8, 0x31556b);
+      obstacles.push({ u: ku, v: kv + 2.4, r: 0.65 });
+      addRoomSeat(g, "concourse bench", ku, kv + 2.4, 0, -1);
     }
     const people: [number, number, number?][] = [];
     for (let i = 0; i < (phone || lowPower ? 14 : 22); i++) {
@@ -14505,12 +17653,27 @@ export function createGame(
     }
     for (const q of (vendor.people ?? []).slice(1)) if (q.downT <= 0) q.fleeT = Math.max(q.fleeT, 3);
     if (byPlayer) {
-      reportCrime(vendor.x, vendor.z, `wrecking the ${vendor.label}`,
+      rememberMe(`vendor:${vendor.id}`, vendor.label, "vendor", wrecked ? -7 : -3.5, wrecked ? "You wrecked the cart" : "You hit the cart");
+      reportCrime(vendor.x, vendor.z, `wrecking the ${vendor.label}`, 
         { police: 0.85, crowd: 0.55, some: 0.38, none: 0.22 }); // the seller saw it
       say(wrecked ? `The ${vendor.label} is wrecked and closed. The seller is shouting for police.`
         : stand ? "The newsstand shudders. Papers slide; the seller is not amused."
         : `The ${vendor.label} rocks on its wheels and slides. “Hey! What is wrong with you?”`, 3.6);
     }
+  };
+  /** A storefront door owns its threshold: no newsstand, cart or
+   * encampment in the corridor a person walks through to enter. */
+  const blocksEntrance = (x: number, z: number) => {
+    for (const tile of tilesNear(x, z, 40)) for (const q of tile.places) {
+      const dx = x - q.x, dz = z - q.z;
+      if (Math.abs(dx) > 12 || Math.abs(dz) > 12) continue;
+      const outward = dx * q.nx + dz * q.nz;
+      const lateral = dx * q.nz - dz * q.nx;
+      if (Math.hypot(dx, dz) < 6.5 || (outward > -1 && outward < 10 && Math.abs(lateral) < 4.0)) return true;
+    }
+    for (const tile of tilesNear(x, z, 40)) for (const e of tile.subwayEntrances)
+      if (Math.hypot(x - e.x, z - e.z) < 8.5) return true;
+    return false;
   };
   const rebuildVendors = () => {
     const previous = vendors;
@@ -14520,7 +17683,7 @@ export function createGame(
     vendorCenter = { x: pos.x, z: pos.z };
     vendorHourBucket = Math.floor(sceneHour / 3);
     const candidates: { x: number; z: number; rot: number; score: number }[] = [];
-    for (const tile of tiles.values()) {
+    for (const tile of tilesNear(pos.x,pos.z,320)) {
       for (const e of tile.subwayEntrances) {
         candidates.push({ x: e.x + e.nx * 5 + e.dx * 4, z: e.z + e.nz * 5 + e.dz * 4, rot: Math.atan2(e.nx, e.nz), score: 0 });
       }
@@ -14545,7 +17708,7 @@ export function createGame(
       .sort((a, b) => Math.hypot(a.x - pos.x, a.z - pos.z) - Math.hypot(b.x - pos.x, b.z - pos.z))) {
       if (vendors.length >= cap) break;
       const homeX = vendor.homeX ?? vendor.x, homeZ = vendor.homeZ ?? vendor.z;
-      if (Math.hypot(homeX - pos.x, homeZ - pos.z) > 165 || !loadedAt(homeX, homeZ)) continue;
+      if (Math.hypot(homeX - pos.x, homeZ - pos.z) > 165 || !loadedAt(homeX, homeZ) || blocksEntrance(homeX, homeZ)) continue;
       const state = { damage: vendor.damage, rock: vendor.rock, rockV: vendor.rockV,
         slideX: vendor.slideX, slideZ: vendor.slideZ, spin: vendor.spin,
         closedT: vendor.closedT, hitCool: vendor.hitCool };
@@ -14566,6 +17729,7 @@ export function createGame(
       if (!loadedAt(spot.x, spot.z) || !isDry(spot.x, spot.z) || buildingAt(spot.x, spot.z) || !laneClearRuntime(spot.x, spot.z, 0.35)) continue;
       if (vendors.some((v) => Math.hypot(v.x - spot.x, v.z - spot.z) < 34)) continue;
       if ([...tiles.values()].some((t) => t.subwayEntrances.some((e) => Math.hypot(e.x - spot.x, e.z - spot.z) < 4.5))) continue;
+      if (blocksEntrance(spot.x, spot.z)) continue; // the Red Lobster door stays a door
       // First sight of a corner picks its trade from the spot's own hash
       // (morning corners lean coffee, lunch corners halal); after that
       // the map remembers, so returning later finds the same cart.
@@ -14613,9 +17777,13 @@ export function createGame(
   let neighborCenter = { x: 1e9, z: 1e9 };
   const helpedNeighbors = new Set<string>();
   const rebuildNeighbors = () => {
+    const kept = neighbors.filter((n) => Math.hypot(n.x - pos.x, n.z - pos.z) < 190 ||
+      npcInView(n.x, n.z, 260));
+    for (const n of kept) neighborGroup?.remove(n.group);
     if (neighborGroup) disposeGroup(neighborGroup);
     neighborGroup = new THREE.Group(); scene.add(neighborGroup);
-    neighbors = []; neighborCenter = { x: pos.x, z: pos.z };
+    neighbors = kept; neighborCenter = { x: pos.x, z: pos.z };
+    for (const n of kept) neighborGroup.add(n.group);
     const candidates: { x: number; z: number; rot: number }[] = [];
     for (const tile of tiles.values()) {
       for (const e of tile.subwayEntrances) candidates.push({ x: e.x + e.nx * 7 + e.dx * 7, z: e.z + e.nz * 7 + e.dz * 7, rot: Math.atan2(e.nx, e.nz) });
@@ -14636,6 +17804,7 @@ export function createGame(
           !laneClearRuntime(spot.x, spot.z, 0.9) || memorialPoolAt(spot.x, spot.z, 8)) continue;
       if (neighbors.some((n) => Math.hypot(n.x - spot.x, n.z - spot.z) < 58)) continue;
       if (allVendors().some((v) => Math.hypot(v.x - spot.x, v.z - spot.z) < 9)) continue;
+      if (blocksEntrance(spot.x, spot.z)) continue;
       const kind = kinds[Math.abs(hashText(`${Math.round(spot.x)},${Math.round(spot.z)}`)) % kinds.length] as string;
       const g = new THREE.Group();
       g.position.set(spot.x, surfaceAt(spot.x, spot.z, 0)?.y ?? 0, spot.z);
@@ -14731,8 +17900,15 @@ export function createGame(
       }
       if ((n.fleeT ?? 0) > 0) {
         n.fleeT = (n.fleeT ?? 0) - dt;
-        n.person.position.x += (n.dx ?? 0) * dt * 3.4;
-        n.person.position.z += (n.dz ?? 1) * dt * 3.4;
+        {
+          const nx = n.person.position.x + (n.dx ?? 0) * dt * 3.4;
+          const nz = n.person.position.z + (n.dz ?? 1) * dt * 3.4;
+          const c0 = Math.cos(n.rot), s0 = Math.sin(n.rot);
+          const wx = n.group.position.x + nx * c0 + nz * s0;
+          const wz = n.group.position.z - nx * s0 + nz * c0;
+          if (!buildingAt(wx, wz)) { n.person.position.x = nx; n.person.position.z = nz; }
+          else { const t = n.dx ?? 0; n.dx = -(n.dz ?? 1); n.dz = t; }
+        }
         n.person.rotation.y = Math.atan2(n.dx ?? 0, n.dz ?? 1);
         animatePersonWalk(n.person, n.phase * 11, 1);
         const c = Math.cos(n.rot), sn = Math.sin(n.rot);
@@ -15119,7 +18295,7 @@ export function createGame(
         spots.length);
       spots.forEach((q, i) => {
         const m = new THREE.Matrix4().compose(
-          new THREE.Vector3(q.x, 0.54 + (i % 5) * 0.011, q.z),
+          new THREE.Vector3(q.x, 0.435 + (i % 5) * 0.008, q.z),
           new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), q.rot),
           new THREE.Vector3(q.s, 1, q.s * 0.72));
         mesh.setMatrixAt(i, m);
@@ -15127,16 +18303,51 @@ export function createGame(
       mesh.frustumCulled = false; mesh.renderOrder = 2;
       seasonGroup?.add(mesh);
     };
+    // Clothing follows the same season decision as trees and light.
+    // Skin, hair and identity stay put; coats, scarves, shorts and colors
+    // change, and the stored appearance changes with them so a fallen
+    // person is still exactly the person who was standing there.
+    {
+      const palettes: Record<string, number[]> = {
+        spring:[0x31556b,0x7a9a7e,0xd8c8b0,0xc45a7a,0x2b6cb0,0xf2b705,0x8fa3b8,0x5a6b7a,0xe4d6c2,0x14504e],
+        summer:[0xffffff,0xf2b705,0x2b6cb0,0xc43a32,0x2f855a,0xff8a5c,0x7ac7d9,0xe8b7c8,0x20242c,0xd8e021,0x31556b],
+        autumn:[0x6b4a2c,0x8c4a22,0x39424a,0x5a2326,0x2f4034,0xc8a45c,0x74343a,0x31556b,0x4a3220,0x7d6a4f],
+        winter:[0x171a20,0x22242a,0x2c3444,0x39424a,0x5a2326,0x14504e,0x6b5a44,0x20242c,0x31556b],
+        holiday:[0x171a20,0x5a161c,0x14532d,0x2c3444,0x39424a,0xc9a45c,0x20242c,0x6e2230],
+      };
+      const palette=palettes[theme]??palettes.winter!;
+      peds.forEach((ped,i)=>{
+        const r=seeded(i*97+theme.length*13), coat=palette[Math.floor(r*palette.length)]??0x333333;
+        const accent=[0xc43a32,0xc8a45c,0x14504e,0x2f4a6b,0xd4d0c6,0x74343a,0xf2b705][Math.floor(seeded(i*31+7)*7)]??0xc43a32;
+        ped.coatLong = theme==="winter"||theme==="holiday" ? seeded(i*17)<0.62 : theme==="autumn" ? seeded(i*17)<0.34 : theme==="spring" ? seeded(i*17)<0.14 : false;
+        ped.scarf = (theme==="winter"||theme==="holiday") ? seeded(i*23)<0.58 : theme==="autumn" ? seeded(i*23)<0.22 : false;
+        if(ped.appearance){ped.appearance.coat=coat;ped.appearance.accent=accent;}
+        const c=C(coat), skin=C(ped.appearance?.skin??0xc98d64), pant=C(ped.appearance?.pants??0x2c3444);
+        pedParts.torso.setColorAt(i,c); pedParts.detail.setColorAt(i,c.clone().multiplyScalar(.58));
+        pedParts.skirt.setColorAt(i,c.clone().multiplyScalar(.94)); pedParts.armL.setColorAt(i,c); pedParts.armR.setColorAt(i,c);
+        const bareArms=theme==="summer"&&seeded(i*41)<0.78;
+        pedParts.foreL.setColorAt(i,bareArms?skin:c); pedParts.foreR.setColorAt(i,bareArms?skin:c);
+        const shorts=theme==="summer"&&seeded(i*43)<0.46;
+        pedParts.shinL.setColorAt(i,shorts?skin:pant); pedParts.shinR.setColorAt(i,shorts?skin:pant);
+        pedParts.scarf.setColorAt(i,C(accent)); pedParts.cap.setColorAt(i,C(accent));
+      });
+      for(const m of Object.values(pedParts)) if(m.instanceColor)m.instanceColor.needsUpdate=true;
+    }
+    const species=(t:{x:number;z:number})=>seeded(Math.round(t.x*3+t.z*7));
     if (theme === "spring") {
       addInstanced(new THREE.SphereGeometry(1, 10, 8), trees.flatMap((t, i) => [0, 1, 2].map((k) => ({
         x: t.x + Math.cos(i + k * 2.1) * 1.15, y: Math.min(t.h - 0.6, 7) + (k - 1) * 0.55, z: t.z + Math.sin(i + k * 2.1) * 1.15,
-        s: 1.15, color: [0xe8b7c8, 0xf2d7df, 0xd98aa8][(i + k) % 3] as number, flat: 0.78,
+        s: 1.15, color: (species(t)<0.30?[0xe8b7c8,0xf2d7df,0xd98aa8]:species(t)<0.45?[0xf2eee4,0xe4d6c2,0xd8e2c8]:[0x7aa85c,0x9ab86a,0x5a7f46,0xb8c47a])[(i+k)%4] as number, flat: 0.78,
       }))));
       addInstanced(new THREE.SphereGeometry(0.32, 8, 6), lamps.flatMap((l, i) => [0, 1, 2, 3].map((k) => ({
         x: l.x + Math.cos(k * 1.7 + i) * 0.55, y: 0.42, z: l.z + Math.sin(k * 1.7 + i) * 0.55,
         s: 1, color: [0xc45a7a, 0xf2b705, 0xffffff, 0x7a4a9a][(i + k) % 4] as number,
       }))));
     } else if (theme === "summer") {
+      addInstanced(new THREE.SphereGeometry(1,10,8), trees.flatMap((t,i)=>[0,1,2,3].map(k=>({
+        x:t.x+Math.cos(i*1.4+k*1.7)*1.2,y:Math.min(t.h-0.5,7.2)+(k%2)*0.65,z:t.z+Math.sin(i*1.4+k*1.7)*1.2,
+        s:1.25+species(t)*0.35,color:[0x2f5a2e,0x3d6a34,0x4a7c2f,0x5f7f3a,0x245a34][Math.floor(species(t)*5+k)%5] as number,flat:0.82}))));
+      addInstanced(new THREE.ConeGeometry(1.45,0.55,12), lamps.filter((_,i)=>i%3===0).map((l,i)=>({x:l.x+2.2,y:2.55,z:l.z+0.8,s:1,color:[0xc43a32,0xf2eee4,0x31556b,0xf2b705][i%4] as number})));
       addInstanced(new THREE.BoxGeometry(0.75, 1.5, 0.08), lamps.map((l, i) => ({
         x: l.x, y: 5.6, z: l.z, s: 1, color: [0x2b6cb0, 0xf2b705, 0x2f855a, 0xc43a32][i % 4] as number,
       })));
@@ -15146,13 +18357,18 @@ export function createGame(
     } else if (theme === "autumn") {
       addInstanced(new THREE.SphereGeometry(1, 10, 8), trees.flatMap((t, i) => [0, 1, 2, 3].map((k) => ({
         x: t.x + Math.cos(i * 1.3 + k * 1.7) * 1.25, y: Math.min(t.h - 0.7, 7) + (k % 2) * 0.7, z: t.z + Math.sin(i * 1.3 + k * 1.7) * 1.25,
-        s: 1.2, color: [0xc45a1e, 0xd98a22, 0xa53a22, 0xe0b13a][(i + k) % 4] as number, flat: 0.8,
+        s: species(t)>0.88?0.55:1.2, color: (species(t)<0.28?[0xa53a22,0xc43a32,0x7a2a22]:species(t)<0.58?[0xc45a1e,0xd98a22,0xb06a2c]:species(t)<0.82?[0xe0b13a,0xc9a45c,0x9a8a3a]:[0x6b4a2c,0x5a4634,0x7a5c42])[(i+k)%3] as number, flat: 0.8,
       }))));
       addPatches(trees.flatMap((t, i) => [0, 1, 2].map((k) => ({
         x: t.x + (seeded(i * 3 + k) - 0.5) * 5, z: t.z + (seeded(i * 5 + k) - 0.5) * 5,
         s: 3.2 + seeded(i + k) * 3, rot: seeded(i * 7 + k) * 6.28,
       }))), 0xb06a2c, 0.9);
+      addInstanced(new THREE.SphereGeometry(0.28,10,8), lamps.filter((_,i)=>i%2===0).flatMap((l)=>[0,1,2].map(k=>({x:l.x+0.8+k*0.42,y:0.55,z:l.z+0.5+(k%2)*0.3,s:0.8+k*0.18,color:k===2?0xe4d6c2:0xd96a1e,flat:0.82}))));
+      addInstanced(new THREE.BoxGeometry(0.9,0.45,0.55), lamps.filter((_,i)=>i%4===0).map(l=>({x:l.x+1.2,y:0.55,z:l.z-0.5,s:1,color:0xc9a45c})));
     } else {
+      // Bare winter structure over the base canopy: dark branch fans,
+      // a few evergreens keeping their green, no summer leaves invented.
+      addInstanced(new THREE.ConeGeometry(1.25,3.6,7), trees.map(t=>({x:t.x,y:Math.min(t.h-0.6,7),z:t.z,s:species(t)<0.16?1:0.82,color:species(t)<0.16?0x1d4030:0x4a3d34,flat:1})));
       // Snow only when the season state says snow: drifts with eaten
       // edges under trees and along curbs, small domes through the canopy
       // instead of one cap, and a layer on hydrants, baskets and shelters.
@@ -15244,7 +18460,11 @@ export function createGame(
   // the counter and a delivery run to another real place, timed with a
   // bonus, beside the Crazy Taxi fares. Game wages, never a claim about
   // the real business.
-  interface DeliveryState { label: string; from: string; x: number; z: number; seconds: number; pay: number }
+  interface DeliveryState { label: string; from: string; x: number; z: number; seconds: number; pay: number;
+    kind?: "pizza-pickup" | "pizza" | "ghost" | "bus"; elapsed?: number; total?: number;
+    then?: { label: string; x: number; z: number; seconds: number };
+    ghostKey?: string; path?: number[]; sampleT?: number;
+    bus?: TransitVehicle; busStopDist?: number }
   let deliveryState: DeliveryState | null = null;
   let shiftCooldown = 0;
   const deliveryBeacon = new THREE.Group();
@@ -15281,12 +18501,17 @@ export function createGame(
     if (guideTarget) guideBeacon.position.set(guideTarget.x, surfaceAt(guideTarget.x, guideTarget.z, 0)?.y ?? 0, guideTarget.z);
     if (!deliveryState) { deliveryBeacon.visible = false; return; }
     const job = deliveryState;
+    if (job.kind && updateRace(job, dt)) return;
     job.seconds -= dt;
     if (job.seconds <= 0) {
       deliveryState = null;
       deliveryBeacon.visible = false;
       oppCache = { t: -9, value: null, target: null };
-      say(job.from === "Landmark dash"
+      if (job.kind === "ghost") clearGhostFigure();
+      say(job.kind === "pizza" ? `Cold. The pie for ${job.label} is a loss — New York forgives, the clock does not.`
+        : job.kind === "ghost" ? `The ghost keeps ${job.label}. Run it again.`
+        : job.kind === "bus" ? `The bus wins this one. ${job.label} will still be there tomorrow.`
+        : job.from === "Landmark dash"
         ? `Landmark dash failed — time ran out before ${job.label}. No pay; take another run when ready.`
         : `Delivery failed — time ran out before ${job.label}. No pay; take another run when ready.`, 5);
       audio.doorChime(true);
@@ -15297,6 +18522,15 @@ export function createGame(
     deliveryBeacon.position.set(job.x, surfaceAt(job.x, job.z, 0)?.y ?? 0, job.z);
     if (interiorState || transitState) return;
     if (Math.hypot(job.x - pos.x, job.z - pos.z) > 13) return;
+    if (job.kind) {
+      const words = finishRace(job);
+      if (words === null) return; // the pizza changed hands; the run goes on
+      if (words !== undefined) {
+        deliveryState = null; deliveryBeacon.visible = false;
+        say(words, 6); audio.cash(); emitProgress();
+        return;
+      }
+    }
     const bonus = 10;
     progress.cash += job.pay + bonus;
     addScore(260, "deliveries");
@@ -15340,7 +18574,7 @@ export function createGame(
       let shop: { name: string; x: number; z: number; d: number } | null = null;
       for (const tile of tilesNear(pos.x, pos.z, 320)) for (const q of tile.places) {
         if (ENTERABLE_EXCLUDE.has(q.place.kind) || /^citi ?bike\b/i.test(q.place.name)) continue;
-        const service = placeService(q.place.kind);
+        const service = placeService(q.place.kind, q.place.name);
         if (!poiItem(q.place.name, q.place.kind) && !(service && service.price > 0)) continue;
         const d = Math.hypot(q.x - pos.x, q.z - pos.z);
         if (d < 340 && (!shop || d < shop.d)) shop = { name: q.place.name, x: q.x, z: q.z, d };
@@ -15537,6 +18771,60 @@ export function createGame(
     }
     return best;
   };
+  let closedNoticeAt = 0;
+  const enterPlace = (place: Place, x: number, z: number, nx: number, nz: number, force = false) => {
+    const hours = openingState(place);
+    if (hours.state === "closed" && !force) {
+      if (gameplayTime > closedNoticeAt) {
+        closedNoticeAt = gameplayTime + 4;
+        say(`${place.name} is closed at this time (${hours.raw}). Change Day/Dusk/Live, or force the shutter and take the consequences.`, 4.5);
+      }
+      interiorCooldown = gameplayTime + 0.7;
+      return false;
+    }
+    const kind = resolvedPlaceKind(place);
+    if (kind === "office" || /coworking/.test(`${place.kind} ${place.sub ?? ""}`)) {
+      const seed = Math.abs(hashText(`${place.id}|${place.name}`));
+      startOffice({ id: `office:place:${place.id}`, name: place.name, address: place.address ?? place.name,
+        cx: x - nx * 7.5, cz: z - nz * 7.5, rot: Math.atan2(nx, nz), exitX: x + nx * 2.6, exitZ: z + nz * 2.6,
+        floors: 6 + seed % 16, seed, detail: "Mapped office", closed: hours.state === "closed" });
+      return true;
+    }
+    buildShopInterior(place, x, z, nx, nz, false, hours.state === "closed");
+    return true;
+  };
+  // Closed shutters for the nearest mapped-hours places only: capped,
+  // rebuilt when the block or scene clock changes, visual state on the
+  // facade rather than an invisible sidewalk wall.
+  let shutterGroup: THREE.Group | null = null;
+  let shutterKey = "";
+  const updateShutters = () => {
+    if (interiorState || transitState) { if (shutterGroup) shutterGroup.visible = false; return; }
+    if (shutterGroup) shutterGroup.visible = true;
+    const key = `${Math.round(pos.x / 70)}:${Math.round(pos.z / 70)}|${timeMode}|${Math.floor(sceneHour * 2)}|${tiles.size}`;
+    if (key === shutterKey) return;
+    shutterKey = key;
+    if (shutterGroup) { disposeGroup(shutterGroup); shutterGroup = null; }
+    const found: { place: Place; x: number; z: number; nx: number; nz: number; width?: number; d: number }[] = [];
+    for (const tile of tilesNear(pos.x, pos.z, 180)) for (const q of tile.places) {
+      if (ENTERABLE_EXCLUDE.has(q.place.kind)) continue;
+      const d = Math.hypot(q.x - pos.x, q.z - pos.z);
+      if (d < 170 && openingState(q.place).state === "closed") found.push({ ...q, d });
+    }
+    found.sort((a, b) => a.d - b.d);
+    if (!found.length) return;
+    shutterGroup = new THREE.Group(); scene.add(shutterGroup);
+    for (const q of found.slice(0, phone || lowPower ? 22 : 34)) {
+      const g = new THREE.Group();
+      g.position.set(q.x - q.nx * 0.34, surfaceAt(q.x, q.z, 0)?.y ?? 0, q.z - q.nz * 0.34);
+      g.rotation.y = Math.atan2(q.nx, q.nz); shutterGroup.add(g);
+      const sw = Math.max(2.4, Math.min(7.2, (q.width ?? 3.6) - 0.35));
+      for (let i = 0; i < 10; i++) tBox(g, 0, 0.28 + i * 0.31, 0, sw, 0.2, 0.09, i % 2 ? 0x6d767e : 0x8b959c);
+      for (const x of [-sw/2, sw/2]) tBox(g, x, 1.7, 0, 0.14, 3.4, 0.14, 0x39424a);
+      const sign = textSign(["CLOSED"], 1.5, 0.46, "#20242c", "#ffd166");
+      sign.position.set(0, 2.25, 0.12); g.add(sign);
+    }
+  };
   const allVendors = () => [...vendors, ...fairVendors];
   // --- body shops at the real mapped auto-repair addresses -----------------
   // Drive to the bay, stop, pay game cash: damage gone, new paint on the
@@ -15586,6 +18874,2155 @@ export function createGame(
       selected: 0,
     };
   };
+  // --- the roadmap, built --------------------------------------------------
+  // City memory in the street, the real day on the boards and barricades,
+  // small-stakes challenges, the neighborhood passport, the sound of the
+  // place, and enterable homes from the public record. Everything here is
+  // pooled, capped and rebuilt only when the player or the day moves: the
+  // phone budget that made the foundation solid is not spent again.
+
+  // -- passport -------------------------------------------------------------
+  let passportTimer = 0;
+  const updatePassport = (dt: number) => {
+    passportTimer -= dt;
+    if (passportTimer > 0 || interiorState || transitState?.kind === "station" || transitState?.kind === "train") return;
+    passportTimer = 1.4;
+    const hood = PASSPORT_HOODS
+      .map((h) => ({ h, d: Math.hypot(h.x - pos.x, h.z - pos.z) }))
+      .sort((a, b) => a.d - b.d)[0];
+    if (!hood || hood.d > 900) return;
+    progress.passport ??= {};
+    if (progress.passport[hood.h.name]) return;
+    progress.passport[hood.h.name] = nyDateKey();
+    const count = Object.keys(progress.passport).length;
+    addScore(180, "passportStamps");
+    audio.stamp();
+    say(`Passport stamped — ${hood.h.name} · ${count} of ${PASSPORT_HOODS.length} neighborhoods · +180 score. The stamps live in your city panel.`, 5);
+    if (count >= 8) achievement("Eight Neighborhoods Deep");
+    if (count >= 20) achievement("The Whole City, Eventually");
+    if (count >= PASSPORT_HOODS.length) achievement("Every Neighborhood in the Passport");
+    emitProgress();
+  };
+
+  // -- city memory, acted out ----------------------------------------------
+  let memoryTimer = 0;
+  const updateCityMemory = (dt: number) => {
+    if (!progress.memory || !Object.keys(progress.memory).length) return;
+    // The wave itself is per-frame; deciding who has reason to wave is not.
+    for (const vendor of allVendors()) {
+      const entry = memoryOf(`vendor:${vendor.id}`);
+      const seller = vendor.people?.[0];
+      if (!entry || !seller || seller.downT > 0 || seller.fleeT > 0) continue;
+      const d = Math.hypot(vendor.x - pos.x, vendor.z - pos.z);
+      if (entry.affinity >= 3 && d < 16 && d > 2.2) {
+        // The hot dog man sees you coming. Arm up, real wave, facing you.
+        const limbs = seller.g.userData.limbs as Record<string, THREE.Group> | undefined;
+        if (limbs?.armR) {
+          limbs.armR.rotation.x = -2.7;
+          limbs.armR.rotation.z = 0.35 + Math.sin(gameplayTime * 7) * 0.38;
+        }
+        if (limbs?.elbowR) limbs.elbowR.rotation.x = -0.25 + Math.sin(gameplayTime * 7) * 0.3;
+        seller.g.rotation.y = Math.atan2(pos.x - vendor.x, pos.z - vendor.z) - (vendor.homeRot ?? vendor.rot);
+        if (greetOnce(`wave:${vendor.id}`)) {
+          say(entry.affinity >= 6
+            ? `The ${vendor.label} seller waves you over. “The usual?” Visit ${entry.visits + 1} whenever you're ready.`
+            : `A nod from the ${vendor.label} — they know your face now.`, 3.6);
+        }
+      } else if (entry.affinity <= -4 && d < 9 && greetOnce(`grudge:${vendor.id}`)) {
+        say(`The ${vendor.label} seller remembers you. ${entry.note}. Prices reflect it.`, 4);
+      }
+    }
+    memoryTimer -= dt;
+    if (memoryTimer > 0 || interiorState || transitState) return;
+    memoryTimer = 0.8;
+    // Somebody you punched does not share a sidewalk with you again.
+    for (const ped of peds.slice(0, pedLimit)) {
+      if ((ped.downT ?? 0) > 0 || (ped.hostileT ?? 0) > 0 || (ped.fleeT ?? 0) > 0 || ped.cross) continue;
+      const entry = memoryOf(pedMemoryKey(ped));
+      if (!entry || entry.affinity > -3) continue;
+      const d = Math.hypot(ped.rx - pos.x, ped.rz - pos.z);
+      if (d > 19 || d < 2) continue;
+      if (!greetOnce(`avoid:${ped.identity.name}`, 90)) continue;
+      const opposite = tiles.get(ped.route.tileKey)?.pedRoutes.find(
+        (r) => r.road === ped.route.road && r.side === -ped.route.side);
+      let crossed = false;
+      if (opposite && ped.y < 4) {
+        const toDist = THREE.MathUtils.clamp(ped.dist, 3, opposite.total - 3);
+        const to = pointAt(opposite.line, toDist);
+        const total = Math.hypot(to.x - ped.x, to.z - ped.z);
+        if (total > 4 && total < 36 && !buildingAt(to.x, to.z)) {
+          ped.cross = {
+            fromX: ped.x, fromZ: ped.z, fromY: ped.y,
+            toX: to.x, toZ: to.z, toY: elevationAt(opposite.line, opposite.ys, toDist) + opposite.yOff,
+            route: opposite, dist: toDist, t: 0, total,
+          };
+          crossed = true;
+        }
+      }
+      if (!crossed) { ped.freeX = ped.rx; ped.freeZ = ped.rz; ped.fleeT = 3.2; }
+      ped.panic = Math.max(ped.panic, 0.55);
+      say(`${ped.identity.name} sees you — and ${crossed ? "crosses the street rather than pass you" : "gives you the whole sidewalk"}. The city remembers.`, 4);
+      break;
+    }
+  };
+  let greetedInterior = "";
+  const greetInterior = () => {
+    const s = interiorState;
+    if (!s || s.residential || greetedInterior === `${s.id}:${Math.round(s.enteredAt)}`) return;
+    greetedInterior = `${s.id}:${Math.round(s.enteredAt)}`;
+    const entry = memoryOf(`place:${s.id}`);
+    if (!entry) return;
+    if (entry.affinity >= 6) say(`${s.name} — “There you are. The usual?” Visit ${entry.visits + 1}, regular's prices.`, 4.5);
+    else if (entry.affinity >= 3) say(`${s.name} — a nod from the counter. They know you here.`, 3.8);
+    else if (entry.affinity <= -4) say(`${s.name} goes quiet when you walk in. ${entry.note}.`, 4.2);
+  };
+
+  // -- the real day ----------------------------------------------------------
+  const alertForRoute = (mode: "subway" | "bus", routeId: string, routeName?: string) =>
+    (liveCity?.transitAlerts ?? []).find((a) => a.mode === mode &&
+      a.routes.some((r) => r === routeId || r === routeName || r.replace(/\+$/, "") === routeId.replace(/\+$/, ""))) ?? null;
+  const sportFor = (pattern: RegExp) =>
+    (liveCity?.sports ?? []).find((g) => pattern.test(`${g.title} ${g.summary}`) &&
+      // The Westchester Knicks are not playing the Garden tonight.
+      !/westchester|long island|g league|minor league|cyclones|ferryhawks|somerset|scranton|hudson valley|syracuse|binghamton/i.test(`${g.title} ${g.summary}`)) ?? null;
+  const sportLine = (g: { summary: string; status: string | null }) =>
+    (g.status ?? g.summary.replace(/Last (Updated|Crawl):[^\n]*/g, "").replace(/\s+/g, " ").trim());
+
+  // Stadium boards carry today's real feed over the game-presentation
+  // board: the score when there is one, and an honest quiet board when
+  // the team is not playing. Never an invented line score.
+  let stadiumBoardGroup: THREE.Group | null = null;
+  let stadiumBoardKey = "";
+  const updateStadiumBoards = () => {
+    const parks = [
+      { name: "YANKEE STADIUM", team: "Yankees", pattern: /yankee/i, x: 4973, z: -7969, bg: "#0d1b3e", fg: "#ffffff" },
+      { name: "CITI FIELD", team: "Mets", pattern: /\bmets\b/i, x: 11783, z: 108, bg: "#002d72", fg: "#ff5910" },
+    ];
+    const near = parks.filter((p) => Math.hypot(p.x - pos.x, p.z - pos.z) < 620);
+    const key = `${liveCity?.fetchedAt ?? "none"}|${near.map((p) => p.name).join(",")}`;
+    if (key === stadiumBoardKey) return;
+    stadiumBoardKey = key;
+    if (stadiumBoardGroup) { disposeGroup(stadiumBoardGroup); stadiumBoardGroup = null; }
+    if (!near.length || !liveCity) return;
+    stadiumBoardGroup = new THREE.Group(); scene.add(stadiumBoardGroup);
+    for (const park of near) {
+      const game = sportFor(park.pattern);
+      const lines = game
+        ? [park.name, game.title.slice(0, 64), `${sportLine(game).slice(0, 72)} · live feed`]
+        : [park.name, `No ${park.team} game in the live feed`, "The park is quiet · game presentation inside"];
+      const board = textSign(lines, 30, 6.5, park.bg, park.fg);
+      board.position.set(park.x, 34, park.z - 81.4);
+      stadiumBoardGroup.add(board);
+      const gate = textSign(game
+        ? [`LIVE FEED · ${game.title.slice(0, 48)}`, (game.status ?? "See the board").slice(0, 60)]
+        : [`LIVE FEED · no ${park.team} game listed`], 11, 1.7, "#101820", "#ffb020");
+      gate.position.set(park.x + 19, 4.6, park.z + 109);
+      stadiumBoardGroup.add(gate);
+      for (const sx of [-4.2, 4.2]) tBox(stadiumBoardGroup, park.x + 19 + sx, 1.9, park.z + 109, 0.14, 3.8, 0.14, 0x39424a);
+    }
+  };
+
+  // Permitted events stand on their real streets. The permit text names
+  // the segments ("5 AVENUE between EAST 49 STREET and EAST 50 STREET");
+  // the loaded map supplies the geometry, so a parade closing Fifth
+  // Avenue closes this Fifth Avenue — barricades traffic actually stops
+  // for, a signed permit, and people where the permit says people are.
+  interface StreetClosure { x: number; z: number; name: string; full: boolean; nx: number; nz: number; width: number }
+  let streetClosures: StreetClosure[] = [];
+  let eventColliders: {x:number;z:number;r:number}[] = [];
+  let eventGroup: THREE.Group | null = null;
+  let eventCenter = { x: 1e9, z: 1e9 };
+  let eventKey = "";
+  const streetKey = (raw: string) => {
+    const words: Record<string, string> = {
+      FIRST: "1", SECOND: "2", THIRD: "3", FOURTH: "4", FIFTH: "5", SIXTH: "6",
+      SEVENTH: "7", EIGHTH: "8", NINTH: "9", TENTH: "10", ELEVENTH: "11", TWELFTH: "12",
+      AVENUE: "AVE", STREET: "ST", BOULEVARD: "BLVD", PLACE: "PL", DRIVE: "DR",
+      PARKWAY: "PKWY", ROAD: "RD", EAST: "E", WEST: "W", NORTH: "N", SOUTH: "S",
+      SAINT: "ST", "ADAM CLAYTON POWELL JR": "7",
+    };
+    let out = raw.toUpperCase().replace(/[^A-Z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+    out = out.replace(/(\d+)(ST|ND|RD|TH)\b/g, "$1");
+    const tokens = out.split(" ").map((w) => words[w] ?? w);
+    // "147 LEE AVENUE" is Lee Avenue; "34 AVENUE" is the avenue itself.
+    if (/^\d+$/.test(tokens[0] ?? "") && tokens[1] && !["AVE", "ST", "BLVD", "PL", "DR", "RD"].includes(tokens[1])) tokens.shift();
+    return tokens.join(" ");
+  };
+  const rebuildEvents = () => {
+    const key = liveCity?.fetchedAt ?? "";
+    if (key === eventKey && Math.hypot(pos.x - eventCenter.x, pos.z - eventCenter.z) < 130) return;
+    eventKey = key; eventCenter = { x: pos.x, z: pos.z };
+    if (eventGroup) { disposeGroup(eventGroup); eventGroup = null; }
+    streetClosures = []; eventColliders = [];
+    if (!liveCity?.events.length) return;
+    const now = nyClock().now;
+    const segments: Segment[] = [];
+    for (const tile of tilesNear(pos.x, pos.z, 420)) segments.push(...tile.segments);
+    const named = segments.filter((sg) => sg.name && Math.max(sg.ay, sg.by) < 3.2 && !PED_CLASSES.has(sg.cls) &&
+      Math.hypot((sg.ax + sg.bx) / 2 - pos.x, (sg.az + sg.bz) / 2 - pos.z) < 540);
+    if (!named.length) return;
+    const byName = new Map<string, Segment[]>();
+    for (const sg of named) {
+      const k = streetKey(sg.name as string);
+      const list = byName.get(k) ?? []; list.push(sg); byName.set(k, list);
+    }
+    const group = new THREE.Group();
+    let placed = 0;
+    const cap = phone || lowPower ? 2 : 3;
+    for (const event of liveCity.events) {
+      if (placed >= cap) break;
+      if (event.starts.slice(0, 19) > now || event.ends.slice(0, 19) < now) continue;
+      const closureText = event.closure ?? "";
+      const full = /full street|street closure|roadway closure|closed to traffic/i.test(closureText) &&
+        !/partial|curb|lane only/i.test(closureText);
+      if (!full && !/curb|lane|sidewalk/i.test(event.closure ?? "")) continue;
+      const parts = [...event.location.toUpperCase().matchAll(/([A-Z0-9 .'-]+?)\s+BETWEEN\s+([A-Z0-9 .'-]+?)\s+AND\s+([A-Z0-9 .'-]+?)(?:,|$)/g)];
+      let best: { seg: Segment; x: number; z: number; score: number; rank: number } | null = null;
+      for (const part of parts.slice(0, 32)) {
+        const road = byName.get(streetKey((part[1] ?? "").split(":").at(-1) ?? ""));
+        if (!road?.length) continue;
+        const crossA = byName.get(streetKey(part[2] ?? "")) ?? [];
+        const crossB = byName.get(streetKey(part[3] ?? "")) ?? [];
+        const nearCross = (x: number, z: number, list: Segment[]) => list.length
+          ? Math.min(...list.map((c) => closestOnSegment(x, z, c.ax, c.az, c.bx, c.bz).dist)) : 220;
+        for (const seg of road) {
+          const x = (seg.ax + seg.bx) / 2, z = (seg.az + seg.bz) / 2;
+          if (Math.hypot(x - pos.x, z - pos.z) > 420) continue;
+          // The permitted block is the one both cross streets are close to.
+          const score = nearCross(x, z, crossA) + nearCross(x, z, crossB);
+          const rank = Math.hypot(x - pos.x, z - pos.z) + score * 0.25;
+          if (score < 460 && (!best || rank < best.rank)) best = { seg, x, z, score, rank };
+        }
+      }
+      if (!best) continue;
+      placed++;
+      const seg = best.seg;
+      const len = Math.hypot(seg.bx - seg.ax, seg.bz - seg.az) || 1;
+      const dx = (seg.bx - seg.ax) / len, dz = (seg.bz - seg.az) / len;
+      const nx = dz, nz = -dx;
+      const y = surfaceAt(best.x, best.z, 0, true)?.y ?? 0.1;
+      if (full) {
+        // Barricades shoulder to shoulder across the asphalt, twice: the
+        // block is the people's today, and traffic knows it.
+        for (const along of [-Math.min(26, len / 3), Math.min(26, len / 3)]) {
+          const cx = best.x + dx * along, cz = best.z + dz * along;
+          streetClosures.push({ x: cx, z: cz, name: event.name, full: true, nx, nz, width: seg.width });
+          for (let off = -seg.width / 2 + 1; off <= seg.width / 2 - 0.5; off += 2.3) {
+            const bx = cx + nx * off, bz = cz + nz * off;
+            const bar = new THREE.Group();
+            bar.position.set(bx, y, bz); bar.rotation.y = Math.atan2(dx, dz);
+            tBox(bar, 0, 0.95, 0, 2.2, 0.14, 0.08, 0xd8dde4);
+            tBox(bar, 0, 0.55, 0, 2.2, 0.1, 0.06, 0xb9c0c8);
+            for (let i = -4; i <= 4; i++) tBox(bar, i * 0.26, 0.62, 0, 0.045, 0.78, 0.045, 0x9aa2aa);
+            tBox(bar, -1.02, 0.05, 0.3, 0.08, 0.08, 0.85, 0x6a727c);
+            tBox(bar, 1.02, 0.05, 0.3, 0.08, 0.08, 0.85, 0x6a727c);
+            tBox(bar, 0, 1.12, 0.02, 1.1, 0.22, 0.05, 0xd96a1e);
+            group.add(bar); eventColliders.push({x:bx,z:bz,r:0.55});
+          }
+        }
+        const people = phone || lowPower ? 7 : 14;
+        for (let i = 0; i < people; i++) {
+          const along = (seeded(i * 31 + best.x) - 0.5) * Math.min(44, len * 0.7);
+          const off = (seeded(i * 47 + best.z) - 0.5) * (seg.width - 2.5);
+          const person = simplePerson(passengerColors[(i * 3 + placed) % passengerColors.length] ?? 0x333333,
+            [0xe8c39a, 0xc99a78, 0x8a5c40, 0x5f3d2c][i % 4]);
+          person.position.set(best.x + dx * along + nx * off, y, best.z + dz * along + nz * off);
+          person.rotation.y = Math.atan2(dx, dz) + (i % 2 ? 0.5 : -0.5);
+          group.add(person);
+        }
+        // Bunting over the closed block, because New York does that.
+        for (const along of [-12, 0, 12]) {
+          for (let i = 0; i <= 10; i++) {
+            const t = i / 10, off = (t - 0.5) * (seg.width + 3);
+            tBox(group, best.x + dx * along + nx * off, y + 6.4 - Math.sin(t * Math.PI) * 0.8,
+              best.z + dz * along + nz * off, 0.34, 0.46, 0.04,
+              [0xc43a32, 0xf2b705, 0x2b6cb0, 0x2f855a, 0xffffff][(i + placed) % 5] as number);
+          }
+        }
+      } else {
+        // A curb-lane or sidewalk permit is cones and rope, not a closure
+        // the permit never granted.
+        for (let along = -Math.min(22, len / 2.4); along <= Math.min(22, len / 2.4); along += 5.5) {
+          const cx = best.x + dx * along + nx * (seg.width / 2 - 1.1);
+          const cz = best.z + dz * along + nz * (seg.width / 2 - 1.1);
+          const cone = new THREE.Mesh(new THREE.ConeGeometry(0.19, 0.62, 12), transitMat(0xd96a1e));
+          cone.position.set(cx, y + 0.31, cz); group.add(cone);
+          tBox(group, cx, y + 0.36, cz, 0.3, 0.1, 0.3, 0xf4f0e4);
+          eventColliders.push({ x: cx, z: cz, r: 0.2 });
+        }
+      }
+      const sign = textSign([
+        event.name.slice(0, 46),
+        `${event.type} · NYC permit · ${event.closure ?? "today"}`.slice(0, 58),
+      ], 4.6, 1.25, "#101820", "#ffb020");
+      sign.position.set(best.x + nx * (seg.width / 2 + 1.6), y + 2.2, best.z + nz * (seg.width / 2 + 1.6));
+      sign.rotation.y = Math.atan2(nx, nz);
+      group.add(sign);
+      tBox(group, best.x + nx * (seg.width / 2 + 1.6), y + 0.9, best.z + nz * (seg.width / 2 + 1.6), 0.09, 1.9, 0.09, 0x39424a);
+      { const sx=best.x+nx*(seg.width/2+1.6),sz=best.z+nz*(seg.width/2+1.6);
+        // Panel and post are solid across their drawn width.
+        for(const o of [-1.7,-0.85,0,0.85,1.7]) eventColliders.push({x:sx+dx*o,z:sz+dz*o,r:0.34}); }
+    }
+    if (placed) { eventGroup = group; scene.add(group); }
+  };
+
+  // -- small stakes ------------------------------------------------------------
+  // Pizza against the clock, your own ghost, and the crosstown bus — the
+  // three races New York already runs every day, on the real streets.
+  let ghostFigure: THREE.Group | null = null;
+  const clearGhostFigure = () => {
+    if (ghostFigure) { disposeGroup(ghostFigure); ghostFigure = null; }
+  };
+  const challengeDest = (minD: number, maxD: number) => {
+    const pool = [
+      ...KNOWN_PLACES.filter((q) => !/liberty|bridge/i.test(q.name)).map((q) => ({ label: q.name, x: q.x, z: q.z })),
+      ...PASSPORT_HOODS.map((h) => ({ label: h.name, x: h.x, z: h.z })),
+    ].filter((q) => { const d = Math.hypot(q.x - pos.x, q.z - pos.z); return d > minD && d < maxD; });
+    return pool[Math.floor(Math.random() * pool.length)] ?? null;
+  };
+  const startPizzaRun = () => {
+    if (deliveryState) { say(`Already on a run to ${deliveryState.label}.`, 4); return; }
+    let shop: { name: string; x: number; z: number; d: number } | null = null;
+    for (const tile of tilesNear(pos.x, pos.z, 520)) for (const q of tile.places) {
+      if (!/pizza|slice/i.test(q.place.name)) continue;
+      const d = Math.hypot(q.x - pos.x, q.z - pos.z);
+      if (d < 620 && (!shop || d < shop.d)) shop = { name: q.place.name, x: q.x, z: q.z, d };
+    }
+    if (!shop) { say("No pizzeria mapped near here — New York being New York, walk a few blocks and ask again.", 4.5); return; }
+    const homes = [...tiles.values()].flatMap((t) => t.data.buildings)
+      .filter((b) => ["apartments", "residential", "house", "terrace"].includes(b.kind))
+      .map((b) => {
+        let x = 0, z = 0, n = 0;
+        for (let i = 0; i + 1 < b.pts.length; i += 2) { x += b.pts[i] ?? 0; z += b.pts[i + 1] ?? 0; n++; }
+        return { label: b.address ?? b.name ?? "the apartment building", x: x / Math.max(1, n), z: z / Math.max(1, n) };
+      })
+      .filter((q) => { const d = Math.hypot(q.x - (shop?.x ?? 0), q.z - (shop?.z ?? 0)); return d > 320 && d < 1050; });
+    const picked = homes[Math.floor(Math.random() * homes.length)] ?? challengeDest(380, 1100);
+    if (!picked) { say("No delivery address in range right now — try the ghost race.", 4); return; }
+    const dest = { ...picked, ...streetPoint(picked.x, picked.z) };
+    const dist = Math.hypot(dest.x - shop.x, dest.z - shop.z);
+    deliveryState = {
+      label: shop.name, from: "Pizza run", x: shop.x, z: shop.z,
+      seconds: Math.hypot(shop.x - pos.x, shop.z - pos.z) / 6 + 70,
+      pay: Math.round(16 + dist / 34), kind: "pizza-pickup",
+      then: { label: dest.label, x: dest.x, z: dest.z, seconds: dist / 8.5 + 55 },
+      elapsed: 0,
+    };
+    say(`Pizza run — pick up at ${shop.name}, then ${dest.label} before it goes cold. $${deliveryState.pay} plus the tip if you're fast. Blue beacon.`, 6.5);
+    audio.chirp();
+  };
+  const startGhostRace = () => {
+    if (deliveryState) { say(`Already on a run to ${deliveryState.label}.`, 4); return; }
+    const destinations = [
+      ...KNOWN_PLACES.filter((q) => !/liberty|bridge/i.test(q.name)).map((q) => ({ label: q.name, x: q.x, z: q.z })),
+      ...PASSPORT_HOODS.map((h) => ({ label: h.name, x: h.x, z: h.z })),
+    ];
+    const oldRoute = Object.entries(progress.ghosts ?? {})
+      .map(([key, ghost]) => {
+        const label = key.replace(/^ghost:/, "").split("@")[0] ?? "";
+        const dest = destinations.find((q) => q.label === label);
+        const startD = ghost.path.length >= 2 ? Math.hypot((ghost.path[0] ?? 0) - pos.x, (ghost.path[1] ?? 0) - pos.z) : Infinity;
+        return dest ? { key, ghost, dest, startD } : null;
+      })
+      .filter((q): q is NonNullable<typeof q> => !!q && q.startD < 230 &&
+        Math.hypot(q.dest.x - pos.x, q.dest.z - pos.z) > 300)
+      .sort((a, b) => a.startD - b.startD)[0];
+    const dest = oldRoute?.dest ?? challengeDest(380, 1150);
+    if (!dest) { say("No race destination in range — head toward the middle of a borough.", 4.5); return; }
+    const key = oldRoute?.key ?? `ghost:${dest.label}@${Math.round(pos.x / 250)},${Math.round(pos.z / 250)}`;
+    const ghost = progress.ghosts?.[key];
+    const dist = Math.hypot(dest.x - pos.x, dest.z - pos.z);
+    deliveryState = {
+      label: dest.label, from: "Ghost race", x: dest.x, z: dest.z,
+      seconds: ghost ? ghost.seconds + 75 : dist / 5.5 + 95,
+      pay: Math.round(12 + dist / 40), kind: "ghost", ghostKey: key,
+      elapsed: 0, path: [], sampleT: 0,
+    };
+    clearGhostFigure();
+    if (ghost && ghost.path.length >= 4) {
+      ghostFigure = simplePerson(0x7dd3fc, 0xbfe3f5);
+      ghostFigure.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
+        mesh.material = mats.map((m) => {
+          const copy = (m as THREE.MeshStandardMaterial).clone();
+          copy.transparent = true; copy.opacity = 0.42; copy.depthWrite = false;
+          return copy;
+        });
+        if (mats.length === 1) mesh.material = (mesh.material as THREE.Material[])[0] as THREE.Material;
+      });
+      scene.add(ghostFigure);
+    }
+    say(ghost
+      ? `Ghost race to ${dest.label} — your best is ${Math.round(ghost.seconds)} seconds, and there you go. Beat yourself.`
+      : `Ghost race to ${dest.label} — first run sets the ghost. Every run after, you race you.`, 6);
+    audio.chirp();
+  };
+  const startBusRace = () => {
+    if (deliveryState) { say(`Already on a run to ${deliveryState.label}.`, 4); return; }
+    const crosstown = /^(M34|M42|M50|M57|M66|M72|M79|M86|M96|M106|M116|M14|M22|M8|M9|B35|B25|Q58|Q60|Bx12|Bx19)/;
+    const candidates = buses
+      .map((bus) => ({ bus, d: Math.hypot(bus.group.position.x - pos.x, bus.group.position.z - pos.z) }))
+      .filter((q) => q.d < 330 && (q.bus.nextStop + 3) < q.bus.dir.stops.length)
+      .sort((a, b) => (crosstown.test(a.bus.route.name) ? 0 : 1) - (crosstown.test(b.bus.route.name) ? 0 : 1) || a.d - b.d);
+    const pick = candidates[0];
+    if (!pick) { say("No bus close enough to race — stand on an avenue with a route and ask again.", 4.5); return; }
+    const bus = pick.bus;
+    const stopIndex = Math.min(bus.dir.stops.length - 1, bus.nextStop + 4);
+    const stop = bus.dir.stops[stopIndex] as TransitStop;
+    const dist = Math.hypot(stop.x - pos.x, stop.z - pos.z);
+    deliveryState = {
+      label: `${stop.name} (${bus.route.name})`, from: "Beat the bus", x: stop.x, z: stop.z,
+      seconds: dist / 4.5 + 150, pay: Math.round(14 + dist / 36), kind: "bus",
+      bus, busStopDist: bus.path.stopDists[stopIndex] ?? Infinity, elapsed: 0,
+    };
+    const alert = alertForRoute("bus", bus.route.id, bus.route.name);
+    say(`Beat the ${bus.route.name} to ${stop.name} — it has traffic and stops, you have legs${alert ? `. The MTA says: ${alert.headline}` : ""}. Blue beacon.`, 7);
+    audio.chirp();
+  };
+  /** Per-frame race life: the ghost runs its old line, the bus is watched,
+   * the pizza changes hands. Returns true when the job ended here. */
+  const updateRace = (job: DeliveryState, dt: number): boolean => {
+    job.elapsed = (job.elapsed ?? 0) + dt;
+    if (job.kind === "ghost") {
+      job.sampleT = (job.sampleT ?? 0) - dt;
+      if (job.sampleT <= 0 && (job.path?.length ?? 0) < 1560) {
+        job.sampleT = 0.5;
+        job.path?.push(Math.round(pos.x * 10) / 10, Math.round(pos.z * 10) / 10);
+      }
+      const ghost = job.ghostKey ? progress.ghosts?.[job.ghostKey] : undefined;
+      if (ghostFigure && ghost) {
+        const at = Math.min(ghost.path.length / 2 - 1, (job.elapsed ?? 0) * 2);
+        const i = Math.max(0, Math.floor(at));
+        const t = at - i;
+        const x = (ghost.path[i * 2] ?? pos.x) + ((ghost.path[i * 2 + 2] ?? ghost.path[i * 2] ?? pos.x) - (ghost.path[i * 2] ?? pos.x)) * t;
+        const z = (ghost.path[i * 2 + 1] ?? pos.z) + ((ghost.path[i * 2 + 3] ?? ghost.path[i * 2 + 1] ?? pos.z) - (ghost.path[i * 2 + 1] ?? pos.z)) * t;
+        ghostFigure.position.set(x, surfaceAt(x, z, 0)?.y ?? 0, z);
+        ghostFigure.rotation.y = Math.atan2((ghost.path[i * 2 + 2] ?? x) - x, (ghost.path[i * 2 + 3] ?? z) - z);
+        animatePersonWalk(ghostFigure, (job.elapsed ?? 0) * 9, 1);
+        ghostFigure.visible = (job.elapsed ?? 0) < ghost.seconds + 2;
+      }
+    }
+    if (job.kind === "bus" && job.bus && job.busStopDist != null) {
+      if (job.bus.dist >= job.busStopDist - 6) {
+        deliveryState = null; deliveryBeacon.visible = false;
+        say(`The ${job.bus.route.name} got to ${job.label} first. Traffic was kind to it today — race it again at rush hour.`, 5.5);
+        audio.doorChime(true);
+        emitProgress();
+        return true;
+      }
+    }
+    return false;
+  };
+  /** A challenge reaching its beacon. Returns the words for it, or null
+   * when the job continues (the pizza pickup) or is not a challenge. */
+  const finishRace = (job: DeliveryState): string | null | undefined => {
+    if (job.kind === "pizza-pickup" && job.then) {
+      const shop = job.label;
+      deliveryState = {
+        label: job.then.label, from: "Pizza run", x: job.then.x, z: job.then.z,
+        seconds: job.then.seconds, pay: job.pay, kind: "pizza", elapsed: 0,
+        total: job.then.seconds,
+      };
+      giveItem("pizza-slice");
+      say(`Pie in hand from ${shop} — ${job.then.label}, ${Math.round(job.then.seconds)} seconds before it goes cold. Run, ride, drive, whatever New York gives you.`, 5.5);
+      audio.chirp();
+      return null;
+    }
+    if (job.kind === "pizza") {
+      const fast = job.seconds > (job.total ?? job.seconds) * 0.32;
+      const tip = fast ? 12 : 4;
+      progress.cash += job.pay + tip;
+      if (progress.heldItem === "pizza-slice") consumeHeld();
+      addScore(fast ? 340 : 220, "pizzaRuns");
+      if (fast) achievement("Still Hot");
+      return `Delivered to ${job.label} — ${fast ? "still hot, cheese pulling" : "warm enough, barely"} · $${job.pay} + $${tip} tip.`;
+    }
+    if (job.kind === "ghost" && job.ghostKey) {
+      const seconds = Math.round((job.elapsed ?? 0) * 10) / 10;
+      const old = progress.ghosts?.[job.ghostKey];
+      const beat = !old || seconds < old.seconds;
+      if (beat && (job.path?.length ?? 0) >= 8) {
+        progress.ghosts ??= {};
+        progress.ghosts[job.ghostKey] = { seconds, path: (job.path ?? []).slice(0, 1600) };
+        const keys = Object.keys(progress.ghosts);
+        if (keys.length > 24) delete progress.ghosts[keys[0] as string];
+      }
+      progress.cash += job.pay + (beat && old ? 10 : 0);
+      addScore(beat ? 320 : 200, "ghostRaces");
+      if (beat && old) achievement("Faster Than Yourself");
+      clearGhostFigure();
+      return old
+        ? beat ? `${job.label} in ${Math.round(seconds)}s — ${Math.round(old.seconds - seconds)}s faster than your ghost. New ghost set · $${job.pay + 10}.`
+          : `${job.label} in ${Math.round(seconds)}s — your ghost did it in ${Math.round(old.seconds)}s. It keeps the crown · $${job.pay}.`
+        : `${job.label} in ${Math.round(seconds)}s — ghost set. Race it any time · $${job.pay}.`;
+    }
+    if (job.kind === "bus" && job.bus) {
+      progress.cash += job.pay + 10;
+      addScore(360, "busRaces");
+      achievement("Faster Than the Crosstown");
+      return `You beat the ${job.bus.route.name} to ${job.label}. Every New Yorker has dreamed this exact dream · $${job.pay + 10}.`;
+    }
+    return undefined;
+  };
+
+  // -- the sound of the place --------------------------------------------------
+  let rumbleTimer = 6;
+  let saxGroup: THREE.Group | null = null;
+  let saxSpot: { x: number; z: number } | null = null;
+  let saxTimer = 0;
+  let saxPhraseNo = 0;
+  const SAX_HOME = { x: -933, z: 2897 }; // Washington Square, mapped anchor
+  const updatePlaceSound = (dt: number) => {
+    if (interiorState || transitState?.kind === "station" || transitState?.kind === "train") return;
+    // Trains under the street, on nobody's schedule but their own.
+    rumbleTimer -= dt;
+    if (rumbleTimer <= 0) {
+      rumbleTimer = 14 + Math.random() * 26;
+      const entrance = nearestEntrance(pos.x, pos.z, 55);
+      if (entrance && groundY < 5) {
+        const dx = entrance.x - pos.x, dz = entrance.z - pos.z;
+        const d = Math.hypot(dx, dz) || 1;
+        const pan = (dx * Math.cos(camYaw) - dz * Math.sin(camYaw)) / d;
+        audio.trainPass(THREE.MathUtils.clamp(1.15 - d / 55, 0.15, 1), pan);
+      }
+    }
+    // The sax player is in Washington Square on Tuesdays. Only Tuesdays.
+    // That is the whole point of him.
+    const tuesday = nyWeekday() === "Tue" && sceneHour > 10 && sceneHour < 20;
+    const nearSquare = Math.hypot(pos.x - SAX_HOME.x, pos.z - SAX_HOME.z) < 340;
+    if (!tuesday || !nearSquare) {
+      if (saxGroup) { disposeGroup(saxGroup); saxGroup = null; saxSpot = null; }
+      return;
+    }
+    if (!saxGroup) {
+      const spot = streetPoint(SAX_HOME.x + 18, SAX_HOME.z - 12);
+      saxSpot = spot;
+      saxGroup = new THREE.Group();
+      saxGroup.position.set(spot.x, surfaceAt(spot.x, spot.z, 0)?.y ?? 0, spot.z);
+      const player2 = simplePerson(0x3a2430, 0x8a5c40);
+      saxGroup.add(player2);
+      const limbs = player2.userData.limbs as Record<string, THREE.Group> | undefined;
+      if (limbs?.armL) limbs.armL.rotation.x = -0.9;
+      if (limbs?.armR) limbs.armR.rotation.x = -0.7;
+      // The horn: body, bell, neck, in brass.
+      const brass = new THREE.MeshStandardMaterial({ color: 0xc9a45c, roughness: 0.32, metalness: 0.75 });
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.05, 0.62, 10), brass);
+      body.position.set(0.16, 1.12, 0.3); body.rotation.x = 0.22; saxGroup.add(body);
+      const bell = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.2, 14, 1, true), brass);
+      bell.position.set(0.16, 0.86, 0.42); bell.rotation.x = -1.1; saxGroup.add(bell);
+      const neck = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.022, 8, 12, Math.PI), brass);
+      neck.position.set(0.1, 1.46, 0.26); neck.rotation.z = 0.4; saxGroup.add(neck);
+      // Open case at his feet, a few bills already in it.
+      tBox(saxGroup, 0.1, 0.06, 0.85, 0.85, 0.12, 0.42, 0x22262e);
+      tBox(saxGroup, 0.1, 0.14, 0.85, 0.78, 0.04, 0.36, 0x6e1224);
+      for (let i = 0; i < 5; i++) tBox(saxGroup, -0.15 + i * 0.13, 0.18, 0.8 + (i % 2) * 0.1, 0.15, 0.015, 0.07, 0x7a9a6a);
+      scene.add(saxGroup);
+    }
+    if (saxSpot) {
+      const dx = saxSpot.x - pos.x, dz = saxSpot.z - pos.z;
+      const d = Math.hypot(dx, dz) || 1;
+      saxGroup.rotation.y = Math.atan2(pos.x - saxSpot.x, pos.z - saxSpot.z) + Math.sin(gameplayTime * 0.4) * 0.3;
+      saxGroup.position.y = (surfaceAt(saxSpot.x, saxSpot.z, 0)?.y ?? 0) + Math.abs(Math.sin(gameplayTime * 2.2)) * 0.03;
+      saxTimer -= dt;
+      if (saxTimer <= 0 && d < 70) {
+        saxTimer = 3.4 + Math.random() * 2.4;
+        const pan = (dx * Math.cos(camYaw) - dz * Math.sin(camYaw)) / d;
+        audio.saxPhrase(THREE.MathUtils.clamp(1.1 - d / 70, 0, 1), pan, saxPhraseNo++);
+        if (d < 26 && greetOnce("sax:tuesday", 600)) {
+          say("Tuesday in Washington Square, and the sax player is where he always is on Tuesdays.", 4.5);
+        }
+      }
+    }
+  };
+
+  // -- enter any home ----------------------------------------------------------
+  // The kid idea, with the data that is actually free: walk up to any
+  // residential building in the five boroughs and go in. The server reads
+  // its public record — PLUTO's lot, HPD's registration and DOB building
+  // class, DOB permits, ACRIS documents, a strict-match Commons exterior
+  // photograph where one exists — and the interior is built from those
+  // facts. An old-law tenement gets railroad rooms, a classic six a centre
+  // hall, a postwar tower parquet and a galley kitchen, a brownstone a
+  // parlor floor, a 2018 condominium a doorman and glass. It is a
+  // data-driven presentation of a home in that building, never a claim
+  // about a real unit: no MLS, no broker feed, no listing photo and no
+  // Matterport scan is touched, and the rooms say so where you stand.
+  type HomeTypology = "old-law" | "new-law" | "classic" | "brownstone" | "house"
+    | "garden" | "postwar" | "tower" | "new" | "loft" | "sro" | "walkup";
+  interface HomeContext {
+    key: string;
+    name: string;
+    address: string;
+    cx: number; cz: number; rot: number; exitX: number; exitZ: number;
+    record: BuildingRecord | null;
+    photo: BuildingRecord["photo"];
+    /** Why the record is thin, in player words; null when PLUTO answered. */
+    thin: string | null;
+    osm: {
+      kind: string; height: number; year: number | null; levels: number | null; area: number;
+      material: string | null; colour: string | null; architecture: string | null; use: string | null;
+    };
+    era: "brownstone" | "prewar-walkup" | "prewar-elevator" | "postwar" | "new" | "modern" | "house";
+    typology: HomeTypology;
+    floors: number;
+    units: number | null;
+    perFloor: number;
+    elevator: boolean;
+    unitSqFt: number | null;
+    seed: number;
+  }
+  let currentHome: HomeContext | null = null;
+  let homeFetchBusy = false;
+  /** Buildings PLUTO has already told us hold no homes this session, so
+   * an office tower stops offering its door after one honest refusal. */
+  const refusedHomes = new Set<number>();
+  const EXPLICIT_HOME_KINDS = new Set(["apartments", "residential", "house", "detached", "terrace",
+    "semidetached_house", "dormitory", "bungalow", "townhouse", "farm", "static_caravan"]);
+  const HOME_USES = new Set(["residential", "mixed", "mixed_use", "apartments", "dwelling", "dormitory"]);
+  const NON_HOME_USES = new Set(["school", "university", "college", "kindergarten", "parking",
+    "hotel", "hostel", "theatre", "cinema", "place_of_worship", "police", "fire_station",
+    "hospital", "museum", "library", "ticket", "toilets", "kiosk", "funeral_directors",
+    "car_wash", "bowling_alley", "cultural", "government", "courthouse", "prison", "artwork",
+    "commercial", "industrial", "office", "education", "religious", "public", "civic",
+    "warehouse", "retail", "supermarket", "stadium", "fuel"]);
+  /** Who may be offered a door, from a citywide coverage audit rather
+   * than a guess. 5,240 mapped buildings in 18 neighborhoods across the
+   * five boroughs: 3,910 are generic building=yes, because that is how
+   * OpenStreetMap maps most of New York, and the old gate (generic only
+   * at 120-3,200 m², under 42 m, with no mapped use) turned away 2,115
+   * small footprints — nearly every rowhouse and house in Bed-Stuy,
+   * Harlem, Bay Ridge and Jackson Heights — 69 tall ones including
+   * Astor Court at 205 West 89th (building=yes, 48.0 m, 2,246 m², while
+   * PLUTO records a 1920 elevator building of 158 homes 1.5 m from its
+   * centre), every Co-op City tower, and the Essex Crossing buildings
+   * over 3,200 m². Height and footprint were never evidence about homes;
+   * PLUTO is. So a plausible footprint is offered, the record decides,
+   * a lot with no homes refuses honestly once, and thin data still gets
+   * a lobby built from the map. Building parts stay out: in the audit
+   * every part but one sat inside its own outline. */
+  const tileFabric = new Map<string, boolean>();
+  /** Is this tile an office/hotel core or a residential fabric? From
+   * its own mapped buildings and places: many tall generic towers,
+   * hotels and offices and few explicit homes is Midtown; rowhouses
+   * and apartment buildings are a neighborhood. PLUTO still decides
+   * every door actually tried (land use and units), but a commercial
+   * core no longer offers every office tower as a maybe-apartment. */
+  const commercialCore = (tile: TileRuntime) => {
+    const hit = tileFabric.get(tile.key);
+    if (hit != null) return hit;
+    const bs = tile.data.buildings.filter((b) => !b.part);
+    const explicit = bs.filter((b) => EXPLICIT_HOME_KINDS.has(b.kind)).length;
+    const tall = bs.filter((b) => b.height > 32).length;
+    const offices = bs.filter((b) => ["office", "hotel", "commercial", "retail"].includes(b.kind) ||
+      ["office", "hotel", "commercial"].includes(b.use ?? "")).length;
+    const places = tile.data.places.length;
+    const core = bs.length > 40 && tall / bs.length > 0.16 &&
+      (offices + places * 0.35) > explicit * 1.6 + 14;
+    tileFabric.set(tile.key, core);
+    return core;
+  };
+  const homeCandidate = (b: Building, poly: Poly, core = false): "home" | "maybe" | null => {
+    if (b.part || refusedHomes.has(b.id) || (b.minHeight ?? 0) > 3.5) return null;
+    if (EXPLICIT_HOME_KINDS.has(b.kind)) return poly.area >= 24 && b.height >= 2.6 ? "home" : null;
+    if (b.kind !== "yes") return null;
+    if (poly.area < 35 || b.height < 2.9) return null;
+    const use = b.use ?? "";
+    if (HOME_USES.has(use)) return "home";
+    if (NON_HOME_USES.has(use)) return null;
+    // A mapped shop or restaurant on the way itself: homes above a
+    // storefront are half the city, a one-storey store is not a home.
+    if (use && b.height < 8) return null;
+    // In an office/hotel core a tall or huge generic footprint is an
+    // office or a hotel until the map says homes; small mixed buildings
+    // still get their PLUTO hearing. Residential fabric offers all.
+    if (core && (b.height > 32 || poly.area > 1500)) return null;
+    return "maybe";
+  };
+  const nearestHome = (maxD = 9.5) => {
+    let best: { b: Building; poly: Poly; x: number; z: number; nx: number; nz: number; d: number; sure: boolean } | null = null;
+    for (const tile of tilesNear(pos.x, pos.z, 60)) for (const poly of polysNear(tile, pos.x, pos.z)) {
+      const b = tile.data.buildings[poly.index];
+      if (!b) continue;
+      const candidate = homeCandidate(b, poly, commercialCore(tile));
+      if (!candidate) continue;
+      const hit = closestOnPoly(pos.x, pos.z, poly.pts);
+      if (hit.dist > maxD || (best && hit.dist >= best.d)) continue;
+      const dx = pos.x - hit.x, dz = pos.z - hit.z;
+      const len = Math.hypot(dx, dz) || 1;
+      best = { b, poly, x: hit.x, z: hit.z, nx: dx / len, nz: dz / len, d: hit.dist, sure: candidate === "home" };
+    }
+    return best;
+  };
+
+  // -- enterable offices, citywide -----------------------------------------
+  // Mapped offices, explicit office/commercial buildings, commercial-core
+  // towers and buildings PLUTO records as commercial all share one system:
+  // lobby and security, elevator, work floor, meeting room, consequences.
+  // A data-driven presentation of an office at that address, never a claim
+  // about a real tenant's floor plan.
+  interface OfficeContext { id: string; name: string; address: string; cx: number; cz: number;
+    rot: number; exitX: number; exitZ: number; floors: number; seed: number; detail: string; closed?: boolean }
+  let currentOffice: OfficeContext | null = null;
+  const buildOffice = (stage: "lobby" | "floor" | "meeting", floor = 1) => {
+    const o = currentOffice; if (!o) return;
+    const w = stage === "floor" ? 24 : stage === "lobby" ? 20 : 16;
+    const d = stage === "floor" ? 17 : stage === "lobby" ? 15 : 12;
+    const h = stage === "lobby" ? 5.4 : 4.4;
+    const g = new THREE.Group(); g.position.set(o.cx, 0, o.cz); g.rotation.y = o.rot; scene.add(g);
+    interiorShell(g, w, d, h, stage === "lobby" ? 0xd8d2c4 : 0xe2e6ea, stage === "lobby" ? 0x5c564c : 0x4a5560);
+    const obstacles: InteriorState["obstacles"] = [];
+    const rect = (u: number, v: number, hw: number, hd: number) => obstacles.push({ u, v, r: Math.max(hw, hd), hw, hd });
+    const sign = (lines: string[], x: number, y: number, z: number, sw = 5, sh = 0.9, ry = 0) => {
+      const q = textSign(lines, sw, sh, "#17212c", "#ffffff"); q.position.set(x, y, z); q.rotation.y = ry; g.add(q); return q;
+    };
+    const chair = (x: number, z: number, ry = 0, label = "office chair") => {
+      const q = new THREE.Group(); q.position.set(x, 0.12, z); q.rotation.y = ry; g.add(q);
+      tBox(q, 0, 0.48, 0, 0.58, 0.12, 0.55, 0x2c3138); tBox(q, 0, 0.92, 0.28, 0.58, 0.85, 0.1, 0x2c3138);
+      tBox(q, 0, 0.22, 0, 0.08, 0.44, 0.08, 0x9aa1ab);
+      const ob = { u: x, v: z, r: 0.27 }; obstacles.push(ob);
+      const prop: ChaosProp = { item: "chair", label, g: q, u: x, v: z, obstacle: ob };
+      chaosOf(g).props.push(prop); addRoomSeat(g, label, x, z, -Math.sin(ry), -Math.cos(ry), prop);
+    };
+    const couch = (x: number, z: number, ry = 0) => {
+      const q = new THREE.Group(); q.position.set(x, 0.12, z); q.rotation.y = ry; g.add(q);
+      tBox(q, 0, 0.42, 0, 2.6, 0.62, 0.95, 0x31556b); tBox(q, 0, 0.82, 0.42, 2.6, 0.9, 0.2, 0x31556b);
+      for (const sx of [-1.22, 1.22]) tBox(q, sx, 0.62, 0, 0.24, 0.8, 0.95, 0x274156);
+      rect(x, z, Math.abs(Math.sin(ry)) > 0.7 ? 0.55 : 1.35, Math.abs(Math.sin(ry)) > 0.7 ? 1.35 : 0.55);
+      addRoomSeat(g, "couch", x, z, -Math.sin(ry), -Math.cos(ry));
+    };
+    const desk = (x: number, z: number, ry = 0) => {
+      const q = new THREE.Group(); q.position.set(x, 0, z); q.rotation.y = ry; g.add(q);
+      tBox(q, 0, 0.76, 0, 1.8, 0.09, 0.85, 0xd8d2c4);
+      for (const sx of [-0.8, 0.8]) tBox(q, sx, 0.38, 0, 0.09, 0.76, 0.72, 0x39424a);
+      tBox(q, -0.25, 1.12, -0.22, 0.66, 0.44, 0.06, 0x171c24);
+      tBox(q, 0.45, 0.85, 0.05, 0.42, 0.05, 0.3, 0x39424a);
+      rect(x, z, Math.abs(Math.sin(ry)) > 0.7 ? 0.5 : 0.95, Math.abs(Math.sin(ry)) > 0.7 ? 0.95 : 0.5);
+      const fx = x + Math.sin(ry) * 0.9, fz = z + Math.cos(ry) * 0.9;
+      addRoomFixture(g, "computer", "desk computer", fx, fz,
+        roomScreen(g, x - Math.cos(ry) * 0.25 + Math.sin(ry) * -0.17, 1.12, z + Math.sin(ry) * 0.25 + Math.cos(ry) * -0.17, 0.58, 0.37, ry));
+      chair(x + Math.sin(ry) * 0.95, z + Math.cos(ry) * 0.95, ry);
+    };
+    const elevators = (x: number, z: number, ry = 0) => {
+      for (let i = 0; i < 3; i++) {
+        const q = new THREE.Group(); q.position.set(x + Math.cos(ry) * (i - 1) * 1.7, 0, z - Math.sin(ry) * (i - 1) * 1.7);
+        q.rotation.y = ry; g.add(q);
+        tBox(q, 0, 1.35, 0, 1.35, 2.7, 0.16, 0x9aa2aa);
+        tBox(q, 0, 1.35, 0.1, 0.06, 2.55, 0.06, 0x39424a);
+        tBox(q, 0, 2.95, 0.1, 0.55, 0.22, 0.08, 0x171c24);
+      }
+      sign(["ELEVATORS"], x, 3.45, z + (ry === 0 ? 0.25 : 0), 2.6, 0.5, ry);
+    };
+    let peopleSpots: [number, number, number?][] = [];
+    let detail = o.detail, actionU = 0, actionV = -d / 2 + 3.5;
+    if (stage === "lobby") {
+      sign([o.name, o.address], -2.5, 3.7, -d / 2 + 0.45, 8.5, 1.15);
+      tBox(g, -3.5, 0.62, -4.6, 6.5, 1.15, 1.1, 0x2c3138); tBox(g, -3.5, 1.25, -4.6, 6.8, 0.1, 1.3, 0xc9a45c);
+      rect(-3.5, -4.6, 3.4, 0.68); sign(["RECEPTION · SECURITY"], -3.5, 0.72, -3.95, 3.6, 0.5);
+      addRoomFixture(g, "computer", "reception computer", -3.5, -3.4, roomScreen(g, -4.6, 1.55, -4.75, 0.65, 0.42, 0));
+      sign(["DIRECTORY", `${o.floors} floors · offices · meeting rooms`], -8.6, 2.4, -1, 3.2, 1.4, Math.PI / 2);
+      elevators(6.2, -d / 2 + 0.45);
+      couch(-6.5, 2.5, Math.PI / 2); couch(6.5, 2.5, -Math.PI / 2);
+      chair(-3.5, 4.6, Math.PI); chair(3.5, 4.6, Math.PI);
+      for (const x of [-8.5, 8.5]) { tBox(g, x, 0.35, 5.8, 0.8, 0.7, 0.8, 0x4a3220);
+        const plant = new THREE.Mesh(new THREE.SphereGeometry(0.65, 12, 9), transitMat(0x2f5a3a));
+        plant.position.set(x, 1.35, 5.8); plant.scale.y = 1.3; g.add(plant); obstacles.push({ u: x, v: 5.8, r: 0.55 }); }
+      actionU = -3.5; actionV = -3.2;
+      detail = `${o.detail} · lobby · reception and security · elevators at the back right`;
+      peopleSpots = [[-5, -5.8, 0], [-2, -5.8, 0], [5.2, -4.6, Math.PI], [-6.8, 0.2, 1.4], [2.5, 1.5, -2.6], [7.5, 4.8, 2.8]];
+    } else if (stage === "floor") {
+      sign([`${o.name} · FLOOR ${floor}`, "Offices · meeting room · kitchenette"], 0, 3.5, -d / 2 + 0.45, 9, 1.0);
+      elevators(9.2, d / 2 - 0.45, Math.PI);
+      for (const x of [-8.5, -5.5, -2.5, 0.5]) for (const z of [-4.8, -0.8, 3.2]) desk(x, z, z === -0.8 ? Math.PI : 0);
+      // Glass meeting room, back right, with a real door gap
+      const glassMat = new THREE.MeshStandardMaterial({ color: 0x9fc0d4, transparent: true, opacity: 0.28, roughness: 0.12 });
+      const glass = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.7, 6.5), glassMat);
+      glass.position.set(4.2, 1.45, -4.6); g.add(glass); rect(4.2, -4.6, 0.12, 3.3);
+      const glass2 = new THREE.Mesh(new THREE.BoxGeometry(5.2, 2.7, 0.1), glassMat);
+      glass2.position.set(8.8, 1.45, -1.3); g.add(glass2); rect(8.8, -1.3, 2.65, 0.12);
+      sign(["MEETING ROOM"], 5.4, 2.7, -1.15, 2.8, 0.55);
+      tBox(g, 8, 0.78, -4.8, 4.6, 0.12, 1.7, 0x5a4632); rect(8, -4.8, 2.4, 0.95);
+      // Kitchenette and copier
+      tBox(g, -10.8, 0.55, 6.2, 1.0, 1.1, 4.2, 0x39424a); rect(-10.8, 6.2, 0.6, 2.2);
+      tBox(g, -10.8, 1.05, 4.4, 0.9, 2.1, 0.95, 0xb9c0c8);
+      addRoomFixture(g, "fridge", "kitchenette fridge", -9.6, 4.4);
+      addRoomFixture(g, "coffee", "coffee machine", -9.6, 6.2);
+      addRoomFixture(g, "microwave", "microwave", -9.6, 7.4);
+      tBox(g, 10.6, 0.62, 2.8, 1.5, 1.15, 0.9, 0xd8dde2); rect(10.6, 2.8, 0.85, 0.55);
+      addRoomFixture(g, "printer", "copier", 9.4, 2.8, roomScreen(g, 10.6, 1.32, 2.55, 0.55, 0.3, 0));
+      couch(7.5, 5.2, Math.PI);
+      actionU = 0; actionV = 0;
+      detail = `Floor ${floor} · desks and computers · glass meeting room · kitchenette · copier · elevators behind you`;
+      peopleSpots = [[-7, -2.8, 0.6], [-4, 1.4, -2.4], [-1, -6.4, 0], [1.8, 5.4, 2.8], [8, -2.6, Math.PI], [10, -6.2, -1.2], [-8.8, 6.4, 1.6], [6.2, 2.2, -0.6]];
+    } else {
+      sign([`${o.name} · MEETING`, `Floor ${floor} · agenda on the screen`], 0, 3.4, -d / 2 + 0.45, 8, 1.0);
+      tBox(g, 0, 0.78, -0.5, 7.2, 0.14, 2.2, 0x5a4632); rect(0, -0.5, 3.7, 1.2);
+      for (let i = 0; i < 5; i++) { chair(-2.8 + i * 1.4, -2.25, Math.PI, "meeting chair"); chair(-2.8 + i * 1.4, 1.25, 0, "meeting chair"); }
+      addRoomFixture(g, "tv", "meeting screen", 0, -3.8, roomScreen(g, 0, 2.05, -d / 2 + 0.42, 4.6, 1.7, 0));
+      couch(-6.2, 3.4, Math.PI / 2); desk(6.2, 3.2, -Math.PI / 2);
+      actionU = 0; actionV = 2.4;
+      detail = `Meeting room · floor ${floor} · long table · screen · people with an agenda`;
+      peopleSpots = [[-2.8, -3.2, 0], [0, -3.2, 0], [2.8, -3.2, 0], [-4.8, 0.4, 1.5], [4.8, 0.4, -1.5], [1.5, 3.4, Math.PI]];
+    }
+    ensureRoomInteractions(g, w, d, obstacles, `office ${stage}`, o.name, detail,
+      [{ u: actionU, v: actionV, r: 2.2 }, ...peopleSpots.map((q) => ({ u: q[0], v: q[1], r: 1.1 }))]);
+    if (!o.closed) obstacles.push(...interiorPeople(g, peopleSpots, obstacles, { w, d },
+      (i) => ({ coat: [0x2c3138, 0x31556b, 0x5a4632, 0x6e2230, 0x39424a][(i + o.seed) % 5] as number, pants: 0x2c3138, staff: true })));
+    enterInterior({
+      id: o.id, name: stage === "lobby" ? o.name : `${o.name} · ${stage === "meeting" ? "meeting" : `floor ${floor}`}`,
+      kind: "office", cx: o.cx, cz: o.cz, rot: o.rot, w, d, h, exitX: o.exitX, exitZ: o.exitZ,
+      group: g, obstacles, actionU, actionV, detail: o.closed ? `CLOSED · alarm chirping · ${detail}` : detail,
+      office: { stage, floor }, closed: o.closed,
+    });
+  };
+  const officeFloorChoice = (o: OfficeContext) => Math.max(2, Math.min(o.floors, 2 + (o.seed % Math.max(1, o.floors - 1))));
+  const officeActions = (s: InteriorState) => {
+    const o = currentOffice; if (!o || !s.office) return [];
+    const out: NonNullable<HudUpdate["transit"]>["actions"] = [];
+    const near = (u: number, v: number, r = 5.5) => Math.hypot(s.u - u, s.v - v) < r;
+    if (s.office.stage === "lobby") {
+      if (!s.closed && near(-3.5, -3.4)) out.push({ id: "office:reception", label: "Sign in at reception" });
+      if (near(6.2, -5.8, 6.5)) out.push({ id: "office:elevator-up", label: `Take the elevator to floor ${officeFloorChoice(o)}` });
+    } else if (s.office.stage === "floor") {
+      if (near(5.4, -1.2, 6)) out.push({ id: "office:meeting", label: "Go into the meeting room" });
+      if (near(9.2, 6.8, 7) || s.v > 4) out.push({ id: "office:elevator-down", label: "Elevator to the lobby" });
+      if (!s.closed) out.push({ id: "office:work", label: "Do real work at a desk · +$38" });
+    } else {
+      if (!s.closed) out.push({ id: "office:join", label: "Join the meeting" }, { id: "office:disrupt", label: "Disrupt the meeting" });
+      out.push({ id: "office:meeting-back", label: "Back to the office floor" });
+    }
+    return out;
+  };
+  const officeAction = (id: string): boolean => {
+    const s = interiorState, o = currentOffice;
+    if (!s?.office || !o) return false;
+    if (id === "office:reception") { addScore(35, "offices"); say(`Signed in at ${o.name}. Badge sticker, directory pointed out, security watching the elevators.`, 4); emitProgress(); return true; }
+    if (id === "office:elevator-up") { audio.chirp(); buildOffice("floor", officeFloorChoice(o)); say(`Elevator ding — floor ${officeFloorChoice(o)} at ${o.name}. Desks, phones, coffee, a meeting behind glass.`, 4.5); return true; }
+    if (id === "office:elevator-down") { audio.chirp(); buildOffice("lobby"); return true; }
+    if (id === "office:meeting") { buildOffice("meeting", s.office.floor); return true; }
+    if (id === "office:meeting-back") { buildOffice("floor", s.office.floor); return true; }
+    if (id === "office:work") {
+      if (gameplayTime < shiftCooldown) say("No paid desk shift going right now — the computers still work.", 3.6);
+      else { progress.cash += 38; shiftCooldown = gameplayTime + 85; addScore(110, "shifts"); audio.cash();
+        say(`A real stretch of work at ${o.name} · +$38 · $${progress.cash} total.`, 4.5); emitProgress(); }
+      return true;
+    }
+    if (id === "office:join") { addScore(90, "meetings"); say("You take a seat, screen on, agenda argued properly. Somebody writes your name down.", 4.5); emitProgress(); return true; }
+    if (id === "office:disrupt") {
+      say("Chair scraped back, agenda derailed, phones up filming and security already called.", 5);
+      chaosConsequence(s, `disrupting a meeting at ${o.name}`, 0.85, "You disrupted the meeting");
+      return true;
+    }
+    return false;
+  };
+  const officeBack = (s: InteriorState): boolean => {
+    if (!s.office || !currentOffice) return false;
+    if (s.office.stage === "meeting") { buildOffice("floor", s.office.floor); return true; }
+    if (s.office.stage === "floor") { buildOffice("lobby"); return true; }
+    return false;
+  };
+  const nearestOfficeBuilding = (maxD = 9.5) => {
+    let best: { b: Building; poly: Poly; x: number; z: number; nx: number; nz: number; d: number } | null = null;
+    for (const tile of tilesNear(pos.x, pos.z, 60)) for (const poly of polysNear(tile, pos.x, pos.z)) {
+      const b = tile.data.buildings[poly.index]; if (!b || b.part || (b.minHeight ?? 0) > 3.5) continue;
+      const explicit = ["office", "commercial"].includes(b.kind) || ["office", "commercial"].includes(b.use ?? "");
+      const coreTower = b.kind === "yes" && commercialCore(tile) && (b.height > 32 || poly.area > 1500);
+      if (!explicit && !coreTower && !refusedHomes.has(b.id)) continue;
+      if (poly.area < 60 || b.height < 5) continue;
+      const hit = closestOnPoly(pos.x, pos.z, poly.pts);
+      if (hit.dist > maxD || (best && hit.dist >= best.d)) continue;
+      const dx = pos.x - hit.x, dz = pos.z - hit.z, len = Math.hypot(dx, dz) || 1;
+      best = { b, poly, x: hit.x, z: hit.z, nx: dx / len, nz: dz / len, d: hit.dist };
+    }
+    return best;
+  };
+  /** Buildings OpenStreetMap maps by footprint rather than a named POI:
+   * parking garages, warehouses, industrial sheds, construction and the
+   * civic buildings whose place node is missing. Cached tiles already
+   * carry kind/use, so this needs no citywide re-pull. */
+  const specialBuildingKind = (b: Building): string | null => {
+    const values = [b.kind, b.use ?? ""].map((q) => q.toLowerCase());
+    if (values.some((q) => q === "parking" || q === "garage" || q === "parking_garage")) return "parking_garage";
+    if (values.some((q) => ["warehouse","industrial","hangar","manufacture","factory","depot"].includes(q))) return "warehouse";
+    if (values.some((q) => q === "construction")) return "construction";
+    for (const kind of ["hospital","police","fire_station","courthouse","library","museum","hotel","townhall","public_building","community_centre","post_office","place_of_worship","theatre","cinema"])
+      if (values.includes(kind)) return kind;
+    if (values.includes("public") || values.includes("civic")) return "public_building";
+    if (values.includes("church") || values.includes("chapel") || values.includes("mosque") || values.includes("synagogue")) return "place_of_worship";
+    return null;
+  };
+  const nearestSpecialBuilding = (maxD = 10.5) => {
+    let best: { b: Building; poly: Poly; kind: string; x: number; z: number; nx: number; nz: number; d: number } | null = null;
+    for (const tile of tilesNear(pos.x, pos.z, 65)) for (const poly of polysNear(tile, pos.x, pos.z)) {
+      const b = tile.data.buildings[poly.index];
+      if (!b || b.part || (b.minHeight ?? 0) > 3.5 || poly.area < 55) continue;
+      const kind = specialBuildingKind(b); if (!kind) continue;
+      const hit = closestOnPoly(pos.x, pos.z, poly.pts);
+      if (hit.dist > maxD || (best && hit.dist >= best.d)) continue;
+      let dx = pos.x - hit.x, dz = pos.z - hit.z;
+      if (Math.hypot(dx, dz) < 0.25) { dx = hit.x - poly.cx; dz = hit.z - poly.cz; }
+      const len = Math.hypot(dx, dz) || 1;
+      best = { b, poly, kind, x: hit.x, z: hit.z, nx: dx / len, nz: dz / len, d: hit.dist };
+    }
+    return best;
+  };
+  const enterSpecialBuilding = (found: NonNullable<ReturnType<typeof nearestSpecialBuilding>>) => {
+    const labels: Record<string, string> = {
+      parking_garage: "Parking garage", warehouse: "Warehouse", construction: "Construction site",
+      hospital: "Hospital", police: "Police precinct", fire_station: "Firehouse",
+      courthouse: "Courthouse", library: "Library", museum: "Museum", hotel: "Hotel",
+      townhall: "Town hall", public_building: "Public building", community_centre: "Community centre",
+      post_office: "Post office", place_of_worship: "Place of worship", theatre: "Theatre", cinema: "Cinema",
+    };
+    const name = found.b.name ?? found.b.address ?? labels[found.kind] ?? "This building";
+    buildShopInterior({
+      id: found.b.id, name, kind: found.kind, sub: found.b.use ?? found.b.kind,
+      address: found.b.address ?? null, x: found.poly.cx, z: found.poly.cz,
+      traits: [
+        found.b.levels ? `level:${found.b.levels}` : "",
+        found.b.year ? `description:built ${found.b.year}` : "",
+        `description:mapped ${found.b.kind} footprint`,
+      ].filter(Boolean),
+    }, found.x, found.z, found.nx, found.nz);
+    if (found.kind === "construction") {
+      addWanted(0.35, "entering a construction site");
+      say("Inside the fence. Hard hats notice you — a site is not a sidewalk.", 4);
+    }
+  };
+  const startOffice = (ctx: OfficeContext) => {
+    currentOffice = ctx; prepareEnclosedMemory(ctx.cx, ctx.cz, 2);
+    const finish = () => { if (currentOffice === ctx && !interiorState && !transitState && !driving) {
+      buildOffice("lobby"); addScore(90, "officesEntered"); emitProgress();
+      if (ctx.closed) { addWanted(1.1, `breaking into ${ctx.name}`); rememberMe(`place:${ctx.id}`, ctx.name, "shopkeeper", -9, "You forced your way in after hours"); }
+    } };
+    if (phone || lowPower) deferInterior(finish); else finish();
+  };
+  const enterOfficeBuilding = async (found: NonNullable<ReturnType<typeof nearestOfficeBuilding>>) => {
+    if (homeFetchBusy || interiorState) return;
+    homeFetchBusy = true; say("Reading the building's public record — PLUTO, DOB, ACRIS…", 3);
+    let record: BuildingRecord | null = null;
+    try { record = (await options.fetchBuilding?.(found.poly.cx, found.poly.cz,
+      { name: found.b.name ?? null, address: found.b.address ?? null, height: found.b.height })) ?? null; } catch { record = null; }
+    homeFetchBusy = false;
+    if (interiorState || transitState || driving) return;
+    const address = record?.address ? record.address.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())
+      : found.b.address ?? found.b.name ?? "The office building";
+    startOffice({
+      id: `office:${record?.bbl ?? found.b.id}`, name: found.b.name ?? address, address,
+      cx: found.poly.cx, cz: found.poly.cz, rot: Math.atan2(found.nx, found.nz),
+      exitX: found.x + found.nx * 2.6, exitZ: found.z + found.nz * 2.6,
+      floors: Math.max(2, Math.min(80, record?.floors ?? found.b.levels ?? Math.round(found.b.height / 3.4))),
+      seed: Math.abs(hashText(`${record?.bbl ?? found.b.id}|${address}`)),
+      detail: [record?.classLabel ?? "Office building", record?.yearBuilt ? `built ${record.yearBuilt}` : null,
+        record?.buildingAreaSqFt ? `${Math.round(record.buildingAreaSqFt).toLocaleString()} sq ft` : null].filter(Boolean).join(" · "),
+    });
+  };
+  const homeEra = (record: BuildingRecord | null, osm: HomeContext["osm"], floors: number): HomeContext["era"] => {
+    const year = record?.yearBuilt ?? osm.year;
+    const cls = record?.buildingClass ?? "";
+    const units = record?.unitsResidential ?? null;
+    if ((cls.startsWith("A") || cls.startsWith("B") || ["house", "detached", "semidetached_house", "bungalow"].includes(osm.kind)) &&
+        (units == null || units <= 4)) return floors <= 5 && (year == null || year < 1945) && osm.area < 700 ? "brownstone" : "house";
+    if (floors <= 5 && (units ?? 99) <= 8 && (year == null || year < 1940) && osm.area < 650) return "brownstone";
+    if (year != null && year < 1940) return floors >= 7 || cls.startsWith("D") ? "prewar-elevator" : "prewar-walkup";
+    if (year != null && year >= 2000) return "new";
+    if (year != null && year >= 1982) return "modern";
+    if (year != null && year >= 1940) return "postwar";
+    return floors >= 7 ? "modern" : "prewar-walkup";
+  };
+  /** What kind of home the record says this is. HPD's DOB class speaks
+   * first — it is the city's own word for old law, new law, garden
+   * apartments, artists' joint living-work and single-room occupancy —
+   * then PLUTO's class, year, floors and homes per floor. */
+  const homeTypology = (record: BuildingRecord | null, osm: HomeContext["osm"],
+    era: HomeContext["era"], floors: number, units: number | null): HomeTypology => {
+    const dob = (record?.hpdBuilding?.dobClass ?? "").toUpperCase();
+    const cls = record?.buildingClass ?? "";
+    const year = record?.yearBuilt ?? osm.year;
+    if (/SINGLE ROOM|CLASS B/.test(dob) && (record?.hpdBuilding?.legalClassB ?? 0) > 0) return "sro";
+    if (/ARTISTS/.test(dob) || cls.startsWith("L")) return "loft";
+    if (/GARDEN|MASONETTE/.test(dob)) return "garden";
+    if (era === "brownstone") return "brownstone";
+    if (era === "house" || /1 FAMILY|2 FAMILY/.test(dob)) return floors <= 5 && osm.area < 700 && (year == null || year < 1945) ? "brownstone" : "house";
+    if (/OLD LAW/.test(dob)) return "old-law";
+    if (/NEW LAW/.test(dob)) return floors >= 7 || cls.startsWith("D") ? "classic" : "new-law";
+    if (/CONVERTED/.test(dob) && (floors >= 5 || osm.area > 700)) return "loft";
+    if (era === "new") return "new";
+    if (era === "postwar") return floors >= 9 ? "tower" : "postwar";
+    if (era === "modern") return floors >= 9 ? "tower" : "postwar";
+    if (era === "prewar-elevator") return "classic";
+    if (year != null && year < 1901 && floors <= 7) return "old-law";
+    if (year != null && year < 1930 && floors <= 7) return "new-law";
+    return units != null && units / Math.max(1, floors) <= 2.2 && floors <= 5 ? "brownstone" : "walkup";
+  };
+  const TYPOLOGY_WORDS: Record<HomeTypology, string> = {
+    "old-law": "old-law tenement", "new-law": "new-law tenement",
+    classic: "prewar elevator building", brownstone: "brownstone", house: "house",
+    garden: "garden apartments", postwar: "postwar brick building",
+    tower: "apartment tower", new: "new development", loft: "converted loft building",
+    sro: "single-room occupancy building", walkup: "walkup",
+  };
+  const homeRecordLines = (home: HomeContext): string[] => {
+    const r = home.record;
+    if (!r?.found) return [
+      `${home.osm.kind} · ${Math.round(home.osm.height)} m · ${Math.round(home.osm.area)} m² in OpenStreetMap`,
+      home.thin ?? "No PLUTO lot answered — built from the map alone",
+      "A presentation, not a real unit — no listing, no Matterport",
+    ];
+    const lines: string[] = [];
+    lines.push([
+      r.hpdBuilding?.dobClass
+        ? r.hpdBuilding.dobClass.toLowerCase().replace(/\b\w/g, (ch) => ch.toUpperCase())
+        : r.classLabel,
+      r.buildingClass ? `PLUTO ${r.buildingClass}` : null,
+      r.yearBuilt ? `built ${r.yearBuilt}` : null,
+      r.yearAltered ? `altered ${r.yearAltered}` : null,
+    ].filter(Boolean).join(" · "));
+    lines.push(r.complexLot
+      ? [
+          `one tax lot for the whole complex`,
+          r.buildingsOnLot ? `${r.buildingsOnLot} buildings` : null,
+          r.unitsResidential != null ? `${r.unitsResidential.toLocaleString()} homes in all` : null,
+          r.hpdBuilding?.legalStories ? `this type: ${r.hpdBuilding.legalStories} legal stories` : null,
+        ].filter(Boolean).join(" · ")
+      : [
+          r.floors ? `${r.floors} floors` : null,
+          r.unitsResidential != null ? `${r.unitsResidential} homes` : null,
+          (r.buildingsOnLot ?? 1) > 1 ? `${r.buildingsOnLot} buildings on the lot` : null,
+          r.buildingAreaSqFt ? `${Math.round(r.buildingAreaSqFt).toLocaleString()} sq ft` : null,
+          r.buildingFrontFt && r.buildingDepthFt
+            ? `${Math.round(r.buildingFrontFt)} by ${Math.round(r.buildingDepthFt)} ft` : null,
+        ].filter(Boolean).join(" · "));
+    const ground = [
+      (r.retailAreaSqFt ?? 0) > 0 ? `${Math.round(r.retailAreaSqFt as number).toLocaleString()} sq ft of retail` : null,
+      (r.garageAreaSqFt ?? 0) > 0 ? `${Math.round(r.garageAreaSqFt as number).toLocaleString()} sq ft of garage` : null,
+      r.basementCode === "2" ? "full basement" : r.basementCode === "1" ? "part basement" : null,
+      r.condoNumber ? "condominium" : null,
+    ].filter(Boolean).join(" · ");
+    if (ground) lines.push(ground);
+    if (r.hpd) lines.push(r.hpd.registered
+      ? `HPD multiple dwelling${r.hpd.lastRegistration ? ` · registered ${r.hpd.lastRegistration}` : ""}`
+      : "Not an HPD-registered multiple dwelling");
+    if (r.historicDistrict) lines.push(`${r.historicDistrict} historic district`);
+    if (r.landmark) lines.push(`${r.landmark} landmark`);
+    if (r.dob[0]) lines.push(`DOB: ${r.dob[0].work}${r.dob[0].issued ? ` · ${r.dob[0].issued}` : ""}`);
+    if (r.acris[0]) lines.push(`ACRIS: ${r.acris[0].document}${r.acris[0].recorded ? ` ${r.acris[0].recorded}` : ""}${r.acris[0].amount ? ` · $${Math.round(r.acris[0].amount).toLocaleString()}` : ""}`);
+    return lines.filter(Boolean);
+  };
+  const enterHome = async (found: NonNullable<ReturnType<typeof nearestHome>>) => {
+    if (homeFetchBusy || interiorState) return;
+    homeFetchBusy = true;
+    const { b, poly } = found;
+    say("Reading the building's public record — PLUTO, HPD, DOB, ACRIS…", 3.5);
+    let record: BuildingRecord | null = null;
+    try {
+      record = (await options.fetchBuilding?.(poly.cx, poly.cz,
+        { name: b.name ?? null, address: b.address ?? null, height: b.height })) ?? null;
+    } catch { record = null; }
+    homeFetchBusy = false;
+    if (interiorState || transitState || driving) return;
+    const photo = record?.photo ?? null;
+    let thin: string | null = null;
+    if (record?.found && ((record.unitsResidential ?? 0) <= 0 || ["05","06","07","08","10"].includes(record.landUse ?? ""))) {
+      if (!found.sure) {
+        // The record, not the footprint, gets the last word — once.
+        refusedHomes.add(b.id);
+        if (record.landUse === "05" || (record.buildingClass ?? "").startsWith("O") ||
+            /office|commercial/i.test(record.classLabel ?? "")) {
+          const address = record.address ? record.address.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()) : b.address ?? b.name ?? "The office building";
+          startOffice({ id: `office:${record.bbl ?? b.id}`, name: b.name ?? address, address,
+            cx: poly.cx, cz: poly.cz, rot: Math.atan2(found.nx, found.nz),
+            exitX: found.x + found.nx * 2.6, exitZ: found.z + found.nz * 2.6,
+            floors: Math.max(2, Math.min(80, record.floors ?? b.levels ?? Math.round(b.height / 3.4))),
+            seed: Math.abs(hashText(`${record.bbl ?? b.id}|${address}`)),
+            detail: [record.classLabel ?? "Office building", record.yearBuilt ? `built ${record.yearBuilt}` : null].filter(Boolean).join(" · ") });
+          return;
+        }
+        say(`${record.address ?? "This lot"} — PLUTO records a ${record.classLabel ?? "building"} here, no homes. The map guessed; the record knows.`, 5.5);
+        return;
+      }
+      // The map says homes and the nearest lot point says none: a lot
+      // point beside a school or a sliver, not evidence about this
+      // building. Drop the mismatched lot rather than dress a home in a
+      // school's year and floors, and build from the map.
+      thin = "The nearest PLUTO lot point records no homes, so this is built from the map alone";
+      record = null;
+    } else if (!record?.found) {
+      thin = "No PLUTO lot answered — built from the map alone";
+      record = null;
+    }
+    const osm: HomeContext["osm"] = {
+      kind: b.kind, height: b.height, year: b.year ?? null, levels: b.levels ?? null, area: poly.area,
+      material: b.material ?? null, colour: b.colour ?? null,
+      architecture: b.architecture ?? null, use: b.use ?? null,
+    };
+    const hpdHomes = record?.hpdBuilding
+      ? (record.hpdBuilding.legalClassA ?? 0) + (record.hpdBuilding.legalClassB ?? 0)
+      : 0;
+    const floors = Math.max(1, Math.min(100,
+      (record?.complexLot ? record.hpdBuilding?.legalStories ?? b.levels ?? record.floors : record?.floors)
+      ?? b.levels ?? Math.round(b.height / 3.1)));
+    // A complex lot's totals are the whole complex: Co-op City is not a
+    // 10,914-home tower. HPD's own building line speaks for one building.
+    const units = record?.complexLot || (record?.buildingsOnLot ?? 1) > 1
+      ? (hpdHomes > 0 ? hpdHomes : null)
+      : record?.unitsResidential != null && record.unitsResidential > 0 ? record.unitsResidential : null;
+    const era = homeEra(record, osm, floors);
+    const typology = homeTypology(record, osm, era, floors, units);
+    const lotAddress = record?.address
+      ? record.address.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())
+      : null;
+    const address = record?.complexLot
+      ? b.address ?? b.name ?? lotAddress ?? "The building"
+      : lotAddress ?? b.address ?? b.name ?? "The building";
+    currentHome = {
+      key: `home:${record?.complexLot ? b.id : record?.bbl ?? b.id}`,
+      name: b.name ?? address,
+      address,
+      cx: poly.cx, cz: poly.cz,
+      rot: Math.atan2(found.nx, found.nz),
+      exitX: found.x + found.nx * 2.6, exitZ: found.z + found.nz * 2.6,
+      record, photo, thin, osm, era, typology, floors, units,
+      perFloor: Math.max(1, Math.min(10, units ? Math.round(units / Math.max(1, floors)) : era === "brownstone" || era === "house" ? 1 : 4)),
+      elevator: era === "prewar-elevator" || era === "new" || floors >= 7 || (record?.buildingClass ?? "").startsWith("D"),
+      // Residential area over the lot's own homes: honest arithmetic
+      // even on a complex lot, where both totals describe the complex.
+      unitSqFt: record?.residentialAreaSqFt && (record.unitsResidential ?? 0) > 0
+        ? Math.round(record.residentialAreaSqFt / (record.unitsResidential as number)) : null,
+      seed: Math.abs(hashText(`${record?.complexLot ? b.id : record?.bbl ?? b.id}|${address}|${b.id}`)),
+    };
+    prepareEnclosedMemory(poly.cx, poly.cz, 2);
+    const home = currentHome;
+    const finish = () => {
+      if (currentHome !== home || interiorState || transitState || driving) return;
+      buildHomeLobby();
+      const known = memoryOf(home.key);
+      rememberMe(home.key, address, "building", 0.8, "Went inside", true);
+      addScore(known ? 30 : 140, "homesEntered");
+      if (!known && (progress.stats.homesEntered ?? 0) >= 5) achievement("Five Front Doors");
+      emitProgress();
+    };
+    if (phone || lowPower) deferInterior(finish); else finish();
+  };
+  const homeShell = (home: HomeContext, w: number, d: number, h: number, wall: number, floor: number) => {
+    const g = new THREE.Group();
+    g.position.set(home.cx, 0, home.cz);
+    g.rotation.y = home.rot;
+    scene.add(g);
+    interiorShell(g, w, d, h, wall, floor);
+    return g;
+  };
+  const homeEnter = (home: HomeContext, g: THREE.Group, stage: string, w: number, d: number, h: number,
+    obstacles: InteriorState["obstacles"], detail: string, floor?: number, unit?: string,
+    actionU = 0, actionV = -d / 2 + 3) => {
+    if (stage !== "elevator" && stage !== "stairwell")
+      ensureRoomInteractions(g, w, d, obstacles,
+        stage === "apartment" ? "apartment" : stage === "hallway" ? "hallway" : "lobby",
+        home.address, detail, [{ u: actionU, v: actionV, r: 2.0 }]);
+    enterInterior({
+      id: home.key, name: stage === "lobby" ? home.name : `${home.address} · ${unit ?? (floor ? `floor ${floor}` : stage)}`,
+      kind: `home-${stage}`, cx: home.cx, cz: home.cz, rot: home.rot, w, d, h,
+      exitX: home.exitX, exitZ: home.exitZ, group: g, obstacles,
+      actionU, actionV, detail, residential: { stage, floor, unit },
+    });
+  };
+  const ERA_STYLE: Record<HomeContext["era"], { wall: number; floor: number; trim: number; door: number; accent: number }> = {
+    brownstone: { wall: 0xe2d4bc, floor: 0x6a4a2c, trim: 0x4a3220, door: 0x3c2a1a, accent: 0x8a5c40 },
+    house: { wall: 0xe8e0d0, floor: 0x8a6a48, trim: 0xffffff, door: 0x5a4632, accent: 0x4a6a7a },
+    "prewar-walkup": { wall: 0xd8cfbc, floor: 0x7a6a58, trim: 0x2f4a44, door: 0x4a3a28, accent: 0xb8a888 },
+    "prewar-elevator": { wall: 0xdccfb4, floor: 0x5c564c, trim: 0x8a6a42, door: 0x3c2f22, accent: 0xc9a45c },
+    postwar: { wall: 0xd4d0c4, floor: 0x6a6e66, trim: 0x4a5560, door: 0x5a5044, accent: 0x7a8a94 },
+    new: { wall: 0xe9edf2, floor: 0x9aa2aa, trim: 0x22262e, door: 0x39424a, accent: 0x2b6cb0 },
+    modern: { wall: 0xe0e2e4, floor: 0x7c8288, trim: 0x39424a, door: 0x4a5058, accent: 0x31556b },
+  };
+  /** Textured skin for one room of a home. The shared interior shell
+   * lays a station floor and flat walls; a home covers both with its
+   * own boards, tile, plaster or brick. Planes, not boxes, so the
+   * static-box merge leaves them alone, and every canvas comes from one
+   * bounded cache. */
+  const dressHomeRoom = (g: THREE.Group, w: number, d: number, h: number,
+    floor: HomeFloorKind, floorVariant: number, wall: HomeWallKind, wallVariant: number,
+    accent?: { kind: HomeWallKind; variant: number; side: -1 | 1 }) => {
+    texPlane(g, homeFloorTexture(floor, floorVariant), w - 0.3, d - 0.3, 0, 0.165, 0, 0, -Math.PI / 2,
+      floor === "carpet" || floor === "hex" ? 3.2 : 4.6);
+    const wallTex = homeWallTexture(wall, wallVariant);
+    const repeats = (span: number): [number, number] => [Math.max(1, span / 4.4), wall === "wainscot" ? 1 : Math.max(0.7, h / 3.2)];
+    texPlane(g, wallTex, w - 0.3, h, 0, h / 2, -d / 2 + 0.24, 0, 0, repeats(w));
+    for (const sx of [-1, 1] as const) {
+      const tex = accent?.side === sx ? homeWallTexture(accent.kind, accent.variant) : wallTex;
+      texPlane(g, tex, d - 0.3, h, sx * (w / 2 - 0.24), h / 2, 0, sx < 0 ? Math.PI / 2 : -Math.PI / 2, 0, repeats(d));
+    }
+    const frontW = w / 2 - 1.8;
+    if (frontW > 0.4) for (const sx of [-1, 1]) {
+      texPlane(g, wallTex, frontW, h, sx * (1.8 + frontW / 2), h / 2, d / 2 - 0.24, Math.PI, 0, repeats(frontW));
+    }
+    // Skirting, so a wall meets a floor the way rooms do.
+    tBox(g, 0, 0.24, -d / 2 + 0.3, w - 0.4, 0.2, 0.07, 0xf0e8d8);
+    for (const sx of [-1, 1]) tBox(g, sx * (w / 2 - 0.3), 0.24, 0, 0.07, 0.2, d - 0.4, 0xf0e8d8);
+  };
+  /** The building's own freely licensed exterior photograph, framed in
+   * its lobby with the artist and licence under it. The bytes came from
+   * the server; a building with no strict-match photograph gets none. */
+  const hangBuildingPhoto = (g: THREE.Group, home: HomeContext, x: number, y: number, z: number, ry: number) => {
+    if (!home.photo) return;
+    const photo = home.photo;
+    const image = new Image();
+    image.onload = () => {
+      if (currentHome !== home || !g.parent) return;
+      const tex = new THREE.Texture(image);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = phone ? 4 : 8;
+      tex.userData.owned = true;
+      tex.needsUpdate = true;
+      const aspect = image.naturalWidth / Math.max(1, image.naturalHeight);
+      const pw = 2.5, ph = THREE.MathUtils.clamp(pw / aspect, 1.2, 2.3);
+      const frame = new THREE.Group();
+      frame.position.set(x, y, z); frame.rotation.y = ry;
+      const backing = new THREE.Mesh(new THREE.BoxGeometry(pw + 0.16, ph + 0.16, 0.07), transitMat(0x2c241c));
+      frame.add(backing);
+      const print = new THREE.Mesh(new THREE.PlaneGeometry(pw, ph),
+        new THREE.MeshBasicMaterial({ map: tex }));
+      print.position.z = 0.055;
+      frame.add(print);
+      const credit = textSign([
+        `${photo.title.slice(0, 58)}`,
+        `Wikimedia Commons${photo.artist ? ` · ${photo.artist}` : ""}${photo.license ? ` · ${photo.license}` : ""}`,
+      ], pw + 0.3, 0.42, "#171c24", "#d8cfc0");
+      credit.position.set(0, -ph / 2 - 0.34, 0.05);
+      frame.add(credit);
+      g.add(frame);
+    };
+    image.src = photo.dataUri;
+  };
+  /** Finishes the record implies, varied by the building's own seed so
+   * two buildings of one era are cousins, never clones. Mapped material
+   * counts: a brick building may keep brick inside, a glass one may not. */
+  const homeFinishes = (home: HomeContext, unitSeed = home.seed) => {
+    const r = (n: number) => seeded(unitSeed + n * 7919);
+    const pickFrom = <T,>(items: readonly T[], n: number) => items[Math.min(items.length - 1, Math.floor(r(n) * items.length))] as T;
+    const renovated = (home.record?.yearAltered ?? 0) > 2005 ||
+      (home.record?.dob ?? []).some((q) => /alteration|general/.test(q.work) && (q.issued ?? "") > "2012");
+    const brickOutside = /brick/.test(home.osm.material ?? "") ||
+      ["old-law", "new-law", "walkup", "loft", "brownstone"].includes(home.typology);
+    const floor: HomeFloorKind = home.typology === "new" ? pickFrom(["wideplank", "wideplank", "darkplank"], 1)
+      : home.typology === "tower" || home.typology === "postwar" ? pickFrom(["parquet", "parquet", "plank", "carpet"], 1)
+      : home.typology === "classic" ? pickFrom(["herringbone", "herringbone", "darkplank", "plank"], 1)
+      : home.typology === "brownstone" ? pickFrom(["herringbone", "darkplank", "plank"], 1)
+      : home.typology === "loft" ? pickFrom(["plank", "concrete", "darkplank"], 1)
+      : home.typology === "sro" ? pickFrom(["plank", "checker"], 1)
+      : renovated ? pickFrom(["wideplank", "plank", "herringbone"], 1)
+      : pickFrom(["plank", "plank", "darkplank", "parquet"], 1);
+    const wall: HomeWallKind = home.typology === "classic" || home.typology === "brownstone"
+      ? pickFrom(["wainscot", "plaster", "wallpaper"], 2)
+      : home.typology === "old-law" || home.typology === "new-law"
+        ? pickFrom(["plaster", "wallpaper", "plaster"], 2)
+        : "plaster";
+    return {
+      renovated, floor, floorVariant: Math.floor(r(3) * 4),
+      wall, wallVariant: Math.floor(r(4) * 6),
+      accent: brickOutside && r(5) > 0.42
+        ? { kind: "brick" as HomeWallKind, variant: Math.floor(r(6) * 6) }
+        : r(5) > 0.72 ? { kind: "wallpaper" as HomeWallKind, variant: Math.floor(r(6) * 6) } : null,
+      rugVariant: Math.floor(r(7) * 8),
+      tileVariant: renovated || home.typology === "new" ? pickFrom([0, 1, 3, 5], 8) : pickFrom([0, 2, 4], 8),
+      artBase: Math.floor(r(9) * 10),
+      cabinet: renovated || home.typology === "new"
+        ? pickFrom([0xe9edf2, 0x39424a, 0x2f4a44, 0x8a6a48], 10)
+        : pickFrom([0xd8cfc0, 0xb8a888, 0x9db0a4, 0xc4b49a], 10),
+      sofa: pickFrom([0x4a5560, 0x7a5a44, 0x2f4a44, 0x8a7a68, 0x6e3a3a, 0x31556b, 0xb0a08a, 0x3c3a44], 11),
+      curtain: pickFrom([0xd8cfc0, 0x8a9aa8, 0xb8a888, 0x6e5a4c, 0xe4ded2], 12),
+    };
+  };
+  const buildHomeLobby = () => {
+    const home = currentHome;
+    if (!home) return;
+    const st = ERA_STYLE[home.era];
+    const grand = home.typology === "classic" || home.typology === "new" ||
+      (home.typology === "tower" && (home.units ?? 0) > 90);
+    const small = home.typology === "brownstone" || home.typology === "house";
+    const tenement = home.typology === "old-law" || home.typology === "new-law" || home.typology === "sro";
+    const w = small ? 8.5 : tenement ? 10.5 : grand ? 18 : home.typology === "loft" ? 15 : 13.5;
+    const d = small ? 11 : tenement ? 12.5 : 14;
+    const h = grand ? 5.2 : home.typology === "loft" ? 4.6 : small ? 3.8 : 3.6;
+    const g = homeShell(home, w, d, h, st.wall, st.floor);
+    const fin = homeFinishes(home);
+    // The lobby floor the building type actually has: tenement hex tile,
+    // classic marble or checker, postwar terrazzo, a house's own boards.
+    dressHomeRoom(g, w, d, h,
+      tenement ? "hex" : home.typology === "classic" ? (seeded(home.seed + 41) > 0.5 ? "checker" : "marble")
+        : home.typology === "new" ? "marble"
+        : home.typology === "tower" || home.typology === "postwar" || home.typology === "garden" ? "terrazzo"
+        : home.typology === "loft" ? "concrete" : fin.floor,
+      fin.floorVariant,
+      tenement ? "tile" : grand ? "wainscot" : home.typology === "loft" ? "brick" : fin.wall,
+      fin.wallVariant);
+    if (grand || home.typology === "tower") {
+      texPlane(g, homeRugTexture(fin.rugVariant), Math.min(7.5, w - 4), 4.6, 0, 0.185, 0.6, 0, -Math.PI / 2);
+    }
+    const obstacles: InteriorState["obstacles"] = [];
+    // The record, on the wall where a directory would be.
+    const plaque = textSign([home.name === home.address ? home.address : `${home.name} · ${home.address}`,
+      ...homeRecordLines(home).slice(0, 4),
+      home.record?.found ? `Public record · ${home.record.sources.join(" · ")}` : "OpenStreetMap footprint · no lot answered"],
+      Math.min(7.5, w - 1.6), 2.6, "#171c24", "#e8e2d2");
+    plaque.position.set(-w / 2 + 0.36, 2.15, 0.5); plaque.rotation.y = Math.PI / 2; g.add(plaque);
+    hangBuildingPhoto(g, home, w / 2 - 0.36, 2.25, d / 2 - 3.4, -Math.PI / 2);
+    // What PLUTO records at the bottom of the building, signed where it
+    // would be: shops to the street, a garage, the basement laundry.
+    const groundDoors: string[] = [];
+    if ((home.record?.garageAreaSqFt ?? 0) > 0) groundDoors.push("GARAGE");
+    if (home.record?.basementCode === "2" || home.record?.basementCode === "1") groundDoors.push("LAUNDRY · BASEMENT");
+    if ((home.record?.retailAreaSqFt ?? 0) > 0) groundDoors.push("SHOPS ON THE STREET");
+    groundDoors.slice(0, 3).forEach((label, i) => {
+      const x = -w / 2 + 1.5 + i * 1.85;
+      tBox(g, x, 1.08, -d / 2 + 0.3, 1.15, 2.16, 0.12, st.door);
+      const sign = textSign([label], 1.8, 0.36, "#22262e", "#e8e2d2");
+      sign.position.set(x, 2.42, -d / 2 + 0.42); g.add(sign);
+      obstacles.push({ u: x, v: -d / 2 + 0.35, r: 0.35, hw: 0.62, hd: 0.2 });
+    });
+    // Mailboxes: one bank, sized by the real unit count.
+    const boxes = Math.min(48, Math.max(4, home.units ?? home.perFloor * home.floors));
+    const cols = Math.min(8, Math.ceil(Math.sqrt(boxes * 1.6)));
+    for (let i = 0; i < boxes; i++) {
+      const c = i % cols, r = Math.floor(i / cols);
+      tBox(g, w / 2 - 0.22, 0.65 + r * 0.24, -1.5 + c * 0.42, 0.1, 0.2, 0.38,
+        home.era === "new" ? 0xb9c0c8 : 0x8a6a42);
+    }
+    // Elevator bank or the stair, at the back where it belongs.
+    if (home.elevator) {
+      const cabs = home.floors > 18 ? 3 : home.floors > 8 ? 2 : 1;
+      for (let i = 0; i < cabs; i++) {
+        const x = (i - (cabs - 1) / 2) * 2.6;
+        tBox(g, x, 1.35, -d / 2 + 0.28, 1.7, 2.7, 0.18, st.trim);
+        tBox(g, x - 0.42, 1.3, -d / 2 + 0.4, 0.78, 2.55, 0.08, home.era === "new" ? 0xb9c0c8 : 0x8a6a42);
+        tBox(g, x + 0.42, 1.3, -d / 2 + 0.4, 0.78, 2.55, 0.08, home.era === "new" ? 0xaab2ba : 0x7c5f3a);
+        tBox(g, x, 2.95, -d / 2 + 0.42, 0.7, 0.24, 0.08, 0x101114);
+        tBox(g, x, 2.95, -d / 2 + 0.48, 0.3, 0.14, 0.04, 0xffb020);
+        obstacles.push({ u: x, v: -d / 2 + 0.4, r: 0.5, hw: 0.95, hd: 0.3 });
+      }
+    } else {
+      // A real stair run with a rail, marble treads worn in the middle.
+      for (let i = 0; i < 11; i++) {
+        tBox(g, 1.8, 0.16 + i * 0.19, -d / 2 + 3.4 - i * 0.3, 2.2, 0.16, 0.34,
+          home.era === "brownstone" ? 0x5a4030 : 0xb8b2a4);
+      }
+      for (let i = 0; i < 8; i++) tBox(g, 0.72, 0.7 + i * 0.26, -d / 2 + 3.3 - i * 0.42, 0.06, 0.9, 0.06, 0x22262e);
+      tBox(g, 0.72, 1.7, -d / 2 + 1.9, 0.09, 0.09, 3.6, st.trim).rotation.x = 0.56;
+      obstacles.push({ u: 1.8, v: -d / 2 + 1.9, r: 0.6, hw: 1.15, hd: 1.8 });
+      const stairSign = textSign([home.era === "brownstone" || home.era === "house" ? "UPSTAIRS" : `STAIRS · ${home.floors} FLOORS, NO ELEVATOR`],
+        3.4, 0.55, "#22262e", "#e8e2d2");
+      stairSign.position.set(1.8, 2.9, -d / 2 + 0.4); g.add(stairSign);
+    }
+    if (grand) {
+      // Doorman desk, bench, plants, the package room door.
+      tBox(g, -w / 2 + 2.2, 0.62, d / 2 - 3.2, 2.6, 1.24, 0.9, st.trim);
+      tBox(g, -w / 2 + 2.2, 1.3, d / 2 - 3.2, 2.8, 0.09, 1.05, home.era === "new" ? 0xe9edf2 : 0x3c2f22);
+      obstacles.push({ u: -w / 2 + 2.2, v: d / 2 - 3.2, r: 0.6, hw: 1.4, hd: 0.55 });
+      const desk = textSign([home.era === "new" ? "CONCIERGE" : "DOORMAN"], 1.7, 0.34, "#101820", "#c9a45c");
+      desk.position.set(-w / 2 + 2.2, 1.62, d / 2 - 2.72); g.add(desk);
+      tBox(g, w / 2 - 2.4, 0.32, d / 2 - 2.6, 2.4, 0.5, 0.85, st.accent);
+      obstacles.push({ u: w / 2 - 2.4, v: d / 2 - 2.6, r: 0.5, hw: 1.2, hd: 0.45 });
+      const packages = textSign(["PACKAGE ROOM"], 1.9, 0.4, "#22262e", "#ffffff");
+      packages.position.set(w / 2 - 0.32, 2.5, -d / 2 + 2.4); packages.rotation.y = -Math.PI / 2; g.add(packages);
+      tBox(g, w / 2 - 0.22, 1.1, -d / 2 + 2.4, 0.12, 2.2, 1.1, st.door);
+      for (const [x, z] of [[-w / 2 + 1, -d / 2 + 1.2], [w / 2 - 1, d / 2 - 1.2]] as [number, number][]) {
+        tBox(g, x, 0.3, z, 0.62, 0.6, 0.62, 0x39424a);
+        const plant = new THREE.Mesh(new THREE.SphereGeometry(0.62, 12, 9), transitMat(0x2f5a3a));
+        plant.position.set(x, 1.15, z); plant.scale.y = 1.25; g.add(plant);
+        obstacles.push({ u: x, v: z, r: 0.45 });
+      }
+      // Chandelier or the new-development light slot.
+      if (home.era === "prewar-elevator") {
+        tBox(g, 0, h - 0.5, 0, 0.06, 0.9, 0.06, 0x8a6a42);
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2;
+          const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8),
+            new THREE.MeshBasicMaterial({ color: 0xfff0d0 }));
+          bulb.position.set(Math.cos(a) * 0.85, h - 1.05, Math.sin(a) * 0.85); g.add(bulb);
+        }
+      } else tBox(g, 0, h - 0.22, 0, w - 4, 0.07, 0.5, 0xfff6e0);
+    }
+    if (home.era === "prewar-walkup") {
+      // Hex tile wear, a radiator by the door, strollers under the stair.
+      for (let i = 0; i < 6; i++) tBox(g, -w / 2 + 0.5, 0.45, d / 2 - 2 - i * 0.16, 0.22, 0.8, 0.1, 0x6a6e72);
+      tBox(g, 3.4, 0.5, -d / 2 + 3.6, 0.7, 0.75, 1.1, 0x39424a);
+      obstacles.push({ u: 3.4, v: -d / 2 + 3.6, r: 0.55 });
+    }
+    const people: [number, number, number?][] = grand
+      ? [[-w / 2 + 2.2, d / 2 - 4.2, 0], [2.5, 1.5, Math.PI]]
+      : [[-1.8, -1, Math.PI]];
+    obstacles.push(...interiorPeople(g, people, obstacles, { w, d },
+      grand ? (i) => i === 0 ? { coat: 0x22262e, pants: 0x22262e, staff: true } : undefined : undefined));
+    const r = home.record;
+    homeEnter(home, g, "lobby", w, d, h, obstacles,
+      `${TYPOLOGY_WORDS[home.typology]}${r?.yearBuilt ? ` · ${r.yearBuilt}` : ""} · ${home.floors} floors${home.units ? ` · ${home.units} homes` : ""}${home.elevator ? " · elevator" : " · walkup"}${home.thin ? " · thin data, built from the map" : " · public record on the wall"}${home.photo ? " · its Commons photograph by the door" : ""}`,
+      undefined, undefined, 0, -d / 2 + 3.2);
+  };
+  const homeFloorChoices = (home: HomeContext): number[] => {
+    const all = Array.from({ length: home.floors }, (_, i) => i + 1).filter((f) => f > 1 || home.floors === 1);
+    if (all.length <= 9) return all;
+    const picks = new Set<number>([2, 3, home.floors]);
+    for (let i = 1; i <= 6; i++) picks.add(Math.max(2, Math.round((home.floors * i) / 7)));
+    return [...picks].sort((a, b) => a - b);
+  };
+  const buildHomeCab = (kind: "elevator" | "stairwell") => {
+    const home = currentHome;
+    if (!home) return;
+    const st = ERA_STYLE[home.era];
+    if (kind === "elevator") {
+      const w = 4.6, d = 4.6, h = 2.9;
+      const g = homeShell(home, w, d, h, home.era === "new" ? 0xb9c0c8 : 0x6a5a44, 0x39424a);
+      const fin = homeFinishes(home);
+      dressHomeRoom(g, w, d, h, home.typology === "new" ? "marble" : "carpet", fin.floorVariant,
+        home.typology === "classic" ? "panel" : home.typology === "new" ? "plaster" : "panel", fin.wallVariant);
+      // The button panel, lit, with the real floor count on it.
+      tBox(g, w / 2 - 0.24, 1.35, 0.6, 0.1, 1.5, 0.55, 0x22262e);
+      const rows = Math.min(14, home.floors);
+      for (let i = 0; i < rows; i++) {
+        const lit = i === Math.floor(rows / 2);
+        tBox(g, w / 2 - 0.32, 0.78 + i * (1.25 / Math.max(1, rows)), 0.6, 0.05, 0.07, 0.07, lit ? 0xffb020 : 0xd8dde4);
+      }
+      const cert = textSign([`${home.address}`, `${home.floors} floors · DOB elevator, game presentation`], 2.2, 0.7, "#e8e2d2", "#22262e");
+      cert.position.set(-w / 2 + 0.3, 1.9, 0); cert.rotation.y = Math.PI / 2; g.add(cert);
+      tBox(g, 0, 2.62, -d / 2 + 0.3, 0.8, 0.26, 0.08, 0x101114);
+      tBox(g, 0, 2.62, -d / 2 + 0.36, 0.34, 0.15, 0.04, 0xff5d5d);
+      for (const sx of [-1, 1]) tBox(g, sx * (w / 2 - 0.3), 0.95, 0, 0.07, 0.07, d - 0.8, 0xb9c0c8);
+      audio.ding();
+      homeEnter(home, g, "elevator", w, d, h, [], `The cab · ${home.floors} floors on the panel · pick one`, undefined, undefined, 0, 0);
+      return;
+    }
+    const w = 7, d = 12, h = 3.6;
+    const g = homeShell(home, w, d, h, st.wall, 0x8a8274);
+    const fin = homeFinishes(home);
+    dressHomeRoom(g, w, d, h,
+      home.typology === "brownstone" || home.typology === "house" ? fin.floor : "hex",
+      fin.floorVariant,
+      home.typology === "brownstone" ? "wainscot" : "tile", fin.wallVariant);
+    const obstacles: InteriorState["obstacles"] = [];
+    for (let flight = 0; flight < 2; flight++) {
+      const x = flight ? 1.7 : -1.7;
+      for (let i = 0; i < 10; i++) {
+        tBox(g, x, 0.15 + i * 0.17 + flight * 0.4, 3.6 - i * 0.34 * (flight ? -1 : 1) - flight * 3.4,
+          2.3, 0.15, 0.38, home.era === "brownstone" ? 0x5a4030 : 0xb8b2a4);
+      }
+      obstacles.push({ u: x, v: flight ? -1.8 : 1.9, r: 0.6, hw: 1.15, hd: 1.9 });
+    }
+    tBox(g, 0, h - 0.1, -2, 2.4, 0.08, 3, 0xcfe4f2); // the skylight
+    const sign = textSign([`${home.floors} FLOORS`, "Mind the worn marble"], 2.6, 0.8, "#22262e", "#e8e2d2");
+    sign.position.set(0, 2.4, -d / 2 + 0.35); g.add(sign);
+    homeEnter(home, g, "stairwell", w, d, h, obstacles,
+      `The stairwell · ${home.floors} floors, all of them on foot · pick a landing`, undefined, undefined, 0, 0);
+  };
+  const unitLabel = (home: HomeContext, floor: number, i: number) =>
+    home.era === "brownstone" || home.era === "house"
+      ? floor === 1 ? "garden floor" : floor === 2 ? "parlor floor" : `floor ${floor}`
+      : `${floor}${"ABCDEFGHJK"[i] ?? "A"}`;
+  const buildHomeHallway = (floor: number) => {
+    const home = currentHome;
+    if (!home) return;
+    const st = ERA_STYLE[home.era];
+    const doors = Math.max(1, Math.min(8, home.perFloor));
+    const w = Math.max(10, doors * 2.6 + 4), d = 7.5, h = 3.1;
+    const g = homeShell(home, w, d, h, st.wall, home.era === "new" ? 0x5a6068 : 0x6e4a3a);
+    const fin = homeFinishes(home, home.seed + floor * 17);
+    const tenement = home.typology === "old-law" || home.typology === "new-law" || home.typology === "sro";
+    dressHomeRoom(g, w, d, h,
+      tenement ? "hex" : home.typology === "new" || home.typology === "tower" ? "carpet"
+        : home.typology === "loft" ? "concrete" : fin.floor,
+      fin.floorVariant,
+      tenement ? "tile" : home.typology === "classic" ? "wainscot" : fin.wall, fin.wallVariant);
+    const obstacles: InteriorState["obstacles"] = [];
+    // A woven runner down the hall where the building type has one,
+    // doors with real numbers on them.
+    if (!tenement && home.typology !== "loft") {
+      texPlane(g, homeRugTexture(fin.rugVariant), w - 2.4, 2.3, 0, 0.185, 0, 0, -Math.PI / 2, [3, 1]);
+    }
+    for (let i = 0; i < Math.min(4, Math.floor(w / 5)); i++) {
+      const x = -w / 2 + 3 + i * 5.2;
+      tBox(g, x, h - 0.28, 0, 0.05, 0.5, 0.05, 0x39424a);
+      const shadeMesh = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.3, 14),
+        new THREE.MeshBasicMaterial({ color: 0xfff0d0 }));
+      shadeMesh.position.set(x, h - 0.62, 0); g.add(shadeMesh);
+    }
+    for (let i = 0; i < doors; i++) {
+      const x = doors === 1 ? 0 : -w / 2 + 2.6 + i * ((w - 5.2) / Math.max(1, doors - 1));
+      const side = i % 2 ? 1 : -1;
+      const z = side * (d / 2 - 0.26);
+      if (side > 0 && Math.abs(x) < 2.2) continue; // the way back stays clear
+      tBox(g, x, 1.12, z, 1.14, 2.24, 0.14, st.trim);
+      tBox(g, x, 1.08, z - side * 0.08, 0.96, 2.1, 0.08, st.door);
+      tBox(g, x + 0.36, 1.05, z - side * 0.16, 0.07, 0.07, 0.07, 0xc9a45c);
+      const plate = textSign([unitLabel(home, floor, i)], 0.85, 0.32, "#171c24", "#c9a45c");
+      plate.position.set(x, 2.45, z - side * 0.18);
+      if (side > 0) plate.rotation.y = Math.PI;
+      g.add(plate);
+      if (seeded(home.seed + floor * 17 + i * 31) > 0.55) {
+        tBox(g, x + 0.85, 0.22, z - side * 0.55, 0.55, 0.44, 0.4, 0xb8a888); // a delivery, waiting
+      }
+      obstacles.push({ u: x, v: z, r: 0.35, hw: 0.6, hd: 0.22 });
+    }
+    const sign = textSign([`FLOOR ${floor}`, home.elevator ? "Elevator behind you" : "Stairs behind you"], 2.6, 0.8, "#171c24", "#e8e2d2");
+    sign.position.set(0, 2.55, -d / 2 + 0.35); g.add(sign);
+    if (floor > 2 && home.era !== "brownstone") {
+      // The hall window: the city, from this high up.
+      const win = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 1.7),
+        new THREE.MeshBasicMaterial({ color: 0xaec9de }));
+      win.position.set(w / 2 - 0.3, 1.8, 0); win.rotation.y = -Math.PI / 2; g.add(win);
+      for (let i = 0; i < 9; i++) {
+        tBox(g, w / 2 - 0.36, 1.15 + seeded(home.seed + i * 13) * 0.5, -0.9 + i * 0.22,
+          0.05, 0.5 + seeded(home.seed + i * 7) * 0.9, 0.16, 0x5a6a7a);
+      }
+    }
+    obstacles.push(...interiorPeople(g, [[w / 4, 0.8, Math.PI / 2]], obstacles, { w, d }));
+    homeEnter(home, g, "hallway", w, d, h, obstacles,
+      `Floor ${floor} of ${home.floors} · ${doors} ${doors === 1 ? "home" : "homes"} on this floor in the record's arithmetic`,
+      floor, undefined, 0, 0);
+  };
+  const buildHomeApartment = (floor: number, index: number) => {
+    const home = currentHome;
+    if (!home) return;
+    const st = ERA_STYLE[home.era];
+    const unit = unitLabel(home, floor, index);
+    const seed = home.seed + floor * 131 + index * 977;
+    const roll = (n: number) => seeded(seed + n * 7919);
+    // The record gives a building average, not this unit: homes on one
+    // floor differ, so the presentation varies around that average and
+    // the detail line says which number is which.
+    const average = home.unitSqFt ?? (home.typology === "brownstone" ? 1250
+      : home.typology === "new" ? 980 : home.typology === "classic" ? 1150
+      : home.typology === "loft" ? 1400 : home.typology === "sro" ? 280
+      : home.typology === "old-law" ? 680 : 820);
+    const sqft = Math.round(average * ([0.82, 1, 1.18, 0.92, 1.34][index % 5] as number));
+    const beds = home.typology === "sro" ? 0 : sqft < 560 ? 0 : sqft < 850 ? 1 : sqft < 1250 ? 2 : 3;
+    type Layout = "railroad" | "classic" | "open" | "split" | "studio" | "loft" | "house-floor" | "garden" | "sro";
+    const layout: Layout = home.typology === "sro" ? "sro"
+      : home.typology === "loft" ? "loft"
+      : home.typology === "brownstone" || home.typology === "house" ? "house-floor"
+      : home.typology === "garden" ? "garden"
+      : home.typology === "old-law" ? "railroad"
+      : home.typology === "new-law" ? (roll(1) > 0.45 ? "railroad" : "classic")
+      : beds === 0 ? "studio"
+      : home.typology === "new" ? (beds > 1 && roll(1) > 0.5 ? "split" : "open")
+      : home.typology === "tower" || home.typology === "postwar"
+        ? (beds > 1 && roll(1) > 0.45 ? "split" : roll(2) > 0.5 ? "open" : "classic")
+        : roll(1) > 0.72 ? "open" : "classic";
+    const base = THREE.MathUtils.clamp(Math.sqrt(sqft) * 0.5, 9.5, 20);
+    const frontFt = home.record?.buildingFrontFt ?? null;
+    const w = layout === "railroad" ? THREE.MathUtils.clamp(base * 0.7, 8, 12.5)
+      : layout === "sro" ? 7.5
+      : layout === "house-floor" && frontFt ? THREE.MathUtils.clamp(frontFt * 0.42, 9, 18)
+      : layout === "loft" ? THREE.MathUtils.clamp(base * 1.12, 12, 21)
+      : base;
+    const d = layout === "railroad" ? THREE.MathUtils.clamp(base * 1.3, 14.5, 20)
+      : layout === "sro" ? 9.5
+      : layout === "house-floor" ? THREE.MathUtils.clamp(base * 1.05, 12, 18)
+      : THREE.MathUtils.clamp(w * (0.74 + roll(3) * 0.16), 9.5, 16);
+    const h = layout === "loft" ? 4.3
+      : home.typology === "brownstone" ? (floor === 2 ? 3.9 : 3.4)
+      : home.typology === "classic" ? 3.35
+      : home.typology === "new" ? 3.15
+      : home.typology === "old-law" || home.typology === "new-law" ? 3.05 : 2.85;
+    const fin = homeFinishes(home, seed);
+    const flip = roll(4) > 0.5 ? 1 : -1;
+    const g = homeShell(home, w, d, h, st.wall, st.floor);
+    dressHomeRoom(g, w, d, h, fin.floor, fin.floorVariant, fin.wall, fin.wallVariant,
+      fin.accent ? { ...fin.accent, side: (flip > 0 ? -1 : 1) as -1 | 1 } : undefined);
+    const obstacles: InteriorState["obstacles"] = [];
+    const solid = (u: number, v: number, y: number, sx: number, sy: number, sz: number, color: number, collide = true) => {
+      const box = tBox(g, u, y, v, sx, sy, sz, color);
+      if (collide) obstacles.push({ u, v, r: 0.3, hw: sx / 2, hd: sz / 2 });
+      return box;
+    };
+    const partitionX = (v: number, gapX: number, from = -w / 2 + 0.2, to = w / 2 - 0.2, gapW = 2.4) => {
+      for (const [a, b] of [[from, gapX - gapW / 2], [gapX + gapW / 2, to]] as [number, number][]) {
+        if (b - a < 0.25) continue;
+        tBox(g, (a + b) / 2, h / 2, v, b - a, h, 0.16, st.wall);
+        obstacles.push({ u: (a + b) / 2, v, r: 0.3, hw: (b - a) / 2, hd: 0.1 });
+      }
+      tBox(g, gapX, h - 0.35, v, gapW, 0.7, 0.18, st.wall);
+      tBox(g, gapX - gapW / 2 - 0.48, 1.08, v + 0.16, 0.92, 2.16, 0.07, st.door); // open flat, never in the doorway
+    };
+    const partitionZ = (u: number, gapV: number, from: number, to: number, gapW = 2.4) => {
+      for (const [a, b] of [[from, gapV - gapW / 2], [gapV + gapW / 2, to]] as [number, number][]) {
+        if (b - a < 0.25) continue;
+        tBox(g, u, h / 2, (a + b) / 2, 0.16, h, b - a, st.wall);
+        obstacles.push({ u, v: (a + b) / 2, r: 0.3, hw: 0.1, hd: (b - a) / 2 });
+      }
+      tBox(g, u, h - 0.35, gapV, 0.18, 0.7, gapW, st.wall);
+    };
+    const partitionXMulti = (v: number, gaps: number[], gapW = 2.2) => {
+      const sorted = [...gaps].sort((a, b) => a - b);
+      let cur = -w / 2 + 0.2;
+      for (const gap of sorted) {
+        const a = cur, b = gap - gapW / 2;
+        if (b - a >= 0.25) { tBox(g, (a + b) / 2, h / 2, v, b - a, h, 0.16, st.wall);
+          obstacles.push({ u: (a + b) / 2, v, r: 0.3, hw: (b - a) / 2, hd: 0.1 }); }
+        tBox(g, gap, h - 0.35, v, gapW, 0.7, 0.18, st.wall);
+        tBox(g, gap - gapW / 2 - 0.48, 1.08, v + 0.16, 0.92, 2.16, 0.07, st.door);
+        cur = gap + gapW / 2;
+      }
+      const b = w / 2 - 0.2;
+      if (b - cur >= 0.25) { tBox(g, (cur + b) / 2, h / 2, v, b - cur, h, 0.16, st.wall);
+        obstacles.push({ u: (cur + b) / 2, v, r: 0.3, hw: (b - cur) / 2, hd: 0.1 }); }
+    };
+    // Windows the building type actually has: tenement double-hungs and
+    // a fire escape, brownstone bays, postwar sliders with a through-wall
+    // unit, loft industrial sash, new glass. A corner home gets a second
+    // wall of them. Curtains, blinds or bare glass by the unit's seed.
+    const corner = layout === "loft" || layout === "house-floor" || roll(5) > 0.58;
+    const windowWall = (side: "north" | "west" | "east") => {
+      const span = side === "north" ? w : d;
+      const count = side === "north"
+        ? Math.max(2, Math.min(home.typology === "new" || layout === "loft" ? 6 : 4, Math.round(w / 3.4)))
+        : Math.max(1, Math.min(3, Math.round(d / 5)));
+      const tall = home.typology === "new" ? h - 0.45 : layout === "loft" ? 2.9
+        : home.typology === "brownstone" ? 2.55 : home.typology === "classic" ? 2.1 : 1.75;
+      const wide = home.typology === "new" ? 2.3 : layout === "loft" ? 1.9 : 1.25;
+      for (let i = 0; i < count; i++) {
+        const along = (i - (count - 1) / 2) * (span / (count + 0.7));
+        const x = side === "north" ? along : side === "west" ? -w / 2 + 0.28 : w / 2 - 0.28;
+        const z = side === "north" ? -d / 2 + 0.28 : along;
+        const ry = side === "north" ? 0 : side === "west" ? Math.PI / 2 : -Math.PI / 2;
+        const glass = new THREE.Mesh(new THREE.PlaneGeometry(wide, tall),
+          new THREE.MeshBasicMaterial({ color: floor >= 9 ? 0xc4dcee : 0xaec4d4 }));
+        glass.position.set(x, tall / 2 + 0.32, z); glass.rotation.y = ry; g.add(glass);
+        const inX = side === "west" ? 0.07 : side === "east" ? -0.07 : 0;
+        const inZ = side === "north" ? 0.07 : 0;
+        const bar = (off: number, vertical: boolean) => {
+          const bx = side === "north" ? x + (vertical ? off : 0) : x + inX;
+          const bz = side === "north" ? z + inZ : z + (vertical ? off : 0);
+          tBox(g, bx, vertical ? tall / 2 + 0.32 : tall / 2 + 0.32 + off, bz,
+            side === "north" ? (vertical ? 0.07 : wide) : 0.06,
+            vertical ? tall : 0.07,
+            side === "north" ? 0.06 : (vertical ? 0.07 : wide), st.trim);
+        };
+        bar(0, true); bar(0, false);
+        if (layout === "loft") { bar(-wide / 4, true); bar(wide / 4, true); bar(tall / 4, false); bar(-tall / 4, false); }
+        // Across the street, and how much sky this floor gets.
+        for (let k = 0; k < 3; k++) {
+          const bh = (0.45 + seeded(seed + i * 19 + k * 7) * 1.05) * (floor > 12 ? 0.4 : floor > 6 ? 0.7 : 1);
+          const off = (k - 1) * wide * 0.32;
+          tBox(g, side === "north" ? x + off : x + inX * 0.5, 0.32 + bh / 2,
+            side === "north" ? z + inZ * 0.5 : z + off,
+            side === "north" ? wide * 0.28 : 0.03, bh, side === "north" ? 0.03 : wide * 0.28,
+            [0x7a6a5c, 0x5c6a7a, 0x8a7a68, 0x4a5560][(k + i + index) % 4] as number);
+        }
+        if (roll(6) > 0.3 && home.typology !== "new") {
+          for (const s of [-1, 1]) {
+            const off = s * (wide / 2 + 0.12);
+            tBox(g, side === "north" ? x + off : x + inX * 2, tall / 2 + 0.4,
+              side === "north" ? z + inZ * 2 : z + off,
+              side === "north" ? 0.34 : 0.09, tall + 0.25, side === "north" ? 0.09 : 0.34, fin.curtain);
+          }
+        } else if (home.typology === "new" || roll(6) <= 0.3) {
+          tBox(g, side === "north" ? x : x + inX * 2, h - 0.55, side === "north" ? z + inZ * 2 : z,
+            side === "north" ? wide : 0.06, 0.85, side === "north" ? 0.06 : wide, 0xe4ded2);
+        }
+        if (side === "north" && i === count - 1 &&
+            (home.typology === "tower" || home.typology === "postwar" || home.typology === "garden")) {
+          tBox(g, x, 0.42, -d / 2 + 0.55, 1.15, 0.62, 0.42, 0xd8dde4); // through-wall unit
+          for (let k = 0; k < 5; k++) tBox(g, x, 0.24 + k * 0.1, -d / 2 + 0.78, 0.95, 0.035, 0.03, 0x9aa2aa);
+        }
+        if (side === "north" && i === Math.floor(count / 2) &&
+            (home.typology === "old-law" || home.typology === "new-law" || home.typology === "walkup")) {
+          for (let k = 0; k < 7; k++) tBox(g, x - 0.75 + k * 0.25, 1.2, -d / 2 + 0.42, 0.04, 1.6, 0.04, 0x22262e);
+          tBox(g, x, 2.0, -d / 2 + 0.42, 1.7, 0.06, 0.06, 0x22262e);
+          tBox(g, x, 0.42, -d / 2 + 0.42, 1.7, 0.06, 0.3, 0x22262e);
+        }
+      }
+    };
+    windowWall("north");
+    if (corner) windowWall(flip > 0 ? "west" : "east");
+    if (layout === "garden" && floor <= 2) {
+      const door = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 2.3),
+        new THREE.MeshBasicMaterial({ color: 0x9db89a }));
+      door.position.set(flip * (w / 2 - 2), 1.32, -d / 2 + 0.32); g.add(door);
+      tBox(g, flip * (w / 2 - 2), 1.32, -d / 2 + 0.38, 0.08, 2.3, 0.07, st.trim);
+    }
+    // Heat the era installed, trim the era paid for.
+    if (["old-law", "new-law", "classic", "brownstone", "walkup", "loft", "sro"].includes(home.typology)) {
+      for (const rx of [-w / 4, w / 4]) {
+        for (let i = 0; i < 8; i++) tBox(g, rx + (i - 3.5) * 0.15, 0.42, -d / 2 + 0.68, 0.1, 0.72, 0.24, 0xd8d2c4);
+        obstacles.push({ u: rx, v: -d / 2 + 0.68, r: 0.3, hw: 0.65, hd: 0.16 });
+      }
+    }
+    if (home.typology === "classic" || home.typology === "brownstone" || home.typology === "new-law") {
+      tBox(g, 0, h - 0.18, -d / 2 + 0.32, w - 0.4, 0.16, 0.12, 0xf2ecdc);
+      tBox(g, 0, h - 0.18, d / 2 - 0.32, w - 0.4, 0.16, 0.12, 0xf2ecdc);
+      for (const sx of [-1, 1]) tBox(g, sx * (w / 2 - 0.32), h - 0.18, 0, 0.12, 0.16, d - 0.4, 0xf2ecdc);
+    }
+    if (layout === "loft") {
+      for (const cx of [-w / 6, w / 6]) for (const cz of [-d / 5, d / 5]) {
+        solid(cx, cz, h / 2, 0.42, h, 0.42, 0x8a7a68);
+        tBox(g, cx, h - 0.35, cz, 0.8, 0.24, 0.8, 0x7a6a58);
+      }
+      tBox(g, 0, h - 0.22, 0, w - 1, 0.18, 0.3, 0x6e5a44);
+    }
+    const bedAt = (x: number, z: number, i: number, head: "north" | "west" | "east" = "north") => {
+      const across = head !== "north";
+      const bw = i === 2 ? 1.25 : 1.7, bl = 2.25;
+      solid(x, z, 0.32, across ? bl : bw, 0.52, across ? bw : bl,
+        [0xd8cfc0, 0x9db4c4, 0xc4a49d, 0xe4ded2][(seed + i * 3) % 4] as number);
+      const hx = head === "west" ? x - bl / 2 : head === "east" ? x + bl / 2 : x;
+      const hz = head === "north" ? z - bl / 2 : z;
+      tBox(g, hx, 0.78, hz, across ? 0.12 : bw + 0.06, 1.15, across ? bw + 0.06 : 0.12,
+        fin.renovated ? 0x39424a : 0x4a3826);
+      tBox(g, head === "west" ? x + 0.35 : head === "east" ? x - 0.35 : x, 0.62,
+        head === "north" ? z + 0.35 : z, across ? 1.5 : bw - 0.08, 0.14, across ? bw - 0.08 : 1.5,
+        [0x31556b, 0x6e2230, 0x3a4a3c, 0xc9a45c, 0x8a9aa8][(seed + i * 7) % 5] as number);
+      for (const s of [-1, 1]) {
+        tBox(g, across ? hx + (head === "west" ? 0.38 : -0.38) : x + s * bw / 4, 0.66,
+          across ? z + s * bw / 4 : hz + 0.38, across ? 0.42 : 0.62, 0.16, across ? 0.62 : 0.42, 0xf4f0e4);
+      }
+      const nx = across ? x : x + bw / 2 + 0.42, nz = across ? z + bw / 2 + 0.42 : z - bl / 2 + 0.4;
+      solid(nx, nz, 0.3, 0.5, 0.6, 0.45, 0x5a4632);
+      const lamp = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.28, 12),
+        new THREE.MeshBasicMaterial({ color: 0xfff0d0 }));
+      lamp.position.set(nx, 0.95, nz); g.add(lamp);
+      texPlane(g, homeRugTexture((fin.rugVariant + 3 + i) % 8), across ? 3.2 : 2.7, across ? 2.7 : 3.2,
+        x, 0.18, z + (across ? 0.4 : 0.5), 0, -Math.PI / 2);
+    };
+    const bathAt = (side: number, z: number) => {
+      const x = side * (w / 2 - 1.55);
+      texPlane(g, homeTileTexture(fin.tileVariant), 2.9, 3.4, x, 0.185, z, 0, -Math.PI / 2, 1.4);
+      solid(x, z - 1.05, 0.32, 2.6, 0.62, 1.05, 0xf2f4f6);
+      tBox(g, x, 0.6, z - 1.05, 2.35, 0.1, 0.85, 0xcfe0ea);
+      texPlane(g, homeTileTexture(fin.tileVariant), 2.9, 2.2, side * (w / 2 - 0.3), 1.35, z - 1.05,
+        side < 0 ? Math.PI / 2 : -Math.PI / 2, 0, 1.2);
+      solid(x - side * 0.8, z + 0.85, 0.42, 0.58, 0.85, 0.72, 0xf2f4f6);
+      solid(x + side * 0.75, z + 0.9, 0.45, 0.85, 0.9, 0.55, fin.cabinet);
+      tBox(g, x + side * 0.75, 0.94, z + 0.9, 0.7, 0.08, 0.45, 0xf2f4f6);
+      tBox(g, side * (w / 2 - 0.32), 1.75, z + 0.9, 0.06, 1.0, 0.85, 0xaec9de);
+      tBox(g, x - side * 1.2, 1.25, z - 1.05, 0.07, 1.15, 0.55, [0xd8cfc0, 0x31556b, 0xc9a45c][seed % 3] as number);
+      addRoomFixture(g, "shower", "shower", x - side * 1.5, z - 1.05);
+      addRoomFixture(g, "sink", "bathroom sink", x - side * 0.4, z + 0.9);
+      addRoomSeat(g, "toilet", x - side * 0.8, z + 0.85, -side, 0);
+    };
+    const kitchenAt = (side: number, z: number, len: number, island: boolean) => {
+      const kx = side * (w / 2 - 0.6);
+      solid(kx, z, 0.48, 0.74, 0.95, len, fin.cabinet);
+      tBox(g, kx, 1.0, z, 0.82, 0.07, len + 0.1, fin.renovated || home.typology === "new" ? 0xe9edf2 : 0x7a6a58);
+      texPlane(g, homeTileTexture(fin.tileVariant), len, 0.72, side * (w / 2 - 0.29), 1.4, z,
+        side < 0 ? Math.PI / 2 : -Math.PI / 2, 0, 1.1);
+      tBox(g, kx, 2.2, z, 0.5, 0.9, len - 0.5, fin.cabinet);
+      for (let i = 0; i < Math.floor(len / 0.85); i++) {
+        tBox(g, kx - side * 0.39, 0.5, z - len / 2 + 0.5 + i * 0.85, 0.04, 0.78, 0.05, 0x22262e);
+      }
+      solid(kx, z - len / 2 - 0.55, 0.95, 0.82, 1.9, 0.88,
+        home.typology === "new" || fin.renovated ? 0xb9c0c8 : 0xe8e4da);
+      for (let i = 0; i < 4; i++) {
+        const burner = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.03, 14), transitMat(0x22262e));
+        burner.position.set(kx + (i % 2 ? 0.16 : -0.16), 1.06, z - len / 4 + Math.floor(i / 2) * 0.42); g.add(burner);
+      }
+      tBox(g, kx, 1.05, z + len / 4, 0.55, 0.05, 0.82, 0x9aa2aa);
+      tBox(g, kx + side * 0.28, 1.28, z + len / 4, 0.07, 0.42, 0.07, 0xb9c0c8);
+      addRoomFixture(g, "fridge", "fridge", kx - side * 1.05, z - len / 2 - 0.55);
+      addRoomFixture(g, "stove", "stove", kx - side * 1.05, z - len / 4 + 0.2);
+      addRoomFixture(g, "sink", "kitchen sink", kx - side * 1.05, z + len / 4);
+      tBox(g, kx, 1.22, z + len / 2 - 0.45, 0.55, 0.36, 0.7, 0x22262e); // microwave
+      addRoomFixture(g, "microwave", "microwave", kx - side * 1.05, z + len / 2 - 0.45);
+      tBox(g, kx, 1.2, z - len / 2 + 0.45, 0.38, 0.42, 0.42, 0x39424a); // coffee maker
+      addRoomFixture(g, "coffee", "coffee maker", kx - side * 1.05, z - len / 2 + 0.45);
+      if (island) {
+        solid(side * (w / 2 - 2.35), z, 0.5, 0.98, 1.0, Math.min(3.2, len - 0.8), fin.cabinet);
+        tBox(g, side * (w / 2 - 2.35), 1.04, z, 1.14, 0.08, Math.min(3.4, len - 0.6), 0xe9edf2);
+        for (let i = 0; i < 3; i++) {
+          solid(side * (w / 2 - 3.35), z - 0.95 + i * 0.95, 0.38, 0.44, 0.76, 0.44, 0x39424a);
+          addRoomSeat(g, "island stool", side * (w / 2 - 3.35), z - 0.95 + i * 0.95, side, 0);
+          const pendant = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.24, 12),
+            new THREE.MeshBasicMaterial({ color: 0xfff0d0 }));
+          pendant.position.set(side * (w / 2 - 2.35), 2.15, z - 0.95 + i * 0.95); g.add(pendant);
+          tBox(g, side * (w / 2 - 2.35), (h + 2.25) / 2, z - 0.95 + i * 0.95, 0.035, h - 2.25, 0.035, 0x22262e);
+        }
+      }
+    };
+    const diningAt = (x: number, z: number, round: boolean, seats = 4) => {
+      if (round) {
+        const table = new THREE.Mesh(new THREE.CylinderGeometry(0.82, 0.82, 0.07, 22), transitMat(0x6a4a2c));
+        table.position.set(x, 0.78, z); g.add(table);
+        tBox(g, x, 0.4, z, 0.13, 0.78, 0.13, 0x4a3826);
+        obstacles.push({ u: x, v: z, r: 0.85 });
+        for (let i = 0; i < seats; i++) {
+          const a = (i / seats) * Math.PI * 2 + roll(8) * 0.7;
+          const chx = x + Math.cos(a) * 1.22, chz = z + Math.sin(a) * 1.22;
+          const ch = solid(chx, chz, 0.34, 0.46, 0.68, 0.46, 0x5a4632);
+          const prop: ChaosProp = { item: "chair", label: "dining chair", g: ch, u: chx, v: chz, obstacle: obstacles[obstacles.length - 1] };
+          chaosOf(g).props.push(prop); addRoomSeat(g, "dining chair", chx, chz, x - chx, z - chz, prop);
+        }
+      } else {
+        solid(x, z, 0.76, 2.3, 0.09, 1.15, home.typology === "new" ? 0x39424a : 0x5a4030);
+        for (const sx of [-1, 1]) for (const sz of [-1, 1]) tBox(g, x + sx * 1.02, 0.38, z + sz * 0.46, 0.1, 0.76, 0.1, 0x4a3826);
+        for (let i = 0; i < 3; i++) for (const sz of [-1, 1]) {
+          if (i * 2 + (sz > 0 ? 1 : 0) >= seats + 2) continue;
+          const ch = solid(x - 0.8 + i * 0.8, z + sz * 0.95, 0.34, 0.46, 0.68, 0.44, 0x5a4632);
+          const prop: ChaosProp = { item: "chair", label: "dining chair", g: ch, u: x - 0.8 + i * 0.8, v: z + sz * 0.95, obstacle: obstacles[obstacles.length - 1] };
+          chaosOf(g).props.push(prop); addRoomSeat(g, "dining chair", prop.u, prop.v, 0, -sz, prop);
+        }
+      }
+      const light = new THREE.Mesh(new THREE.ConeGeometry(0.36, 0.32, 16),
+        new THREE.MeshBasicMaterial({ color: 0xfff0d0 }));
+      light.position.set(x, 2.15, z); g.add(light);
+      tBox(g, x, (h + 2.3) / 2, z, 0.04, Math.max(0.2, h - 2.3), 0.04, 0x22262e);
+    };
+    const livingAt = (x: number, z: number, facing: 1 | -1) => {
+      // Sofa, woven rug, and what this home faces: a screen, a fireplace
+      // wall, or the windows. Sectional, pair of chairs, or one good sofa.
+      texPlane(g, homeRugTexture(fin.rugVariant), 4.8, 3.6, x, 0.185, z, 0, -Math.PI / 2);
+      const sofaZ = z - facing * 1.25;
+      solid(x, sofaZ, 0.45, 2.7, 0.62, 1.05, fin.sofa);
+      tBox(g, x, 0.82, sofaZ - facing * 0.42, 2.7, 0.8, 0.26, fin.sofa);
+      for (const sx of [-1, 1]) tBox(g, x + sx * 1.28, 0.62, sofaZ, 0.26, 0.72, 1.05, fin.sofa);
+      for (let i = 0; i < 3; i++) {
+        tBox(g, x - 0.85 + i * 0.85, 0.72, sofaZ - facing * 0.22, 0.52, 0.5, 0.16,
+          [0xc9a45c, 0xd8cfc0, 0x6e2230, 0x31556b, 0x3a4a3c][(seed + i * 2) % 5] as number);
+      }
+      addRoomSeat(g, "couch", x, sofaZ, 0, facing);
+      if (roll(9) > 0.55) { solid(x + flip * 1.55, z + facing * 0.2, 0.45, 1.0, 0.62, 2.0, fin.sofa); addRoomSeat(g, "sectional", x + flip * 1.55, z + facing * 0.2, -flip, 0); }
+      else for (const sx of [-1, 1]) {
+        solid(x + sx * 1.95, z + facing * 0.55, 0.44, 0.92, 0.66, 0.95,
+          [0x8a7a68, 0x6e3a3a, 0x31556b, 0xb0a08a][(seed + (sx > 0 ? 1 : 0)) % 4] as number);
+        tBox(g, x + sx * 1.95, 0.8, z + facing * 0.95, 0.92, 0.75, 0.2, fin.sofa);
+      }
+      solid(x, z + facing * 0.15, 0.3, 1.35, 0.36, 0.72, layout === "loft" ? 0x39424a : 0x5a4030);
+      tBox(g, x - 0.3, 0.55, z + facing * 0.15, 0.42, 0.07, 0.32, 0x6e2230);
+      if (roll(10) > 0.22) {
+        solid(x, z + facing * 1.75, 0.42, 2.0, 0.55, 0.42, 0x39424a);
+        tBox(g, x, 1.35, z + facing * 1.82, 1.85, 1.05, 0.07, 0x101820);
+        addRoomFixture(g, "tv", "TV", x, z + facing * 1.1,
+          roomScreen(g, x, 1.35, z + facing * 1.76, 1.7, 0.92, facing > 0 ? Math.PI : 0));
+      }
+      const lampX = x - flip * 2.0;
+      const lampG = new THREE.Group(); lampG.position.set(lampX, 0, sofaZ); g.add(lampG);
+      tBox(lampG, 0, 0.85, 0, 0.06, 1.7, 0.06, 0x22262e);
+      const shadeMesh = new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.36, 14),
+        new THREE.MeshBasicMaterial({ color: 0xfff0d0 }));
+      shadeMesh.position.y = 1.82; lampG.add(shadeMesh);
+      const lampOb = { u: lampX, v: sofaZ, r: 0.24 }; obstacles.push(lampOb);
+      chaosOf(g).props.push({ item: "floor-lamp", label: "floor lamp", g: lampG, u: lampX, v: sofaZ, obstacle: lampOb });
+    };
+    const fireplaceAt = (side: number, z: number) => {
+      solid(side * (w / 2 - 0.55), z, 0.88, 0.72, 1.76, 2.0,
+        home.typology === "brownstone" ? 0xd8cfc0 : 0x8a6a58);
+      tBox(g, side * (w / 2 - 0.95), 0.56, z, 0.2, 0.98, 1.15, 0x1c1410);
+      tBox(g, side * (w / 2 - 0.62), 1.84, z, 0.88, 0.1, 2.3, 0xe8e0d0);
+      const fire = new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.55, 10),
+        new THREE.MeshBasicMaterial({ color: 0xe07830, transparent: true, opacity: 0.85 }));
+      fire.position.set(side * (w / 2 - 0.95), 0.42, z); g.add(fire);
+      texPlane(g, homeArtTexture(fin.artBase), 1.5, 1.05, side * (w / 2 - 0.34), 2.65, z,
+        side < 0 ? Math.PI / 2 : -Math.PI / 2);
+    };
+    const booksAt = (side: number, z: number, len = 2.4) => {
+      solid(side * (w / 2 - 0.48), z, 1.08, 0.42, 2.16, len, 0x4a3826);
+      const rows = 4, per = Math.floor(len / 0.19);
+      for (let r = 0; r < rows; r++) for (let i = 0; i < per; i++) {
+        if (seeded(seed + r * 31 + i * 3) > 0.88) continue;
+        tBox(g, side * (w / 2 - 0.76), 0.42 + r * 0.5, z - len / 2 + 0.16 + i * 0.19,
+          0.2, 0.34 + seeded(seed + r * 31 + i) * 0.1, 0.12,
+          [0x6e2230, 0x1d4e89, 0xc9a45c, 0x2f5a3a, 0xd8cfc0, 0x3a2430][(i + r * 2 + seed) % 6] as number);
+      }
+    };
+    const artAt = (side: number, z: number, count: number) => {
+      for (let i = 0; i < count; i++) {
+        const az = z + (i - (count - 1) / 2) * 1.85;
+        tBox(g, side * (w / 2 - 0.3), 1.85, az, 0.07, 1.18, 1.48, 0x22262e);
+        texPlane(g, homeArtTexture((fin.artBase + i * 3) % 10), 1.32, 1.02,
+          side * (w / 2 - 0.36), 1.85, az, side < 0 ? Math.PI / 2 : -Math.PI / 2);
+      }
+    };
+    const deskAt = (x: number, z: number) => {
+      solid(x, z, 0.76, 1.7, 0.08, 0.78, 0x6a4a2c);
+      for (const sx of [-1, 1]) tBox(g, x + sx * 0.78, 0.38, z, 0.09, 0.76, 0.7, 0x4a3826);
+      tBox(g, x, 1.08, z - 0.18, 0.62, 0.42, 0.05, 0x22262e);
+      addRoomFixture(g, "computer", "computer", x, z + 0.55, roomScreen(g, x, 1.08, z - 0.12, 0.56, 0.36, 0));
+      const dch = solid(x, z + 0.78, 0.34, 0.52, 0.68, 0.5, 0x39424a);
+      const prop: ChaosProp = { item: "chair", label: "desk chair", g: dch, u: x, v: z + 0.78, obstacle: obstacles[obstacles.length - 1] };
+      chaosOf(g).props.push(prop); addRoomSeat(g, "desk chair", x, z + 0.78, 0, -1, prop);
+    };
+    const plantAt = (x: number, z: number, big = false) => {
+      const plant = new THREE.Mesh(new THREE.SphereGeometry(big ? 0.62 : 0.46, 12, 9), transitMat(0x2f5a3a));
+      plant.position.set(x, big ? 1.25 : 1.0, z); plant.scale.y = 1.35; g.add(plant);
+      tBox(g, x, 0.3, z, 0.52, 0.6, 0.52, 0x8a5c40);
+      obstacles.push({ u: x, v: z, r: 0.42 });
+    };
+    let living: [number, number] = [0, 0];
+    if (layout === "railroad") {
+      // Rooms in a line, the way the law of its decade built them:
+      // parlor to the street, bedrooms in the middle borrowing light,
+      // kitchen and bath at the back.
+      living = [0, -d / 2 + 3.4];
+      livingAt(0, -d / 2 + 3.4, 1);
+      partitionX(-d / 6, flip * (w / 2 - 1.7));
+      partitionX(d / 6, flip * (w / 2 - 1.7)); // one clear side corridor
+      bedAt(-flip * (w / 4 + 0.4), -d / 12, 0, flip > 0 ? "west" : "east");
+      if (beds > 1) bedAt(-flip * (w / 4 + 0.4), d / 12 + 0.4, 1, flip > 0 ? "west" : "east");
+      else deskAt(-flip * w / 4, d / 12);
+      kitchenAt(flip, d / 2 - 3.2, 4.2, false);
+      bathAt(-flip, d / 2 - 2.2);
+      diningAt(-flip * w / 6, d / 2 - 3.4, true, 3);
+      booksAt(-flip, -d / 2 + 3.2, 2.0);
+      artAt(flip, -d / 2 + 3.4, 2);
+      const shaft = textSign([home.typology === "old-law" ? "AIR SHAFT" : "COURTYARD"], 1.5, 0.36, "#22262e", "#d8cfc0");
+      shaft.position.set(-w / 2 + 0.36, 2.5, 0); shaft.rotation.y = Math.PI / 2; g.add(shaft);
+    } else if (layout === "sro") {
+      // One room, kept with dignity: bed, desk, a good chair, a sink.
+      bedAt(-w / 4, -d / 2 + 1.9, 0);
+      deskAt(w / 4, -d / 2 + 1.2);
+      living = [0, 0.6];
+      texPlane(g, homeRugTexture(fin.rugVariant), 3.4, 2.8, 0, 0.185, 0.6, 0, -Math.PI / 2);
+      solid(-w / 4, 0.8, 0.44, 1.5, 0.66, 0.95, fin.sofa);
+      tBox(g, -w / 4, 0.8, 1.25, 1.5, 0.75, 0.2, fin.sofa);
+      solid(w / 2 - 0.6, d / 2 - 2.2, 0.48, 0.74, 0.95, 2.4, fin.cabinet);
+      tBox(g, w / 2 - 0.6, 1.0, d / 2 - 2.2, 0.6, 0.06, 0.8, 0xf2f4f6);
+      booksAt(-1, d / 2 - 2.4, 1.8);
+      artAt(1, 0.4, 2);
+      plantAt(w / 2 - 1, -d / 2 + 0.9);
+    } else if (layout === "loft") {
+      living = [-flip * w / 5, 0.6];
+      livingAt(-flip * w / 5, 0.6, -1);
+      kitchenAt(flip, 0.4, 5.4, true);
+      bedAt(flip * (w / 2 - 2.4), -d / 2 + 2.0, 0);
+      if (beds > 1) bedAt(-flip * (w / 2 - 2.4), -d / 2 + 2.0, 1);
+      bathAt(flip, d / 2 - 2.2);
+      // The work table the joint-living record implies, nobody's real one.
+      solid(0, -d / 2 + 2.2, 0.82, 3.0, 0.1, 1.3, 0x8a6a48);
+      for (const sx of [-1, 1]) tBox(g, sx * 1.38, 0.4, -d / 2 + 2.2, 0.12, 0.82, 1.1, 0x39424a);
+      texPlane(g, homeArtTexture((fin.artBase + 5) % 10), 2.4, 1.7, -flip * (w / 2 - 0.36), 2.2, -1,
+        flip > 0 ? Math.PI / 2 : -Math.PI / 2);
+      booksAt(-flip, d / 2 - 2.6, 3.2);
+      diningAt(-flip * w / 5, d / 2 - 2.8, false, 6);
+      plantAt(0, -d / 2 + 0.9, true);
+    } else if (layout === "house-floor") {
+      living = [0, -d / 2 + 3.6];
+      livingAt(0, -d / 2 + 3.6, 1);
+      fireplaceAt(-1, -d / 2 + 3.6);
+      if (roll(11) > 0.45 && w > 10) {
+        // An upright piano on the party wall.
+        solid(w / 2 - 0.55, -d / 2 + 3.4, 0.68, 0.68, 1.36, 1.6, 0x1c1410);
+        tBox(g, w / 2 - 0.95, 0.78, -d / 2 + 3.4, 0.22, 0.07, 1.35, 0xf4f0e4);
+        solid(w / 2 - 1.45, -d / 2 + 3.4, 0.28, 0.42, 0.55, 0.95, 0x2c2018);
+      } else booksAt(1, -d / 2 + 3.4, 2.6);
+      partitionX(0.4, flip * (w / 5), -w / 2 + 0.2, w / 2 - 0.2, 2.4);
+      diningAt(-flip * w / 5, 2.6, roll(12) > 0.5, 6);
+      kitchenAt(flip, d / 2 - 3.0, 4.4, fin.renovated && w > 11);
+      bedAt(-flip * (w / 2 - 2.2), d / 2 - 2.0, 0, flip > 0 ? "west" : "east");
+      bathAt(flip, -0.8);
+      artAt(-1, 2.8, 2);
+      plantAt(w / 2 - 1.1, -d / 2 + 0.95, true);
+      if (floor === 1) {
+        const garden = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 2.4),
+          new THREE.MeshBasicMaterial({ color: 0x7a9a72 }));
+        garden.position.set(0, 1.45, -d / 2 + 0.34); g.add(garden);
+      }
+    } else if (layout === "studio") {
+      bedAt(-flip * (w / 2 - 2.0), -d / 2 + 1.9, 0);
+      partitionZ(-flip * (w / 2 - 4.1), -d / 2 + 3.6, -d / 2 + 0.2, -d / 2 + 4.4, 2.2);
+      living = [flip * w / 6, 0.4];
+      livingAt(flip * w / 6, 0.4, -1);
+      kitchenAt(flip, d / 2 - 3.0, 3.8, false);
+      bathAt(-flip, d / 2 - 2.2);
+      deskAt(flip * (w / 2 - 2.2), -d / 2 + 1.1);
+      booksAt(-flip, 0.6, 2.2);
+      artAt(flip, -0.6, 2);
+    } else {
+      // Classic, open, split and garden share bones and differ in the
+      // walls: bedrooms to the light, a centre hall or none, a galley
+      // or an island, dining where the record's decade put it.
+      const backV = -d / 2 + d * 0.38;
+      if (beds > 0) {
+        // Every bedroom gets its own wide door; the wall between
+        // bedrooms no longer seals the second one shut.
+        if (beds === 1) partitionX(backV, flip * 1.4);
+        else if (beds === 2) { partitionXMulti(backV, [-w / 4, w / 4]); partitionZ(0, backV, -d / 2 + 0.2, backV, 0.02); }
+        else { partitionXMulti(backV, [-w / 3, 0, w / 3], 2.0);
+          partitionZ(-w / 6, backV, -d / 2 + 0.2, backV, 0.02); partitionZ(w / 6, backV, -d / 2 + 0.2, backV, 0.02); }
+      }
+      const bedSpots: [number, number][] = beds === 0 ? [[-flip * w / 4, -d / 2 + 1.9]]
+        : beds === 1 ? [[-flip * w / 4, -d / 2 + 1.9]]
+        : beds === 2 ? [[-w / 4 - 0.5, -d / 2 + 1.9], [w / 4 + 0.5, -d / 2 + 1.9]]
+        : [[-w / 3, -d / 2 + 1.9], [0, -d / 2 + 1.9], [w / 3, -d / 2 + 1.9]];
+      bedSpots.forEach(([x, z], i) => bedAt(x, z, i));
+      if (beds === 1) deskAt(flip * w / 4, -d / 2 + 1.2);
+      living = [layout === "open" ? -flip * w / 6 : -flip * w / 4, d / 6 + 0.6];
+      livingAt(living[0], living[1], -1);
+      kitchenAt(flip, layout === "classic" ? d / 2 - 3.2 : 0.6, layout === "classic" ? 4.2 : 5.0,
+        layout === "open" || (fin.renovated && layout !== "classic"));
+      bathAt(-flip, d / 2 - 2.2);
+      if (layout === "classic") {
+        diningAt(flip * w / 5, -0.4, roll(12) > 0.45, beds > 2 ? 8 : 6);
+        if (home.typology === "classic" && roll(11) > 0.4) fireplaceAt(-flip, d / 6 + 0.6);
+        else booksAt(-flip, -0.4, 2.8);
+      } else if (layout === "garden") {
+        diningAt(0, d / 2 - 3.0, true, 4);
+        booksAt(-flip, -0.2, 2.2);
+        plantAt(flip * (w / 2 - 1.1), -d / 2 + 0.95, true);
+      } else {
+        diningAt(flip * w / 6, d / 2 - 2.9, roll(12) > 0.55, 6);
+        booksAt(-flip, d / 2 - 3.4, 2.4);
+      }
+      artAt(-flip, d / 6 - 1.6, roll(13) > 0.5 ? 3 : 2);
+      if (roll(14) > 0.45) deskAt(-flip * (w / 2 - 2.0), backV + 1.2);
+      plantAt(-flip * (w / 2 - 1.0), -d / 2 + 0.9);
+    }
+    // The life at the door, varied and nobody's: coats, a bike where
+    // bikes live, shoes, a stroller in the family-sized homes.
+    for (let i = 0; i < 4; i++) {
+      tBox(g, 2.2 + i * 0.34, 1.55, d / 2 - 0.42, 0.24, 0.95, 0.14,
+        [0x39424a, 0x6e2230, 0x2f4a44, 0xc9a45c][(seed + i) % 4] as number);
+    }
+    if (roll(15) > 0.45 && layout !== "sro" && w > 9.5) {
+      const bx = -2.9, bz = d / 2 - 0.75;
+      for (const sx of [-1, 1]) {
+        const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.035, 8, 22), transitMat(0x22262e));
+        wheel.position.set(bx + sx * 0.55, 0.42, bz); g.add(wheel);
+      }
+      tBox(g, bx, 0.72, bz, 1.05, 0.06, 0.06, [0x6e2230, 0x31556b, 0x2f5a3a][seed % 3] as number).rotation.z = 0.12;
+      tBox(g, bx + 0.5, 0.95, bz, 0.06, 0.4, 0.42, 0x22262e);
+      obstacles.push({ u: bx, v: bz, r: 0.4, hw: 0.85, hd: 0.25 });
+    }
+    if (beds > 1 && roll(16) > 0.55 && w > 11) {
+      solid(3.6, d / 2 - 1.0, 0.5, 0.66, 0.8, 1.05, 0x39424a);
+      tBox(g, 3.6, 1.0, d / 2 - 1.25, 0.6, 0.35, 0.55, 0x31556b);
+    }
+    if (seeded(seed + 5) > 0.35) {
+      obstacles.push(...interiorPeople(g, [[living[0] + 2.4, living[1] + 1.4, -Math.PI / 2]], obstacles, { w, d }));
+    }
+    const view = floor >= 20 ? "the whole borough in the glass" : floor >= 9 ? "rooftops and water towers"
+      : floor >= 4 ? "the street below, awnings and all" : "the sidewalk at eye level";
+    const layoutWords: Record<Layout, string> = {
+      railroad: "railroad rooms", classic: "centre-hall plan", open: "open plan",
+      split: "split bedrooms", studio: "studio with a sleeping alcove", loft: "open loft floor",
+      "house-floor": floor === 2 ? "parlor floor" : floor === 1 ? "garden floor" : "a floor of the house",
+      garden: "garden apartment", sro: "one room, kept well",
+    };
+    homeEnter(home, g, "apartment", w, d, h, obstacles,
+      `${unit} · ${layoutWords[layout]} · ${beds === 0 ? "studio" : `${beds} bedroom${beds > 1 ? "s" : ""}`} · about ${sqft.toLocaleString()} sq ft in this presentation${home.unitSqFt ? `, around the record's ${average.toLocaleString()} sq ft building average` : ""} · ${view} · open-data presentation of a ${TYPOLOGY_WORDS[home.typology]} — no Matterport, no listing, not a real unit`,
+      floor, unit, 0, 1.5);
+    addScore(60, "apartmentsSeen");
+    emitProgress();
+  };
+  const residentialActions = (s: InteriorState) => {
+    const home = currentHome;
+    if (!home || !s.residential) return [];
+    const { stage, floor } = s.residential;
+    if (stage === "lobby") {
+      return [
+        home.elevator
+          ? { id: "home:elevator", label: `Ride the elevator · ${home.floors} floors` }
+          : { id: "home:stairs", label: `Climb the stairs · ${home.floors} floors, no elevator` },
+        { id: "home:record", label: "Read the public record" },
+        ...(home.era === "prewar-elevator" || home.era === "new"
+          ? [{ id: "home:doorman", label: "Talk to the doorman" }] : []),
+        { id: "home:leave", label: "Back out to the street" },
+      ];
+    }
+    if (stage === "elevator" || stage === "stairwell") {
+      return [
+        ...homeFloorChoices(home).map((f) => ({
+          id: `home:floor:${f}`,
+          label: stage === "elevator" ? `Floor ${f}${f === home.floors ? " · top" : ""}` : `Climb to ${f}${f === home.floors ? " · top, legs burning" : ""}`,
+        })),
+        { id: "home:lobby", label: "Lobby" },
+      ];
+    }
+    if (stage === "hallway" && floor) {
+      const doors = Math.max(1, Math.min(8, home.perFloor));
+      return [
+        ...Array.from({ length: Math.min(doors, 5) }, (_, i) => ({
+          id: `home:unit:${floor}:${i}`, label: `Go into ${unitLabel(home, floor, i)}`,
+        })),
+        { id: home.elevator ? "home:elevator" : "home:stairs", label: home.elevator ? "Elevator" : "Stairs" },
+        { id: "home:lobby", label: "Lobby" },
+      ];
+    }
+    return [
+      { id: "home:window", label: "Look out the window" },
+      { id: "home:record", label: "What the record says about this building" },
+      { id: `home:floor:${floor ?? 2}`, label: "Back to the hall" },
+    ];
+  };
+  const residentialAction = (id: string): boolean => {
+    const home = currentHome;
+    if (!home || !id.startsWith("home:")) return false;
+    if (id === "home:elevator") { buildHomeCab("elevator"); return true; }
+    if (id === "home:stairs") { buildHomeCab("stairwell"); return true; }
+    if (id === "home:lobby") { buildHomeLobby(); return true; }
+    if (id === "home:leave") { exitInterior(); return true; }
+    if (id.startsWith("home:floor:")) {
+      const floor = Number(id.split(":")[2]);
+      if (Number.isFinite(floor)) { audio.ding(); buildHomeHallway(THREE.MathUtils.clamp(floor, 1, home.floors)); }
+      return true;
+    }
+    if (id.startsWith("home:unit:")) {
+      const [, , floorRaw, indexRaw] = id.split(":");
+      buildHomeApartment(Number(floorRaw) || 2, Number(indexRaw) || 0);
+      return true;
+    }
+    if (id === "home:record") {
+      const r = home.record;
+      say(r?.found
+        ? `${home.address}${r.zip ? `, ${r.zip}` : ""} — ${homeRecordLines(home).join(" · ")}${r.dob.length > 1 ? ` · DOB also: ${r.dob.slice(1, 3).map((q) => `${q.work}${q.issued ? ` ${q.issued}` : ""}`).join(", ")}` : ""}${r.acris.length > 1 ? ` · ACRIS also: ${r.acris.slice(1, 3).map((q) => `${q.document}${q.recorded ? ` ${q.recorded}` : ""}`).join(", ")}` : ""}. Open data only — no MLS, no listing photo, no Matterport scan; the rooms are a presentation, not a real unit.${home.photo ? ` Lobby photograph: ${home.photo.title}, Wikimedia Commons${home.photo.artist ? `, ${home.photo.artist}` : ""}${home.photo.license ? `, ${home.photo.license}` : ""} — ${home.photo.pageUrl}` : ""}`
+        : `${home.thin ?? "No PLUTO lot answered for this footprint"} — its kind, height, footprint and year where mapped. Open data only: no MLS, no listing photo, no Matterport scan, and never a real unit.${home.photo ? ` Lobby photograph: ${home.photo.title}, Wikimedia Commons${home.photo.artist ? `, ${home.photo.artist}` : ""}${home.photo.license ? `, ${home.photo.license}` : ""} — ${home.photo.pageUrl}` : ""}`, 9);
+      return true;
+    }
+    if (id === "home:doorman") {
+      const entry = memoryOf(home.key);
+      rememberMe(home.key, home.address, "building", 1, "Talked to the doorman");
+      say((entry?.visits ?? 0) >= 3
+        ? `“Back again. ${home.floors} floors, ${home.units ?? "plenty of"} homes, and I know every dog in the building.”`
+        : `“${home.address}. ${home.record?.yearBuilt ? `Standing since ${home.record.yearBuilt}. ` : ""}${home.units ? `${home.units} homes over ${home.floors} floors. ` : ""}Elevator's at the back.”`, 5.5);
+      emitProgress();
+      return true;
+    }
+    if (id === "home:window") {
+      const floor = interiorState?.residential?.floor ?? 2;
+      say(floor >= 20 ? "From up here the borough is a map that moves — bridges, water, weather coming."
+        : floor >= 9 ? "Rooftops, water towers, somebody's terrace garden, the avenue doing its work below."
+        : floor >= 4 ? "Awnings, double-parked deliveries, the corner store's cat in the window."
+        : "The sidewalk at eye level: strollers, scaffolding, the whole argument of the block.", 5);
+      return true;
+    }
+    return true;
+  };
+  /** Walking out of a room in a home goes to the room before it, not the
+   * street: apartment to hall, hall to cab, lobby to the sidewalk. */
+  const residentialBack = (s: InteriorState): boolean => {
+    if (!s.residential || !currentHome) return false;
+    const { stage, floor } = s.residential;
+    if (stage === "apartment") { buildHomeHallway(floor ?? 2); return true; }
+    if (stage === "hallway") { buildHomeCab(currentHome.elevator ? "elevator" : "stairwell"); return true; }
+    if (stage === "elevator" || stage === "stairwell") { buildHomeLobby(); return true; }
+    return false;
+  };
+  let climbState: { esc: TileRuntime["fireEscapes"][number]; t:number; dur:number; up:boolean; streetY:number } | null = null;
+  const nearestFireEscape = () => {
+    let best: {esc:TileRuntime["fireEscapes"][number];d:number;up:boolean}|null=null;
+    for(const tile of tilesNear(pos.x,pos.z,35)) for(const esc of tile.fireEscapes){
+      const up=groundY<4;
+      if(!up && Math.abs(esc.height-groundY)>3.2) continue;
+      const d=Math.hypot(esc.x-pos.x,esc.z-pos.z);
+      if(d<(up?6.5:10) && (!best||d<best.d)) best={esc,d,up};
+    }
+    return best;
+  };
+  const updateClimb=(dt:number)=>{
+    if(!climbState)return;
+    const {esc,up,streetY}=climbState; climbState.t+=dt;
+    const raw=Math.min(1,climbState.t/climbState.dur), q=up?raw:1-raw;
+    // Switchbacks on the drawn balconies, then over the parapet: the
+    // player is on the iron the whole way, never teleported to a roof.
+    const climbQ=Math.min(1,q/0.88), level=climbQ*esc.levels;
+    const along=(Math.floor(level)%2===0? (level%1)*2-1 : 1-(level%1)*2)*(esc.width/2-0.7);
+    const inward=q<=0.88?0:(q-0.88)/0.12*3.4;
+    pos.x=esc.x+esc.dx*(q>0.88?along*(1-(q-0.88)/0.12):along)-esc.nx*inward;
+    pos.z=esc.z+esc.dz*(q>0.88?along*(1-(q-0.88)/0.12):along)-esc.nz*inward;
+    groundY=streetY+(esc.height-streetY)*(q<=0.88?climbQ:1);
+    pos.y=0; vy=0; facing=Math.atan2(-esc.nx,-esc.nz);
+    if(raw>=1){
+      climbState=null; safeLanding();
+      if(up){addScore(120,"rooftops");achievement("Fire Escape");say("Roof level — bulkheads, water towers and the whole block. Mind the edge; the escape takes you down.",4.5);}
+      else say("Back on the sidewalk.",2.5);
+    }
+  };
   const streetGameplay = () => {
     const actions: NonNullable<HudUpdate["transit"]>["actions"] = [];
     let title = ""; let detail = "";
@@ -15632,13 +21069,72 @@ export function createGame(
     }
     const pickup = nearestStreetPickup();
     if (pickup) {
-      if (!title) { title = pickup.item === "trash-can" ? "Trash can" : "Traffic cone"; detail = "Knock it over, pick it up, throw it — it stays where it lands"; }
+      if (!title) {
+        const label = ITEMS[pickup.item]?.label ?? pickup.item.replace(/-/g, " ");
+        title = label[0]?.toUpperCase() + label.slice(1);
+        detail = "Pick it up, set it down, throw it — it stays where it lands";
+      }
       actions.unshift({ id: "pickup-prop", label: `Pick up the ${ITEMS[pickup.item]?.label}` });
     }
+    const escape = !driving && !climbState ? nearestFireEscape() : null;
+    if (escape) {
+      if(!title){title=escape.up?"Fire escape":"Rooftop";detail=escape.up?"Iron balconies to the roof · trespass has witnesses":"Water towers and bulkheads · the escape goes down";}
+      actions.unshift({id:`climb-escape:${escape.esc.id}`,label:escape.up?"Climb the fire escape to the roof":"Climb down the fire escape"});
+    }
+    const performer = streetPerformers.map(q=>({q,d:Math.hypot(q.x-pos.x,q.z-pos.z)})).filter(x=>x.d<6).sort((a,b)=>a.d-b.d)[0];
+    if(performer){ if(!title){title=performer.q.label;detail="Playing the corner · case open";} actions.push({id:"performer-tip",label:"Tip the performer $5"}); }
     const shop = nearestEnterable(8.5);
     if (shop && !door) {
-      if (!title) { title = shop.place.name; detail = `${kindLabel(shop.place.kind)} · walk through the door`; }
-      actions.push({ id: `shop:${shop.place.id}`, label: `Enter ${shop.place.name}` });
+      const hours = openingState(shop.place);
+      if (!title) {
+        title = shop.place.name;
+        const grade = matchedFoodGrade(shop.place);
+        detail = hours.state === "closed"
+          ? `CLOSED at this time · ${hours.raw} · change Day/Dusk/Live or force it`
+          : `${kindLabel(resolvedPlaceKind(shop.place))} · ${hours.state === "open" ? `open · ${hours.raw}` : "walk through the door"}${grade ? ` · DOHMH grade ${grade.grade}${grade.score != null ? `, score ${grade.score}` : ""}, inspected ${grade.date}` : ""}`;
+      }
+      actions.push(hours.state === "closed"
+        ? { id: `breakin:${shop.place.id}`, label: `Force the shutter · break in` }
+        : { id: `shop:${shop.place.id}`, label: `Enter ${shop.place.name}` });
+    }
+    if (!door && groundY < 4) {
+      const special = nearestSpecialBuilding();
+      if (special && (!shop || special.d < shop.d + 1.2)) {
+        const labels: Record<string, string> = { parking_garage: "Parking garage · decks · booth · elevator", warehouse: "Warehouse · racks · loading dock", construction: "Construction site · office · scaffold · hoist", hospital: "Hospital · emergency · triage · wards", police: "Precinct · desk · holding", fire_station: "Firehouse · apparatus floor", courthouse: "Courthouse · security · courtrooms" };
+        if (!shop) {
+          title = special.b.name ?? special.b.address ?? labels[special.kind]?.split(" ·")[0] ?? kindLabel(special.kind);
+          detail = labels[special.kind] ?? `${kindLabel(special.kind)} · walk in`;
+        }
+        actions.push({ id: `special-enter:${special.b.id}`, label: `Go into ${special.b.name ?? special.b.address ?? labels[special.kind]?.split(" ·")[0] ?? kindLabel(special.kind)}` });
+      }
+      const home = nearestHome();
+      if (home) {
+        const label = home.b.name ?? home.b.address ?? "this building";
+        if (!title) {
+          title = home.b.name ?? home.b.address ?? (home.sure ? "A residential building" : "This building");
+          detail = home.sure
+            ? "Homes behind this door · the public record decides what kind"
+            : "The map does not say who lives here · PLUTO's record decides";
+        }
+        actions.push({ id: `home-enter:${home.b.id}`,
+          label: home.sure ? `Go into ${label}` : `Try the door · ${label}` });
+      }
+      const office = nearestOfficeBuilding();
+      if (office && (!home || office.d < home.d + 1.5)) {
+        const label = office.b.name ?? office.b.address ?? "this office building";
+        if (!shop) { title = office.b.name ?? office.b.address ?? "Office building";
+          detail = "Lobby · security · elevators · desks and meetings upstairs"; }
+        actions.push({ id: `office-enter:${office.b.id}`, label: `Go into ${label} · office lobby` });
+      }
+    }
+    if (saxGroup && saxSpot && Math.hypot(saxSpot.x - pos.x, saxSpot.z - pos.z) < 9) {
+      if (!title) { title = "The Tuesday sax player"; detail = "Washington Square, Tuesdays, weather and embouchure permitting"; }
+      actions.push({ id: "sax-tip", label: "Drop $5 in the case" });
+    }
+    const closure = streetClosures.find((c) => Math.hypot(c.x - pos.x, c.z - pos.z) < 30);
+    if (closure && !title) {
+      title = closure.name;
+      detail = "Real NYC permit, today · the block is closed and the traffic knows it";
     }
     if (!title) {
       const near = LANDMARK_INTERIORS.map((d) => ({ d, dist: Math.hypot(d.x - pos.x, d.z - pos.z) }))
@@ -15677,11 +21173,326 @@ export function createGame(
     }
     ball.visible = false; scene.add(ball); return ball;
   })();
+  const chaosConsequence = (s: InteriorState, what: string, heat: number, note: string) => {
+    const people = (s.group.userData.people ?? []) as InteriorPerson[];
+    people.forEach((q, i) => {
+      if (q.downT > 0) return;
+      if (q.staff) { q.hostileT = Math.max(q.hostileT, 10); q.fleeT = 0; }
+      else q.fleeT = Math.max(q.fleeT, 6);
+      startPersonReaction(q.g, "flinch", 0.8);
+      if (i < 4 && !q.g.getObjectByName("witness-phone")) {
+        const phoneG = new THREE.Group(); phoneG.name = "witness-phone";
+        tBox(phoneG, 0, 0, 0, 0.11, 0.2, 0.025, 0x101820);
+        const dot = new THREE.Mesh(new THREE.SphereGeometry(0.025, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff2438 }));
+        dot.position.set(0.035, 0.07, 0.025); phoneG.add(dot);
+        q.g.userData.phonePose = i === 0 ? "call" : "film";
+        phoneG.position.set(0, -0.38, 0.035); phoneG.rotation.x = 0.35;
+        (limbOf(q.g, "elbowR") ?? q.g).add(phoneG);
+      }
+    });
+    if (people.some((q) => q.downT <= 0))
+      delayedCalls.push({ t: 5, amount: Math.min(0.6, heat * 0.5), why: `a witness called in ${what}` });
+    if (s.residential) rememberMe(s.id, s.name, "building", -7, note);
+    else rememberMe(`place:${s.id}`, s.name, "shopkeeper", -7, note);
+    addWanted(heat, what);
+    emitProgress();
+  };
+  const tableFlips: {table:ChaosTable;t:number;fromU:number;fromV:number;toU:number;toV:number;upright?:boolean}[] = [];
+  const updateTableFlips = (dt:number) => {
+    for(let i=tableFlips.length-1;i>=0;i--){const f=tableFlips[i] as (typeof tableFlips)[number];f.t=Math.min(1,f.t+dt/0.72);
+      const q=f.t*f.t*(3-2*f.t), table=f.table;
+      table.g.position.x=f.fromU+(f.toU-f.fromU)*q;
+      table.g.position.z=f.fromV+(f.toV-f.fromV)*q;
+      // Origin is at floor: old instant 2.75 rad rotation put top below
+      // floor, so table vanished. Arc it over its edge and land upside-down
+      // with top/cloth visible above floor; upright reverses same path.
+      const a=f.upright?1-q:q;
+      table.g.rotation.x=a*2.92;
+      table.g.position.y=a*1.04+Math.sin(f.t*Math.PI)*0.42;
+      if(f.t>=1){table.u=f.toU;table.v=f.toV;if(table.obstacle){table.obstacle.u=f.toU;table.obstacle.v=f.toV;table.obstacle.r=table.r+0.18;}
+        table.g.position.y=f.upright?0:1.04; tableFlips.splice(i,1);} }
+  };
+  const nearestChaos = (s: InteriorState) => {
+    const c = chaosOf(s.group);
+    const prop = c.props.filter((q) => !q.taken)
+      .map((q) => ({ q, d: Math.hypot(q.u - s.u, q.v - s.v) })).filter((x) => x.d < 2.9)
+      .sort((a, b) => a.d - b.d)[0]?.q ?? null;
+    const table = c.tables.filter((q) => q.state !== "flipped")
+      .map((q) => ({ q, d: Math.hypot(q.u - s.u, q.v - s.v) })).filter((x) => x.d < x.q.r + 1.7)
+      .sort((a, b) => a.d - b.d)[0]?.q ?? null;
+    const bottle = c.bottles.some((q) => Math.hypot(q.u - s.u, q.v - s.v) < 3.2);
+    const fixture = c.fixtures.map((q) => ({ q, d: Math.hypot(q.u - s.u, q.v - s.v) }))
+      .filter((x) => x.d < 3.4).sort((a, b) => a.d - b.d)[0]?.q ?? null;
+    const seat = c.seats.filter((q) => !q.prop?.taken)
+      .map((q) => ({ q, d: Math.hypot(q.u - s.u, q.v - s.v) }))
+      .filter((x) => x.d < 2.7).sort((a, b) => a.d - b.d)[0]?.q ?? null;
+    const flipped = c.tables.filter((q) => q.state === "flipped")
+      .map((q) => ({ q, d: Math.hypot(q.u - s.u, q.v - s.v) })).filter((x) => x.d < x.q.r + 1.8)
+      .sort((a, b) => a.d - b.d)[0]?.q ?? null;
+    return { c, prop, table, flipped, bottle, fixture, seat };
+  };
+  const chaosActions = (s: InteriorState) => {
+    const { c, prop, table, flipped, bottle, fixture, seat } = nearestChaos(s);
+    const out: { id: string; label: string }[] = [];
+    if (seatState?.kind === "interior") out.push({ id: "interior:stand", label: "Stand up" });
+    else if (seat) out.push({ id: "interior:sit", label: `Sit on the ${seat.label}` });
+    if (fixture) {
+      out.push({ id: "interior:fixture", label: fixture.on
+        ? fixture.kind === "tv" ? "Change the TV channel" : `Use the ${fixture.label} again`
+        : /tv|computer|screen|projector|console|atm|register/.test(fixture.kind)
+          ? `Turn on the ${fixture.label}` : `Use the ${fixture.label}` });
+      if (fixture.on) out.push({ id: "interior:fixture-off", label: `Turn off the ${fixture.label}` });
+    }
+    if (c.kitchenDoor && Math.hypot(c.kitchenDoor.u - s.u, c.kitchenDoor.v - s.v) < 2.8)
+      out.push({ id: "interior:kitchen", label: "Go into the kitchen" });
+    if (s.kitchen) out.push({ id: "interior:kitchen-back", label: "Back to the dining room" });
+    if (c.plancha && Math.hypot(c.plancha.u - s.u, c.plancha.v - s.v) < 3.4) {
+      out.push({ id: "interior:plancha-touch", label: "Touch the plancha (it is ripping hot)" });
+      const people = (s.group.userData.people ?? []) as InteriorPerson[];
+      if (people.some((q) => q.downT <= 0 && Math.hypot(q.g.position.x - s.u, q.g.position.z - s.v) < 4.2))
+        out.push({ id: "interior:plancha-shove", label: "Shove them onto the plancha" });
+    }
+    if (bottle) out.push({ id: "interior:grab-bottle", label: "Take a wine bottle · swing or throw it" });
+    if (prop) out.push({ id: "interior:grab-prop", label: `Pick up the ${prop.label} · furniture is a weapon` });
+    if (table?.cloth && table.state === "set") out.push({ id: "interior:pull-cloth", label: "Pull the tablecloth off" });
+    if (table) out.push({ id: "interior:flip-table", label: "Flip the table" });
+    if (flipped) out.push({ id: "interior:right-table", label: "Set the flipped table upright" });
+    return out;
+  };
+  const buildKitchen = (parent: InteriorState) => {
+    const w = 14, d = 9.5, h = 4.2;
+    const g = new THREE.Group();
+    g.position.set(parent.cx, 0, parent.cz); g.rotation.y = parent.rot; scene.add(g);
+    interiorShell(g, w, d, h, 0xd8dde2, 0x6b7c84);
+    const obstacles: InteriorState["obstacles"] = [];
+    const rect = (u: number, v: number, hw: number, hd: number) => obstacles.push({ u, v, r: Math.max(hw, hd), hw, hd });
+    const sign = textSign([`${parent.name} · KITCHEN`], 5.5, 0.7, "#20242c", "#ffffff");
+    sign.position.set(0, 3.3, -d / 2 + 0.45); g.add(sign);
+    // The line: plancha and range at the back under the hood, pass in
+    // the middle, cold storage and dry shelves down the sides.
+    tBox(g, 0, 3.0, -d / 2 + 1.1, 8.5, 0.5, 1.7, 0x8b959c); // hood
+    tBox(g, -2.6, 0.55, -d / 2 + 1.15, 3.4, 1.0, 1.15, 0x9aa2aa);
+    tBox(g, -2.6, 1.09, -d / 2 + 1.15, 3.1, 0.08, 0.95, 0x2c2118); // seasoned plancha top
+    for (let i = 0; i < 7; i++) {
+      const flame = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.3, 8),
+        new THREE.MeshBasicMaterial({ color: i % 2 ? 0x3a7bd5 : 0xe07830, transparent: true, opacity: 0.85 }));
+      flame.position.set(-3.9 + i * 0.44, 1.22, -d / 2 + 0.85); g.add(flame);
+    }
+    rect(-2.6, -d / 2 + 1.15, 1.75, 0.65);
+    chaosOf(g).plancha = { u: -2.6, v: -d / 2 + 1.9 };
+    tBox(g, 1.6, 0.55, -d / 2 + 1.15, 3.2, 1.0, 1.15, 0x39424a);
+    for (let i = 0; i < 6; i++) {
+      const burner = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.05, 14), transitMat(0x171a20));
+      burner.position.set(0.7 + (i % 3) * 0.9, 1.09, -d / 2 + 0.9 + Math.floor(i / 3) * 0.55); g.add(burner);
+      if (i % 2 === 0) {
+        const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.18, 0.24, 14), transitMat(0xb9c0c8));
+        pot.position.set(burner.position.x, 1.24, burner.position.z); g.add(pot);
+      }
+    }
+    rect(1.6, -d / 2 + 1.15, 1.65, 0.65);
+    tBox(g, 5.2, 0.55, -d / 2 + 1.15, 1.6, 1.0, 1.15, 0x9aa2aa); // fryer
+    tBox(g, 5.2, 1.08, -d / 2 + 1.15, 1.3, 0.06, 0.85, 0xc98a2c);
+    rect(5.2, -d / 2 + 1.15, 0.85, 0.65);
+    // Pass with heat lamps and plates up
+    tBox(g, 0, 0.55, -0.4, 6.5, 1.0, 0.9, 0xb9c0c8);
+    tBox(g, 0, 1.75, -0.4, 6.5, 0.08, 0.7, 0x8b959c);
+    for (let i = 0; i < 5; i++) {
+      const lamp = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.2, 10), new THREE.MeshBasicMaterial({ color: 0xffb060 }));
+      lamp.position.set(-2.6 + i * 1.3, 1.6, -0.4); g.add(lamp);
+      const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.13, 0.04, 12), transitMat(0xffffff));
+      plate.position.set(-2.6 + i * 1.3, 1.1, -0.4); g.add(plate);
+    }
+    rect(0, -0.4, 3.3, 0.55);
+    // Walk-in, shelves, dish pit
+    tBox(g, -w / 2 + 1.2, 1.3, 0.8, 1.8, 2.6, 4.2, 0xb9c0c8);
+    tBox(g, -w / 2 + 2.15, 1.25, 0.8, 0.08, 2.3, 1.1, 0x8b959c);
+    rect(-w / 2 + 1.2, 0.8, 1.0, 2.2);
+    for (const z of [-1.6, 1.2]) {
+      tBox(g, w / 2 - 0.7, 1.1, z, 0.7, 2.2, 2.4, 0x6d767e);
+      rect(w / 2 - 0.7, z, 0.45, 1.25);
+      for (let r = 0; r < 3; r++) for (let i = 0; i < 5; i++)
+        tBox(g, w / 2 - 1.05, 0.55 + r * 0.7, z - 0.9 + i * 0.45, 0.3, 0.34, 0.34,
+          [0xd8cfc0, 0xc43a32, 0x2f5a3a, 0xc9a45c][(i + r) % 4] as number);
+    }
+    tBox(g, 4.6, 0.55, d / 2 - 1.0, 3.4, 1.0, 1.0, 0x9aa2aa); // dish pit
+    rect(4.6, d / 2 - 1.0, 1.75, 0.6);
+    // Pans hanging where a hand can take one
+    for (let i = 0; i < 4; i++) {
+      const px = -4.5 + i * 1.1, pz = 2.2;
+      const panG = new THREE.Group(); panG.position.set(px, 0, pz); g.add(panG);
+      tBox(panG, 0, 0.55, 0, 0.7, 1.0, 0.7, 0x8b959c);
+      const pan = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.17, 0.07, 16), transitMat(0x2c3138));
+      pan.position.y = 1.12; panG.add(pan);
+      tBox(panG, 0.32, 1.14, 0, 0.3, 0.03, 0.05, 0x2c3138);
+      const ob = { u: px, v: pz, r: 0.45 }; obstacles.push(ob);
+      chaosOf(g).props.push({ item: "pan", label: "sauté pan", g: panG, u: px, v: pz, obstacle: ob });
+    }
+    addRoomFixture(g, "stove", "range", 1.6, -d / 2 + 2.1);
+    addRoomFixture(g, "fridge", "walk-in", -w / 2 + 2.7, 0.8);
+    addRoomFixture(g, "sink", "dish pit", 4.6, d / 2 - 2.1);
+    ensureRoomInteractions(g, w, d, obstacles, "kitchen", parent.name, "restaurant kitchen", [{ u: 0, v: 0, r: 2.2 }]);
+    obstacles.push(...interiorPeople(g,
+      [[-2.6, -d / 2 + 2.6, Math.PI], [1.8, -d / 2 + 2.6, Math.PI], [3.4, 0.9, -2.4], [-4.2, 3.4, 2.8]],
+      obstacles, { w, d },
+      () => ({ coat: 0xf2f0e8, pants: 0x39424a, staff: true })));
+    parent.group.visible = false;
+    interiorState = {
+      ...parent, name: `${parent.name} — kitchen`, w, d, h, group: g, obstacles,
+      u: 0, v: d / 2 - 1.35, actionU: 0, actionV: 0, enteredAt: gameplayTime,
+      detail: "The line · plancha ripping hot · pass, walk-in, dish pit · staff only, and here you are",
+      kitchen: true, parent, residential: undefined, restaurant: parent.restaurant,
+    };
+    syncInteriorPlayer();
+    say(`The kitchen at ${parent.name}. “Behind! Hot! — who are you?”`, 4);
+  };
+  const chaosAction = (id: string): boolean => {
+    const s = interiorState;
+    if (!s) return false;
+    const { c, prop, table, flipped, fixture, seat } = nearestChaos(s);
+    if (id === "interior:stand") { standUp(); return true; }
+    if (id === "interior:sit" && seat) {
+      s.u = seat.u; s.v = seat.v;
+      seatState = { kind: "interior", u: seat.u, v: seat.v, fx: seat.fx, fz: seat.fz, label: seat.label };
+      handholdState = null; syncInteriorPlayer();
+      say(`Sitting on the ${seat.label} · energy coming back. Move or Stand up whenever.`, 3.5);
+      return true;
+    }
+    if ((id === "interior:fixture" || id === "interior:fixture-off") && fixture) {
+      const turningOff = id === "interior:fixture-off";
+      fixture.on = !turningOff;
+      fixture.channel = (fixture.channel ?? 0) + (turningOff ? 0 : 1);
+      const colors = [0x1d4e89, 0x14532d, 0x6e2230, 0xd98a32, 0x31556b];
+      if (fixture.screen) (fixture.screen.material as THREE.MeshBasicMaterial).color.set(
+        fixture.on ? colors[(fixture.channel ?? 0) % colors.length] as number : 0x101820);
+      if (fixture.indicator) (fixture.indicator.material as THREE.MeshBasicMaterial).color.set(fixture.on ? 0x7ac74f : 0x39424a);
+      if (turningOff) { audio.chirp(); say(`${fixture.label[0]?.toUpperCase()}${fixture.label.slice(1)} off.`, 2.4); return true; }
+      audio.chirp();
+      const first = fixture.channel === 1;
+      if (fixture.kind === "tv" || fixture.kind === "projector" || fixture.kind === "security") {
+        const channels = ["local news and weather", "the game", "a movie already in progress", "city traffic cameras", "a cooking show"];
+        say(`The ${fixture.label} is on — ${channels[((fixture.channel ?? 1) - 1) % channels.length]}.`, 3.6);
+      } else if (/computer|register|console/.test(fixture.kind)) {
+        addScore(first ? 35 : 8, "computersUsed");
+        say(fixture.kind === "console" ? "Console on, controller live, one quick game." :
+          `The ${fixture.label} wakes up — ${s.name}, today's work, and the city outside the window.`, 3.8);
+      } else if (fixture.kind === "atm") {
+        if (first) { progress.cash += 60; audio.cash(); say("ATM · $60 game cash withdrawn.", 3.2); }
+        else say("ATM balance checked. No more cash from this machine right now.", 3.2);
+      } else if (/fridge|cooler|freezer/.test(fixture.kind)) {
+        if (first) { giveItem(fixture.kind === "freezer" ? "ice-cream" : "drink"); say(`You open the ${fixture.label} and take something cold.`, 3.4); }
+        else say(`Cold air, labelled shelves, the ${fixture.label} humming.`, 3);
+      } else if (/coffee/.test(fixture.kind)) {
+        if (first) giveItem("coffee"); else progress.health = Math.min(100, progress.health + 3);
+        say("Coffee made, properly hot.", 3);
+      } else if (/stove|oven|microwave|rice|soft-serve|popcorn/.test(fixture.kind)) {
+        if (first) giveItem(fixture.kind === "soft-serve" ? "ice-cream" : "meal");
+        else progress.health = Math.min(100, progress.health + 5);
+        audio.eat(); say(`The ${fixture.label} does its work — heat, steam, and food.`, 3.6);
+      } else if (/sink|shower/.test(fixture.kind)) {
+        progress.health = Math.min(100, progress.health + 4); audio.splash();
+        say(fixture.kind === "shower" ? "Hot water, real pressure. You come out human again." : "Water on, hands washed, city grime down the drain.", 3.4);
+      } else if (/washer|dryer|steamer/.test(fixture.kind)) {
+        addScore(first ? 45 : 10, "laundry"); audio.splash();
+        say(`The ${fixture.label} runs its cycle. Clean, warm, done.`, 3.4);
+      } else if (/treadmill|lift|exam|printer|jukebox|organ|speaker|lamp/.test(fixture.kind)) {
+        addScore(first ? 40 : 10, "fixturesUsed");
+        if (fixture.kind === "treadmill") swimEnergy = Math.max(25, swimEnergy - 8);
+        say(`The ${fixture.label} is on and doing exactly what it is here to do.`, 3.4);
+      } else {
+        addScore(first ? 25 : 6, "fixturesUsed");
+        say(`The ${fixture.label} hums to life.`, 3);
+      }
+      emitProgress(); return true;
+    }
+    if (id === "interior:kitchen") { buildKitchen(s); return true; }
+    if (id === "interior:kitchen-back") { exitInterior(); return true; }
+    if (id === "interior:grab-bottle") {
+      giveItem("wine-bottle");
+      say("Wine bottle in hand, by the neck. HIT swings it; THROW throws it. The room has noticed.", 4);
+      emitProgress(); return true;
+    }
+    if (id === "interior:grab-prop" && prop) {
+      prop.taken = true; prop.g.visible = false;
+      if (prop.obstacle) { prop.obstacle.r = 0; prop.obstacle.hw = 0; prop.obstacle.hd = 0; prop.obstacle.u = 999; }
+      giveItem(prop.item);
+      const witnesses = (s.group.userData.people ?? []) as InteriorPerson[];
+      if (witnesses.some((q) => q.staff && q.downT <= 0) && !s.residential) {
+        rememberMe(`place:${s.id}`, s.name, "shopkeeper", -2, `You took the ${prop.label}`);
+        addWanted(0.1, `taking things at ${s.name}`);
+      }
+      say(`${prop.label[0]?.toUpperCase()}${prop.label.slice(1)} in hand. USE sets it down, HIT swings it, THROW throws it — indoors too.`, 4);
+      emitProgress(); return true;
+    }
+    if (id === "interior:pull-cloth" && table?.cloth) {
+      table.state = "bare";
+      table.cloth.position.set(table.r + 0.7, 0.1, 0.4);
+      table.cloth.scale.y = 0.12; table.cloth.rotation.z = 0.4;
+      table.items.forEach((q, i) => {
+        q.position.set(Math.cos(i * 2.4) * (table.r + 0.5 + (i % 3) * 0.3), 0.16,
+          Math.sin(i * 2.4) * (table.r + 0.4));
+        q.rotation.set(i % 2 ? 1.4 : 0.2, i, 0.3);
+      });
+      audio.clang(0.8); effects.debris(pos.x, 0.9, pos.z, 0.5);
+      say(`Tablecloth yanked clean off at ${s.name} — plates, glasses and dignity everywhere.`, 4.5);
+      chaosConsequence(s, `wrecking a table at ${s.name}`, s.restaurant?.tier === "fine" ? 0.72 : 0.5, "You pulled a tablecloth");
+      return true;
+    }
+    if (id === "interior:right-table" && flipped) {
+      flipped.state = "bare";
+      tableFlips.push({table:flipped,t:0,fromU:flipped.u,fromV:flipped.v,toU:flipped.u,toV:flipped.v,upright:true});
+      audio.thud(0.55); say("Table set upright again — scarred, bare, and very much still here.",4); return true;
+    }
+    if (id === "interior:flip-table" && table) {
+      table.state = "flipped";
+      let du=table.u-s.u,dv=table.v-s.v; const len=Math.hypot(du,dv)||1; du/=len; dv/=len;
+      const toU=THREE.MathUtils.clamp(table.u+du*1.05,-s.w/2+1.2,s.w/2-1.2);
+      const toV=THREE.MathUtils.clamp(table.v+dv*1.05,-s.d/2+1.2,s.d/2-1.2);
+      table.g.rotation.order="YXZ"; table.g.rotation.y=Math.atan2(du,dv);
+      tableFlips.push({table,t:0,fromU:table.u,fromV:table.v,toU,toV});
+      table.items.forEach((q,i)=>{s.group.add(q);
+        q.position.set(THREE.MathUtils.clamp(toU+Math.cos(i*2.4)*(table.r+0.45+(i%3)*0.28),-s.w/2+0.4,s.w/2-0.4),0.16,
+          THREE.MathUtils.clamp(toV+Math.sin(i*2.4)*(table.r+0.4),-s.d/2+0.4,s.d/2-0.4));
+        q.rotation.set(1.2,i*1.3,0.4);});
+      audio.thud(0.9); audio.clang(0.7); effects.debris(pos.x,0.9,pos.z,0.8);
+      say(`Table flipped at ${s.name} — upside down on the floor, plates everywhere. The whole room is on its feet.`,4.5);
+      chaosConsequence(s,`flipping a table at ${s.name}`,s.restaurant?.tier==="fine"?0.85:0.62,"You flipped a table");
+      return true;
+    }
+    if (id === "interior:plancha-touch") {
+      damagePlayer(13, "The plancha is ripping hot — burned hand");
+      audio.clang(0.4);
+      return true;
+    }
+    if (id === "interior:plancha-shove" && c.plancha) {
+      const people = (s.group.userData.people ?? []) as InteriorPerson[];
+      const q = people.filter((x) => x.downT <= 0)
+        .sort((a, b) => Math.hypot(a.g.position.x - s.u, a.g.position.z - s.v) -
+          Math.hypot(b.g.position.x - s.u, b.g.position.z - s.v))[0];
+      if (!q) return true;
+      q.g.position.x = c.plancha.u; q.g.position.z = c.plancha.v - 0.4;
+      q.health -= 48;
+      if (q.health <= 0) { q.downT = 9; q.fleeT = 0; q.hostileT = 0; startPersonReaction(q.g, "fall", 1.05, 8.6); }
+      else { q.fleeT = 8; q.hostileT = 0; startPersonReaction(q.g, "stagger", 1.2); }
+      audio.clang(0.9); effects.debris(pos.x, 1.2, pos.z, 0.6);
+      say("Onto the plancha — screaming, steam, the whole line converging and someone already dialing 911.", 5);
+      chaosConsequence(s, `a kitchen assault at ${s.name}`, 0.95, "You shoved someone onto the plancha");
+      return true;
+    }
+    return false;
+  };
   const interiorActions = () => {
     const s = interiorState as InteriorState;
+    if (s.office) return [...chaosActions(s), ...officeActions(s)];
+    if (s.kitchen || s.closed) return chaosActions(s);
+    if (s.residential) return [...chaosActions(s), ...residentialActions(s)];
     if (currentCourt()) return gardenShot ? [] : [{ id: "interior:shoot", label: "Shoot the basketball" }];
-    const near = Math.hypot(s.u - s.actionU, s.v - s.actionV) < 6.5;
-    if (!near) return [];
+    const near = Math.hypot(s.u - s.actionU, s.v - s.actionV) < 8;
+    const lift = s.group.userData.vertical as { u: number; v: number; kind: string } | undefined;
+    const verticalActions = s.upper
+      ? s.v > s.d / 2 - 5.5 ? [{ id: "interior:vertical", label: "Elevator to the ground floor" }] : []
+      : lift && Math.hypot(s.u - lift.u, s.v - lift.v) < 5.4
+        ? [{ id: "interior:vertical", label: lift.kind === "escalator" ? "Escalator to the upper floor" : "Elevator to the upper floor" }] : [];
+    if (!near) return [...verticalActions, ...chaosActions(s)];
     const actions: NonNullable<HudUpdate["transit"]>["actions"] = [];
     if (s.kind === "grand-central") {
       actions.push({ id: "interior:buy:meal", label: "Oyster Bar meal $14" }, { id: "interior:service", label: "Watch the concourse" });
@@ -15695,35 +21506,39 @@ export function createGame(
       actions.push({ id: "interior:service", label: "Rest and recover $35" });
     } else if (["theatre", "cinema", "arts_centre", "nightclub"].includes(s.kind)) {
       actions.push({ id: "interior:service", label: s.kind === "cinema" ? "Buy a ticket · take your seat $25" : "Buy a ticket · take your seat for the show $25" }, { id: "interior:buy:souvenir", label: "Souvenir bag + playbill $15 · in your hand" });
-    } else if (["gym", "sports_centre", "fitness_centre"].includes(s.kind)) {
+    } else if (["gym", "fitness_centre"].includes(s.kind)) {
       actions.push({ id: "interior:service", label: "Train $12" });
     } else if (["library", "museum", "gallery", "school", "college", "university"].includes(s.kind)) {
       actions.push({ id: "interior:service", label: s.kind === "library" ? "Read in the stacks" : "Learn something" });
       if (s.kind === "museum") actions.push({ id: "interior:buy:souvenir", label: "Museum souvenir $15 · in your hand" });
     } else if (["pharmacy", "chemist", "hospital", "clinic", "doctors"].includes(s.kind)) {
       if (s.kind === "pharmacy" || s.kind === "chemist") actions.push({ id: "interior:buy:remedy", label: "Remedy $9 · in your hand" });
-      actions.push({ id: "interior:service", label: "Get patched up $18" });
+      actions.push({ id: "interior:service", label: s.kind === "hospital" ? "ER triage · get treated $18" : "Get patched up $18" });
     } else {
       const item = poiItem(s.name, s.kind);
-      const service = placeService(s.kind);
+      const service = placeService(s.kind, s.name);
       if (item) actions.push({ id: `interior:buy:${item}`, label: `Buy ${ITEMS[item]?.label} $${ITEMS[item]?.price} · in your hand` });
       if (["clothes","shoes","fashion","department_store","mall","boutique"].includes(s.kind))
         actions.push({ id: "interior:outfit", label: progress.wanted >= 1 ? "Change outfit $45 · lose police attention" : "Change outfit $45 · new look" });
       if (["restaurant", "fast_food", "cafe", "bakery", "deli", "bar", "pub"].includes(s.kind)) {
-        actions.push({ id: "interior:eat", label: item === "pizza-slice" ? "Eat a slice here $4 · +24 health" : "Eat here $14 · +45 health" });
-        if (item !== "coffee") actions.push({ id: "interior:buy:coffee", label: "Coffee $3 · in your hand" });
+        const rp = s.restaurant;
+        actions.push({ id: "interior:eat", label: item === "pizza-slice" && rp?.tier !== "bar" ? "Eat a slice here $4 · +24 health"
+          : rp ? `${rp.tier === "fine" ? "Sit for dinner" : rp.tier === "takeout" ? "Eat at the counter" : rp.tier === "bar" ? "Have a drink and a bite" : rp.tier === "cafe" ? "Coffee and pastry here" : "Eat here"} $${rp.price} game cash · +${rp.health} health`
+          : "Eat here $14 · +45 health" });
+        if (item !== "coffee" && (rp?.tier === "cafe" || ["bakery","deli"].includes(s.kind) || /diner|coffee|cafe|espresso/.test(s.name.toLowerCase())))
+          actions.push({ id: "interior:buy:coffee", label: "Coffee $3 · in your hand" });
       } else if (service) {
         actions.push({ id: "interior:service", label: service.price ? `${service.label} $${service.price} · +${service.score} score${service.health ? ` · +${service.health} health` : ""}` : `${service.label} · free` });
       }
-      // Work is for businesses: somewhere that sells something or charges
-      // for a service, never a church or a precinct.
-      if (item || (service && service.price > 0)) {
-        actions.push(
-          { id: "interior:shift", label: `Work a shift here · +$${26 + (Math.abs(hashText(s.name)) % 19)}` },
-          { id: "interior:delivery", label: deliveryState ? `Delivering to ${deliveryState.label}` : "Take a delivery run · paid on arrival" },
-        );
-      }
     }
+    // Do anything, go anywhere: every enterable place can put you to
+    // work — counter, kitchen, stacks, office, precinct desk, sanctuary
+    // broom — and every one can send you out on a delivery.
+    actions.unshift(...verticalActions, ...chaosActions(s));
+    actions.push(
+      { id: "interior:shift", label: `Work a shift here · +$${26 + (Math.abs(hashText(s.name)) % 19)}` },
+      { id: "interior:delivery", label: deliveryState ? `Delivering to ${deliveryState.label}` : "Take a delivery run · paid on arrival" },
+    );
     return actions;
   };
   const interiorHud = (): HudUpdate["transit"] => {
@@ -15828,6 +21643,14 @@ export function createGame(
   const gameplayAction = (id: string): boolean => {
     if (id === "interior:shoot" || id === "shoot-court") { shootBasketball(); return true; }
     if (id === "pickup-prop") { pickupStreetProp(); return true; }
+    if (id === "pickup-transit-prop") {
+      const q = nearestTransitProp();
+      if (q) {
+        transitProps.splice(transitProps.indexOf(q), 1); q.parent.remove(q.group);
+        giveItem(q.item); say(`${ITEMS[q.item]?.label ?? q.item} back in hand.`, 3); emitProgress();
+      }
+      return true;
+    }
     if (id === "sit-seat") { sitDown(); return true; }
     if (id === "stand-seat") { standUp(); return true; }
     if (id === "hold-pole") { holdHandhold("pole"); return true; }
@@ -15836,6 +21659,51 @@ export function createGame(
     if (id === "let-go-handhold") { handholdState = null; return true; }
     if (id === "earn:busk") { buskHere(); return true; }
     if (id === "earn:challenge") { startChallenge(); return true; }
+    if (id === "challenge:pizza") { startPizzaRun(); return true; }
+    if (id === "challenge:ghost") { startGhostRace(); return true; }
+    if (id === "challenge:bus") { startBusRace(); return true; }
+    if (id.startsWith("home-enter:")) {
+      const home = nearestHome(16);
+      if (home && String(home.b.id) === id.slice(11)) void enterHome(home);
+      return true;
+    }
+    if (id.startsWith("home:")) return residentialAction(id);
+    if (id.startsWith("special-enter:")) {
+      const special = nearestSpecialBuilding(17);
+      if (special && String(special.b.id) === id.slice(14)) enterSpecialBuilding(special);
+      return true;
+    }
+    if (id.startsWith("office-enter:")) {
+      const office = nearestOfficeBuilding(16);
+      if (office && String(office.b.id) === id.slice(13)) void enterOfficeBuilding(office);
+      return true;
+    }
+    if (id.startsWith("office:")) return officeAction(id);
+    if (id.startsWith("climb-escape:")) {
+      const found=nearestFireEscape();
+      if(found && String(found.esc.id)===id.slice(13)){
+        climbState={esc:found.esc,t:0,dur:2.2+found.esc.levels*1.05,up:found.up,streetY:found.up?groundY:(validSurface(found.esc.x+found.esc.nx*2,found.esc.z+found.esc.nz*2,0)?.y??0)};
+        if(found.up) addWanted(0.3,"climbing a fire escape");
+      }
+      return true;
+    }
+    if (id === "performer-tip") {
+      if(progress.cash<5) say("Nothing to drop in the case.",3);
+      else {progress.cash-=5;audio.cash();addScore(60,"buskersTipped");say("Five in the case. The next chorus is yours.",3.5);emitProgress();}
+      return true;
+    }
+    if (id === "sax-tip") {
+      if (progress.cash < 5) say("Nothing to drop in the case — busk a corner first, then pay it forward.", 4);
+      else {
+        progress.cash -= 5; audio.cash();
+        rememberMe("person:the Tuesday sax player", "The Tuesday sax player", "person", 2, "Tipped the case", true);
+        addScore(70, "buskersTipped");
+        achievement("Tuesdays in the Square");
+        say("Five in the case. He nods without missing the phrase — Tuesdays.", 4.5);
+        emitProgress();
+      }
+      return true;
+    }
     if (id === "earn:guide") {
       nearestOpportunity();
       if (driving?.taxi) { fareTimer = Math.min(fareTimer, 1.2); say("A fare will flag you down in a moment — follow the yellow beacon.", 4); }
@@ -15889,6 +21757,7 @@ export function createGame(
       else {
         const pay = 18 + (Math.abs(hashText(vendor.id)) % 13);
         progress.cash += pay; shiftCooldown = gameplayTime + 85;
+        rememberMe(`vendor:${vendor.id}`, vendor.label, "vendor", 2, "Worked the cart", true);
         progress.health = Math.max(12, progress.health - 3);
         addScore(100, "shifts"); audio.cash();
         say(`Cart shift done at the ${vendor.label} · +$${pay} · $${progress.cash} total.`, 5);
@@ -15946,12 +21815,13 @@ export function createGame(
     if (id.startsWith("vendor:")) {
       const item = id.split(":").at(-1) ?? "";
       const vendor = allVendors().find((v) => id.startsWith(`vendor:${v.id}:`));
-      if (vendor) buyItem(item, `the ${vendor.label}`);
+      if (vendor) buyItem(item, `the ${vendor.label}`, `vendor:${vendor.id}`, "vendor");
       return true;
     }
-    if (id.startsWith("shop:")) {
+    if (id.startsWith("shop:") || id.startsWith("breakin:")) {
       const shop = nearestEnterable(14);
-      if (shop && String(shop.place.id) === id.slice(5)) buildShopInterior(shop.place, shop.x, shop.z, shop.nx, shop.nz);
+      const wanted = id.startsWith("breakin:") ? id.slice(8) : id.slice(5);
+      if (shop && String(shop.place.id) === wanted) enterPlace(shop.place, shop.x, shop.z, shop.nx, shop.nz, id.startsWith("breakin:"));
       return true;
     }
     if (id.startsWith("interior:") && !interiorState) {
@@ -15960,9 +21830,14 @@ export function createGame(
       return false;
     }
     if (!interiorState || !id.startsWith("interior:")) return false;
+    if (chaosAction(id)) return true;
     const s = interiorState;
+    if (id === "interior:vertical") {
+      if (s.upper) exitInterior(); else buildUpperFloor(s);
+      return true;
+    }
     if (id.startsWith("interior:buy:")) {
-      buyItem(id.slice(13), s.name);
+      buyItem(id.slice(13), s.name, `place:${s.id}`, "shopkeeper");
       return true;
     }
     if (id === "interior:outfit") {
@@ -15975,20 +21850,23 @@ export function createGame(
     }
     if (id === "interior:eat") {
       const item = poiItem(s.name, s.kind);
-      const price = item === "pizza-slice" ? 4 : 14;
+      const rp = s.restaurant;
+      const sliceOnly = item === "pizza-slice" && rp?.tier !== "bar";
+      const price = sliceOnly ? 4 : rp?.price ?? 14;
       if (progress.cash < price) say("Not enough cash — busk, work a cart or store shift, drive a taxi fare, or take a delivery.");
       else {
         progress.cash -= price; eatT = 3.6; mealT = 3.6; audio.eat();
         // A meal is an event, not a deduction: you sit at a real table in
         // the room, the plate and drink are in front of you, you eat, and
         // health and swim energy come back. Takeout stays the in-hand item.
-        s.u = 0; s.v = 3.55; facing = s.rot + Math.PI; camYaw = facing + Math.PI; viewYaw = camYaw;
+        s.u = rp?.seatU ?? 0; s.v = rp?.seatV ?? 3.55; facing = s.rot + Math.PI; camYaw = facing + Math.PI; viewYaw = camYaw;
         const oldMeal = s.group.getObjectByName("player-meal");
         if (oldMeal) s.group.remove(oldMeal);
-        const meal = new THREE.Group(); meal.name = "player-meal"; meal.position.set(0, 0.9, 2.2); s.group.add(meal);
+        const meal = new THREE.Group(); meal.name = "player-meal";
+        meal.position.set(rp?.mealU ?? 0, rp?.tier === "bar" || rp?.tier === "takeout" ? 1.32 : 0.94, rp?.mealV ?? 2.2); s.group.add(meal);
         const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.27, 0.045, 20), transitMat(0xf2eee4));
         meal.add(plate);
-        if (item === "pizza-slice") {
+        if (sliceOnly || /pizza with a drink/i.test(rp?.label ?? "")) {
           const slice = new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.55, 3), transitMat(0xe0a13e));
           slice.rotation.set(Math.PI / 2, 0, 0.5); slice.position.y = 0.06; meal.add(slice);
           for (const [x,z] of [[-0.1,0.05],[0.08,-0.08],[0.02,0.16]] as [number,number][]) {
@@ -16004,11 +21882,13 @@ export function createGame(
         tBox(meal, -0.46, 0.03, 0, 0.035, 0.02, 0.34, 0xc7ccd3); // cutlery
         tBox(meal, 0.42, 0.03, 0.18, 0.035, 0.02, 0.34, 0xc7ccd3);
         syncInteriorPlayer();
-        progress.health = Math.min(100, progress.health + (item === "pizza-slice" ? 24 : 45));
+        if (rp?.tier === "bar") impairment.alcohol = Math.min(1.5, impairment.alcohol + 0.34);
+        else { impairment.alcohol = Math.max(0, impairment.alcohol - 0.18); impairment.weed = Math.max(0, impairment.weed - 0.14); }
+        progress.health = Math.min(100, progress.health + (sliceOnly ? 24 : rp?.health ?? 45));
         swimEnergy = 100;
-        addScore(35, "meals");
-        say(`${item === "pizza-slice" ? `Seated with a slice at ${s.name}. Correct.` : `Seated for a real meal at ${s.name}.`} · -$${price} · health ${Math.round(progress.health)} · energy back`, 5);
-        if (item === "pizza-slice") achievement("Slice at the Counter");
+        addScore(sliceOnly ? 35 : rp?.score ?? 35, "meals");
+        say(`${sliceOnly ? `Seated with a slice at ${s.name}. Correct.` : rp?.tier === "fine" ? `Dinner at ${s.name} — white cloth, quiet room, the city outside the glass.` : rp?.tier === "bar" ? `A drink and a bite at ${s.name}.` : rp?.tier === "takeout" ? `Eaten at the counter at ${s.name}, as intended.` : `Seated for a real meal at ${s.name}.`} · -$${price} game cash · health ${Math.round(progress.health)} · energy back`, 5);
+        if (sliceOnly) achievement("Slice at the Counter");
       }
       emitProgress(); return true;
     }
@@ -16018,6 +21898,7 @@ export function createGame(
       } else {
         const pay = 26 + (Math.abs(hashText(s.name)) % 19);
         progress.cash += pay;
+        rememberMe(`place:${s.id}`, s.name, "shopkeeper", 2, "Worked a shift", true);
         shiftCooldown = gameplayTime + 100;
         progress.health = Math.max(12, progress.health - 4);
         addScore(120, "shifts");
@@ -16052,7 +21933,7 @@ export function createGame(
             say(`Ticket in hand, seat in the house at ${s.name}. House lights down — a game presentation, not tonight's real production · -$25`, 6);
           } else say(`A night at ${s.name} — game presentation, real address · -$25 · +220 score.`, 5);
         }
-      } else if (["gym", "sports_centre", "fitness_centre"].includes(s.kind)) {
+      } else if (["gym", "fitness_centre"].includes(s.kind)) {
         if (spend(12)) { progress.health = Math.min(100, progress.health + 18); swimEnergy = 100; addScore(120, "training"); say(`Trained · -$12 · +120 score · health ${Math.round(progress.health)}. The street feels smaller.`, 4.5); }
       } else if (["library", "museum", "gallery", "school", "college", "university"].includes(s.kind)) {
         addScore(140, "learning"); achievement("Real Places, Real Things"); say(`${s.name} taught you something about New York · +140 score.`, 4.5);
@@ -16065,7 +21946,7 @@ export function createGame(
       } else if (s.kind === "msg") {
         addScore(90, "landmarksInside"); say("The Garden bowl, presented as a game — not tonight's event.");
       } else {
-        const service = placeService(s.kind);
+        const service = placeService(s.kind, s.name);
         if (!service) {
           say(`Nothing to buy or book at ${s.name} — look around, or head back out.`, 4);
         } else if (!service.price && freeServicesDone.has(`${s.name}|${s.kind}`)) {
@@ -16082,10 +21963,12 @@ export function createGame(
     }
     return false;
   };
+  let trashBags: { x: number; z: number; r?: number }[] = [];
+  let liveSolids: { x: number; z: number; rot: number; hw: number; hd: number }[] = [];
   const collideGameplay = () => {
     // Waiting for a bus is still standing on the street. Returning for
     // every transit state is why a waiting player could clip through it.
-    if (interiorState || (transitState && transitState.kind !== "waitingBus" && transitState.kind !== "waitingTram")) return;
+    if (interiorState || (transitState && transitState.kind !== "waitingBus" && transitState.kind !== "waitingTram" && transitState.kind !== "waitingFerry")) return;
     const pushCircle = (cx: number, cz: number, r: number) => {
       const dx = pos.x - cx, dz = pos.z - cz;
       const d = Math.hypot(dx, dz);
@@ -16127,6 +22010,35 @@ export function createGame(
     }
     refreshDockSolids();
     for (const d of dockSolids) if (Math.hypot(d.x - pos.x, d.z - pos.z) < 14) pushRect(d.x, d.z, d.rot, d.hw, d.hd);
+    // LinkNYC kiosks, market tables and sign posts: drawn solid, solid.
+    for (const d of liveSolids) if (Math.hypot(d.x - pos.x, d.z - pos.z) < 8) pushRect(d.x, d.z, d.rot, d.hw, d.hd);
+    for (const d of busStopSolids) {
+      if (Math.abs(d.y - groundY) > 3.5 || pos.y >= d.top - 0.12 || Math.hypot(d.x - pos.x, d.z - pos.z) > 7) continue;
+      pushRect(d.x, d.z, d.rot, d.hw, d.hd);
+    }
+    if (!driving && pos.y < 1.1) for (const q of busStopPeople)
+      if (Math.abs(q.y - groundY) < 3.5 && Math.hypot(q.x - pos.x, q.z - pos.z) < 3) pushCircle(q.x, q.z, 0.34);
+    if (!driving && pos.y < 0.85) for (const b of trashBags) if (Math.hypot(b.x-pos.x,b.z-pos.z)<4) pushCircle(b.x,b.z,b.r ?? 0.46);
+    // People are solid, gently. Rendered position, not route position:
+    // avoidance lag is exactly how a walker clipped through the player.
+    // Both yield; if yielding would put them in a wall, the player does.
+    if (!driving && pos.y < 1.1) {
+      for (const ped of peds.slice(0, pedLimit)) {
+        if ((ped.downT ?? 0) > 0 || Math.abs(ped.y - groundY) > 3) continue;
+        const dx = pos.x - ped.rx, dz = pos.z - ped.rz, d = Math.hypot(dx, dz);
+        if (d >= 0.74) continue;
+        const nx = d > 0.001 ? dx / d : 1, nz = d > 0.001 ? dz / d : 0;
+        const overlap = 0.74 - d;
+        const pedShare = buildingAt(ped.rx - nx * overlap, ped.rz - nz * overlap) ? 0 : 0.45;
+        pos.x += nx * overlap * (1 - pedShare); pos.z += nz * overlap * (1 - pedShare);
+        ped.escX -= nx * overlap * pedShare; ped.escZ -= nz * overlap * pedShare;
+        ped.rx -= nx * overlap * pedShare; ped.rz -= nz * overlap * pedShare;
+        if (speedNow > 3.2) { ped.stumble = Math.max(ped.stumble, 0.45); ped.alarm = Math.max(ped.alarm, 0.5); }
+      }
+      for (const u of police) if (u.officerOut && (u.downT ?? 0) <= 0) pushCircle(u.officerX, u.officerZ, 0.34);
+      for (const q of ballplayers) if (q.downT <= 0) pushCircle(q.g.position.x, q.g.position.z, 0.34);
+      for (const e of ejected) if (e.t > 1.7) pushCircle(e.x, e.z, 0.34);
+    }
     for (const n of neighbors) {
       if (Math.hypot(n.x - pos.x, n.z - pos.z) > 5) continue;
       if (n.kind === "encampment") pushRect(n.x, n.z, n.rot, 1.9, 1.25);
@@ -16263,16 +22175,49 @@ export function createGame(
     const nearWater = swimming || [[28, 0], [-28, 0], [0, 28], [0, -28]].some(([dx = 0, dz = 0]) => !isDry(pos.x + dx, pos.z + dz));
     const underground = transitState?.kind === "station" || transitState?.kind === "train";
     const entrance = !underground && !interiorState ? nearestEntrance(pos.x, pos.z, 42) : null;
+    // Sound by block: the mix reads this block's mapped road class,
+    // frontage, construction, events and weather — an avenue of bars
+    // at night, a park path, a school block and a quiet residential
+    // street do not share one loop. Synthesized, never recorded audio.
+    const wf = weatherFeel();
+    let avenue = 0, nightlife = 0, food = 0, school = 0, quiet = 0;
+    if (!interiorState && !underground) {
+      for (const tile of tilesNear(pos.x, pos.z, 70)) {
+        for (const seg of tile.segments) {
+          const d = Math.hypot((seg.ax + seg.bx) / 2 - pos.x, (seg.az + seg.bz) / 2 - pos.z);
+          if (d < 60 && /primary|trunk|motorway/.test(seg.cls)) avenue = Math.max(avenue, 1 - d / 60);
+          if (d < 45 && /residential|living/.test(seg.cls)) quiet = Math.max(quiet, 0.5);
+        }
+        for (const q of tile.places) {
+          const d = Math.hypot(q.x - pos.x, q.z - pos.z); if (d > 60) continue;
+          const k = q.place.kind;
+          if (/bar|pub|nightclub/.test(k)) nightlife += (1 - d / 60) * 0.5;
+          else if (/restaurant|cafe|fast_food|deli|bakery/.test(k)) food += (1 - d / 60) * 0.3;
+          else if (/school|kindergarten|college/.test(k)) school += (1 - d / 60) * 0.7;
+        }
+      }
+    }
+    const constructionNear = constructionCones.some((c) => Math.hypot(c.x - pos.x, c.z - pos.z) < 55) ? 0.5 : 0;
+    const eventNear = eventColliders.some((c) => Math.hypot(c.x - pos.x, c.z - pos.z) < 70) ? 0.45 : 0;
+    const room = interiorState ? `${interiorState.kind} ${interiorState.detail}`.toLowerCase() : "";
+    const roomBustle = !interiorState ? 0
+      : /bar|nightclub|arcade|gym|fitness|laundry|school|theatre|cinema|market|food.court/.test(room) ? 0.85
+      : /library|clinic|dentist|museum|gallery|worship|apartment|residential/.test(room) ? 0.12
+      : /office/.test(room) ? 0.3 : /cafe|restaurant|deli|bakery|ramen/.test(room) ? 0.62 : 0.42;
+    const nightLife = sceneHour > 19 || sceneHour < 3 ? Math.min(1, nightlife) : Math.min(0.4, nightlife * 0.4);
+    const schoolDay = sceneHour > 7.5 && sceneHour < 16 ? Math.min(0.7, school) : 0;
     audio.setAmbient({
-      traffic: underground || interiorState ? 0.04 : (0.25 + trafficDensity * 0.75) * hourFactor * (driving ? 0.72 : 1),
-      bustle: underground ? 0.35 : interiorState ? 0.42 : (0.15 + pedDensity * 0.85) * hourFactor,
-      water: nearWater && !underground && !interiorState ? 0.85 : 0,
-      rumble: transitState?.kind === "train" ? 1 : underground ? 0.55 : entrance ? 0.38 : 0,
-      wind: groundY > 12 || swimming ? 0.75 : 0.18,
+      traffic: underground || interiorState ? 0.04
+        : (0.14 + trafficDensity * 0.65 + avenue * 0.45 + constructionNear * 0.35 - quiet * 0.12) * hourFactor * (driving ? 0.72 : 1) * (wf.snow ? 0.55 : wf.rain ? 1.12 : 1),
+      bustle: underground ? 0.35 : interiorState ? roomBustle
+        : Math.min(1.2, (0.1 + pedDensity * 0.75 + nightLife * 0.55 + Math.min(0.4, food) + schoolDay + eventNear) * hourFactor) * (wf.rain ? 0.7 : 1),
+      water: nearWater && !underground && !interiorState ? 0.85 : wf.rain && !interiorState && !underground ? 0.4 : 0,
+      rumble: transitState?.kind === "train" ? 1 : underground ? 0.55 : entrance ? 0.38 : constructionNear * 0.5,
+      wind: interiorState || underground ? 0.05 : Math.min(1, wf.wind + (groundY > 12 || swimming ? 0.35 : 0) + Math.sin(gameplayTime * 0.5) * 0.12 * wf.wind),
       radio: driving && !driving.vehicleType && radioStation >= 0 ? 0.9 : 0,
       station: radioStation,
-      birds: inPark && sceneHour > 6 && sceneHour < 19 && !underground,
-      sirens: !underground && !interiorState && trafficDensity > 0.22,
+      birds: inPark && sceneHour > 6 && sceneHour < 19 && !underground && !wf.rain && !wf.snow,
+      sirens: !underground && !interiorState && (trafficDensity > 0.22 || avenue > 0.5),
     });
   };
   const tramPlatform = () => {
@@ -16300,12 +22245,13 @@ export function createGame(
     if (interiorState) syncInteriorPlayer();
     const enclosed = !!interiorState || transitState?.kind === "station" || transitState?.kind === "train";
     if (!enclosed) snapLandmarkDoors();
+    updateClimb(dt);
     if (mealT > 0) mealT = Math.max(0, mealT - dt);
     if (interiorState) {
       const s = interiorState;
       const interiorPeopleNow = (s.group.userData.people ?? []) as InteriorPerson[];
       const peopleObstacles = new Set(interiorPeopleNow.map(q=>q.obstacle));
-      const roomClear=(u:number,v:number)=>Math.abs(u)<s.w/2-0.65&&Math.abs(v)<s.d/2-0.65&&!s.obstacles.some((o)=>!peopleObstacles.has(o as {u:number;v:number;r:number})&&(o.hw&&o.hd?Math.abs(u-o.u)<o.hw+0.38&&Math.abs(v-o.v)<o.hd+0.38:Math.hypot(u-o.u,v-o.v)<o.r+0.34));
+      const roomClear=(u:number,v:number)=>Math.abs(u)<s.w/2-0.65&&Math.abs(v)<s.d/2-0.65&&!s.obstacles.some((o)=>!peopleObstacles.has(o as {u:number;v:number;r:number})&&(o.hw&&o.hd?Math.abs(u-o.u)<o.hw+0.32&&Math.abs(v-o.v)<o.hd+0.32:Math.hypot(u-o.u,v-o.v)<o.r+0.34));
       for (const q of interiorPeopleNow) {
         q.attackT -= dt;
         if (q.downT > 0) {
@@ -16428,6 +22374,21 @@ export function createGame(
         if(roomClear(bx,bz)){b.g.position.x=bx;b.g.position.z=bz;}
         a.obstacle.u=a.g.position.x;a.obstacle.v=a.g.position.z;b.obstacle.u=b.g.position.x;b.obstacle.v=b.g.position.z;
       }
+      // The player is a body too: nobody walks through you into a
+      // storefront wall. They yield if the room allows; else you do.
+      for (const q of interiorPeopleNow) {
+        if (q.downT > 0) continue;
+        const dx = q.g.position.x - s.u, dz = q.g.position.z - s.v, d = Math.hypot(dx, dz);
+        if (d >= 0.76) continue;
+        const nx = d > 0.001 ? dx / d : 1, nz = d > 0.001 ? dz / d : 0;
+        const overlap = 0.76 - d;
+        const qx = q.g.position.x + nx * overlap * 0.6, qz = q.g.position.z + nz * overlap * 0.6;
+        if (roomClear(qx, qz)) {
+          q.g.position.x = qx; q.g.position.z = qz;
+          s.u -= nx * overlap * 0.4; s.v -= nz * overlap * 0.4;
+        } else { s.u -= nx * overlap; s.v -= nz * overlap; }
+        q.obstacle.u = q.g.position.x; q.obstacle.v = q.g.position.z;
+      }
       const show = s.group.userData.show as {curtains:THREE.Group[];performers:THREE.Group[];spots:THREE.Mesh[]} | undefined;
       if (show) {
         const elapsed = 14 - showT;
@@ -16458,8 +22419,10 @@ export function createGame(
     refreshDockSolids();
     rebuildNeighborhood();
     updateFair();
-    updateProjectiles(dt);
     }
+    // Physics does not stop at a doorway: thrown chairs/pans/balls and
+    // flipping tables update indoors, in transit and on the street.
+    updateProjectiles(dt); updateTableFlips(dt);
     updatePolice(dt);
     updateFare(dt);
     updateDelivery(dt);
@@ -16492,17 +22455,34 @@ export function createGame(
       } else animatePersonWalk(person.g, person.phase, 0);
     }
     updateAmbient(dt);
+    updatePassport(dt);
+    updateCityMemory(dt);
+    greetInterior();
+    if (!enclosed) { updateStadiumBoards(); rebuildEvents(); }
+    updateShutters(); updatePhoneReactions(dt);
+    updatePlaceSound(dt);
     // One precipitation decision, from the season state alone.
     {
       const falling = seasonState().falling;
       const outside = !transitState && !interiorState;
       precipitation.visible = !!falling && outside;
       if (falling && outside) {
+        const wf = weatherFeel();
+        const gust = wf.wind * (0.7 + Math.sin(gameplayTime * 0.45) * 0.3 + Math.sin(gameplayTime * 1.7) * 0.12);
         const mat = precipitation.material as THREE.PointsMaterial;
         mat.color.set(falling === "snow" ? 0xffffff : 0xaec9de);
-        mat.size = falling === "snow" ? 0.2 : 0.12;
-        precipitation.position.set(pos.x, groundY - ((gameplayTime * (falling === "snow" ? 3.2 : 11)) % 24) + 2, pos.z);
+        mat.size = falling === "snow" ? 0.22 : wf.heavy ? 0.17 : 0.12;
+        mat.opacity = wf.heavy ? 0.95 : 0.75;
+        // Slant and drift with the gusts; snow swirls, rain drives.
+        precipitation.rotation.z = gust * (falling === "snow" ? 0.35 : 0.28);
+        precipitation.rotation.y = gameplayTime * 0.05 * gust;
+        precipitation.position.set(
+          pos.x + Math.sin(gameplayTime * 0.45) * 6 * gust,
+          groundY - ((gameplayTime * (falling === "snow" ? 3.2 + gust * 2 : wf.heavy ? 16 : 11)) % 24) + 2,
+          pos.z + Math.cos(gameplayTime * 0.31) * 4 * gust);
+        if (wf.storm && Math.random() < dt * 0.06) shake = Math.max(shake, 0.12); // thunder in the chest
       }
+      updateUmbrellas(falling === "rain" && outside);
     }
     // Downed people, face spots, hostile attacks.
     if (!enclosed) for (const ped of peds.slice(0, pedLimit)) {
@@ -16562,12 +22542,23 @@ export function createGame(
           q.g.rotation.y = Math.atan2(q.dx, q.dz); animatePersonWalk(q.g, q.phase, 1);
         } else animatePersonWalk(q.g, q.phase, 0.06);
       }
-      if (!driving && groundY < lastGroundY - 7.5 && pos.y <= 0.01) {
+      if (!driving && !transitState && !interiorState && gameplayTime > fallGraceUntil && groundY < lastGroundY - 7.5 && pos.y <= 0.01) {
         damagePlayer(Math.min(45, (lastGroundY - groundY) * 2.2), "A hard fall");
       }
     }
     lastGroundY = groundY;
     // Swimming: limited energy, real shore exits, drowning has stakes.
+    // Continuous invariant, not a movement-edge check: teleports, death,
+    // vehicle exits, streaming and broad water polygons can all leave the
+    // flag stale, but a valid dry surface always ends it before drain.
+    if (swimming && !driving && !interiorState && !transitState) {
+      const dry = validSurface(pos.x, pos.z, Math.max(0, groundY));
+      if (dry && dry.y > river.position.y - 0.2) {
+        swimming = false; groundY = dry.y; pos.y = 0; vy = 0;
+        player.root.visible = true; blob.visible = true;
+        player.torso.rotation.x = 0; player.head.rotation.x = 0;
+      }
+    }
     if (swimming) {
       groundY = river.position.y - 1.02 + Math.sin(gameplayTime * 2.2) * 0.07;
       swimEnergy -= dt * (2.1 + speedNow * 1.35);
@@ -16610,7 +22601,7 @@ export function createGame(
           const score = atThreshold(q.x, q.z, q.nx, q.nz, 2.1);
           if (score != null && (!best || score < best.score)) best = { q, score };
         }
-        if (best) buildShopInterior(best.q.place, best.q.x, best.q.z, best.q.nx, best.q.nz);
+        if (best) enterPlace(best.q.place, best.q.x, best.q.z, best.q.nx, best.q.nz);
       }
     }
     // Cyclone platform and Tram platform: walk up and get on.
@@ -16660,6 +22651,12 @@ export function createGame(
         // Local +v in world terms; a bench seat faces the aisle.
         const vx = trainFrame.tz, vz = -trainFrame.tx;
         facing = Math.atan2(seat.v < 0 ? vx : -vx, seat.v < 0 ? vz : -vz);
+      } else if (seat.kind === "ferry" && transitState?.kind === "ferry") {
+        const rot = ferryPose(transitState.boat).rot, sg = Math.sign(seat.lx || 1);
+        facing = Math.atan2(sg * Math.cos(rot), -sg * Math.sin(rot));
+      } else if (seat.kind === "interior" && interiorState) {
+        const r = interiorState.rot;
+        facing = Math.atan2(seat.fx * Math.cos(r) + seat.fz * Math.sin(r), -seat.fx * Math.sin(r) + seat.fz * Math.cos(r));
       } else if (transitState?.kind === "bus") facing = transitState.vehicle.group.rotation.y;
       player.root.rotation.y = facing;
       player.legL.joint.rotation.x = -1.32; player.legR.joint.rotation.x = -1.32;
@@ -16740,9 +22737,10 @@ export function createGame(
       player.armR.mid.rotation.x = -1.85 * k;
       player.head.rotation.x = 0.18 * k;
     } else if (progress.heldItem && !driving) {
-      player.armR.joint.rotation.x = -0.38;
-      player.armR.joint.rotation.z = 0.1;
-      player.armR.mid.rotation.x = -0.78;
+      const bulky = isBulkyItem(progress.heldItem);
+      player.armR.joint.rotation.x = bulky ? -0.1 : -0.38;
+      player.armR.joint.rotation.z = bulky ? 0.3 : 0.1;
+      player.armR.mid.rotation.x = bulky ? -0.2 : -0.78;
     }
   };
   const awardLandmark = (name: string) => {
@@ -16784,9 +22782,11 @@ export function createGame(
           { text: route.name, color: route.color, textColor: route.textColor });
         bullet.position.set(0, 3.0, 7.77); car.add(bullet);
       }
-      const sideSign = textSign([route.longName], 4.8, 0.62, "#101114", "#ffffff",
-        { text: route.name, color: route.color, textColor: route.textColor });
-      sideSign.position.set(1.56, 3.05, 0); sideSign.rotation.y = Math.PI / 2; car.add(sideSign);
+      for (const side of [-1, 1]) {
+        const sideSign = textSign([route.longName], 4.4, 0.52, "#101114", "#ffffff",
+          { text: route.name, color: route.color, textColor: route.textColor });
+        sideSign.position.set(side * 1.535, 3.18, 0); sideSign.rotation.y = side * Math.PI / 2; car.add(sideSign);
+      }
       // Real sliding door leaves over a dark doorway, both sides. The
       // painted texture doors never moved, so boarding read as popping
       // through a closed train.
@@ -16836,7 +22836,11 @@ export function createGame(
   const placeTrain = (v: TransitVehicle) => {
     v.cars.forEach((car, i) => {
       const p = trainPoint(v, 39.25 - i * 15.7);
-      car.position.set(p.x, -13.9, p.z);
+      car.position.set(p.x, trainElevationAt(v) - 0.85, p.z);
+      // The interior is a separate shell at nearly the same planes; leaving
+      // this car's exterior on made doors/walls z-fight around the poles.
+      car.visible = !(transitState?.kind === "train" && transitState.vehicle === v &&
+        Math.abs((39.25 - i * 15.7) - (v.playerCarAlong ?? 7.85)) < 1);
       car.rotation.y = Math.atan2(p.dx, p.dz);
     });
   };
@@ -16870,21 +22874,23 @@ export function createGame(
   const tunnelWallTex = tunnelWallTexture();
   {
     for (const side of [-1, 1]) {
-      texPlane(tunnelGroup, tunnelWallTex, 280, 7.6, side * 6.4, 2.7, 0, side > 0 ? -Math.PI / 2 : Math.PI / 2, 0, 11);
+      texPlane(tunnelGroup, tunnelWallTex, 280, 7.6, side * 3.7, 2.7, 0, side > 0 ? -Math.PI / 2 : Math.PI / 2, 0, 11);
     }
-    tBox(tunnelGroup, 0, 6.7, 0, 14, 0.7, 280, 0x1b1c1f);
-    texPlane(tunnelGroup, stationFloorTexture(), 13, 280, 0, -0.02, 0, 0, -Math.PI / 2, 7);
-    tBox(tunnelGroup, 0, -0.3, 0, 14, 0.5, 280, 0x141519);
-    for (const x of [-0.75, 0.75, 4.3, 5.8]) tBox(tunnelGroup, x, 0.14, 0, 0.12, 0.18, 280, 0x9aa1ab);
+    tBox(tunnelGroup, 0, 6.7, 0, 8.2, 0.7, 280, 0x1b1c1f);
+    // Ballast, never platform tile: tiled floors on both sides of a moving
+    // train were exactly what killed the illusion.
+    tBox(tunnelGroup, 0, -0.06, 0, 7.6, 0.1, 280, 0x191713);
+    tBox(tunnelGroup, 0, -0.3, 0, 8.2, 0.5, 280, 0x141519);
+    for (const x of [-0.75, 0.75]) tBox(tunnelGroup, x, 0.14, 0, 0.12, 0.18, 280, 0x9aa1ab);
     tBox(tunnelGroup, -1.7, 0.3, 0, 0.2, 0.22, 280, 0x4a2f22); // third rail
     // Everything that must move past the window, on a 16 m module
     for (let z = -152; z <= 152; z += 8) {
       for (let k = 0; k < 5; k++) tBox(tunnelDetails, 0, 0.05, z + k * 1.6, 2.7, 0.1, 0.34, 0x241e18);
-      tBox(tunnelDetails, -6.1, 5.2, z, 0.16, 0.16, 2.6, 0xffe2b0);
-      tBox(tunnelDetails, 6.1, 5.2, z + 4, 0.16, 0.16, 2.6, 0xffd9a0);
-      tBox(tunnelDetails, -6.05, 2.7, z, 0.4, 6.8, 0.4, 0x232830);
-      tBox(tunnelDetails, 6.05, 2.7, z, 0.4, 6.8, 0.4, 0x232830);
-      tBox(tunnelDetails, 0, 6.15, z, 12.6, 0.35, 0.4, 0x1f242c);
+      tBox(tunnelDetails, -3.45, 5.2, z, 0.16, 0.16, 2.6, 0xffe2b0);
+      tBox(tunnelDetails, 3.45, 5.2, z + 4, 0.16, 0.16, 2.6, 0xffd9a0);
+      tBox(tunnelDetails, -3.4, 2.7, z, 0.4, 6.8, 0.4, 0x232830);
+      tBox(tunnelDetails, 3.4, 2.7, z, 0.4, 6.8, 0.4, 0x232830);
+      tBox(tunnelDetails, 0, 6.15, z, 7.4, 0.35, 0.4, 0x1f242c);
       if (z % 48 === 0) {
         // A signal, green over red, and its number plate
         tBox(tunnelDetails, -2.6, 1.6, z + 2, 0.14, 3.2, 0.14, 0x2c3038);
@@ -16897,6 +22903,51 @@ export function createGame(
     }
   }
 
+
+  let trainRideY = -13.05;
+  const trainElevationAt = (v: TransitVehicle) => {
+    const stops = v.dir.stops, dists = v.path.stopDists;
+    const yOf = (i: number) => ELEVATED_STOPS.has(stops[i]?.id ?? "") ? 8.6 : -13.05;
+    let i = 0;
+    while (i + 1 < stops.length && (dists[i + 1] ?? 0) < v.dist) i++;
+    const a = dists[i] ?? 0, b = dists[i + 1] ?? a + 1;
+    if (v.dist <= a) return yOf(i);
+    if (i + 1 >= stops.length) return yOf(i);
+    const ya = yOf(i), yb = yOf(i + 1);
+    if (ya === yb) return ya;
+    // Portal ramp in the middle of the segment, flat at both platforms.
+    const q = THREE.MathUtils.clamp((v.dist - a) / Math.max(1, b - a), 0, 1);
+    const t = THREE.MathUtils.clamp((q - 0.18) / 0.64, 0, 1);
+    return ya + (yb - ya) * (t * t * (3 - 2 * t));
+  };
+  const elGroup = new THREE.Group(); elGroup.visible = false; scene.add(elGroup);
+  const elDetails = new THREE.Group(); elGroup.add(elDetails);
+  {
+    // Steel viaduct: deck, rails, third rail, side girders and a walkway;
+    // columns and ties stream past on the same module as the tunnel.
+    tBox(elGroup, 0, -0.55, 0, 7.4, 0.35, 300, 0x3d454e);
+    for (const x of [-0.75, 0.75, 3.3, 4.8]) tBox(elGroup, x > 2 ? x - 0.6 : x, -0.18, 0, 0.12, 0.18, 300, 0x9aa1ab);
+    tBox(elGroup, -1.7, -0.02, 0, 0.2, 0.2, 300, 0x4a2f22);
+    for (const side of [-1, 1]) {
+      tBox(elGroup, side * 3.65, -0.9, 0, 0.28, 1.1, 300, 0x2f5a54); // painted girder
+      tBox(elGroup, side * 3.55, 0.75, 0, 0.07, 0.07, 300, 0x39424a); // railing
+      tBox(elGroup, side * 3.55, 0.3, 0, 0.05, 0.05, 300, 0x39424a);
+    }
+    for (let z = -160; z <= 160; z += 16) {
+      for (let k = 0; k < 10; k++) tBox(elDetails, 0, -0.3, z + k * 1.6, 2.7, 0.1, 0.34, 0x2a241e);
+      for (const side of [-1, 1]) {
+        tBox(elDetails, side * 3.1, -5.4, z, 0.45, 9.2, 0.45, 0x2f5a54);
+        tBox(elDetails, side * 3.55, 0.35, z, 0.08, 0.85, 0.08, 0x39424a);
+      }
+      tBox(elDetails, 0, -1.25, z, 7.0, 0.4, 0.4, 0x2f5a54);
+      if (z % 48 === 0) {
+        tBox(elDetails, -2.5, 1.4, z + 2, 0.14, 3.0, 0.14, 0x2c3038);
+        tBox(elDetails, -2.5, 3.1, z + 2, 0.42, 1.0, 0.24, 0x14161c);
+        const lamp = new THREE.Mesh(new THREE.CircleGeometry(0.13, 12), new THREE.MeshBasicMaterial({ color: 0x2fe07a }));
+        lamp.position.set(-2.5, 3.3, z + 1.86); lamp.rotation.y = Math.PI; elDetails.add(lamp);
+      }
+    }
+  }
   // Underground has its own light. The station used to be lit only by a
   // sun the buildings shadowed and a dusk hemisphere — the player's
   // screenshots of 49 St are black rectangles with a menu on them.
@@ -16917,9 +22968,14 @@ export function createGame(
     turnstiles: { v: number; rotor: THREE.Group; vel: number; angle: number; paid?: boolean; engaged?: boolean; dir?: number }[];
     boards: { canvas: HTMLCanvasElement; texture: THREE.CanvasTexture; text: string; slot: number }[];
     transfers: { u: number; stationId: string; label: string }[];
-    hasTransfer: boolean;
+    hasTransfer: boolean; elevated: boolean;
   }
   let stationVisual: StationVisual | null = null;
+  const stationLevels = (v: StationVisual | null = stationVisual) => v?.elevated
+    ? { el: true, P: 8.6, M: 3.2, S: 0.1 } : { el: false, P: -13, M: -6.5, S: -0.4 };
+  const mezzSide = (y: number, v: StationVisual | null = stationVisual) => {
+    const l = stationLevels(v); return Math.abs(y - l.M) <= Math.abs(y - l.P);
+  };
   const disposeGroup = (group: THREE.Group) => {
     scene.remove(group);
     const cachedMats = new Set<THREE.Material>([
@@ -17001,140 +23057,145 @@ export function createGame(
     // in a beige box with the train unreachable beyond it.
     const stairV = typology === "island" ? 7.3 : 8.55;
     const stairW = typology === "island" ? 1.8 : 2.0;
+    // Elevated where the real railroad is elevated: same plan, street
+    // stair UP to a station house, then up again to open platforms.
+    // 74 St-Broadway (7) used to render as an underground mezzanine.
+    const el = ELEVATED_STOPS.has(stationId);
+    const P = el ? 8.6 : -13, M = el ? 3.2 : -6.5;
     const accent = ref.route.color;
     const mosaic = mosaicTexture(station.name, accent);
-    tBox(group, 0, -14.15, 0, wallV * 2 + 1, 0.5, 148, 0x17181d); // track bed
+    tBox(group, 0, P - 1.15, 0, wallV * 2 + 1, 0.5, 148, 0x17181d); // track bed
     for (const slot of slots) {
-      for (const off of [-0.75, 0.75]) tBox(group, slot.trackV + off, -13.82, 0, 0.13, 0.18, 148, 0x8d939d);
-      tBox(group, slot.trackV - slot.side * 1.8, -13.65, 0, 0.18, 0.22, 148, 0x4a2f22); // third rail
+      for (const off of [-0.75, 0.75]) tBox(group, slot.trackV + off, P - 0.82, 0, 0.13, 0.18, 148, 0x8d939d);
+      tBox(group, slot.trackV - slot.side * 1.8, P - 0.65, 0, 0.18, 0.22, 148, 0x4a2f22); // third rail
     }
     { // Every tie in the station, one mesh: this was up to 452 box meshes.
       const ties = new GeoBatch();
       for (const slot of slots) for (let z = -96; z <= 96; z += 1.7)
-        ties.box(slot.trackV, -13.94, z, 2.7, 0.1, 0.32, C(0x2a241e));
+        ties.box(slot.trackV, P - 0.94, z, 2.7, 0.1, 0.32, C(0x2a241e));
       group.add(ties.build(shared.solid, false, true));
     }
     for (const side of [-1, 1]) {
       const c = side * (plat0 + plat1) / 2, w = plat1 - plat0;
-      tBox(group, c, -13.35, 0, w, 0.7, 112, 0x777c86);
-      texPlane(group, stationFloorTexture(), w, 112, c, -12.98, 0, 0, -Math.PI / 2, 6.5);
+      tBox(group, c, P - 0.35, 0, w, 0.7, 112, 0x777c86);
+      texPlane(group, stationFloorTexture(), w, 112, c, P + 0.02, 0, 0, -Math.PI / 2, 6.5);
       for (const edge of typology === "island" ? [plat0, plat1] : [plat0]) {
-        tBox(group, side * (edge + (edge === plat0 ? 0.32 : -0.32)), -12.94, 0, 0.62, 0.07, 112, 0xf6c90e);
+        tBox(group, side * (edge + (edge === plat0 ? 0.32 : -0.32)), P + 0.06, 0, 0.62, 0.07, 112, 0xf6c90e);
       }
       // Back / track wall, tiled, signs a full 14 cm clear of the tile
-      tBox(group, side * wallV, -10.2, 0, 0.7, 7.2, 148, typology === "island" ? 0x2a2c30 : 0xd8d2c4);
+      tBox(group, side * wallV, P + 2.8, 0, 0.7, 7.2, 148, typology === "island" ? 0x2a2c30 : 0xd8d2c4);
       texPlane(group, typology === "island" ? tunnelWallTexture() : subwayTileTexture(), 148, 7.2,
-        side * (wallV - 0.38), -10.2, 0, side > 0 ? -Math.PI / 2 : Math.PI / 2, 0, typology === "island" ? 11 : 3.2);
+        side * (wallV - 0.38), P + 2.8, 0, side > 0 ? -Math.PI / 2 : Math.PI / 2, 0, typology === "island" ? 11 : 3.2);
       if (typology === "side") {
-        tBox(group, side * (wallV - 0.42), -8.05, 0, 0.1, 0.5, 150, accent);
-        for (const z of [-52, -8, 48]) texPlane(group, mosaic, 9, 1.7, side * (wallV - 0.56), -9.4, z, side > 0 ? -Math.PI / 2 : Math.PI / 2);
+        tBox(group, side * (wallV - 0.42), P + 4.95, 0, 0.1, 0.5, 150, accent);
+        for (const z of [-52, -8, 48]) texPlane(group, mosaic, 9, 1.7, side * (wallV - 0.56), P + 3.6, z, side > 0 ? -Math.PI / 2 : Math.PI / 2);
         [-40, 4, 56].forEach((z, i) => {
-          tBox(group, side * (wallV - 0.48), -11.2, z, 0.12, 2.3, 3.4, 0x22262e);
-          texPlane(group, adPosterTexture(i + station.name.length + (side > 0 ? 2 : 0)), 3.2, 2.13, side * (wallV - 0.58), -11.2, z, side > 0 ? -Math.PI / 2 : Math.PI / 2);
+          tBox(group, side * (wallV - 0.48), P + 1.8, z, 0.12, 2.3, 3.4, 0x22262e);
+          texPlane(group, adPosterTexture(i + station.name.length + (side > 0 ? 2 : 0)), 3.2, 2.13, side * (wallV - 0.58), P + 1.8, z, side > 0 ? -Math.PI / 2 : Math.PI / 2);
         });
         for (const z of [-42, -18, 6, 44]) {
-          tBox(group, side * 9.75, -12.45, z, 0.75, 0.16, 4.6, 0x6b4a30);
-          tBox(group, side * 10.1, -11.95, z, 0.14, 0.9, 4.6, 0x5a3d28);
+          tBox(group, side * 9.75, P + 0.55, z, 0.75, 0.16, 4.6, 0x6b4a30);
+          tBox(group, side * 10.1, P + 1.05, z, 0.14, 0.9, 4.6, 0x5a3d28);
         }
       }
       for (let z = -56; z <= 56; z += 14) {
         if (z >= 14 && z <= 36) continue; // stair opening
         const col = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 6.1, 12), transitMat(0x1f4a4a));
-        col.position.set(c, -9.95, z); group.add(col);
-        tBox(group, c, -12.75, z, 0.8, 0.5, 0.8, 0x173636);
+        col.position.set(c, P + 3.05, z); group.add(col);
+        tBox(group, c, P + 0.25, z, 0.8, 0.5, 0.8, 0x173636);
       }
     }
     // Ceiling with real openings over both platform stairs
-    tBox(group, 0, -7.05, -30, wallV * 2 + 1, 0.5, 88, 0x3a3f47); // below the mezzanine floor, never over it
-    tBox(group, 0, -7.05, 55, wallV * 2 + 1, 0.5, 38, 0x3a3f47);
-    tBox(group, 0, -7.05, 25, (stairV - stairW / 2 - 0.3) * 2, 0.5, 22, 0x3a3f47);
+    tBox(group, 0, P + 5.95, -30, wallV * 2 + 1, 0.5, 88, 0x3a3f47); // below the mezzanine floor, never over it
+    tBox(group, 0, P + 5.95, 55, wallV * 2 + 1, 0.5, 38, 0x3a3f47);
+    tBox(group, 0, P + 5.95, 25, (stairV - stairW / 2 - 0.3) * 2, 0.5, 22, 0x3a3f47);
     for (const side of [-1, 1]) {
       const strip0 = stairV + stairW / 2 + 0.3, strip1 = wallV + 0.6;
-      tBox(group, side * (strip0 + strip1) / 2, -7.05, 25, strip1 - strip0, 0.5, 22, 0x3a3f47);
+      tBox(group, side * (strip0 + strip1) / 2, P + 5.95, 25, strip1 - strip0, 0.5, 22, 0x3a3f47);
     }
-    texPlane(group, tunnelWallTexture(), wallV * 2, 88, 0, -7.32, -30, 0, Math.PI / 2, 11);
-    texPlane(group, tunnelWallTexture(), wallV * 2, 38, 0, -7.32, 55, 0, Math.PI / 2, 11);
+    texPlane(group, stationCeilingTexture(), wallV * 2, 88, 0, P + 5.68, -30, 0, Math.PI / 2, 11);
+    texPlane(group, stationCeilingTexture(), wallV * 2, 38, 0, P + 5.68, 55, 0, Math.PI / 2, 11);
     for (let z = -72; z <= 72; z += 8) {
       if (z >= 8 && z <= 40) continue; // no beam or fixture crosses a stair shaft
-      tBox(group, 0, -7.45, z, wallV * 2 - 1, 0.3, 0.45, 0x1f3a3a);
+      tBox(group, 0, P + 5.55, z, wallV * 2 - 1, 0.3, 0.45, 0x1f3a3a);
       for (const side of [-1, 1]) {
-        tBox(group, side * 7.6, -7.42, z + 4, 0.08, 0.22, 0.08, 0x22262e); // fixture stem
-        tBox(group, side * 7.6, -7.58, z + 4, 0.35, 0.12, 4.6, 0xfff0d0);
+        tBox(group, side * 7.6, P + 5.58, z + 4, 0.08, 0.22, 0.08, 0x22262e); // fixture stem
+        tBox(group, side * 7.6, P + 5.42, z + 4, 0.35, 0.12, 4.6, 0xfff0d0);
       }
     }
     // End walls and tunnel mouths: the platform ends, the tracks go on
     for (const z of [-64.5, 64.5]) for (const side of [-1, 1]) {
       const c = side * (plat0 + plat1) / 2;
-      tBox(group, c, -10.2, z, plat1 - plat0 + 0.6, 6.6, 0.7, 0x2a2c30);
-      texPlane(group, tunnelWallTexture(), plat1 - plat0 + 0.6, 6.6, c, -10.2, z + (z < 0 ? 0.42 : -0.42), z < 0 ? 0 : Math.PI, 0, 11);
+      tBox(group, c, P + 2.8, z, plat1 - plat0 + 0.6, 6.6, 0.7, 0x2a2c30);
+      texPlane(group, tunnelWallTexture(), plat1 - plat0 + 0.6, 6.6, c, P + 2.8, z + (z < 0 ? 0.42 : -0.42), z < 0 ? 0 : Math.PI, 0, 11);
     }
     for (const z of [-73.5, 73.5]) for (const slot of slots) {
-      tBox(group, slot.trackV, -7.35, z, 5.4, 0.7, 0.8, 0x1c1e23);
+      tBox(group, slot.trackV, P + 5.65, z, 5.4, 0.7, 0.8, 0x1c1e23);
       for (const dx of [-2.65, 2.65]) tBox(group, slot.trackV + dx, -10.4, z, 0.55, 6.8, 0.8, 0x1c1e23);
     }
     // Mezzanine above the tracks: booth, turnstiles, stairs to each side
-    tBox(group, 0, -6.85, -14, 18.4, 0.55, 62, 0x8a8578);
-    texPlane(group, stationFloorTexture(), 18.4, 62, 0, -6.56, -14, 0, -Math.PI / 2, 6.5);
-    tBox(group, 0, -1.55, -14, 19.4, 0.5, 66, 0x3a3f47);
-    texPlane(group, tunnelWallTexture(), 19.4, 66, 0, -1.82, -14, 0, Math.PI / 2, 11);
-    for (let z = -44; z <= 10; z += 6) tBox(group, 0, -1.95, z, 18.6, 0.26, 0.4, 0x1f3a3a);
+    tBox(group, 0, M - 0.35, -14, 18.4, 0.55, 62, 0x8a8578);
+    texPlane(group, stationFloorTexture(), 18.4, 62, 0, M - 0.06, -14, 0, -Math.PI / 2, 6.5);
+    tBox(group, 0, M + 4.95, -14, 19.4, 0.5, 66, 0x3a3f47);
+    texPlane(group, stationCeilingTexture(), 19.4, 66, 0, M + 4.68, -14, 0, Math.PI / 2, 11);
+    for (let z = -44; z <= 10; z += 6) tBox(group, 0, M + 4.55, z, 18.6, 0.26, 0.4, 0x1f3a3a);
     const complex = stationComplex(stationId);
     const hasTransfer = complex.length > 1;
     for (const side of [-1, 1]) {
       if (side > 0 && hasTransfer) {
         // Wall in pieces around the transfer passage opening (u -14..-6)
-        tBox(group, 9.1, -4.4, -29, 0.6, 5.4, 32, 0xd8d2c4);
-        tBox(group, 9.1, -4.4, 5, 0.6, 5.4, 22, 0xd8d2c4);
-        tBox(group, 9.1, -2.35, -10, 0.6, 1.3, 8, 0xd8d2c4);
-      } else tBox(group, side * 9.1, -4.4, -14, 0.6, 5.4, 62, 0xd8d2c4);
-      texPlane(group, subwayTileTexture(), 62, 5.4, side * 8.76, -4.4, -14, side > 0 ? -Math.PI / 2 : Math.PI / 2, 0, 3.2);
+        tBox(group, 9.1, M + 2.1, -29, 0.6, 5.4, 32, 0xd8d2c4);
+        tBox(group, 9.1, M + 2.1, 5, 0.6, 5.4, 22, 0xd8d2c4);
+        tBox(group, 9.1, M + 4.15, -10, 0.6, 1.3, 8, 0xd8d2c4);
+      } else tBox(group, side * 9.1, M + 2.1, -14, 0.6, 5.4, 62, 0xd8d2c4);
+      texPlane(group, subwayTileTexture(), 62, 5.4, side * 8.76, M + 2.1, -14, side > 0 ? -Math.PI / 2 : Math.PI / 2, 0, 3.2);
     }
     // Mezzanine end walls, street-stair and platform-stair openings left open
     for (const v of [-5.6, 5.6]) {
-      tBox(group, v, -4.4, -44.5, 6.8, 5.4, 0.6, 0xcabfa8);
-      texPlane(group, subwayTileTexture(), 6.8, 5.4, v, -4.4, -44.14, 0, 0, 3.2);
-      tBox(group, v, -2.35, -44.1, 6.8, 0.5, 0.08, accent);
+      tBox(group, v, M + 2.1, -44.5, 6.8, 5.4, 0.6, 0xcabfa8);
+      texPlane(group, subwayTileTexture(), 6.8, 5.4, v, M + 2.1, -44.14, 0, 0, 3.2);
+      tBox(group, v, M + 4.15, -44.1, 6.8, 0.5, 0.08, accent);
     }
-    tBox(group, 0, -4.4, 16.5, 12.4, 5.4, 0.6, 0xcabfa8);
-    texPlane(group, subwayTileTexture(), 12.4, 5.4, 0, -4.4, 16.14, Math.PI, 0, 3.2);
-    tBox(group, 0, -2.35, 16.1, 12.4, 0.5, 0.08, accent);
-    texPlane(group, mosaic, 8.5, 1.6, 0, -3.35, 16.02, Math.PI);
+    tBox(group, 0, M + 2.1, 16.5, 12.4, 5.4, 0.6, 0xcabfa8);
+    texPlane(group, subwayTileTexture(), 12.4, 5.4, 0, M + 2.1, 16.14, Math.PI, 0, 3.2);
+    tBox(group, 0, M + 4.15, 16.1, 12.4, 0.5, 0.08, accent);
+    texPlane(group, mosaic, 8.5, 1.6, 0, M + 3.15, 16.02, Math.PI);
     for (const v of [-4.2, 4.2]) {
-      tBox(group, v, -5.15, 16.08, 3.0, 2.1, 0.1, 0x22262e);
-      texPlane(group, adPosterTexture(station.name.length + (v > 0 ? 3 : 1)), 2.8, 1.9, v, -5.15, 15.99, Math.PI);
+      tBox(group, v, M + 1.35, 16.08, 3.0, 2.1, 0.1, 0x22262e);
+      texPlane(group, adPosterTexture(station.name.length + (v > 0 ? 3 : 1)), 2.8, 1.9, v, M + 1.35, 15.99, Math.PI);
     }
     for (let z = -42; z <= 14; z += 6) for (const v of [-4.5, 4.5]) {
-      tBox(group, v, -1.92, z + 3, 0.08, 0.24, 0.08, 0x22262e);
-      tBox(group, v, -2.08, z + 3, 2.6, 0.12, 0.5, 0xfff0d0);
+      tBox(group, v, M + 4.58, z + 3, 0.08, 0.24, 0.08, 0x22262e);
+      tBox(group, v, M + 4.42, z + 3, 2.6, 0.12, 0.5, 0xfff0d0);
     }
     for (const z of [-40, -18, -4, 10]) for (const v of [-4.5, 4.5]) {
       if (z === -40 && v > 0) continue;
       const col = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 4.9, 12), transitMat(0x1f4a4a));
-      col.position.set(v, -4.05, z); group.add(col);
+      col.position.set(v, M + 2.45, z); group.add(col);
     }
     // Token booth on the unpaid side, solid, clerk inside
-    tBox(group, 6.6, -5.0, -36.5, 3.4, 3.2, 5.5, 0x303a44);
-    tBox(group, 6.6, -3.28, -36.5, 3.7, 0.22, 5.8, 0x1f3a3a);
-    tBox(group, 4.85, -4.65, -36.5, 0.1, 1.2, 4.6, 0x9fc4d8);
-    tBox(group, 4.78, -5.32, -36.5, 0.34, 0.1, 4.8, 0x8d939d);
-    for (let z = -38.6; z <= -34.4; z += 0.42) tBox(group, 4.78, -4.65, z, 0.05, 1.2, 0.05, 0x22262e);
+    tBox(group, 6.6, M + 1.5, -36.5, 3.4, 3.2, 5.5, 0x303a44);
+    tBox(group, 6.6, M + 3.22, -36.5, 3.7, 0.22, 5.8, 0x1f3a3a);
+    tBox(group, 4.85, M + 1.85, -36.5, 0.1, 1.2, 4.6, 0x9fc4d8);
+    tBox(group, 4.78, M + 1.18, -36.5, 0.34, 0.1, 4.8, 0x8d939d);
+    for (let z = -38.6; z <= -34.4; z += 0.42) tBox(group, 4.78, M + 1.85, z, 0.05, 1.2, 0.05, 0x22262e);
     {
       const clerk = simplePerson(0x1d2c4a, 0x8a5c40);
-      clerk.position.set(6.4, -6.5, -36.5); clerk.rotation.y = -Math.PI / 2; group.add(clerk);
+      clerk.position.set(6.4, M, -36.5); clerk.rotation.y = -Math.PI / 2; group.add(clerk);
       const boothSign = textSign(["Station booth"], 3.6, 0.52, "#101114", "#ffffff");
-      boothSign.position.set(4.65, -3.7, -36.5); boothSign.rotation.y = -Math.PI / 2; group.add(boothSign);
+      boothSign.position.set(4.65, M + 2.8, -36.5); boothSign.rotation.y = -Math.PI / 2; group.add(boothSign);
     }
     // Turnstile line across the mezzanine, fences to both walls
     const turnstiles: StationVisual["turnstiles"] = [];
     for (const v of [-7.8, -5.2, -2.6, 0, 2.6, 5.2, 7.8]) {
-      tBox(group, v, -5.95, -30, 0.55, 1.15, 1.7, 0x9aa1ab);
-      tBox(group, v, -5.3, -30, 0.62, 0.14, 1.75, 0x30343c);
-      tBox(group, v, -5.18, -30.55, 0.34, 0.08, 0.42, 0x1d2c4a); // fare reader
+      tBox(group, v, M + 0.55, -30, 0.55, 1.15, 1.7, 0x9aa1ab);
+      tBox(group, v, M + 1.2, -30, 0.62, 0.14, 1.75, 0x30343c);
+      tBox(group, v, M + 1.32, -30.55, 0.34, 0.08, 0.42, 0x1d2c4a); // fare reader
     }
     for (const v of [-6.5, -3.9, -1.3, 1.3, 3.9, 6.5]) {
       // A real three-arm rotor in the gap: it turns when somebody passes.
       const rotor = new THREE.Group();
-      rotor.position.set(v, -5.62, -30);
+      rotor.position.set(v, M + 0.88, -30);
       group.add(rotor);
       for (let i = 0; i < 3; i++) {
         const a = (i / 3) * Math.PI * 2;
@@ -17147,7 +23208,7 @@ export function createGame(
       hub.rotation.z = Math.PI / 2; rotor.add(hub);
       turnstiles.push({ v, rotor, vel: 0, angle: 0 });
     }
-    for (const side of [-1, 1]) tBox(group, side * 8.55, -5.2, -30, 0.9, 2.6, 0.12, 0x39424a);
+    for (const side of [-1, 1]) tBox(group, side * 8.55, M + 1.3, -30, 0.9, 2.6, 0.12, 0x39424a);
     const stairs = (z0: number, z1: number, y0: number, y1: number, v: number, w: number, slim = false) => {
       // The player's reference photograph, systematized: matte charcoal
       // stone treads, near-black risers, one narrow worn nosing at the
@@ -17230,14 +23291,35 @@ export function createGame(
           vertexColors: true, roughness: 0.3, metalness: 0.72,
         }), false, false));
       }
-      // Fully enclosed shaft: tiled side walls the whole run and a ceiling,
-      // so no camera angle finds a void and no step crosses a wall.
-      const midZ = (z0 + z1) / 2, len = Math.abs(z1 - z0) + 2;
+      // Enclosed shaft that follows the flight: stepped side walls whose
+      // tops track the sloped ceiling and whose ends stop at the landings.
+      // One full-height rectangle, a meter long at each end and 5.5 m
+      // taller than the rise, was the beige box clipping through the
+      // platforms at 49 St and 125 St.
+      const midZ = (z0 + z1) / 2;
+      const floorY = Math.min(y0, y1) - 0.08;
       for (const side of [-1, 1]) {
         const wv = v + side * (w / 2 + (slim ? 0.13 : 0.25));
-        tBox(group, wv, (y0 + y1) / 2 + 1.2, midZ, slim ? 0.26 : 0.45, Math.abs(y1 - y0) + 5.5, len, 0xcabfa8);
-        texPlane(group, subwayTileTexture(), len, Math.abs(y1 - y0) + 5.5, wv - side * (slim ? 0.16 : 0.26), (y0 + y1) / 2 + 1.2, midZ, side > 0 ? -Math.PI / 2 : Math.PI / 2, 0, 3.2);
+        const segs = Math.max(6, Math.round(Math.abs(z1 - z0) / 1.5));
+        for (let i = 0; i < segs; i++) {
+          const za = z0 + (z1 - z0) * i / segs, zb = z0 + (z1 - z0) * (i + 1) / segs;
+          const top = Math.max(y0 + (y1 - y0) * i / segs, y0 + (y1 - y0) * (i + 1) / segs) + 3.62;
+          tBox(group, wv, (floorY + top) / 2, (za + zb) / 2, slim ? 0.26 : 0.45,
+            top - floorY, Math.abs(zb - za) + 0.02, 0xcabfa8);
+        }
+        const tile = new QuadBatch();
+        const ix = wv - side * (slim ? 0.145 : 0.24);
+        const a: [number, number, number] = [ix, floorY, z0], b: [number, number, number] = [ix, floorY, z1];
+        const c: [number, number, number] = [ix, y1 + 3.6, z1], d2: [number, number, number] = [ix, y0 + 3.6, z0];
+        if (side > 0) tile.quad(b, a, d2, c, 0, 0, Math.abs(z1 - z0) / 3.2, 2.6, C(0xffffff));
+        else tile.quad(a, b, c, d2, 0, 0, Math.abs(z1 - z0) / 3.2, 2.6, C(0xffffff));
+        group.add(tile.build(new THREE.MeshStandardMaterial({
+          map: subwayTileTexture(), vertexColors: true, roughness: 0.85, side: THREE.DoubleSide,
+        }), false, true));
       }
+      // Under-stair closure at the high end: the blocked step has a wall.
+      if (slim) tBox(group, v, (floorY + y0 - 0.35) / 2, z0 - Math.sign(z1 - z0) * 0.12,
+        w + 0.3, (y0 - 0.35) - floorY, 0.24, 0xb8a888);
       // A ceiling that follows the stair, fixtures bolted under it —
       // a flat slab at the high end left the lights floating in a void.
       const slope = Math.atan2(y1 - y0, z1 - z0);
@@ -17245,9 +23327,10 @@ export function createGame(
       ceil.position.set(v, (y0 + y1) / 2 + 3.55, midZ);
       ceil.rotation.x = -slope;
       group.add(ceil);
-      tBox(ceil, 0, 0.1, 0, w + 1.0, 0.32, Math.hypot(z1 - z0, y1 - y0) + 2.6, 0x565d68);
+      // No solid slab: only the lit underside. The box top was the gray
+      // slab that filled the screen whenever the camera rose on a flight.
       // Lit, textured underside wall-to-wall: never a black triangle.
-      texPlane(ceil, tunnelWallTexture(), w + 0.7, Math.hypot(z1 - z0, y1 - y0) + 2.6, 0, -0.08, 0, 0, Math.PI / 2, 5);
+      texPlane(ceil, stationCeilingTexture(), w + 0.7, Math.hypot(z1 - z0, y1 - y0) + 2.6, 0, -0.08, 0, 0, Math.PI / 2, 5);
       for (const end of [-1, 1]) {
         const zz = end < 0 ? z0 : z1, yy = end < 0 ? y0 : y1;
         tBox(group, v, yy + 3.85, zz, w + 1.0, 1.15, 0.45, 0xcabfa8); // landing header
@@ -17263,15 +23346,15 @@ export function createGame(
         tBox(fix, 0, -0.1, 0, 1.8, 0.1, 0.45, 0xfff0d0);
       }
     };
-    stairs(-58, -42, -0.4, -6.5, 0, 4.4); // street stairs
-    tBox(group, 0, -3.2, -60.5, 5.8, 8.6, 0.6, 0xcabfa8);
-    for (const side of [-1, 1]) stairs(16, 34, -6.5, -13, side * stairV, stairW, true);
+    stairs(-58, -42, el ? 0.1 : -0.4, M, 0, 4.4); // street stairs, up to an el, down to a subway
+    if (!el) tBox(group, 0, -3.2, -60.5, 5.8, 8.6, 0.6, 0xcabfa8);
+    for (const side of [-1, 1]) stairs(16, 34, M, P, side * stairV, stairW, true);
     // Signs that fit their rooms, clear of every wall
     const linesHere = [...new Map(services.map((x) => [x.route.id, x.route])).values()];
     const mezzSign = textSign([station.name, linesHere.map((x) => x.name).join("   ")], 9, 1.25, "#101114", "#ffffff");
-    mezzSign.position.set(-8.55, -3.3, -14); mezzSign.rotation.y = Math.PI / 2; group.add(mezzSign);
+    mezzSign.position.set(-8.55, M + 3.2, -14); mezzSign.rotation.y = Math.PI / 2; group.add(mezzSign);
     const streetSign = textSign(["Exit to street", "Up the stairs"], 6.4, 1.05, "#101114", "#ffffff");
-    streetSign.position.set(0, -2.8, -40); streetSign.rotation.y = Math.PI; group.add(streetSign);
+    streetSign.position.set(0, M + 3.7, -40); streetSign.rotation.y = Math.PI; group.add(streetSign);
     const boards: StationVisual["boards"] = [];
     slots.forEach((slot, slotIndex) => {
       const names = [...new Set(slot.services.map((x) => x.route.name))].join(" ");
@@ -17283,62 +23366,62 @@ export function createGame(
         { text: first.route.name, color: first.route.color, textColor: first.route.textColor });
       // Geometry inside the mezzanine, not merely text inside the canvas:
       // centered on the stair, this sign used to run 2.6 m into the wall.
-      dirSign.position.set(slot.side * 4.85, slot.kind === "express" ? -2.55 : -3.75, slot.kind === "express" ? 10.8 : 13.2);
+      dirSign.position.set(slot.side * 4.85, slot.kind === "express" ? M + 3.95 : M + 2.75, slot.kind === "express" ? 10.8 : 13.2);
       dirSign.rotation.y = Math.PI; group.add(dirSign);
-      tBox(group, slot.side * 4.85, (slot.kind === "express" ? -2.55 : -3.75) + 0.72, slot.kind === "express" ? 10.8 : 13.2, 0.12, 0.45, 0.12, 0x22262e);
+      tBox(group, slot.side * 4.85, (slot.kind === "express" ? M + 3.95 : M + 2.75) + 0.72, slot.kind === "express" ? 10.8 : 13.2, 0.12, 0.45, 0.12, 0x22262e);
       const platC = slot.side * (plat0 + plat1) / 2;
       for (const z of slot.kind === "express" ? [-40, -6, 50] : [-28, 4, 44]) {
         const sign = textSign([station.name, `${kindLabel}${names} · ${first.dir.headsign}`], 4.15, 1.15, "#101114", "#ffffff",
           { text: first.route.name, color: first.route.color, textColor: first.route.textColor });
-        sign.position.set(platC, -8.3, z); group.add(sign);
-        tBox(group, platC, -7.55, z, 0.14, 0.7, 0.14, 0x22262e);
+        sign.position.set(platC, P + 4.7, z); group.add(sign);
+        tBox(group, platC, P + 5.45, z, 0.14, 0.7, 0.14, 0x22262e);
       }
       // Arrival board per track, faces 18 cm apart on a backing box
       const canvas = document.createElement("canvas"); canvas.width = 1024; canvas.height = 220;
       const texture = new THREE.CanvasTexture(canvas); texture.colorSpace = THREE.SRGBColorSpace;
       const mat = new THREE.MeshBasicMaterial({ map: texture });
       const bz = slot.kind === "local" ? -14 : 8;
-      tBox(group, platC, -8.25, bz, 4.15, 1.65, 0.16, 0x14161c);
+      tBox(group, platC, P + 4.75, bz, 4.15, 1.65, 0.16, 0x14161c);
       for (const face of [1, -1]) {
         const board = new THREE.Mesh(new THREE.PlaneGeometry(4.0, 1.5), mat);
-        board.position.set(platC, -8.25, bz + face * 0.12);
+        board.position.set(platC, P + 4.75, bz + face * 0.12);
         if (face < 0) board.rotation.y = Math.PI;
         group.add(board);
       }
-      tBox(group, platC, -7.4, bz, 0.16, 0.7, 0.16, 0x22262e);
+      tBox(group, platC, P + 5.6, bz, 0.16, 0.7, 0.16, 0x22262e);
       boards.push({ canvas, texture, text: "", slot: slotIndex });
     });
     for (const side of [-1, 1]) {
       const exit = textSign(["Exit", "Mezzanine · Turnstiles · Street"], 4.15, 1.0, "#101114", "#ffffff");
-      exit.position.set(side * (plat0 + plat1) / 2, -8.3, 38); group.add(exit);
+      exit.position.set(side * (plat0 + plat1) / 2, P + 4.7, 38); group.add(exit);
     }
     // Transfer passage to the other physical stations of the complex —
     // one signed branch per station, never a doorway per line.
     const transfers: StationVisual["transfers"] = [];
     if (hasTransfer) {
-      tBox(group, 11.9, -6.85, -5, 6.2, 0.55, 28, 0x8a8578);
-      texPlane(group, stationFloorTexture(), 6.2, 28, 11.9, -6.56, -5, 0, -Math.PI / 2, 6.5);
-      tBox(group, 11.9, -1.55, -5, 7, 0.5, 30, 0x2b2f37);
-      tBox(group, 15.1, -4.4, -5, 0.6, 5.4, 28, 0xd8d2c4);
-      texPlane(group, subwayTileTexture(), 28, 5.4, 14.76, -4.4, -5, -Math.PI / 2, 0, 3.2);
+      tBox(group, 11.9, M - 0.35, -5, 6.2, 0.55, 28, 0x8a8578);
+      texPlane(group, stationFloorTexture(), 6.2, 28, 11.9, M - 0.06, -5, 0, -Math.PI / 2, 6.5);
+      tBox(group, 11.9, M + 4.95, -5, 7, 0.5, 30, 0x2b2f37);
+      tBox(group, 15.1, M + 2.1, -5, 0.6, 5.4, 28, 0xd8d2c4);
+      texPlane(group, subwayTileTexture(), 28, 5.4, 14.76, M + 2.1, -5, -Math.PI / 2, 0, 3.2);
       for (const z of [-19.5, 9.5]) {
-        tBox(group, 11.9, -4.4, z, 7, 5.4, 0.6, 0xcabfa8);
-        texPlane(group, subwayTileTexture(), 7, 5.4, 11.9, -4.4, z + (z < 0 ? 0.36 : -0.36), z < 0 ? 0 : Math.PI, 0, 3.2);
+        tBox(group, 11.9, M + 2.1, z, 7, 5.4, 0.6, 0xcabfa8);
+        texPlane(group, subwayTileTexture(), 7, 5.4, 11.9, M + 2.1, z + (z < 0 ? 0.36 : -0.36), z < 0 ? 0 : Math.PI, 0, 3.2);
       }
-      texPlane(group, tunnelWallTexture(), 7, 30, 11.9, -1.82, -5, 0, Math.PI / 2, 11);
-      for (let z = -16; z <= 8; z += 6) tBox(group, 11.9, -1.95, z, 2.4, 0.14, 0.5, 0xfff0d0);
+      texPlane(group, stationCeilingTexture(), 7, 30, 11.9, M + 4.68, -5, 0, Math.PI / 2, 11);
+      for (let z = -16; z <= 8; z += 6) tBox(group, 11.9, M + 4.55, z, 2.4, 0.14, 0.5, 0xfff0d0);
       const others = complex.filter((id) => id !== stationId).slice(0, 4);
       others.forEach((id, i) => {
         const u = -15 + i * (22 / Math.max(1, others.length - 1 || 1)) + (others.length === 1 ? 10 : 0);
         const target = SUBWAY_STATIONS[id];
         const lineNames = [...new Set(SUBWAY_LINES.filter((l) => l.directions.some((d) => d.stops.some((x) => x.id === id))).map((l) => l.name))].join(" ");
         transfers.push({ u, stationId: id, label: target?.name ?? id });
-        tBox(group, 14.75, -5.0, u, 0.25, 3.0, 3.6, 0x14161c);
+        tBox(group, 14.75, M + 1.5, u, 0.25, 3.0, 3.6, 0x14161c);
         const sign = textSign([`Transfer · ${lineNames}`, target?.name ?? ""], 5.6, 1.0, "#101114", "#ffffff");
-        sign.position.set(14.5, -3.1, u); sign.rotation.y = -Math.PI / 2; group.add(sign);
+        sign.position.set(14.5, M + 3.4, u); sign.rotation.y = -Math.PI / 2; group.add(sign);
       });
       const way = textSign(["Transfers", "Follow the passage"], 5.6, 1.0, "#101114", "#ffffff");
-      way.position.set(8.4, -2.9, -10); way.rotation.y = -Math.PI / 2; group.add(way);
+      way.position.set(8.4, M + 3.6, -10); way.rotation.y = -Math.PI / 2; group.add(way);
     }
     const passengers: StationVisual["passengers"] = [];
     for (let i = 0; i < 14; i++) {
@@ -17353,17 +23436,26 @@ export function createGame(
         group: person,
         u: onMezz ? -24 + i * 3.2 : spawnU,
         v: onMezz ? (i % 3 - 1) * 3 : platC + (seeded(i * 7) - 0.5) * 0.7,
-        y: onMezz ? -6.5 : -13,
+        y: onMezz ? M : P,
         board: i % 3 !== 2, phase: seeded(i * 37 + station.z) * Math.PI * 2, slot: slotIndex,
       };
       person.position.set(item.v, item.y, item.u);
       person.rotation.y = onMezz ? 0.4 : (slot && slot.side > 0 ? -Math.PI / 2 : Math.PI / 2);
       group.add(person); passengers.push(item);
     }
+    if (el) {
+      // Steel viaduct under the platforms, columns to the street, and a
+      // station-house floor that does not float.
+      for (let z = -70; z <= 70; z += 14) for (const v of [-7.5, 7.5]) {
+        tBox(group, v, P / 2 - 0.4, z, 0.5, P - 0.6, 0.5, 0x2f5a54);
+      }
+      for (const v of [-7.5, 7.5]) tBox(group, v, P - 1.0, 0, 0.4, 0.9, 148, 0x2f5a54);
+      for (let z = -70; z <= 70; z += 14) tBox(group, 0, P - 1.15, z, 16.5, 0.45, 0.45, 0x2f5a54);
+    }
     mergeStaticBoxes(group);
     stationVisual = {
       group, stationId, lineId: ref.route.id, direction: ref.dir.direction,
-      cx: ref.x, cz: ref.z, tx, tz, typology, slots, services, passengers, boards, transfers, hasTransfer, turnstiles,
+      cx: ref.x, cz: ref.z, tx, tz, typology, slots, services, passengers, boards, transfers, hasTransfer, turnstiles, elevated: el,
     };
     return stationVisual;
   };
@@ -17403,12 +23495,14 @@ export function createGame(
   const linesAtComplex = (complex: string[]) => SUBWAY_LINES.filter((line) =>
     line.directions.some((d) => d.stops.some((x) => complex.includes(x.id))));
   type TransitState =
-    | { kind: "station"; complex: string[]; stationId: string; lineId: string; direction: number; u: number; v: number; trains: (TransitVehicle | null)[]; cycles: number[] }
+    | { kind: "station"; complex: string[]; stationId: string; lineId: string; direction: number; u: number; v: number; y?: number; trains: (TransitVehicle | null)[]; cycles: number[] }
     | { kind: "train"; vehicle: TransitVehicle; requestStop: boolean; u: number; v: number }
     | { kind: "bus"; vehicle: TransitVehicle; requestStop: boolean; u: number; v: number }
     | { kind: "waitingBus"; vehicle: TransitVehicle; stopIndex: number }
     | { kind: "waitingTram"; end: number }
-    | { kind: "tram"; cabin: number; from: number };
+    | { kind: "tram"; cabin: number; from: number }
+    | { kind: "waitingFerry"; end: number }
+    | { kind: "ferry"; boat: number; from: number; lx: number; lz: number; arrivedAt: number | null };
   let transitState: TransitState | null = null;
   let transitTime = 0;
   const lineById = (id: string) => SUBWAY_LINES.find((x) => x.id === id) as TransitRoute;
@@ -17451,16 +23545,16 @@ export function createGame(
     buildStation(stop.id);
     state.u = -20; state.v = 0;
   };
-  const enterStation = (id: string, local = { u: -55.5, v: 1.05 }, lineId?: string, direction?: number, train: TransitVehicle | null = null) => {
+  const enterStation = (id: string, local: { u: number; v: number; y?: number } = { u: -55.5, v: 1.05 }, lineId?: string, direction?: number, train: TransitVehicle | null = null) => {
     const complex = stationComplex(id);
     const lines = linesAtComplex(complex);
     const state: StationState = {
       kind: "station", complex, stationId: id,
       lineId: lineId ?? lines[0]?.id ?? "1", direction: direction ?? 1,
-      u: local.u, v: local.v, trains: [], cycles: [],
+      u: local.u, v: local.v, y: local.y ?? (train ? (ELEVATED_STOPS.has(id) ? 8.6 : -13) : (ELEVATED_STOPS.has(id) ? 0.6 : -1)), trains: [], cycles: [],
     };
     transitState = state;
-    tunnelGroup.visible = false;
+    tunnelGroup.visible = false; elGroup.visible = false; trainRideY = ELEVATED_STOPS.has(id) ? 8.6 : -13.05;
     const station = SUBWAY_STATIONS[id];
     prepareEnclosedMemory(station?.x ?? pos.x, station?.z ?? pos.z, 2);
     const visual = buildStation(id);
@@ -17484,23 +23578,36 @@ export function createGame(
    * hold because there is simply no walkable space beyond them, and the
    * height-continuity rule in moveInStation stops a step sideways from a
    * platform into the middle of a stair shaft. */
-  const stationHeight = (u: number, v: number): number | null => {
+  const stationHeight = (u: number, v: number, refY?: number): number | null => {
     const visual = stationVisual;
     const island = visual?.typology === "island";
     const stairV = island ? 7.3 : 8.55;
-    if (u >= -58 && u <= -42 && Math.abs(v) <= 2.2) return -0.4 + ((u + 58) / 16) * -6.1;
-    if (u >= 16 && u <= 34 && Math.abs(Math.abs(v) - stairV) <= (island ? 0.9 : 1.0)) return -6.5 + ((u - 16) / 18) * -6.5;
+    // Stairs are exclusive where they run; continuity decides entry.
+    const { P, M, S } = stationLevels(visual);
+    if (u >= -58 && u <= -42 && Math.abs(v) <= 1.85) return S + ((u + 58) / 16) * (M - S);
+    if (u >= 16 && u <= 34 && Math.abs(Math.abs(v) - stairV) <= (island ? 0.56 : 0.66)) return M + ((u - 16) / 18) * (P - M);
+    // The mezzanine hangs OVER the platforms, so plan view alone cannot
+    // say which floor you are on. The old order (mezzanine first) made
+    // half of every platform report mezzanine height: an invisible wall
+    // at 125 St, and stepping off a train "teleporting to the platform
+    // above". Level is state now — the floor nearest the one you are
+    // already on is the floor you stay on.
+    const ref = refY ?? (transitState?.kind === "station" ? transitState.y : undefined) ?? groundY;
+    const candidates: number[] = [];
     if (visual?.hasTransfer) {
-      if (u >= -14 && u <= -6 && v >= 8.8 && v <= 10.2) return -6.5; // passage mouth
-      if (u >= -19 && u <= 9 && v >= 10.2 && v <= 14.6) return -6.5; // transfer hall
+      if (u >= -14 && u <= -6 && v >= 8.35 && v <= 10.2) candidates.push(M);
+      if (u >= -19 && u <= 9 && v >= 10.2 && v <= 14.42) candidates.push(M);
     }
-    if (u >= -44 && u <= 16 && Math.abs(v) <= 8.8) return -6.5;
-    const plat0 = island ? 5.0 : 5.6, plat1 = island ? 9.6 : 10.4;
-    if (u >= -62 && u <= 62 && Math.abs(v) >= plat0 && Math.abs(v) <= plat1) return -13;
-    return null;
+    if (u >= -44 && u <= 16 && Math.abs(v) <= 8.45) candidates.push(M);
+    // Feet stay on the platform: the walkable edge stops a body radius
+    // short of the yellow line drop, both sides of an island.
+    const plat0 = (island ? 5.0 : 5.6) + 0.38, plat1 = (island ? 9.6 : 10.4) - (island ? 0.38 : 0.48);
+    if (u >= -62 && u <= 62 && Math.abs(v) >= plat0 && Math.abs(v) <= plat1) candidates.push(P);
+    if (!candidates.length) return null;
+    return candidates.sort((a, b) => Math.abs(a - ref) - Math.abs(b - ref))[0] ?? null;
   };
-  const stationSolid = (u: number, v: number): boolean => {
-    const y = stationHeight(u, v);
+  const stationSolid = (u: number, v: number, refY?: number): boolean => {
+    const y = stationHeight(u, v, refY);
     if (y == null) return true;
     const pad = 0.32;
     const box = (u0: number, u1: number, v0: number, v1: number) =>
@@ -17509,7 +23616,22 @@ export function createGame(
     // The wide street flight's stainless center rail, solid where drawn
     // and open at both landings so either lane can be chosen.
     if (u >= -57.7 && u <= -42.3 && Math.abs(v) < 0.38) return true;
-    if (y > -9) {
+    {
+      const island0 = stationVisual?.typology === "island";
+      const stairV0 = island0 ? 7.3 : 8.55;
+      const lane = island0 ? 0.56 : 0.66;
+      // Drawn stair-shaft side walls/under-stair enclosure are solid. They
+      // were absent here, so the platform let the body enter the beige
+      // shaft until only the backpack showed.
+      if (u > 15.2 && u < 34.8) {
+        const q = Math.abs(Math.abs(v) - stairV0);
+        if (q > lane && q < 1.48) return true;
+        if (q <= lane && Math.abs(y - stationLevels().P) < 0.08 && u < 33.2) return true;
+      }
+      if (u > -45 && u < -41.5 && Math.abs(v) > 1.85 && Math.abs(v) < 2.75 && mezzSide(y)) return true;
+      if (mezzSide(y) && u > 15.55 && Math.abs(v) < 6.55) return true; // mezzanine end wall
+    }
+    if (mezzSide(y)) {
       if (box(-39.25, -33.75, 4.9, 8.3)) return true; // token booth
       for (const c of [-7.8, -5.2, -2.6, 0, 2.6, 5.2, 7.8]) if (box(-30.88, -29.12, c - 0.31, c + 0.31)) return true;
       for (const z of [-40, -18, -4, 10]) for (const cv of [-4.5, 4.5]) { if (z === -40 && cv > 0) continue; if (disc(z, cv, 0.26)) return true; }
@@ -17532,7 +23654,8 @@ export function createGame(
     const visual = stationVisual;
     pos.x = visual.cx + visual.tx * u + visual.tz * v;
     pos.z = visual.cz + visual.tz * u - visual.tx * v;
-    groundY = stationHeight(u, v) ?? -13;
+    transitState.y = stationHeight(u, v, transitState.y) ?? transitState.y ?? -13;
+    groundY = transitState.y;
   };
   /** Point the player and camera along a station-local direction, so
    * arriving somewhere always shows you where you are going. The old
@@ -17549,7 +23672,7 @@ export function createGame(
   let entranceCooldown = 0;
   const nearestEntrance = (x: number, z: number, maxD: number) => {
     let best: (TileRuntime["subwayEntrances"][number] & { d: number }) | null = null;
-    for (const tile of tiles.values()) {
+    for (const tile of tilesNear(x,z,Math.max(60,maxD))) {
       for (const e of tile.subwayEntrances) {
         const d = Math.hypot(e.x - x, e.z - z);
         if (d < maxD && (!best || d < best.d)) best = { ...e, d };
@@ -17568,17 +23691,17 @@ export function createGame(
     const steps = Math.max(1, Math.ceil(Math.hypot(totalU, totalV) / 0.16));
     const du = totalU / steps, dv = totalV / steps;
     const tryMove = (u: number, v: number) => {
-      const y = stationHeight(u, v);
-      if (y == null || stationSolid(u, v)) return false;
+      const y = stationHeight(u, v, state.y);
+      if (y == null || stationSolid(u, v, state.y)) return false;
       // Height continuity: levels meet only where stairs actually land.
       // This is what makes stairwell walls, platform walls and the
       // mezzanine edge solid in every direction.
-      const curY = stationHeight(state.u, state.v) ?? y;
+      const curY = state.y ?? y;
       if (Math.abs(y - curY) > 0.62) return false;
       // One gate, one passage, one fare. Charge on entering the unpaid
       // corridor, remember it until the player is fully clear, and never
       // let diagonal fallback attempts charge or spin twice.
-      const inGateZone = curY > -9 && u > -31.25 && u < -28.75 && Math.abs(v) <= 8.8;
+      const inGateZone = mezzSide(curY) && u > -31.25 && u < -28.75 && Math.abs(v) <= 8.8;
       if (inGateZone) {
         const gate = visual.turnstiles.find((t) => Math.abs(v - t.v) < 0.72);
         if (!gate) return false;
@@ -17595,7 +23718,7 @@ export function createGame(
         // The bar guides the body: ease to gate center while in the lane.
         v += (gate.v - v) * 0.38;
       }
-      state.u = u; state.v = v; return true;
+      state.u = u; state.v = v; state.y = y; return true;
     };
     for (let i = 0; i < steps; i++) {
       // Boarding is crossing an open doorway, and nothing else: closed or
@@ -17609,8 +23732,12 @@ export function createGame(
         const stopIndex = train.dir.stops.findIndex((x) => x.id === state.stationId);
         if (train.atStop !== stopIndex || stopIndex >= train.dir.stops.length - 1) return;
         const toward = Math.sign(slot.trackV - slot.edgeV);
-        const crossing = (state.v - slot.edgeV) * toward <= 0.05 && (candV - slot.edgeV) * toward > 0.02;
-        if (crossing && STATION_DOOR_US.some((d) => Math.abs(candU - d) < 0.78)) {
+        // The walkable platform stops short of the drop, so boarding is
+        // stepping toward an open door from the edge, not crossing it.
+        const crossing = !mezzSide(state.y ?? stationLevels().P) && (state.v - slot.edgeV) * toward >= -0.66 &&
+          (state.v - slot.edgeV) * toward <= 0.05 && dv * toward > 0.004 &&
+          Math.abs(dv) >= Math.abs(du) * 0.55;
+        if (crossing && STATION_DOOR_US.some((d) => Math.abs(candU - d) < 0.85)) {
           boarded = true;
           boardTrain(train, candU);
         }
@@ -17621,7 +23748,7 @@ export function createGame(
       }
     }
     for (const gate of visual.turnstiles) {
-      const near = Math.abs(state.v - gate.v) < 0.8 && state.u > -31.6 && state.u < -28.4 && (stationHeight(state.u, state.v) ?? -13) > -9;
+      const near = Math.abs(state.v - gate.v) < 0.8 && state.u > -31.6 && state.u < -28.4 && mezzSide(stationHeight(state.u, state.v) ?? stationLevels().P);
       if (near) {
         // Angle is a function of body position, one arm-step per passage:
         // the bar stays ahead, then behind, and reverses if you back out.
@@ -17645,19 +23772,19 @@ export function createGame(
         // around a statue.
         const push = 0.68 - d;
         const nu = pu - (du2 / d) * push * 0.72, nv = pv - (dv2 / d) * push * 0.72;
-        if (stationHeight(nu, nv) != null && !stationSolid(nu, nv) && Math.abs((stationHeight(nu, nv) ?? 0) - person.y) < 2.4) {
+        if (stationHeight(nu, nv, person.y) != null && !stationSolid(nu, nv, person.y) && Math.abs((stationHeight(nu, nv, person.y) ?? 0) - person.y) < 2.4) {
           person.group.position.z = nu; person.group.position.x = nv; person.u = nu; person.v = nv;
         }
         person.group.rotation.y = Math.atan2(state.v - person.group.position.x, state.u - person.group.position.z);
         if ((person.bumpT ?? 0) <= 0) { person.bumpT = 1.4; startPersonReaction(person.group, "flinch", 0.45); }
         const u2 = state.u + (du2 / d) * push * 0.28, v2 = state.v + (dv2 / d) * push * 0.28;
-        if (stationHeight(u2, v2) != null && !stationSolid(u2, v2)) { state.u = u2; state.v = v2; }
+        if (stationHeight(u2, v2, state.y) != null && !stationSolid(u2, v2, state.y)) { state.u = u2; state.v = v2; }
       }
     }
     syncStationPlayer();
     if (state.u <= -57.2 && Math.abs(state.v) <= 2.2) {
       const station = SUBWAY_STATIONS[state.stationId];
-      exitTransitToStreet(station?.x ?? pos.x, station?.z ?? pos.z);
+      exitTransitToStreet(station?.x ?? pos.x, station?.z ?? pos.z, station?.id);
       return;
     }
     // Through a transfer branch: the other physical station, its mezzanine.
@@ -17671,14 +23798,19 @@ export function createGame(
       }
     }
   };
-  const exitTransitToStreet = (x: number, z: number) => {
+  const exitTransitToStreet = (x: number, z: number, stationId?: string) => {
     if (transitState?.kind === "station") for (const t of transitState.trains) if (t) disposeGroup(t.group);
     transitState = null;
-    tunnelGroup.visible = false;
+    tunnelGroup.visible = false; elGroup.visible = false;
     if (stationVisual) stationVisual.group.visible = false;
     // Out of a real stairwell of this station when one is built nearby,
     // a step toward the curb so you do not fall straight back in.
-    const door = nearestEntrance(x, z, 240);
+    // Leave by a stair that serves this physical station when the map
+    // names its trains; an elevated 7 rider does not surface from an
+    // underground-only stair across the complex.
+    const entrances=tilesNear(x,z,260).flatMap(t=>t.subwayEntrances).map(e=>({...e,d:Math.hypot(e.x-x,e.z-z)})).filter(e=>e.d<240);
+    const serves=(e:typeof entrances[number])=>!stationId||stationChoicesAt(e.x,e.z,e.desc).some(st=>st.id===stationId);
+    const door=entrances.filter(serves).sort((a,b)=>a.d-b.d)[0]??nearestEntrance(x,z,240);
     if (door) {
       pos.x = door.x + door.nx * 2.6 + door.dx * 2.2;
       pos.z = door.z + door.nz * 2.6 + door.dz * 2.2;
@@ -17690,6 +23822,7 @@ export function createGame(
     pos.y = 0;
     groundY = surfaceAt(pos.x, pos.z, 0)?.y ?? 0;
     entranceCooldown = transitTime + 4;
+    safeLanding();
     player.root.visible = true;
     streamTimer = 1;
   };
@@ -17706,24 +23839,30 @@ export function createGame(
     tBox(group, 0, 2.66, 0, 3.24, 0.16, 15.6, 0xd7dde6); // ceiling, clear of the light boxes
     for (let z = -6.5; z <= 6.6; z += 2.2) tBox(group, 0, 2.5, z, 1.5, 0.07, 1.4, 0xfff0d0);
     for (const side of [-1.5, 1.5]) {
-      tBox(group, side, 0.42, 0, 0.1, 0.85, 15.4, 0xb9bec6); // below windows
       tBox(group, side, 2.32, 0, 0.1, 0.5, 15.4, 0xb9bec6); // above
-      tBox(group, side, 0.92, 0, 0.12, 0.16, 15.4, route.color);
-      for (let z = -7.5; z <= 7.6; z += 1.82) tBox(group, side, 1.5, z, 0.1, 1.25, 0.34, 0xa7adb7);
+      // Wall only BETWEEN doorways: a continuous lower wall and dark
+      // recess boxes were the second set of doors behind the open ones.
+      const gaps = [-7.7, ...TRAIN_DOORS.flatMap((d) => [d - 0.76, d + 0.76]), 7.7];
+      for (let i = 0; i < gaps.length; i += 2) {
+        const a = gaps[i] as number, b = gaps[i + 1] as number;
+        if (b - a < 0.15) continue;
+        tBox(group, side, 0.42, (a + b) / 2, 0.1, 0.85, b - a, 0xb9bec6);
+        tBox(group, side, 0.92, (a + b) / 2, 0.12, 0.16, b - a, route.color);
+        tBox(group, side, 1.5, (a + b) / 2, 0.1, 1.25, 0.3, 0xa7adb7);
+      }
       // Bench seats between the doors
       for (const z of [-3.6, 0, 3.6, -7, 7]) {
-        tBox(group, side * 0.86, 0.48, z, 0.52, 0.14, Math.abs(z) > 6 ? 1.2 : 2.2, 0x2456a6);
-        tBox(group, side * 0.97, 0.82, z, 0.14, 0.62, Math.abs(z) > 6 ? 1.2 : 2.2, 0x1d468a);
+        tBox(group, side * 0.79, 0.48, z, 0.48, 0.14, Math.abs(z) > 6 ? 1.2 : 2.2, 0x2456a6);
+        tBox(group, side * 0.925, 0.82, z, 0.1, 0.62, Math.abs(z) > 6 ? 1.2 : 2.2, 0x1d468a);
       }
     }
     // Sliding doors both sides; only the platform side opens, which is
     // the outer side at a side platform and the inner side for a local
     // at an island. Closed leaves are solid.
     for (const side of [-1, 1]) for (const z of TRAIN_DOORS) {
-      tBox(group, side * 1.43, 0.018, z, 0.2, 0.012, 1.42, 0xc8a028); // flush threshold plate, level with the floor
-      tBox(group, side * 1.52, 1.12, z, 0.06, 2.24, 1.42, 0x11161d);
+      tBox(group, side * 1.43, 0.032, z, 0.2, 0.016, 1.42, 0xc8a028); // flush threshold plate, level with the floor
       for (const k of [-1, 1]) {
-        const door = tBox(group, side * 1.48, 1.12, z + k * 0.34, 0.08, 2.24, 0.66, 0x9aa1ab);
+        const door = tBox(group, side * 1.46, 1.12, z + k * 0.34, 0.08, 2.24, 0.66, 0x9aa1ab);
         door.userData.home = z + k * 0.34; door.userData.k = k; door.userData.side = side; doors.push(door);
         tBox(door, -side * 0.065, 0.5, 0, 0.05, 0.85, 0.44, 0x1b2838);
       }
@@ -17736,12 +23875,11 @@ export function createGame(
     // Ad cards, strip map and panels over the windows; a real floor
     for (const side of [-1, 1]) {
       texPlane(group, trainInteriorTexture(route.color), 15.2, 0.62, side * 1.37, 2.3, 0, side > 0 ? -Math.PI / 2 : Math.PI / 2);
-      texPlane(group, trainInteriorTexture(route.color), 15.2, 0.8, side * 1.37, 0.42, 0, side > 0 ? -Math.PI / 2 : Math.PI / 2);
     }
-    texPlane(group, stationFloorTexture(), 3, 15.4, 0, 0.012, 0, 0, -Math.PI / 2, 3);
+    texPlane(group, stationFloorTexture(), 3, 15.4, 0, 0.018, 0, 0, -Math.PI / 2, 3);
     const sign = textSign([route.longName], 4.6, 0.6, "#101114", "#ffffff",
       { text: route.name, color: route.color, textColor: route.textColor });
-    sign.position.set(-1.28, 2.3, 0); sign.rotation.y = Math.PI / 2; group.add(sign);
+    sign.position.set(0, 2.28, 7.58); sign.rotation.y = Math.PI; sign.scale.setScalar(0.62); group.add(sign); // end bulkhead, clear of ads and benches
     const riders: NonNullable<typeof trainInterior>["riders"] = [];
     for (let i = 0; i < 8; i++) {
       const person = simplePerson(passengerColors[(i * 3) % passengerColors.length] ?? 0x333333,
@@ -17764,8 +23902,16 @@ export function createGame(
       for (const t of transitState.trains) if (t && t !== vehicle) disposeGroup(t.group);
     }
     buildTrainInterior(vehicle.route);
-    // Stand just inside the door you walked through, in the interior car.
-    const door = TRAIN_DOORS.reduce((a, b) => Math.abs(b - ((stationU % 15.7) + 15.7) % 15.7 + 7.85) < Math.abs(a - ((stationU % 15.7) + 15.7) % 15.7 + 7.85) ? b : a, 1.8);
+    // The actual car and door you walked through, in train coordinates.
+    // A modulo guess used to put you in a different doorway, and alighting
+    // always landed at one fixed spot.
+    const slot = stationVisual?.slots.find((x) => x.services.some((y) => y.route.id === vehicle.route.id && y.dir.direction === vehicle.dir.direction));
+    const travel = slot && slot.side > 0 ? -1 : 1;
+    const along = travel * stationU;
+    const centers = [39.25, 23.55, 7.85, -7.85, -23.55, -39.25];
+    const center = centers.reduce((a, b) => Math.abs(b - along) < Math.abs(a - along) ? b : a, 7.85);
+    vehicle.playerCarAlong = center;
+    const door = TRAIN_DOORS.reduce((a, b) => Math.abs(b - (along - center)) < Math.abs(a - (along - center)) ? b : a, 1.8);
     transitState = { kind: "train", vehicle, requestStop: false, u: THREE.MathUtils.clamp(door, -6.5, 6.5), v: (vehicle.doorSide ?? -1) * 0.85 };
     player.root.visible = true;
   };
@@ -17810,6 +23956,11 @@ export function createGame(
     }
     // The car side is solid. Only an open doorway at a stop lets you out;
     // closed or moving doors hold you, gently, inside.
+    // Benches are solid standing; doorways stay open.
+    if (!seatState) for (const z of [-3.6, 0, 3.6, -7, 7]) {
+      if (Math.abs(state.u - z) < (Math.abs(z) > 6 ? 0.75 : 1.25) && Math.abs(state.v) > 0.82)
+        state.v = Math.sign(state.v) * 0.82;
+    }
     const side = state.vehicle.doorSide ?? -1;
     const openDoor = state.vehicle.atStop != null && (state.vehicle.doorOpen ?? 0) >= 0.65 &&
       TRAIN_DOORS.some((d) => Math.abs(state.u - d) < 0.78);
@@ -17823,11 +23974,14 @@ export function createGame(
     vehicle.dwell = Math.max(vehicle.dwell, 6);
     handholdState = null;
     if (trainInterior) { disposeGroup(trainInterior.group); trainInterior = null; }
+    const playerU = transitState?.kind === "train" ? transitState.u : 0;
     const visual = buildStation(stop.id);
     const slot = visual?.slots.find((x) => x.services.some((y) => y.route.id === vehicle.route.id && y.dir.direction === vehicle.dir.direction));
+    const travel = slot && slot.side > 0 ? -1 : 1;
+    const door = TRAIN_DOORS.reduce((a, b) => Math.abs(b - playerU) < Math.abs(a - playerU) ? b : a, 1.8);
     const local = slot
-      ? { u: 7.85, v: slot.edgeV + Math.sign(slot.edgeV - slot.trackV) * 1.3 }
-      : { u: 0, v: 8 };
+      ? { u: travel * ((vehicle.playerCarAlong ?? 7.85) + door), v: slot.edgeV + Math.sign(slot.edgeV - slot.trackV) * 0.8, y: stationLevels(visual).P }
+      : { u: 0, v: 8, y: stationLevels(visual).P };
     enterStation(stop.id, local, vehicle.route.id, vehicle.dir.direction, vehicle);
     if (slot) faceStation(0, Math.sign(slot.edgeV - slot.trackV));
     player.root.visible = true;
@@ -17885,10 +24039,18 @@ export function createGame(
     const m = ballparkMoment;
     m.t += dt;
     if (m.kind === "pitch") {
-      if (!m.ball) { if (m.t > 6) ballparkMoment = null; return; }
+      if (!m.ball) { if (m.t > 2.2) ballparkMoment = null; return; }
       const u = Math.min(1, m.t / 0.85);
       m.ball.position.set(m.x, 1.9 - u * 0.7 + Math.sin(u * Math.PI) * 0.35, m.z + 52 - 18.4 + u * 18.4);
-      if (m.t > 3.2) { scene.remove(m.ball); ballparkMoment = null; }
+      m.ball.rotation.x += dt * 24;
+      if (m.t >= 0.9) {
+        // Caught, then a real loose baseball by home plate — never a
+        // ball hovering at the end of its animation.
+        scene.remove(m.ball); m.ball = null;
+        dropLooseProp("baseball", m.x + 0.7, m.z + 52.6, 0, 0);
+        audio.thud(0.25);
+        say("Strike one — in the glove. The ball is by home plate if you want it.", 3.6);
+      }
     } else if (m.kind === "bases") {
       const home: [number, number] = [m.x, m.z + 52];
       const bases: [number, number][] = [[0, 0], [19, -19], [0, -38], [-19, -19], [0, 0]];
@@ -17912,7 +24074,7 @@ export function createGame(
     // Step out onto the station platform beside the train, then walk
     // down the stairs like everyone else — no pop to the ground.
     pos.x = 665; pos.z = 20450.5; pos.y = 0; vy = 0;
-    groundY = 6.1;
+    groundY = 6.1; safeLanding();
     player.root.visible = true; blob.visible = true;
     player.root.rotation.set(0, facing, 0);
   };
@@ -17930,7 +24092,7 @@ export function createGame(
     if (id === "exit-wheel") {
       if (!wheelRide) return;
       wheelRide = null; wheelBoarding = false; wheelCooldown = 6; wheelHold = 0; wheelSpeed = 0.065;
-      pos.x = WHEEL.x + 3; pos.z = WHEEL.z + 6.5; pos.y = 0; vy = 0; groundY = 1.18;
+      pos.x = WHEEL.x + 3; pos.z = WHEEL.z + 6.5; pos.y = 0; vy = 0; groundY = 1.18; safeLanding();
       blob.visible = true; player.root.visible = true;
       say("Back at the Wonder Wheel platform.", 3.5);
       return;
@@ -17956,6 +24118,7 @@ export function createGame(
       const st = STADIUMS.find((q) => Math.hypot(q.x - pos.x, q.z - pos.z) < 170);
       if (!st) return;
       if (id === "first-pitch") {
+        if (ballparkMoment?.ball) return; // one ball in the air, ever
         if (Math.hypot(st.x - pos.x, st.z + 33.6 - pos.z) > 9) { say("Walk through a signed gate to the mound first."); return; }
         facing = 0;
         const ball = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 9),
@@ -17969,17 +24132,24 @@ export function createGame(
       }
       return;
     }
+    if (id === "take-baseball" || id === "take-bat") {
+      const item = id === "take-bat" ? "baseball-bat" : "baseball";
+      giveItem(item);
+      say(item === "baseball-bat" ? "Bat in hand. HIT swings it, THROW throws it, USE sets it down." : "Baseball in hand. THROW pitches it for real; it stays where it lands.", 4);
+      emitProgress(); return;
+    }
     if (id === "citibike") { useCitiBike(); return; }
     if (id === "vehicle") { toggleCar(); return; }
     if (driving) return;
-    if (id === "enter-station") {
-      const station = nearestStation();
-      if (station && station.d < 55) enterStation(station.id);
+    if (id === "enter-station" || id.startsWith("enter-station:")) {
+      const wanted = id.includes(":") ? id.slice(14) : null;
+      const station = stationChoicesAt(pos.x, pos.z).find((st) => !wanted || st.id === wanted) ?? nearestStation();
+      if (station && station.d < 90) enterStation(station.id);
       return;
     }
     if (id === "exit-station" && transitState?.kind === "station") {
       const station = SUBWAY_STATIONS[transitState.stationId];
-      exitTransitToStreet(station?.x ?? pos.x, station?.z ?? pos.z);
+      exitTransitToStreet(station?.x ?? pos.x, station?.z ?? pos.z, station?.id);
       return;
     }
     if (id.startsWith("line:") && transitState?.kind === "station") {
@@ -18024,6 +24194,12 @@ export function createGame(
       return;
     }
     if (id.startsWith("tram:")) { transitState = { kind: "waitingTram", end: Number(id.slice(5)) }; return; }
+    if (id.startsWith("ferry:")) { transitState = { kind: "waitingFerry", end: Number(id.slice(6)) }; return; }
+    if (id === "ferry-off" && transitState?.kind === "ferry") {
+      const p = ferryPose(transitState.boat);
+      if (p.dwelling >= 0) leaveFerry(p.dwelling);
+      return;
+    }
     if (id === "cancel-wait") transitState = null;
   };
   const tramSchedule = () => {
@@ -18034,21 +24210,705 @@ export function createGame(
     if (t < 212) return { u: 1 - ease((t - 112) / 100), dwelling: -1, t };
     return { u: 0, dwelling: 0, t };
   };
+  // -- the Staten Island Ferry -------------------------------------------------
+  // Free, orange, and running all night: NYC DOT's real service is about
+  // 25 minutes each way between Whitehall (4 South Street) and St. George
+  // (1 Bay Street), every 30 minutes and every 15-20 in the weekday rush
+  // (nyc.gov/sifschedule, read 2026-12-16). No keyless live boat position
+  // feed exists, so the boats keep a compressed game service on the real
+  // harbor crossing and the HUD says which numbers are which. Ridership
+  // in the panel is DOT's own daily count. The deck is walkable: Liberty
+  // to starboard going over, the skyline doing its thing coming back.
+  // Terminals, route and slips are the mapped geometry at the top of
+  // this file, shared with land cells and dry-ground logic.
+  const FERRY_NAMES = ["Alice Austen", "SSG Michael H. Ollis"] as const;
+  const FERRY_CROSS = 210, FERRY_DWELL = 32;
+  const ferryRoutePoint = (k: number) => {
+    const segs = FERRY_ROUTE.slice(1).map((b, i) => {
+      const a = FERRY_ROUTE[i] as [number, number];
+      return { a, b, len: Math.hypot(b[0] - a[0], b[1] - a[1]) };
+    });
+    const total = segs.reduce((s, q) => s + q.len, 0);
+    let want = THREE.MathUtils.clamp(k, 0, 1) * total;
+    for (const q of segs) {
+      if (want <= q.len || q === segs[segs.length - 1]) {
+        const t = q.len ? THREE.MathUtils.clamp(want / q.len, 0, 1) : 0;
+        return {
+          x: q.a[0] + (q.b[0] - q.a[0]) * t,
+          z: q.a[1] + (q.b[1] - q.a[1]) * t,
+          rot: Math.atan2(q.b[0] - q.a[0], q.b[1] - q.a[1]),
+        };
+      }
+      want -= q.len;
+    }
+    const last = FERRY_ROUTE[FERRY_ROUTE.length - 1] as [number, number];
+    return { x: last[0], z: last[1], rot: 0 };
+  };
+  const ferryPose = (boat: number) => {
+    const cycle = (FERRY_CROSS + FERRY_DWELL) * 2;
+    const t = ((transitTime + boat * (cycle / 2)) % cycle + cycle) % cycle;
+    const ease = (v: number) => { const k = THREE.MathUtils.clamp(v, 0, 1); return k * k * (3 - 2 * k) * 0.22 + k * 0.78; };
+    if (t < FERRY_DWELL) return { ...ferryRoutePoint(0), dwelling: 0, from: 0, to: 1, eta: FERRY_DWELL - t, under: false };
+    if (t < FERRY_DWELL + FERRY_CROSS) {
+      const k = (t - FERRY_DWELL) / FERRY_CROSS;
+      const p = ferryRoutePoint(ease(k));
+      // Keep right, like the real harbor: lanes open after the slip and
+      // close before the far one, so opposing hulls pass clear.
+      const lane = 24 * Math.sin(Math.PI * THREE.MathUtils.clamp(k, 0, 1)) ** 0.7;
+      return { ...p, x: p.x + Math.cos(p.rot) * lane, z: p.z - Math.sin(p.rot) * lane, dwelling: -1, from: 0, to: 1, eta: FERRY_DWELL + FERRY_CROSS - t, under: true };
+    }
+    if (t < FERRY_DWELL * 2 + FERRY_CROSS) {
+      const p = ferryRoutePoint(1);
+      return { ...p, rot: p.rot + Math.PI, dwelling: 1, from: 1, to: 0, eta: FERRY_DWELL * 2 + FERRY_CROSS - t, under: false };
+    }
+    const k = (t - FERRY_DWELL * 2 - FERRY_CROSS) / FERRY_CROSS;
+    const p = ferryRoutePoint(1 - ease(k));
+    const lane = 24 * Math.sin(Math.PI * THREE.MathUtils.clamp(k, 0, 1)) ** 0.7;
+    return { ...p, x: p.x - Math.cos(p.rot) * lane, z: p.z + Math.sin(p.rot) * lane, rot: p.rot + Math.PI, dwelling: -1, from: 1, to: 0, eta: cycle - t, under: true };
+  };
+  const buildFerry = (name: string) => {
+    const g = new THREE.Group();
+    const orange = 0xd9622b, white = 0xf2eee4, dark = 0x22262e;
+    // Double-ended municipal orange hull, length along local z.
+    tBox(g, 0, 2.2, 0, 19, 4.4, 62, orange);
+    for (const s of [-1, 1]) {
+      const bow = tBox(g, 0, 2.2, s * 36, 13.5, 4.4, 12, orange);
+      bow.rotation.y = s * 0.0;
+      tBox(g, 0, 2.4, s * 43, 6.5, 4.0, 6, orange);
+      tBox(g, 0, 4.65, s * 34, 15, 0.5, 14, dark);
+    }
+    tBox(g, 0, 0.35, 0, 19.4, 0.7, 66, 0x1c1e24);
+    // Main cabin with its window band, upper open deck where you stand.
+    tBox(g, 0, 6.4, 0, 16.5, 3.6, 58, white);
+    for (const sx of [-1, 1]) {
+      tBox(g, sx * 8.32, 6.9, 0, 0.18, 1.5, 54, 0x22384a);
+      for (let i = 0; i < 16; i++) tBox(g, sx * 8.45, 6.9, -25 + i * 3.35, 0.1, 1.5, 0.28, white);
+      const sign = textSign(["STATEN ISLAND FERRY"], 17, 1.15, "#d9622b", "#ffffff");
+      sign.position.set(sx * 8.55, 8.55, 0); sign.rotation.y = sx > 0 ? Math.PI / 2 : -Math.PI / 2; g.add(sign);
+    }
+    tBox(g, 0, 8.35, 0, 17.4, 0.35, 62, 0x39424a);
+    // Pilot houses both ends, stacks, mast, life rings, benches, rails.
+    for (const s of [-1, 1]) {
+      tBox(g, 0, 10.4, s * 24, 11, 3.8, 8, white);
+      tBox(g, 0, 11.2, s * 28.1, 9.5, 1.5, 0.2, 0x22384a);
+      tBox(g, 0, 12.55, s * 24, 11.6, 0.4, 8.6, dark);
+      const board = textSign([name.toUpperCase()], 8.5, 0.8, "#171c24", "#ffffff");
+      board.position.set(0, 9.35, s * 28.25); if (s < 0) board.rotation.y = Math.PI; g.add(board);
+    }
+    for (const sx of [-1, 1]) {
+      const stack = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.35, 5.2, 14), transitMat(orange));
+      stack.position.set(sx * 3.4, 12.2, 0); g.add(stack);
+      tBox(g, sx * 3.4, 14.9, 0, 2.5, 0.5, 2.5, dark);
+    }
+    tBox(g, 0, 13.5, 0, 0.18, 10, 0.18, dark);
+    tBox(g, 0, 17.6, 0, 3.4, 0.14, 0.14, dark);
+    for (let i = 0; i < 7; i++) for (const sx of [-1, 1]) {
+      const bz = [-18, -12, -6, 6, 12, 18, 18][i] as number;
+      if (i < 6) {
+        tBox(g, sx * 5.8, 8.95, bz, 3.2, 0.18, 1.0, 0x6a4a2c);
+        tBox(g, sx * 5.8, 8.65, bz, 2.9, 0.45, 0.7, dark);
+        tBox(g, sx * 7.25, 9.35, bz, 0.14, 0.85, 1.0, 0x6a4a2c);
+      }
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.13, 8, 18), transitMat(0xe07830));
+      ring.position.set(sx * 8.35, 9.7, -21 + i * 7); ring.rotation.y = Math.PI / 2; g.add(ring);
+    }
+    for (const sx of [-1, 1]) {
+      tBox(g, sx * 8.45, 9.65, 0, 0.12, 0.12, 62, dark);
+      tBox(g, sx * 8.45, 9.05, 0, 0.08, 0.08, 62, dark);
+      for (let i = 0; i < 18; i++) tBox(g, sx * 8.45, 9.05, -30 + i * 3.55, 0.09, 1.25, 0.09, dark);
+    }
+    for (const s of [-1, 1]) tBox(g, 0, 9.65, s * 31, 17, 0.12, 0.12, dark);
+    // Wake: a pale V that only shows under way.
+    const wake = new THREE.Group();
+    for (const sx of [-1, 1]) {
+      const foam = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 46),
+        new THREE.MeshBasicMaterial({ color: 0xdfeaf2, transparent: true, opacity: 0.4, depthWrite: false }));
+      foam.rotation.x = -Math.PI / 2; foam.rotation.z = sx * 0.16;
+      foam.position.set(sx * 6.5, 0.12, -66); wake.add(foam);
+    }
+    g.add(wake);
+    g.userData.wake = wake;
+    g.visible = false;
+    scene.add(g);
+    return g;
+  };
+  let ferryBoats: THREE.Group[] | null = null;
+  let ferryDressing: THREE.Group | null = null;
+  /** Slip water, fender piles and boarding gates, built once. The slip
+   * sheet sits over land cells and mapped areas (which used to pave the
+   * dock) and under sidewalks and roads; the orange signs and rings are
+   * at the real entrances, so boarding is a place you can see, not an
+   * invisible circle you have to guess. */
+  const buildFerryDressing = () => {
+    const g = new THREE.Group();
+    for (const s of FERRY_SLIPS) {
+      const slip = new THREE.Group();
+      slip.position.set(s.x, 0, s.z); slip.rotation.y = s.rot; g.add(slip);
+      const water = new THREE.Mesh(new THREE.PlaneGeometry(s.halfW * 2, s.halfL * 2), riverMat);
+      water.rotation.x = -Math.PI / 2; water.position.y = 0.02; slip.add(water);
+      for (const sx of [-1, 1]) {
+        for (let i = 0; i < 9; i++) {
+          const z = -s.halfL + 6 + i * 13;
+          for (const o of [-0.7, 0.7]) {
+            const pile = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.36, 4.6, 8), transitMat(0x4a3a2c, 0.95));
+            pile.position.set(sx * (s.halfW + 0.6), 1.9, z + o); slip.add(pile);
+          }
+          tBox(slip, sx * (s.halfW + 0.6), 3.4, z, 0.5, 0.5, 2.6, 0x3a2e22);
+        }
+        tBox(slip, sx * (s.halfW + 0.6), 1.1, 0, 0.35, 0.35, s.halfL * 2 - 8, 0x554434);
+      }
+    }
+    const gate = (x: number, z: number, rot: number, dest: string) => {
+      const q = new THREE.Group();
+      q.position.set(x, 0, z); q.rotation.y = rot; g.add(q);
+      for (const sx of [-3.4, 3.4]) tBox(q, sx, 2.2, 0, 0.18, 4.4, 0.18, 0x39424a);
+      tBox(q, 0, 4.55, 0, 7.4, 0.22, 0.3, 0x39424a);
+      const sign = textSign(["STATEN ISLAND FERRY", `BOARD HERE · FREE TO ${dest.toUpperCase()}`],
+        7.2, 1.5, "#d9622b", "#ffffff");
+      sign.position.set(0, 3.7, 0); q.add(sign);
+      const ring = new THREE.Mesh(new THREE.RingGeometry(2.4, 3.1, 36),
+        new THREE.MeshBasicMaterial({ color: 0xd9622b, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide }));
+      ring.rotation.x = -Math.PI / 2; ring.position.set(0, 0.34, 2.6); q.add(ring);
+      for (const sx of [-1, 1]) tBox(q, sx * 2.6, 0.5, 2.6, 0.14, 1.0, 0.14, 0xd9622b);
+    };
+    // Whitehall's South Street entrance, facing the plaza; St. George's
+    // Borough Place entrance and its bus-terminal side.
+    gate(-2338, 6291, Math.PI, "St. George");
+    gate(-7402, 12618, -2.35, "Whitehall");
+    gate(-7365, 12772, 0, "Whitehall");
+    scene.add(g);
+    return g;
+  };
+  /** A 92 m orange hull is solid. Resolved after the boats move, so an
+   * arriving ferry pushes a waiting or swimming player aside instead
+   * of clipping through them; aboard, the deck owns the player. */
+  const collideFerryHulls = (poses: ReturnType<typeof ferryPose>[]) => {
+    if (interiorState || driving || transitState?.kind === "ferry" ||
+        transitState?.kind === "station" || transitState?.kind === "train" ||
+        transitState?.kind === "bus" || transitState?.kind === "tram") return;
+    if (groundY > 6) return;
+    for (const p of poses) {
+      const dx = pos.x - p.x, dz = pos.z - p.z;
+      if (Math.abs(dx) > 70 || Math.abs(dz) > 70) continue;
+      const c = Math.cos(p.rot), sn = Math.sin(p.rot);
+      let lx = dx * c - dz * sn, lz = dx * sn + dz * c;
+      // Tapered ends, conservatively: full beam amidships, narrower
+      // at the bows, never wider than the drawn hull.
+      const halfW = Math.abs(lz) > 36 ? 5.2 : Math.abs(lz) > 30 ? 7.6 : 9.7;
+      const ex = halfW + 0.38, ez = 46 + 0.38;
+      if (Math.abs(lx) >= ex || Math.abs(lz) >= ez) continue;
+      if (ex - Math.abs(lx) < ez - Math.abs(lz)) lx = (lx < 0 ? -1 : 1) * ex;
+      else lz = (lz < 0 ? -1 : 1) * ez;
+      pos.x = p.x + lx * c + lz * sn;
+      pos.z = p.z - lx * sn + lz * c;
+    }
+  };
+  const ferryDeckY = 8.55;
+  const leaveFerry = (end: number) => {
+    const terminal = FERRY_TERMINALS[end] as (typeof FERRY_TERMINALS)[number];
+    transitState = null;
+    pos.x = terminal.x; pos.z = terminal.z; pos.y = 0; vy = 0;
+    groundY = validSurface(pos.x, pos.z, 0)?.y ?? 0; safeLanding(); seatState = null;
+    swimming = false;
+    streamTimer = 1;
+    say(`${terminal.name}. Everyone gets off — that is the rule, even for the view.`, 4.5);
+  };
+  const updateFerry = () => {
+    const nearHarbor = Math.hypot(pos.x + 4900, pos.z - 9600) < 6200 ||
+      transitState?.kind === "ferry" || transitState?.kind === "waitingFerry";
+    if (!nearHarbor) {
+      ferryBoats?.forEach((b) => { b.visible = false; });
+      if (ferryDressing) ferryDressing.visible = false;
+      return;
+    }
+    ferryBoats ??= FERRY_NAMES.map((n) => buildFerry(n));
+    ferryDressing ??= buildFerryDressing();
+    ferryDressing.visible = true;
+    const poses = [ferryPose(0), ferryPose(1)];
+    ferryBoats.forEach((boat, i) => {
+      const p = poses[i] as ReturnType<typeof ferryPose>;
+      boat.visible = true;
+      boat.position.set(p.x, Math.sin(transitTime * 0.55 + i * 2.4) * 0.14, p.z);
+      boat.rotation.y = p.rot;
+      boat.rotation.z = Math.sin(transitTime * 0.42 + i) * 0.006;
+      (boat.userData.wake as THREE.Group).visible = p.under;
+    });
+    if (transitState?.kind === "waitingFerry") {
+      const boat = poses.findIndex((p) => p.dwelling === (transitState as { end: number }).end);
+      if (boat >= 0) {
+        const end = transitState.end;
+        transitState = { kind: "ferry", boat, from: end, lx: 0, lz: -12, arrivedAt: null };
+        swimming = false; pos.y = 0; vy = 0;
+        audio.honk(30);
+        say(`Aboard the ${FERRY_NAMES[boat]} — free, the way it has been since 1997. Upper deck is yours.`, 5);
+        addScore(80, "ferryRides"); emitProgress();
+      }
+    }
+    if (transitState?.kind === "ferry") {
+      const state = transitState;
+      const p = poses[state.boat] as ReturnType<typeof ferryPose>;
+      const sin = Math.sin(p.rot), cos = Math.cos(p.rot);
+      pos.x = p.x + state.lx * cos + state.lz * sin;
+      pos.z = p.z - state.lx * sin + state.lz * cos;
+      groundY = ferryDeckY + Math.sin(transitTime * 0.55 + state.boat * 2.4) * 0.14;
+      swimming = false;
+      if (p.dwelling >= 0 && p.dwelling !== state.from) {
+        state.arrivedAt ??= transitTime;
+        if (transitTime - state.arrivedAt > 24) leaveFerry(p.dwelling);
+      } else if (p.under) state.arrivedAt = null;
+    }
+    collideFerryHulls(poses);
+  };
+  const moveInFerry = (vx: number, vz: number, dt: number, speed: number) => {
+    if (transitState?.kind !== "ferry") return;
+    const p = ferryPose(transitState.boat);
+    const sin = Math.sin(p.rot), cos = Math.cos(p.rot);
+    transitState.lx = THREE.MathUtils.clamp(transitState.lx + (vx * cos - vz * sin) * speed * dt, -7.7, 7.7);
+    transitState.lz = THREE.MathUtils.clamp(transitState.lz + (vx * sin + vz * cos) * speed * dt, -29.5, 29.5);
+    // Pilot houses are solid; the deck between them is the ride.
+    if (Math.abs(transitState.lz) > 19.5 && Math.abs(transitState.lx) < 5.8) {
+      transitState.lx = Math.sign(transitState.lx || 1) * 5.8;
+    }
+    // Benches, stacks and mast are drawn, so they are solid: nobody
+    // stands inside a bench or climbs into a smokestack.
+    const st = transitState;
+    for (const sx of [-1, 1]) for (const bz of [-18, -12, -6, 6, 12, 18]) {
+      const ex = 1.6 + 0.36, ez = 0.5 + 0.36;
+      const dx = st.lx - sx * 5.8, dz = st.lz - bz;
+      if (Math.abs(dx) < ex && Math.abs(dz) < ez) {
+        if (ex - Math.abs(dx) < ez - Math.abs(dz)) st.lx = sx * 5.8 + Math.sign(dx || -sx) * ex;
+        else st.lz = bz + Math.sign(dz || 1) * ez;
+      }
+    }
+    for (const [cx, cz, r] of [[-3.4, 0, 1.4], [3.4, 0, 1.4], [0, 0, 0.22]] as [number, number, number][]) {
+      const dx = st.lx - cx, dz = st.lz - cz, d = Math.hypot(dx, dz);
+      if (d < r + 0.36) { const n = d > 0.001 ? d : 1; st.lx = cx + (d > 0.001 ? dx / n : 1) * (r + 0.36); st.lz = cz + (dz / n) * (r + 0.36); }
+    }
+    st.lx = THREE.MathUtils.clamp(st.lx, -7.7, 7.7);
+    st.lz = THREE.MathUtils.clamp(st.lz, -29.5, 29.5);
+  };
+
+  // -- rats, on the Health Department's record --------------------------------
+  // The NYC Rat Map's own inspection data: properties that failed for rat
+  // activity, or were baited or stopped up, within about a mile this
+  // year. A rat stands where the record is densest, more of them at dusk
+  // and after, and every one of them scatters when you get close. Subway
+  // rats work the track bed, scaled by the same neighborhood record —
+  // the MTA publishes no rat census, and the HUD never claims one.
+  interface Rat { g: THREE.Group; x: number; z: number; hx: number; hz: number;
+    tx: number; tz: number; wait: number; seed: number; station: boolean; u: number; v: number }
+  // -- trash day, on DSNY's schedule --------------------------------------
+  const trashGroup = new THREE.Group(); scene.add(trashGroup);
+  let trashKey = "";
+  let trashTruck: { g: THREE.Group; seg: Segment; t: number } | null = null;
+  const trashState = () => {
+    const sch = liveCity?.nearby.sanitation; if (!sch) return null;
+    const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const today = days.indexOf(nyDate().weekday);
+    const has = (v: string | null, d: number) => !!v && v.split(/[^A-Za-z]+/).some((w) => w.slice(0, 3) === days[((d % 7) + 7) % 7]);
+    const kinds: { name: string; color: number; days: string | null }[] = [
+      { name: "refuse", color: 0x1c1e22, days: sch.refuse },
+      { name: "recycling", color: 0x2b5a8a, days: sch.recycling },
+      { name: "organics", color: 0x2f5a3a, days: sch.organics },
+    ];
+    const out = kinds.filter((k) => (has(k.days, today + 1) && sceneHour >= 17) || (has(k.days, today) && sceneHour < 11));
+    const collecting = kinds.some((k) => has(k.days, today)) && sceneHour >= 5 && sceneHour < 11;
+    return { sch, out, collecting };
+  };
+  const updateTrash = (dt: number) => {
+    const st = trashState();
+    const key = `${liveCity?.fetchedAt ?? ""}|${Math.round(pos.x / 220)}:${Math.round(pos.z / 220)}|${st?.out.map((q) => q.name).join(",") ?? ""}|${st?.collecting ?? false}|${tiles.size}`;
+    if (key !== trashKey) {
+      trashKey = key;
+      while (trashGroup.children.length) trashGroup.remove(trashGroup.children[0] as THREE.Object3D);
+      trashBags = []; trashTruck = null;
+      if (st?.out.length && !interiorState) {
+        let made = 0; const cap = phone || lowPower ? 42 : 80;
+        for (const tile of tilesNear(pos.x, pos.z, 240)) for (const seg of tile.segments) {
+          if (made >= cap || PED_CLASSES.has(seg.cls) || /motorway|trunk/.test(seg.cls) || Math.max(seg.ay, seg.by) > 2.5) continue;
+          const len = Math.hypot(seg.bx - seg.ax, seg.bz - seg.az); if (len < 24) continue;
+          const dx = (seg.bx - seg.ax) / len, dz = (seg.bz - seg.az) / len;
+          for (let d = 9; d < len - 5 && made < cap; d += 17 + seeded(Math.round(seg.ax + d)) * 10) {
+            const side = seeded(Math.round(seg.az * 3 + d)) < 0.5 ? 1 : -1;
+            const x = seg.ax + dx * d - dz * side * (seg.width / 2 + 0.9);
+            const z = seg.az + dz * d + dx * side * (seg.width / 2 + 0.9);
+            if (Math.hypot(x - pos.x, z - pos.z) > 230 || buildingAt(x, z) || blocksEntrance(x, z) || trashBags.some((q) => Math.hypot(q.x - x, q.z - z) < 7)) continue;
+            const y = surfaceAt(x, z, 0)?.y ?? 0;
+            st.out.forEach((k, i) => {
+              const bag = new THREE.Mesh(new THREE.SphereGeometry(0.42, 10, 8), transitMat(k.color, 0.65));
+              bag.scale.set(1, 1.15, 0.9); bag.position.set(x + dx * i * 0.85, y + 0.42, z + dz * i * 0.85);
+              bag.rotation.y = seeded(x + i) * 3; trashGroup.add(bag);
+              const tie = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.24, 8), transitMat(k.color, 0.7));
+              tie.position.set(bag.position.x, y + 0.95, bag.position.z); trashGroup.add(tie);
+            });
+            st.out.forEach((_,i)=>trashBags.push({ x:x+dx*i*0.85, z:z+dz*i*0.85, r:0.46 })); made++;
+          }
+        }
+        if (st.collecting) {
+          const seg = tilesNear(pos.x, pos.z, 160).flatMap((t) => t.segments)
+            .filter((q) => !PED_CLASSES.has(q.cls) && Math.max(q.ay, q.by) < 2.5 && Math.hypot(q.bx - q.ax, q.bz - q.az) > 50)
+            .sort((a, b) => Math.hypot((a.ax + a.bx) / 2 - pos.x, (a.az + a.bz) / 2 - pos.z) - Math.hypot((b.ax + b.bx) / 2 - pos.x, (b.az + b.bz) / 2 - pos.z))[0];
+          if (seg) {
+            const g = new THREE.Group();
+            tBox(g, 0, 1.55, -0.6, 2.5, 2.5, 6.4, 0xe8eae4); // compactor body
+            tBox(g, 0, 1.1, 3.4, 2.35, 1.7, 1.9, 0xf2f3ee); // cab
+            tBox(g, 0, 1.55, 4.15, 2.1, 0.8, 0.35, 0x22384a);
+            tBox(g, 0, 0.55, 0, 2.2, 0.5, 8.6, 0x39424a);
+            const sign = textSign(["Sanitation", "New York's Strongest"], 3.6, 0.8, "#e8eae4", "#2f5a3a");
+            sign.position.set(1.28, 1.8, -0.6); sign.rotation.y = Math.PI / 2; g.add(sign);
+            for (const [x, z] of [[-1.15, 3.2], [1.15, 3.2], [-1.15, -2.4], [1.15, -2.4], [-1.15, -3.6], [1.15, -3.6]] as [number, number][]) {
+              const w = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.52, 0.3, 14), transitMat(0x171a20));
+              w.rotation.z = Math.PI / 2; w.position.set(x, 0.52, z); g.add(w);
+            }
+            const crew = simplePerson(0xd98a32, 0x8a5c40); crew.position.set(1.7, 0, -3.4); g.add(crew);
+            trashGroup.add(g); trashTruck = { g, seg, t: 0.15 };
+          }
+        }
+      }
+    }
+    trashGroup.visible = !interiorState && !transitState;
+    if (trashTruck) {
+      const { seg } = trashTruck;
+      const len = Math.hypot(seg.bx - seg.ax, seg.bz - seg.az) || 1;
+      trashTruck.t += dt * 2.2 / len * (Math.sin(gameplayTime * 0.35) > -0.2 ? 1 : 0.08); // stop, load, roll
+      if (trashTruck.t > 0.95) trashTruck.t = 0.05;
+      const x = seg.ax + (seg.bx - seg.ax) * trashTruck.t, z = seg.az + (seg.bz - seg.az) * trashTruck.t;
+      trashTruck.g.position.set(x, surfaceAt(x, z, 0)?.y ?? 0, z);
+      trashTruck.g.rotation.y = Math.atan2(seg.bx - seg.ax, seg.bz - seg.az);
+    }
+  };
+  const ratGroup = new THREE.Group(); scene.add(ratGroup);
+  let rats: Rat[] = [];
+  let ratKey = "";
+  const buildRat = (seed: number) => {
+    const g = new THREE.Group();
+    const fur = [0x6a5e52, 0x7a6a58, 0x5c5148, 0x86745e][Math.abs(seed) % 4] as number;
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), transitMat(fur, 0.95));
+    body.scale.set(0.82, 0.72, 1.65); body.position.y = 0.14; g.add(body);
+    const head = new THREE.Mesh(new THREE.ConeGeometry(0.095, 0.24, 9), transitMat(fur, 0.95));
+    head.rotation.x = Math.PI / 2; head.position.set(0, 0.15, 0.34); g.add(head);
+    for (const sx of [-1, 1]) {
+      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), transitMat(0x8a6a62));
+      ear.position.set(sx * 0.07, 0.25, 0.24); ear.scale.y = 1.15; g.add(ear);
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.018, 6, 5),
+        new THREE.MeshBasicMaterial({ color: 0x0c0c0e }));
+      eye.position.set(sx * 0.065, 0.18, 0.36); g.add(eye);
+    }
+    const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.02, 0.42, 6), transitMat(0x7a6258));
+    tail.rotation.x = Math.PI / 2.25; tail.position.set(0.03, 0.1, -0.42); g.add(tail);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      tBox(g, sx * 0.1, 0.045, sz * 0.16, 0.045, 0.09, 0.07, fur);
+    }
+    // A New York rat at game scale: big enough to read at dusk from a
+    // platform edge, not a rodent of unusual size.
+    g.scale.setScalar(1.32);
+    return g;
+  };
+  const rebuildRats = () => {
+    rats.forEach((r) => { r.g.parent?.remove(r.g); });
+    rats = [];
+    const record = liveCity?.nearby.rats;
+    const night = sceneHour < 7 || sceneHour > 16.5;
+    if (transitState?.kind === "station" && stationVisual) {
+      // Track rats are a fact of the system; the neighborhood's Health
+      // Department record only scales how many. The old pass could
+      // leave one dark rat somewhere in 80 m of track that fled 26 m
+      // when approached — present in code, absent in the game. A few
+      // now work the tracks within sight of where you come down, forage
+      // in the open, and only scatter when you are actually close.
+      const active = record?.active ?? 24;
+      const count = night
+        ? Math.max(3, Math.min(phone || lowPower ? 4 : 6, 3 + Math.round(active / 30)))
+        : Math.max(1, Math.min(3, 1 + Math.round(active / 45)));
+      const playerU = transitState.u;
+      const offsets = [8, -11, 17, -22, 29, -36];
+      for (let i = 0; i < count; i++) {
+        // The track in front of the player first: a rat behind a train
+        // on the far track is a rat nobody ever finds.
+        const sorted = [...stationVisual.slots].sort((a, b) =>
+          Math.abs(a.trackV - (transitState?.kind === "station" ? transitState.v : 0)) -
+          Math.abs(b.trackV - (transitState?.kind === "station" ? transitState.v : 0)));
+        const slot = sorted[i < 3 ? 0 : i % sorted.length];
+        if (!slot) continue;
+        const g = buildRat(i * 31 + 7);
+        stationVisual.group.add(g);
+        const u = THREE.MathUtils.clamp(
+          playerU + (offsets[i] ?? 18) + (seeded(i * 13 + 5) - 0.5) * 6, -62, 62);
+        rats.push({ g, x: 0, z: 0, hx: u, hz: 0, tx: u, tz: 0, wait: 1 + i * 0.9,
+          seed: i * 977 + 13, station: true, u,
+          v: slot.trackV + (seeded(i * 7) - 0.5) * 1.4 });
+      }
+      return;
+    }
+    if (!record?.points.length) return;
+    // Sometimes, not overrun: a handful at dusk, fewer by day, drawn
+    // from the nearest real inspection points with activity as a
+    // thumb on the scale. The points are property centroids, so the
+    // old rats mostly spawned inside buildings; each one now snaps to
+    // the street side of its own record — curb, trash line, subway
+    // stair — and homes stay far enough apart that a block gets a rat,
+    // not a colony.
+    const cap = (night ? (phone || lowPower ? 7 : 10) : 2) + (trashBags.length ? 4 : 0); // set-out night is rat night
+    // Mapped litter baskets in the loaded tiles: a daytime rat is a
+    // rare one, and it is at the trash, not strolling Broadway.
+    const baskets = tilesNear(pos.x, pos.z, 360).flatMap((t) => t.data.props ?? [])
+      .filter((q) => q.kind === "waste_basket");
+    const near = record.points
+      .map((p) => ({ ...p, dist: Math.hypot(p.x - pos.x, p.z - pos.z) }))
+      .filter((p) => p.dist < 460)
+      .sort((a, b) => (a.dist - (a.activity - 1) * 55) - (b.dist - (b.activity - 1) * 55));
+    for (const p of near) {
+      if (rats.length >= cap) break;
+      const seed = Math.abs(Math.round(p.x * 13 + p.z * 7)) + rats.length;
+      const basket = baskets
+        .map((q) => ({ q, d: Math.hypot(q.x - p.x, q.z - p.z) }))
+        .filter((q) => q.d < 65).sort((a, b) => a.d - b.d)[0]?.q;
+      if (!night && baskets.length && !basket) continue;
+      const bagSpot = trashBags.map((q) => ({ q, d: Math.hypot(q.x - p.x, q.z - p.z) })).filter((q) => q.d < 90).sort((a, b) => a.d - b.d)[0]?.q;
+      const street = bagSpot ? { x: bagSpot.x + 1.1, z: bagSpot.z + 0.8 } : basket ? { x: basket.x + 1.6, z: basket.z + 1.2 } : streetPoint(p.x, p.z);
+      let hx = street.x + (seeded(seed) - 0.5) * (basket ? 3 : 7);
+      let hz = street.z + (seeded(seed + 3) - 0.5) * (basket ? 3 : 7);
+      if (buildingAt(hx, hz) || !isDry(hx, hz)) { hx = street.x; hz = street.z; }
+      if (buildingAt(hx, hz) || !isDry(hx, hz)) continue;
+      if (rats.some((r) => Math.hypot(r.hx - hx, r.hz - hz) < 22)) continue;
+      const g = buildRat(seed);
+      ratGroup.add(g);
+      rats.push({ g, x: hx, z: hz, hx, hz, tx: hx, tz: hz, wait: seeded(seed + 5) * 3,
+        seed, station: false, u: 0, v: 0 });
+    }
+  };
+  const updateRats = (dt: number) => {
+    const inStation = transitState?.kind === "station";
+    const key = `${liveCity?.fetchedAt ?? "none"}|${inStation ? stationVisual?.stationId ?? "st" : `${Math.round(pos.x / 260)}:${Math.round(pos.z / 260)}`}|${sceneHour < 6.5 || sceneHour > 17.5}|${trashBags.length > 0}`;
+    if (key !== ratKey) { ratKey = key; rebuildRats(); }
+    ratGroup.visible = !interiorState && !inStation;
+    if (interiorState) return;
+    for (const r of rats) {
+      r.wait -= dt;
+      if (r.station) {
+        if (!inStation) { r.g.visible = false; continue; }
+        r.g.visible = true;
+        const playerU = transitState?.kind === "station" ? transitState.u : 0;
+        const scared = Math.abs(r.u - playerU) < 3.6;
+        if (r.wait <= 0) {
+          r.tx = THREE.MathUtils.clamp(scared
+            ? r.u + Math.sign(r.u - playerU || 1) * 13
+            : r.hx + (seeded(r.seed + Math.floor(transitTime)) - 0.5) * 26, -66, 66);
+          r.wait = scared ? 0.4 : 2.2 + seeded(r.seed + Math.floor(transitTime * 2)) * 4;
+        }
+        const du = r.tx - r.u;
+        r.u += THREE.MathUtils.clamp(du, -1, 1) * Math.min(Math.abs(du), dt * (scared ? 5.2 : 1.7));
+        r.g.position.set(r.v, -13.88, r.u);
+        r.g.rotation.y = du >= 0 ? 0 : Math.PI;
+        r.g.position.y += Math.abs(Math.sin(transitTime * 16 + r.seed)) * 0.025;
+        continue;
+      }
+      const dist = Math.hypot(r.x - pos.x, r.z - pos.z);
+      r.g.visible = dist < 190;
+      if (!r.g.visible) continue;
+      const scared = dist < 4.2 && !driving || dist < 10 && !!driving;
+      if (scared) {
+        const away = Math.atan2(r.x - pos.x, r.z - pos.z);
+        r.tx = r.x + Math.sin(away) * 17; r.tz = r.z + Math.cos(away) * 17; r.wait = 0.5;
+      } else if (r.wait <= 0) {
+        const n = Math.floor(transitTime / 2) + r.seed;
+        r.tx = r.hx + (seeded(n) - 0.5) * 20;
+        r.tz = r.hz + (seeded(n + 41) - 0.5) * 20;
+        if (buildingAt(r.tx, r.tz) || !isDry(r.tx, r.tz)) { r.tx = r.hx; r.tz = r.hz; }
+        r.wait = 1.2 + seeded(n + 7) * 3.4;
+      }
+      const dx = r.tx - r.x, dz = r.tz - r.z, d = Math.hypot(dx, dz);
+      if (d > 0.15) {
+        const speed = scared ? 5.6 : 1.9;
+        r.x += (dx / d) * Math.min(d, speed * dt);
+        r.z += (dz / d) * Math.min(d, speed * dt);
+        r.g.rotation.y = Math.atan2(dx, dz);
+      }
+      const y = validSurface(r.x, r.z, 0)?.y ?? 0;
+      r.g.position.set(r.x, y + Math.abs(Math.sin(transitTime * 17 + r.seed)) * (d > 0.15 ? 0.035 : 0.006), r.z);
+    }
+  };
+
+  // --- street life: pigeons, squirrels, performers ---------------------
+  // Pooled around the player and anchored to mapped things: pigeon
+  // flocks at plazas, benches and trash lines; squirrels at park trees;
+  // a performer where a plaza or station entrance gives them an audience.
+  // Phone caps are hard caps, and nothing here runs indoors.
+  const streetLifeGroup=new THREE.Group(); scene.add(streetLifeGroup);
+  let streetLifeKey="";
+  interface Animal{g:THREE.Group;x:number;z:number;hx:number;hz:number;tx:number;tz:number;seed:number;flyT:number;wait:number;kind:"pigeon"|"squirrel";wings?:THREE.Mesh[]}
+  let animals:Animal[]=[];
+  let streetPerformers:{g:THREE.Group;x:number;z:number;label:string;seed:number}[]=[];
+  const buildPigeon=(seed:number)=>{
+    const g=new THREE.Group(); const bodyC=[0x8b9096,0x6a7078,0xb9bdc4,0x555a61,0x7a6a62][Math.abs(seed)%5] as number;
+    const body=new THREE.Mesh(new THREE.SphereGeometry(0.14,10,8),transitMat(bodyC));body.scale.set(.85,.8,1.45);body.position.y=.18;g.add(body);
+    const head=new THREE.Mesh(new THREE.SphereGeometry(0.075,9,7),transitMat(seed%3?0x31556b:0x39424a));head.position.set(0,.34,.18);g.add(head);
+    const beak=new THREE.Mesh(new THREE.ConeGeometry(0.025,0.09,6),transitMat(0xd98a32));beak.rotation.x=Math.PI/2;beak.position.set(0,.33,.29);g.add(beak);
+    tBox(g,0,.2,-.27,.16,.025,.24,0x39424a);
+    const wings:THREE.Mesh[]=[];
+    for(const sx of[-1,1]){const w=new THREE.Mesh(new THREE.BoxGeometry(.42,.02,.24),transitMat(bodyC));w.position.set(sx*.2,.25,-.02);w.visible=false;g.add(w);wings.push(w);tBox(g,sx*.05,.05,.05,.02,.1,.02,0xc45a4a);}
+    g.userData.wings=wings; return g;
+  };
+  const buildSquirrel=(seed:number)=>{
+    const g=new THREE.Group();const fur=seed%4?0x7a6a58:0x2c2622;
+    const body=new THREE.Mesh(new THREE.SphereGeometry(0.13,10,8),transitMat(fur));body.scale.set(.8,.78,1.5);body.position.y=.16;g.add(body);
+    const head=new THREE.Mesh(new THREE.SphereGeometry(0.085,9,7),transitMat(fur));head.position.set(0,.28,.2);g.add(head);
+    for(const sx of[-1,1]){const ear=new THREE.Mesh(new THREE.ConeGeometry(0.035,0.11,6),transitMat(fur));ear.position.set(sx*.055,.4,.18);g.add(ear);}
+    const tail=new THREE.Mesh(new THREE.SphereGeometry(0.11,9,7),transitMat(fur));tail.scale.set(.75,1.9,.75);tail.position.set(0,.34,-.26);tail.rotation.x=-.45;g.add(tail);
+    return g;
+  };
+  const rebuildStreetLife=()=>{
+    while(streetLifeGroup.children.length) streetLifeGroup.remove(streetLifeGroup.children[0] as THREE.Object3D);
+    animals=[];streetPerformers=[];
+    const day=sceneHour>6&&sceneHour<20.5; if(!day) return;
+    const tilesHere=tilesNear(pos.x,pos.z,300);
+    const trees=tilesHere.flatMap(t=>t.knockables.filter(q=>q.kind==="tree"&&q.state==="up")).filter(q=>Math.hypot(q.x-pos.x,q.z-pos.z)<240);
+    const benches=tilesHere.flatMap(t=>t.benches).filter(q=>Math.hypot(q.x-pos.x,q.z-pos.z)<220);
+    const plazaPts=tilesHere.flatMap(t=>t.plazas.map(q=>({x:q.pts.reduce((a,p)=>a+p[0],0)/Math.max(1,q.pts.length),z:q.pts.reduce((a,p)=>a+p[1],0)/Math.max(1,q.pts.length)}))).filter(q=>Math.hypot(q.x-pos.x,q.z-pos.z)<240);
+    const anchors=[...plazaPts,...benches.map(q=>({x:q.x+2,z:q.z+1})),...trashBags.slice(0,8).map(q=>({x:q.x+2,z:q.z}))].filter(q=>isDry(q.x,q.z)&&!buildingAt(q.x,q.z));
+    const flockCap=phone||lowPower?3:5, per=phone||lowPower?6:9;
+    anchors.slice(0,flockCap).forEach((a,f)=>{
+      for(let i=0;i<per;i++){const seed=Math.round(a.x*3+a.z*5)+f*101+i*17;const g=buildPigeon(seed);streetLifeGroup.add(g);
+        const x=a.x+(seeded(seed)-.5)*7,z=a.z+(seeded(seed+3)-.5)*7;
+        animals.push({g,x,z,hx:a.x,hz:a.z,tx:x,tz:z,seed,flyT:0,wait:seeded(seed+7)*3,kind:"pigeon",wings:g.userData.wings as THREE.Mesh[]});}
+    });
+    trees.filter((_,i)=>i%4===0).slice(0,phone||lowPower?6:10).forEach((t,i)=>{
+      const seed=Math.round(t.x*7+t.z*3)+i*31;const g=buildSquirrel(seed);streetLifeGroup.add(g);
+      animals.push({g,x:t.x+1.2,z:t.z+0.6,hx:t.x,hz:t.z,tx:t.x+1.2,tz:t.z+0.6,seed,flyT:0,wait:seeded(seed)*3,kind:"squirrel"});
+    });
+    const stages=[...plazaPts,...tilesHere.flatMap(t=>t.subwayEntrances.map(q=>({x:q.x+q.nx*5,z:q.z+q.nz*5})))].filter(q=>isDry(q.x,q.z)&&!buildingAt(q.x,q.z));
+    stages.slice(0,phone?2:3).forEach((a,i)=>{
+      const labels=["Street saxophonist","Bucket drummer","Subway guitarist","Doo-wop singer"];
+      const g=simplePerson([0x6e2230,0x31556b,0xc8a45c,0x14504e][i%4] as number,[0x8a5c40,0xe8c39a,0x5f3d2c,0xc99a78][i%4] as number);
+      const y=validSurface(a.x,a.z,0)?.y??0;g.position.set(a.x,y,a.z);g.rotation.y=seeded(i*43+Math.round(a.x))*6.28;
+      if(i%4===1){for(const dx of[-.45,0,.45]){const b=new THREE.Mesh(new THREE.CylinderGeometry(.24,.2,.48,12),transitMat(0xe4e0d4));b.position.set(dx,.24,.65);g.add(b);}}
+      else if(i%4===2){const gt=new THREE.Mesh(new THREE.SphereGeometry(.3,12,9),transitMat(0x8a5c32));gt.scale.set(1,1.2,.32);gt.position.set(.12,1,.28);gt.rotation.z=-.5;g.add(gt);tBox(g,.48,1.32,.28,.65,.07,.06,0x4a3220);}
+      else {const sax=new THREE.Mesh(new THREE.ConeGeometry(.13,.65,10),transitMat(0xc9a45c));sax.position.set(.18,1.05,.3);sax.rotation.z=.5;g.add(sax);}
+      tBox(g,0,.07,1.05,.85,.12,.45,0x20242c); // open case
+      streetLifeGroup.add(g);streetPerformers.push({g,x:a.x,z:a.z,label:labels[i%4] as string,seed:i*71+Math.round(a.x)});
+    });
+  };
+  const updateStreetLife=(dt:number)=>{
+    const key=`${Math.round(pos.x/220)}:${Math.round(pos.z/220)}|${sceneHour>6&&sceneHour<20.5}|${tiles.size}`;
+    streetLifeGroup.visible=!interiorState&&transitState?.kind!=="station"&&transitState?.kind!=="train";
+    if(!streetLifeGroup.visible)return;
+    if(key!==streetLifeKey){streetLifeKey=key;rebuildStreetLife();}
+    for(const q of streetPerformers) animatePersonWalk(q.g,transitTime*2.2+q.seed,0.18);
+    for(const a of animals){
+      const dist=Math.hypot(a.x-pos.x,a.z-pos.z);a.g.visible=dist<170;if(!a.g.visible)continue;
+      a.wait-=dt;
+      const scared=dist<(driving?11:a.kind==="pigeon"?4.6:5.5);
+      if(a.kind==="pigeon"&&scared&&a.flyT<=0){a.flyT=2.6+seeded(a.seed+Math.floor(transitTime))*1.6;const away=Math.atan2(a.x-pos.x,a.z-pos.z)+(seeded(a.seed)-.5)*1.4;a.tx=a.hx+Math.sin(away)*16;a.tz=a.hz+Math.cos(away)*16;}
+      if(a.flyT>0){
+        a.flyT-=dt;const dx=a.tx-a.x,dz=a.tz-a.z,d=Math.hypot(dx,dz)||1;
+        a.x+=dx/d*Math.min(d,10*dt);a.z+=dz/d*Math.min(d,10*dt);a.g.rotation.y=Math.atan2(dx,dz);
+        const h=Math.sin(Math.min(1,Math.max(0,1-a.flyT/3.4))*Math.PI)*6.5+0.4;
+        a.g.position.set(a.x,(validSurface(a.x,a.z,0)?.y??0)+h,a.z);
+        a.wings?.forEach((w,i)=>{w.visible=true;w.rotation.z=(i?1:-1)*Math.sin(transitTime*26+a.seed)*0.85;});
+        if(a.flyT<=0){a.hx=a.x;a.hz=a.z;a.wings?.forEach(w=>w.visible=false);}
+        continue;
+      }
+      if(scared&&a.kind==="squirrel"){a.tx=a.hx;a.tz=a.hz;a.wait=0.6;}
+      else if(a.wait<=0){const n=Math.floor(transitTime/2)+a.seed;a.tx=a.hx+(seeded(n)-.5)*(a.kind==="pigeon"?9:13);a.tz=a.hz+(seeded(n+9)-.5)*(a.kind==="pigeon"?9:13);
+        if(buildingAt(a.tx,a.tz)||!isDry(a.tx,a.tz)){a.tx=a.hx;a.tz=a.hz;}a.wait=1+seeded(n+3)*3.5;}
+      const dx=a.tx-a.x,dz=a.tz-a.z,d=Math.hypot(dx,dz);
+      if(d>0.12){const sp=a.kind==="squirrel"?(scared?6.5:2.8):1.1;a.x+=dx/d*Math.min(d,sp*dt);a.z+=dz/d*Math.min(d,sp*dt);a.g.rotation.y=Math.atan2(dx,dz);}
+      const climb=a.kind==="squirrel"&&scared&&d<0.5?2.6:0;
+      a.g.position.set(a.x,(validSurface(a.x,a.z,0)?.y??0)+climb+Math.abs(Math.sin(transitTime*(a.kind==="pigeon"?9:15)+a.seed))*(d>0.12?0.05:0.012),a.z);
+      a.g.rotation.x=a.kind==="pigeon"&&d<=0.12?Math.max(0,Math.sin(transitTime*5+a.seed))*0.35:0;
+    }
+  };
+
+  // Catalog feeds you can walk up to: LinkNYC kiosks where OTI records
+  // them, farmers-market canopies, GreenThumb and public-restroom signs.
+  // Counts and aggregates live in the panel; these are the points.
+  const livePropGroup = new THREE.Group(); scene.add(livePropGroup);
+  let livePropKey = "";
+  const updateLiveProps = () => {
+    const key = `${liveCity?.fetchedAt ?? "none"}|${Math.round(pos.x / 400)}:${Math.round(pos.z / 400)}`;
+    livePropGroup.visible = !interiorState && transitState?.kind !== "station";
+    if (key === livePropKey) return;
+    livePropKey = key;
+    while (livePropGroup.children.length) {
+      const child = livePropGroup.children[0] as THREE.Group;
+      livePropGroup.remove(child);
+    }
+    const near = liveCity?.nearby;
+    liveSolids = [];
+    if (!near) return;
+    for (const k of (near.linkNyc?.points ?? []).filter((q) => Math.hypot(q.x - pos.x, q.z - pos.z) < 420).slice(0, phone ? 14 : 26)) {
+      const g = new THREE.Group();
+      const y = validSurface(k.x, k.z, 0)?.y ?? 0;
+      g.position.set(k.x, y, k.z);
+      tBox(g, 0, 1.45, 0, 0.55, 2.9, 0.22, 0x22262e);
+      const on = /active|up|online|live/i.test(`${k.status ?? ""} ${k.wifi ?? ""}`);
+      for (const sz of [-1, 1]) {
+        const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.44, 1.7),
+          new THREE.MeshBasicMaterial({ color: on ? 0x2b6cb0 : 0x39424a }));
+        screen.position.set(0, 1.65, sz * 0.13); if (sz < 0) screen.rotation.y = Math.PI; g.add(screen);
+      }
+      const sign = textSign(["LinkNYC"], 0.72, 0.22, "#171c24", "#7dd3fc");
+      sign.position.set(0, 2.72, 0.14); g.add(sign);
+      liveSolids.push({ x: k.x, z: k.z, rot: 0, hw: 0.3, hd: 0.14 });
+      livePropGroup.add(g);
+    }
+    for (const m of near.markets.filter((q) => q.distM < 520).slice(0, 2)) {
+      const g = new THREE.Group();
+      g.position.set(m.x, validSurface(m.x, m.z, 0)?.y ?? 0, m.z);
+      for (let i = 0; i < 6; i++) {
+        const x = -12.5 + i * 5;
+        tBox(g, x, 2.55, 0, 4.4, 0.16, 3.4, [0x2f5a3a, 0xe8e2d2, 0xc46a3a][i % 3] as number);
+        for (const sx of [-1, 1]) for (const sz of [-1, 1]) tBox(g, x + sx * 2, 1.25, sz * 1.5, 0.09, 2.5, 0.09, 0x39424a);
+        tBox(g, x, 0.85, 0, 3.8, 0.75, 1.5, 0x6a4a2c);
+        for (let k = 0; k < 5; k++) {
+          const produce = new THREE.Mesh(new THREE.SphereGeometry(0.3, 8, 6),
+            transitMat([0xc43a2a, 0x3a7a3c, 0xe0a030, 0x7a3a6e, 0xd8cfc0][(i + k) % 5] as number));
+          produce.position.set(x - 1.4 + k * 0.7, 1.38, (k % 2 ? 0.35 : -0.35)); g.add(produce);
+        }
+      }
+      const sign = textSign([m.name, `${m.days ?? "Farmers market"}${m.hours ? ` · ${m.hours}` : ""}`], 6.5, 1.0, "#1d3a28", "#e8f2e2");
+      sign.position.set(0, 3.5, 2.2); g.add(sign);
+      for (let i = 0; i < 6; i++) liveSolids.push({ x: m.x - 12.5 + i * 5, z: m.z, rot: 0, hw: 1.9, hd: 0.8 });
+      livePropGroup.add(g);
+    }
+    const signed = [
+      ...(near.gardens?.nearest ?? []).map((q) => ({ ...q, label: "GreenThumb garden", bg: "#1d3a28" })),
+      ...near.restrooms.map((q) => ({ ...q, label: `Public restroom${q.hours ? ` · ${q.hours}` : ""}`, bg: "#171c24" })),
+      ...(near.pops?.nearest ?? []).map((q) => ({ ...q, label: `Public space${q.type ? ` · ${q.type}` : ""}`, bg: "#2c3a5a" })),
+    ].filter((q) => q.distM < 620).slice(0, 10);
+    for (const q of signed) {
+      const g = new THREE.Group();
+      g.position.set(q.x, validSurface(q.x, q.z, 0)?.y ?? 0, q.z);
+      tBox(g, 0, 1.1, 0, 0.09, 2.2, 0.09, 0x22262e);
+      const sign = textSign([q.name.slice(0, 42), q.label.slice(0, 52)], 3.2, 0.82, q.bg, "#ffffff");
+      sign.position.set(0, 2.45, 0); g.add(sign);
+      liveSolids.push({ x: q.x, z: q.z, rot: 0, hw: 0.08, hd: 0.08 });
+      livePropGroup.add(g);
+    }
+  };
   const updateTransit = (dt: number) => {
     transitTime += dt;
     // Walking into a real subway stairwell is entering the station.
     if (!transitState && !interiorState && !driving && started && groundY < 4 && transitTime > entranceCooldown) {
       const door = nearestEntrance(pos.x, pos.z, 1.7);
       if (door) {
-        const station = nearestStation();
-        if (station && station.d < 220) enterStation(station.id);
+        // The mapped stair says which trains it serves. One physical
+        // level enters spatially; a genuinely mixed complex never
+        // silently chooses the wrong one — the card offers up and down.
+        const choices = stationChoicesAt(pos.x, pos.z, door.desc);
+        const levels = new Set(choices.map((st) => ELEVATED_STOPS.has(st.id)));
+        if (choices.length && levels.size === 1) enterStation((choices[0] as typeof choices[number]).id);
+        else if (choices.length) {
+          entranceCooldown = transitTime + 2.5;
+          say(`This entrance serves both levels — choose ${choices.map((st) => `${ELEVATED_STOPS.has(st.id) ? "up to" : "down to"} ${linesAtStationId(st.id).map((l) => l.name).join("/")}`).join(" or ")}.`, 4);
+        }
       }
     }
     // Underground is its own place: lit, and the city above does not
     // clip through the ceiling or shadow it black.
     {
-      const under = transitState?.kind === "station" || transitState?.kind === "train" || !!interiorState;
-      interiorLight.intensity = under ? 0.92 : 0;
+      const under = (transitState?.kind === "station" && !stationVisual?.elevated) || (transitState?.kind === "train" && trainRideY < -1) || !!interiorState;
+      interiorLight.intensity = under || transitState?.kind === "train" ? 0.92 : 0;
       interiorFill.intensity = under ? 0.78 : 0;
       for (const tile of tiles.values()) tile.group.visible = !under;
       sky.visible = !under; river.visible = !under; ground.visible = !under;
@@ -18080,10 +24940,13 @@ export function createGame(
         // real stairs; the button never teleports past the structure.
         pos.x = end[0]; pos.z = end[1]; pos.y = 0; vy = 0;
         groundY = end[2] - 5.28;
-        tramBoardCooldown = transitTime + 14;
+        tramBoardCooldown = transitTime + 14; safeLanding();
         streamTimer = 1;
       }
     }
+    updateFerry();
+    updateTrash(dt); updateRats(dt); updateStreetLife(dt);
+    updateLiveProps();
     // Every MTA bus route in the GTFS network, pooled around the player.
     // Indoors and underground it sleeps: spawning detailed buses and
     // rebuilding stops behind a shop wall only spends the phone budget.
@@ -18107,9 +24970,13 @@ export function createGame(
         const active = state.trains[slotIndex] as TransitVehicle;
         const aStop = Math.max(0, active.dir.stops.findIndex((x) => x.id === state.stationId));
         const eta = active.atStop === aStop ? 0 : Math.max(4, Math.round(((active.path.stopDists[aStop] ?? 0) - active.dist) / 10.5));
-        drawBoard(slotIndex, active.atStop === aStop
+        const liveAlert = alertForRoute("subway", active.route.id, active.route.name);
+        const showAlert = liveAlert && active.atStop !== aStop && Math.floor(transitTime / 6) % 2 === 1;
+        drawBoard(slotIndex, showAlert
+          ? `MTA service alert\n${liveAlert.headline}`
+          : active.atStop === aStop
           ? `${active.dir.headsign}\n${(active.doorOpen ?? 0) >= 0.65 ? "Doors open" : "Train in station"}`
-          : `${active.dir.headsign}\n${eta < 60 ? `${eta} sec` : `${Math.ceil(eta / 60)} min`}  ·  next train`, active.route);
+          : `${active.dir.headsign}\n${eta < 60 ? `${eta} sec` : `${Math.ceil(eta / 60)} min`}  ·  next train${liveAlert ? "  ·  alert" : ""}`, active.route);
         void slot;
       });
       for (const t of visual.turnstiles) {
@@ -18127,7 +24994,7 @@ export function createGame(
           person.phase += dt * 11;
           const nu = person.group.position.z + (person.fleeU ?? 1) * dt * 3.4;
           const nv = person.group.position.x + (person.fleeV ?? 0) * dt * 3.4;
-          if (stationHeight(nu, nv) != null && Math.abs((stationHeight(nu, nv) ?? 0) - person.y) < 2.4) {
+          if (stationHeight(nu, nv, person.y) != null && Math.abs((stationHeight(nu, nv, person.y) ?? 0) - person.y) < 2.4) {
             person.group.position.z = nu; person.group.position.x = nv; person.u = nu; person.v = nv;
           }
           turnToward(person.group, Math.atan2(person.fleeV ?? 0, person.fleeU ?? 1), dt, 9);
@@ -18142,7 +25009,7 @@ export function createGame(
           const t = going ? cycle * 2 : (1 - cycle) * 2;
           const u = -39 + t * 21;
           person.group.visible = true;
-          person.group.position.set(gate.v, -6.5 + Math.abs(Math.sin(transitTime * 6 + i)) * 0.03, u);
+          person.group.position.set(gate.v, stationLevels(visual).M + Math.abs(Math.sin(transitTime * 6 + i)) * 0.03, u);
           turnToward(person.group, going ? 0 : Math.PI, dt, 5);
           person.phase += dt * 8;
           animatePersonWalk(person.group, person.phase, 1);
@@ -18156,7 +25023,7 @@ export function createGame(
         const slot = visual.slots[person.slot];
         const train = state.trains[person.slot];
         const dwelling = !!train && train.atStop != null && (train.doorOpen ?? 0) >= 0.65;
-        if (person.y < -10 && dwelling && slot) {
+        if (!mezzSide(person.y, visual) && dwelling && slot) {
           // Boarders go to an actual open door; nobody walks through the side.
           const doorU = STATION_DOOR_US.reduce((a, b) => Math.abs(b - person.u) < Math.abs(a - person.u) ? b : a, 0);
           const targetV = person.board ? slot.trackV : slot.edgeV + Math.sign(slot.edgeV - slot.trackV) * 2.2;
@@ -18166,7 +25033,7 @@ export function createGame(
           }
           person.group.position.y = person.y + bob;
           person.group.visible = !person.board || Math.abs(person.group.position.x - slot.trackV) > 0.8;
-        } else if (person.y < -10) {
+        } else if (!mezzSide(person.y, visual)) {
           person.group.visible = true;
           person.group.position.x += (person.v - person.group.position.x) * Math.min(1, dt * 0.5);
           person.group.position.z = person.u + Math.sin(transitTime * 0.22 + person.phase) * (i % 3 === 0 ? 4 : 0.6);
@@ -18201,12 +25068,13 @@ export function createGame(
       }
       updateTrainDoors(train, dt);
       placeTrain(train);
-      const center = trainPoint(train, 7.85);
+      const center = trainPoint(train, train.playerCarAlong ?? 7.85);
       trainFrame = { x: center.x, z: center.z, tx: center.dx, tz: center.dz };
       rotateWithRide(Math.atan2(center.dx, center.dz));
       if (!trainInterior) buildTrainInterior(train.route);
+      trainRideY = trainElevationAt(train);
       if (trainInterior) {
-        trainInterior.group.position.set(trainFrame.x, -13.05, trainFrame.z);
+        trainInterior.group.position.set(trainFrame.x, trainRideY, trainFrame.z);
         trainInterior.group.rotation.y = Math.atan2(center.dx, center.dz);
         for (const door of trainInterior.doors) {
           const q = train.doorOpen ?? 0; const open = door.userData.side === (train.doorSide ?? -1) ? q * q * (3 - 2 * q) * 0.6 : 0;
@@ -18252,7 +25120,7 @@ export function createGame(
             const b=r.group.getObjectByName("armL");if(b)b.rotation.x=-0.5;
           } else {
             const nearStop=train.atStop!=null||Math.abs((train.path.stopDists[train.nextStop]??9999)-train.dist)<90;
-            const target=nearStop?TRAIN_DOORS.reduce((a,b)=>Math.abs(b-r.homeU)<Math.abs(a-r.homeU)?b:a,0)+(r.homeU>0?-0.8:0.8):r.homeU;
+            const target=nearStop?TRAIN_DOORS.reduce((a,b)=>Math.abs(b-r.homeU)<Math.abs(a-r.homeU)?b:a,0)+Math.sign(r.homeU||1)*(0.85+Math.abs(r.homeU%1.7)*0.55):r.homeU;
             r.u+=(target-r.u)*Math.min(1,dt*0.5);r.v+=(r.homeV-r.v)*Math.min(1,dt*0.8);
             r.group.position.z=r.u;r.group.position.x=r.v;
             animatePersonWalk(r.group,r.phase*3,nearStop?0.4:0.08);
@@ -18261,17 +25129,41 @@ export function createGame(
           }
         }
       }
+      { // Bodies never merge: standing riders who drift to the same door
+        // queue shoulder to shoulder, seated riders keep their seats.
+        const rs = trainInterior?.riders ?? [];
+        for (let i = 0; i < rs.length; i++) for (let j = i + 1; j < rs.length; j++) {
+          const a = rs[i] as typeof rs[number], b = rs[j] as typeof rs[number];
+          if ((a.downT ?? 0) > 0 || (b.downT ?? 0) > 0) continue;
+          let du = b.u - a.u, dv = b.v - a.v; let d = Math.hypot(du, dv);
+          const min = a.seated && b.seated ? 0.55 : 0.66;
+          if (d >= min) continue;
+          if (d < 0.001) { du = 1; dv = 0.3; d = Math.hypot(du, dv); }
+          const push = (min - d) / 2;
+          if (!a.seated) { a.u = THREE.MathUtils.clamp(a.u - du / d * push, -7, 7); a.v = THREE.MathUtils.clamp(a.v - dv / d * push, -1.08, 1.08); }
+          if (!b.seated) { b.u = THREE.MathUtils.clamp(b.u + du / d * push, -7, 7); b.v = THREE.MathUtils.clamp(b.v + dv / d * push, -1.08, 1.08); }
+          a.group.position.z = a.u; a.group.position.x = a.v;
+          b.group.position.z = b.u; b.group.position.x = b.v;
+        }
+      }
       train.group.visible = false; // you are inside it
       pos.x = trainFrame.x + trainFrame.tx * transitState.u + trainFrame.tz * transitState.v;
       pos.z = trainFrame.z + trainFrame.tz * transitState.u - trainFrame.tx * transitState.v;
-      groundY = -13.05;
+      groundY = trainRideY;
       const focusIndex = train.atStop ?? Math.min(train.nextStop, train.dir.stops.length - 1);
       const focusDist = train.path.stopDists[focusIndex] ?? 0;
       const focus = train.dir.stops[focusIndex];
       tunnelDetails.position.z = -(((train.dist % 16) + 16) % 16);
       tunnelGroup.position.set(trainFrame.x, -13.9, trainFrame.z);
       tunnelGroup.rotation.y = Math.atan2(trainFrame.tx, trainFrame.tz);
-      tunnelGroup.visible = !focus || Math.abs(focusDist - train.dist) > 76;
+      tunnelGroup.visible = trainRideY < -1 && (!focus || Math.abs(focusDist - train.dist) > 76);
+      elGroup.visible = trainRideY >= -1;
+      if (elGroup.visible) {
+        elDetails.position.z = -(((train.dist % 16) + 16) % 16);
+        elGroup.position.set(trainFrame.x, trainRideY - 0.85, trainFrame.z);
+        elGroup.rotation.y = Math.atan2(trainFrame.tx, trainFrame.tz);
+        if (stationVisual && !stationVisual.elevated) stationVisual.group.visible = false;
+      }
       if (focus && Math.abs(focusDist - train.dist) < 185) {
         const visual = buildStation(focus.id);
         const slotIndex = visual?.slots.findIndex((x) => x.services.some((y) => y.route.id === train.route.id && y.dir.direction === train.dir.direction)) ?? -1;
@@ -18322,9 +25214,9 @@ export function createGame(
       const visual = stationVisual;
       const y = stationHeight(state.u, state.v) ?? -13;
       let detail = "Mezzanine · stairs to each platform, direction by side";
-      if (state.u < -30 && y > -9) detail = "Down the stairs, through a turnstile";
+      if (state.u < -30 && mezzSide(y, visual)) detail = visual?.elevated ? "Up the stairs, through a turnstile" : "Down the stairs, through a turnstile";
       else if (visual?.hasTransfer && state.v > 9) detail = "Transfer passage · walk to a signed branch";
-      else if (y < -10 && visual) {
+      else if (!mezzSide(y, visual) && visual) {
         const near = visual.slots
           .map((slot, i) => ({ slot, train: state.trains[i], d: Math.abs(state.v - slot.edgeV) }))
           .filter((x) => Math.sign(state.v) === x.slot.side)
@@ -18337,9 +25229,11 @@ export function createGame(
           detail = t.atStop === stopIndex
             ? (t.doorOpen ?? 0) >= 0.65 ? `${kind}${t.route.name} to ${t.dir.headsign} · doors open, walk through a doorway` : `${kind}${t.route.name} to ${t.dir.headsign} · doors closing`
             : `${kind}${t.route.name} to ${t.dir.headsign} · next train ${eta < 60 ? `${eta} sec` : `${Math.ceil(eta / 60)} min`}`;
+          const liveAlert = alertForRoute("subway", t.route.id, t.route.name);
+          if (liveAlert) detail += ` · MTA now: ${liveAlert.headline}`;
         }
       }
-      return { title: station?.name ?? "Subway station", detail, actions: [] };
+      return { title: station?.name ?? "Subway station", detail, actions: transitPropActions() };
     }
     if (transitState?.kind === "train") {
       const train = transitState.vehicle;
@@ -18347,7 +25241,7 @@ export function createGame(
       return {
         title: `${train.route.name} train · ${train.dir.headsign}`,
         detail: train.atStop != null ? (train.doorOpen ?? 0) >= 0.65 ? `Stopped at ${next?.name} · doors open, walk out through a doorway` : `Stopped at ${next?.name} · doors closing` : `Next stop ${next?.name} · doors open at the station`,
-        actions: rideActions("train"),
+        actions: [...transitPropActions(), ...rideActions("train")],
       };
     }
     if (transitState?.kind === "bus") {
@@ -18356,8 +25250,10 @@ export function createGame(
       const stoppedOpen = bus.atStop != null || ((bus.doorOpen ?? 0) >= 0.65 && Math.abs(bus.speed) < 0.25);
       return {
         title: `${bus.route.name} bus · ${bus.dir.headsign}`,
-        detail: bus.atStop != null ? (bus.doorOpen ?? 0) >= 0.65 ? `Stopped at ${next?.name} · doors open, walk out` : `Stopped at ${next?.name} · doors ${bus.dwell > 1.35 ? "opening" : "closing"}` : stoppedOpen ? "Stopped · doors open, walk out" : `Next stop ${next?.name}${transitState.requestStop ? " · stop requested" : ""}`,
+        detail: (bus.atStop != null ? (bus.doorOpen ?? 0) >= 0.65 ? `Stopped at ${next?.name} · doors open, walk out` : `Stopped at ${next?.name} · doors ${bus.dwell > 1.35 ? "opening" : "closing"}` : stoppedOpen ? "Stopped · doors open, walk out" : `Next stop ${next?.name}${transitState.requestStop ? " · stop requested" : ""}`) +
+          (() => { const a = alertForRoute("bus", bus.route.id, bus.route.name); return a ? ` · MTA now: ${a.headline}` : ""; })(),
         actions: [
+          ...transitPropActions(),
           ...rideActions("bus"),
           ...(stoppedOpen ? [{ id: "alight-bus", label: "Get off here" }, { id: "take-bus", label: "Take the wheel — drive this bus" }]
             : transitState.requestStop ? [] : [{ id: "request-stop", label: "Get off at next stop" }]),
@@ -18379,6 +25275,56 @@ export function createGame(
     }
     if (transitState?.kind === "tram") {
       return { title: "Roosevelt Island Tram", detail: transitState.from ? "Crossing to East 59th Street" : "Crossing to Roosevelt Island", actions: [] };
+    }
+    if (transitState?.kind === "waitingFerry") {
+      const wanted = transitState.end;
+      const end = FERRY_TERMINALS[wanted] as (typeof FERRY_TERMINALS)[number];
+      const incoming = [ferryPose(0), ferryPose(1)].filter((p) => p.to === wanted || p.dwelling === wanted);
+      const eta = Math.max(0, Math.round(Math.min(...incoming.map((p) => p.dwelling >= 0 ? 0 : p.eta))));
+      return { title: end.name,
+        detail: `Waiting for the orange boat · about ${eta} sec in game service · DOT's real boats: free, 25 minutes, every 30 and every 15-20 in the rush`,
+        actions: [{ id: "cancel-wait", label: "Never mind" }] };
+    }
+    if (transitState?.kind === "ferry") {
+      const p = ferryPose(transitState.boat);
+      const dest = FERRY_TERMINALS[p.to] as (typeof FERRY_TERMINALS)[number];
+      const liberty = Math.hypot(pos.x + 4975, pos.z - 7659);
+      return {
+        title: `${FERRY_NAMES[transitState.boat]} · Staten Island Ferry`,
+        detail: p.dwelling >= 0 && p.dwelling !== transitState.from
+          ? `Docked at ${(FERRY_TERMINALS[p.dwelling] as (typeof FERRY_TERMINALS)[number]).name} · everyone gets off`
+          : p.under
+            ? `Crossing to ${dest.short} · ${Math.ceil(p.eta)} sec in game service${liberty < 2600 ? " · Liberty off the rail" : " · harbor, skyline, gulls"} · walk the upper deck`
+            : `Boarding at ${(FERRY_TERMINALS[transitState.from] as (typeof FERRY_TERMINALS)[number]).short} · casting off in ${Math.ceil(p.eta)} sec`,
+        actions: [
+          ...transitPropActions(),
+          ...(seatState?.kind === "ferry" ? [{ id: "stand-seat", label: "Stand up" }]
+            : nearestFerryBench() ? [{ id: "sit-seat", label: "Sit on the deck bench · regain energy" }] : []),
+          ...(p.dwelling >= 0 && p.dwelling !== transitState.from
+            ? [{ id: "ferry-off", label: "Get off at the terminal" }] : []),
+        ],
+      };
+    }
+    if (!transitState && !driving) {
+      // Anywhere on terminal ground — entrance, plaza, bus side or the
+      // waterfront by the slip — not one invisible 62 m circle hundreds
+      // of meters from the boat. Watching it arrive is enough.
+      const terminal = [0, 1].findIndex((end) => ferryTerminalDist(end, pos.x, pos.z) < 78);
+      if (terminal >= 0) {
+        const t = FERRY_TERMINALS[terminal] as (typeof FERRY_TERMINALS)[number];
+        const dest = FERRY_TERMINALS[1 - terminal] as (typeof FERRY_TERMINALS)[number];
+        const poses = [ferryPose(0), ferryPose(1)];
+        const docked = poses.some((p) => p.dwelling === terminal);
+        const incoming = poses.filter((p) => p.to === terminal && p.dwelling < 0);
+        const eta = incoming.length ? Math.max(0, Math.round(Math.min(...incoming.map((p) => p.eta)))) : null;
+        const ride = liveCity?.nearby.ferryRidership;
+        return {
+          title: t.name,
+          detail: `${docked ? "Orange boat in the slip — boarding now" : `Next orange boat${eta != null ? ` in about ${eta} sec` : " crossing the harbor"}`} · tap ${docked ? "Board" : "Wait here"} · free to ${dest.short} · DOT: 25 minutes real, every 30, 15-20 in the rush${ride ? ` · ${ride.date} ridership ${(terminal ? ride.stGeorge : ride.whitehall)?.toLocaleString() ?? "?"}` : ""}`,
+          actions: [{ id: `ferry:${terminal}`, label: docked ? `Board the ferry to ${dest.short}` : `Wait here for the ferry to ${dest.short}` }],
+          selected: 0,
+        };
+      }
     }
     if (!transitState && !driving && groundY < 4 &&
         Math.hypot(pos.x - WHEEL.x, pos.z - (WHEEL.z + 5.2)) < 17) {
@@ -18451,6 +25397,8 @@ export function createGame(
               ? [{ id: "talk-ballplayer", label: `Talk to ${q.label}` }] : []; })(),
           ...(Math.hypot(stadium.x - pos.x, stadium.z + 33.6 - pos.z) < 9 ? [{ id: "first-pitch", label: "Throw the first pitch" }] : []),
           ...(Math.hypot(stadium.x - pos.x, stadium.z + 52 - pos.z) < 9 ? [{ id: "run-bases", label: "Run the bases" }] : []),
+          ...(Math.hypot(stadium.x - pos.x, stadium.z + 33.6 - pos.z) < 11 ? [{ id: "take-baseball", label: "Take a baseball · throw it anywhere" }] : []),
+          ...(Math.hypot(stadium.x - pos.x, stadium.z + 52 - pos.z) < 13 ? [{ id: "take-bat", label: "Take a bat · swing or throw it" }] : []),
         ],
         selected: 0,
       };
@@ -18459,11 +25407,14 @@ export function createGame(
     const busEntries = nearbyBusEntries(pos.x, pos.z, 34);
     const actions: NonNullable<HudUpdate["transit"]>["actions"] = [];
     let title = ""; let detail = "";
-    if (station && station.d < 48) {
-      const lines = linesAtComplex(stationComplex(station.id));
+    if (station && station.d < 55) {
+      const choices = stationChoicesAt(pos.x, pos.z);
       title = station.name;
-      detail = `Subway · ${lines.map((x) => x.name).join(" ")} · walk down the green-railed stairs`;
-      actions.push({ id: "enter-station", label: "Enter station" });
+      detail = choices.length > 1
+        ? `Subway complex · ${choices.map((st) => `${ELEVATED_STOPS.has(st.id) ? "elevated" : "underground"} ${linesAtStationId(st.id).map((x) => x.name).join(" ")}`).join(" · ")}`
+        : `Subway · ${linesAtStationId(station.id).map((x) => x.name).join(" ")} · ${ELEVATED_STOPS.has(station.id) ? "walk up to the elevated platform" : "walk down the green-railed stairs"}`;
+      for (const st of choices) actions.push({ id: `enter-station:${st.id}`,
+        label: `${ELEVATED_STOPS.has(st.id) ? "Up to elevated" : "Down to"} ${linesAtStationId(st.id).map((x) => x.name).join("/")} · ${st.name}` });
     }
     if (busEntries.length) {
       const first = busEntries[0] as BusEntry;
@@ -18698,15 +25649,41 @@ export function createGame(
   };
 
   const collideBuildings = (car: CarBody, dt: number) => {
+    // The ferry hulls are static steel to a vehicle too: nobody drives
+    // through the Alice Austen on the pier.
+    if (car.y < 6 && Math.hypot(car.x + 4900, car.z - 9600) < 6200) {
+      for (const p of [ferryPose(0), ferryPose(1)]) {
+        if (Math.abs(car.x - p.x) > 80 || Math.abs(car.z - p.z) > 80) continue;
+        const c = Math.cos(p.rot), sn = Math.sin(p.rot);
+        for (const circle of carCircles(car)) {
+          const dx = circle.x - p.x, dz = circle.z - p.z;
+          const lx = dx * c - dz * sn, lz = dx * sn + dz * c;
+          const halfW = Math.abs(lz) > 36 ? 5.2 : Math.abs(lz) > 30 ? 7.6 : 9.7;
+          const ex = halfW + circle.r, ez = 46 + circle.r;
+          if (Math.abs(lx) >= ex || Math.abs(lz) >= ez) continue;
+          const side = ex - Math.abs(lx) < ez - Math.abs(lz);
+          const sign = side ? (lx < 0 ? -1 : 1) : (lz < 0 ? -1 : 1);
+          const contact: Contact = side
+            ? { nx: sign * c, nz: -sign * sn, penetration: ex - Math.abs(lx), px: circle.x, pz: circle.z }
+            : { nx: sign * sn, nz: sign * c, penetration: ez - Math.abs(lz), px: circle.x, pz: circle.z };
+          const impact = resolveStatic(car, contact, 0.12, 0.5);
+          if (impact > 1.3) {
+            const amount = impactAmount(impact, 1.1);
+            damageCar(car, contact.px, contact.pz, amount);
+            impactFeedback(car, contact.px, contact.pz, contact.nx, contact.nz, amount + impact / 22, "building");
+          }
+        }
+      }
+    }
     for (let pass = 0; pass < 2; pass++) {
       for (const circle of carCircles(car)) {
         for (const tile of tilesNear(circle.x, circle.z, 60)) {
           for (const p of polysNear(tile, circle.x, circle.z)) {
-            if (car.y > p.height - 0.6 || (p.minHeight ?? 0) > car.y + 3) continue;
+            if (p.hidden || car.y > p.height - 0.6 || (p.minHeight ?? 0) > car.y + 3) continue;
             if (circle.x < p.minX - circle.r || circle.x > p.maxX + circle.r ||
                 circle.z < p.minZ - circle.r || circle.z > p.maxZ + circle.r) continue;
-            const c = closestOnPoly(circle.x, circle.z, p.pts);
-            const inside = pointInPoly(circle.x, circle.z, p.pts);
+            const c = closestOnBuilding(circle.x, circle.z, p);
+            const inside = pointInBuilding(circle.x, circle.z, p);
             let contact: Contact | null = null;
             if (inside) {
               const len = Math.hypot(c.x - circle.x, c.z - circle.z) || 1;
@@ -18773,6 +25750,29 @@ export function createGame(
 
   const collideProps = (car: CarBody) => {
     refreshDockSolids();
+    // Ramp barriers, bridge rails and deck edges are solid to a car at
+    // their own level — feet always collided with them, bumpers clipped
+    // straight through. A deck overhead is not a wall in the underpass.
+    for (const circle of carCircles(car)) {
+      for (const tile of tilesNear(circle.x, circle.z, 30)) {
+        for (const r of railingsNear(tile, circle.x, circle.z)) {
+          if (circle.x < Math.min(r.ax, r.bx) - 2 || circle.x > Math.max(r.ax, r.bx) + 2 ||
+              circle.z < Math.min(r.az, r.bz) - 2 || circle.z > Math.max(r.az, r.bz) + 2) continue;
+          const c = closestOnSegment(circle.x, circle.z, r.ax, r.az, r.bx, r.bz);
+          const railY = r.ay + (r.by - r.ay) * c.t;
+          if (railY > car.y + 2.3 || railY + r.top < car.y + 0.25) continue;
+          if (c.dist >= circle.r + 0.12 || c.dist <= 0.0001) continue;
+          const contact: Contact = { nx: (circle.x - c.x) / c.dist, nz: (circle.z - c.z) / c.dist,
+            penetration: circle.r + 0.12 - c.dist, px: c.x, pz: c.z };
+          const impact = resolveStatic(car, contact, 0.18, 0.35);
+          if (impact > 1.3) {
+            const amount = impactAmount(impact, 0.95);
+            damageCar(car, contact.px, contact.pz, amount);
+            impactFeedback(car, contact.px, contact.pz, contact.nx, contact.nz, amount + impact / 22, "prop");
+          }
+        }
+      }
+    }
     // Foliage yields at a price: a bike is slowed hard, a car flattens
     // through with a rustle and a thud, nothing passes silently.
     if (car.y < 4) for (const tile of tilesNear(car.x, car.z, 25)) for (const f of tile.foliage) {
@@ -18815,6 +25815,10 @@ export function createGame(
       const solids: { x: number; z: number; rot: number; hw: number; hd: number; vendor?: Vendor }[] = [
         ...allVendors().map((v) => ({ x: v.x, z: v.z, rot: v.rot, hw: v.kind === "newsstand" ? 1.85 : 1.62, hd: v.kind === "newsstand" ? 1.05 : 0.78, vendor: v })),
         ...dockSolids,
+        // LinkNYC kiosks, market tables, sign posts and event signs were
+        // solid to feet but ghostly to bumpers — a kiosk through the roof.
+        ...liveSolids,
+        ...eventColliders.filter((c) => c.r >= 0.34).map((c) => ({ x: c.x, z: c.z, rot: 0, hw: c.r, hd: c.r })),
       ];
       for (const q of solids) {
         if (Math.hypot(q.x - circle.x, q.z - circle.z) > q.hw + q.hd + circle.r + 2) continue;
@@ -19261,6 +26265,15 @@ export function createGame(
           considerPoint(circle.x, circle.z, circle.r, speedAlong, isPlayer);
         }
       };
+      // A permitted closure is a wall of barricades, and traffic treats
+      // it like one: queue up, honk about the parade like everybody else.
+      for (const closure of streetClosures) {
+        if (closure.full && Math.abs(closure.x - car.x) < 40 && Math.abs(closure.z - car.z) < 40) {
+          for (let off = -closure.width / 2 + 1.4; off <= closure.width / 2 - 0.7; off += 2.8) {
+            considerPoint(closure.x + closure.nx * off, closure.z + closure.nz * off, 1.25, 0);
+          }
+        }
+      }
       // Find a dead, nearly stopped wreck in this lane early enough for a
       // normal lane change, rather than discovering it at the bumper.
       let deadAhead: CarBody | null = null;
@@ -19477,7 +26490,7 @@ export function createGame(
     const gas = pedals.gas || keyActive("KeyW") || keyActive("ArrowUp");
     const brake = pedals.brake || keyActive("KeyS") || keyActive("ArrowDown") || keyActive("Space");
     const steerWant = THREE.MathUtils.clamp(
-      touchSteer +
+      touchSteer + (reduced ? 0 : Math.sin(performance.now() / 620) * 0.22 * impairmentLevel()) +
         (keyActive("KeyD") || keyActive("ArrowRight") ? 1 : 0) -
         (keyActive("KeyA") || keyActive("ArrowLeft") ? 1 : 0),
       -1, 1,
@@ -19938,30 +26951,48 @@ export function createGame(
         }
       }
     }
-    // Buses are solid to driven vehicles as well: push out, lose the
-    // normal velocity, keep the damage.
+    // Buses are solid oriented boxes to driven vehicles. Sparse circles
+    // left scalloped gaps along both long sides, exactly where a crossing
+    // bus nose could enter a perpendicular player bus before contact.
     for (const car of active) {
       for (const bus of buses) {
-        if (Math.abs(car.y - bus.group.position.y) > 4 || Math.hypot(car.x - bus.group.position.x, car.z - bus.group.position.z) > 11) continue;
-        const fx = Math.sin(bus.group.rotation.y), fz = Math.cos(bus.group.rotation.y);
-        const circles = [-4.6, -1.6, 1.6, 4.6].map((u) => ({ x: bus.group.position.x + fx * u, z: bus.group.position.z + fz * u, r: 1.45 }));
-        for (const ca of carCircles(car)) for (const cb of circles) {
-          const dx = ca.x - cb.x, dz = ca.z - cb.z;
-          const d = Math.hypot(dx, dz), min = ca.r + cb.r;
-          if (d >= min) continue;
-          const nx = d > 0.001 ? dx / d : 1, nz = d > 0.001 ? dz / d : 0;
-          const vn = car.vx * nx + car.vz * nz;
-          car.x += nx * (min - d + 0.02); car.z += nz * (min - d + 0.02);
-          if (vn < 0) {
-            car.vx -= vn * 1.1 * nx; car.vz -= vn * 1.1 * nz;
-            if (-vn > 1.2) {
-              damageCar(car, cb.x + nx * cb.r, cb.z + nz * cb.r, impactAmount(-vn, 1.0));
-              impactFeedback(car, cb.x + nx * cb.r, cb.z + nz * cb.r, nx, nz, Math.min(1, -vn / 12), "car");
-              if (car === driving) reportCrime(car.x, car.z, "hitting a bus", { police: 0.9, crowd: 0.6, some: 0.35, none: 0.15 });
-            }
-          }
-          bus.speed = 0;
+        if (Math.abs(car.y - bus.group.position.y) > 4 || Math.hypot(car.x - bus.group.position.x, car.z - bus.group.position.z) > 15) continue;
+        const a = { x: car.x, z: car.z, rot: car.rot,
+          hl: car.bus ? 6.2 : car.vehicleType ? 1.05 : car.suv ? 2.55 : 2.4,
+          hw: car.bus ? 1.38 : car.vehicleType ? 0.38 : car.suv ? 1.02 : 0.96 };
+        const b = { x: bus.group.position.x, z: bus.group.position.z, rot: bus.group.rotation.y, hl: 6.2, hw: 1.38 };
+        const axes = [a, b].flatMap((q) => [
+          { x: Math.sin(q.rot), z: Math.cos(q.rot) },
+          { x: Math.cos(q.rot), z: -Math.sin(q.rot) },
+        ]);
+        const radius = (q: typeof a, ax: { x: number; z: number }) =>
+          Math.abs((Math.sin(q.rot) * ax.x + Math.cos(q.rot) * ax.z) * q.hl) +
+          Math.abs((Math.cos(q.rot) * ax.x - Math.sin(q.rot) * ax.z) * q.hw);
+        let best: { x: number; z: number; depth: number } | null = null;
+        let separated = false;
+        for (const ax of axes) {
+          const delta = (a.x - b.x) * ax.x + (a.z - b.z) * ax.z;
+          const depth = radius(a, ax) + radius(b, ax) + 0.025 - Math.abs(delta);
+          if (depth <= 0) { separated = true; break; }
+          const sign = delta < 0 ? -1 : 1;
+          if (!best || depth < best.depth) best = { x: ax.x * sign, z: ax.z * sign, depth };
         }
+        if (separated || !best) continue;
+        const nx = best.x, nz = best.z;
+        const busVx = Math.sin(b.rot) * bus.speed, busVz = Math.cos(b.rot) * bus.speed;
+        const vn = (car.vx - busVx) * nx + (car.vz - busVz) * nz;
+        car.x += nx * best.depth; car.z += nz * best.depth;
+        if (vn < 0) {
+          car.vx -= vn * 1.08 * nx; car.vz -= vn * 1.08 * nz;
+          car.angVel += ((b.z - car.z) * nx - (b.x - car.x) * nz) * Math.min(0.025, -vn * 0.002);
+          if (-vn > 1.2) {
+            const cx = car.x - nx * a.hw, cz = car.z - nz * a.hw;
+            damageCar(car, cx, cz, impactAmount(-vn, 1.0));
+            impactFeedback(car, cx, cz, nx, nz, Math.min(1, -vn / 12), "car");
+            if (car === driving) reportCrime(car.x, car.z, "hitting a bus", { police: 0.9, crowd: 0.6, some: 0.35, none: 0.15 });
+          }
+        }
+        bus.speed = 0;
       }
     }
     collideRiders();
@@ -20166,11 +27197,11 @@ export function createGame(
         for (const p of polysNear(tile, pos.x, pos.z)) {
           // The modeled ballpark walls/railings govern; the raw mapped
           // footprint would seal the gate and field it replaces.
-          if (p.name === "Yankee Stadium" || p.name === "Citi Field") continue;
-          if (groundY > p.height - 0.6) continue;
+          if (p.hidden || p.name === "Yankee Stadium" || p.name === "Citi Field") continue;
+          if (groundY > p.height - 0.6 || (p.minHeight ?? 0) > groundY + 2.2) continue;
           if (pos.x < p.minX - radius || pos.x > p.maxX + radius || pos.z < p.minZ - radius || pos.z > p.maxZ + radius) continue;
-          const c = closestOnPoly(pos.x, pos.z, p.pts);
-          if (pointInPoly(pos.x, pos.z, p.pts)) {
+          const c = closestOnBuilding(pos.x, pos.z, p);
+          if (pointInBuilding(pos.x, pos.z, p)) {
             const dx = c.x - pos.x, dz = c.z - pos.z;
             const len = Math.hypot(dx, dz) || 1;
             pos.x = c.x + (dx / len) * (radius + 0.02);
@@ -20220,6 +27251,7 @@ export function createGame(
           if (Math.abs(car.y - groundY) > 4 || Math.abs(car.x - pos.x) > 5 || Math.abs(car.z - pos.z) > 5) continue;
           for (const c of carCircles(car)) push(c.x, c.z, c.r);
         }
+        for (const c of eventColliders) if (Math.abs(c.x-pos.x)<5&&Math.abs(c.z-pos.z)<5) push(c.x,c.z,c.r);
         for (const car of trafficCars) {
           if (!car.route || Math.abs(car.y - groundY) > 4 || Math.abs(car.x - pos.x) > 5 || Math.abs(car.z - pos.z) > 5) continue;
           for (const c of carCircles(car)) push(c.x, c.z, c.r);
@@ -20362,10 +27394,14 @@ export function createGame(
   // planned to or not, hits the street, scrambles up, and either protests
   // at the car or runs. Riders get the same treatment off two wheels.
   const ejected: { g: THREE.Group; x: number; z: number; y: number; dx: number; dz: number; t: number; angry: boolean; rot: number; hitT?: number }[] = [];
-  const ejectDriver = (x: number, z: number, y: number, rot: number) => {
-    const g = simplePerson(passengerColors[Math.floor(Math.random() * passengerColors.length)] ?? 0x333333,
+  const ejectDriver = (x: number, z: number, y: number, rot: number, existing?: THREE.Group) => {
+    // A visible rider is never replaced by a random person: bike takeover
+    // passes the exact group that was on the bike, helmet and all. Only a
+    // traffic-car driver, who was not separately rendered, is created here.
+    const g = existing ?? simplePerson(passengerColors[Math.floor(Math.random() * passengerColors.length)] ?? 0x333333,
       [0xe8c39a, 0xc99a78, 0x8a5c40, 0x5f3d2c][Math.floor(Math.random() * 4)]);
-    scene.add(g);
+    if (!g.parent) scene.add(g);
+    g.visible = true; animatePersonWalk(g, 0, 0);
     const rx = Math.cos(rot), rz = -Math.sin(rot);
     ejected.push({ g, x: x - rx * 0.6, z: z - rz * 0.6, y, dx: -rx, dz: -rz, t: 0, angry: Math.random() < 0.55, rot });
     reportCrime(x, z, "carjacking", { police: 1.7, crowd: 1.25, some: 1.0, none: 0.9 });
@@ -20835,7 +27871,7 @@ export function createGame(
     const l = Math.hypot(vx, vz) || 1;
     if (person) {
       scene.attach(person);
-      person.visible = true;
+      person.visible = true; animatePersonWalk(person, 0, 0);
       ejected.push({ g: person, x, z, y, dx: vx / l, dz: vz / l, t: 0, angry: Math.random() < 0.65, rot });
     }
     const bike = makeTwoWheeler(rider.type, x, z, y, rot, rider.g);
@@ -21171,7 +28207,7 @@ export function createGame(
         if (q >= 1) {
           wheelAngle = wheelRide.startAngle + Math.PI * 2;
           wheelRide = null; wheelBoarding = false; wheelCooldown = 6; wheelHold = 2.5; wheelSpeed = 0;
-          pos.x = WHEEL.x + 3; pos.z = WHEEL.z + 6.5; pos.y = 0; vy = 0; groundY = 1.18;
+          pos.x = WHEEL.x + 3; pos.z = WHEEL.z + 6.5; pos.y = 0; vy = 0; groundY = 1.18; safeLanding();
           blob.visible = true; say("Back at the platform — Coney Island from 150 feet.", 4);
         }
       } else {
@@ -21241,7 +28277,10 @@ export function createGame(
       if(c.dist<4){ c.dist=4; c.dir=1; } else if(c.dist>c.route.total-4){ c.dist=c.route.total-4; c.dir=-1; }
       c.offX=(c.offX??0)*Math.max(0,1-dt*1.4); c.offZ=(c.offZ??0)*Math.max(0,1-dt*1.4);
       const p=pointAt(c.route.line,c.dist); const dx=p.dx*c.dir, dz=p.dz*c.dir;
-      c.g.position.set(p.x-dz*c.offset+(c.offX??0),elevationAt(c.route.line,c.route.ys,c.dist)+c.route.yOff,p.z+dx*c.offset+(c.offZ??0));
+      { const rx=p.x-dz*c.offset+(c.offX??0), rz=p.z+dx*c.offset+(c.offZ??0);
+        const ry=elevationAt(c.route.line,c.route.ys,c.dist)+c.route.yOff;
+        const surf=surfaceAt(rx,rz,ry,true)?.y;
+        c.g.position.set(rx,surf!=null&&Math.abs(surf-ry)<1.4?surf:ry,rz); }
       c.g.rotation.y=Math.atan2(dx,dz);
       { const legs=c.g.userData.riderLegs as (THREE.Object3D|undefined)[]|undefined;
         if(legs?.[0]&&legs[1]){ const ph=c.dist*2.4, amp=Math.min(1,c.speed/1.5);
@@ -21284,7 +28323,7 @@ export function createGame(
               if(c.dist<closest.dist) closest={dist:c.dist,at:carried+c.t*segLen};
               carried+=segLen;
             }
-            if(closest.dist>26||Math.abs(elevationAt(route.line,route.ys,closest.at)+roadSurfaceY(route.cls)-m.g.position.y)>3.6) continue;
+            if(closest.dist>(inPlayerView(m.g.position.x,m.g.position.z)?11:26)||Math.abs(elevationAt(route.line,route.ys,closest.at)+roadSurfaceY(route.cls)-m.g.position.y)>3.6) continue;
             for(const dir of route.oneway!==0?[route.oneway]:[1,-1]){
               const ahead=dir>0?route.total-closest.at:closest.at;
               if(ahead<36) continue;
@@ -21304,7 +28343,8 @@ export function createGame(
               const at=pointAt(best.route.line,dist), dx=at.dx*best.dir, dz=at.dz*best.dir;
               const y=elevationAt(best.route.line,best.route.ys,dist)+roadSurfaceY(best.route.cls);
               if(!riderSpotClear(at.x-dz*lane,at.z+dx*lane,y,m,0.8)) continue;
-              m.route=best.route; m.dir=best.dir; m.dist=dist; m.lane=lane; m.offX=0; m.offZ=0; moved=true;
+              m.route=best.route; m.dir=best.dir; m.dist=dist; m.lane=lane;
+              m.offX=m.g.position.x-(at.x-dz*lane); m.offZ=m.g.position.z-(at.z+dx*lane); moved=true;
               break outer;
             }
           }
@@ -21317,7 +28357,10 @@ export function createGame(
       }
       m.offX=(m.offX??0)*Math.max(0,1-dt*1.2); m.offZ=(m.offZ??0)*Math.max(0,1-dt*1.2);
       const p=pointAt(m.route.line,THREE.MathUtils.clamp(m.dist,2,m.route.total-2)); const dx=p.dx*m.dir, dz=p.dz*m.dir;
-      m.g.position.set(p.x-dz*m.lane+(m.offX??0),elevationAt(m.route.line,m.route.ys,m.dist)+roadSurfaceY(m.route.cls),p.z+dx*m.lane+(m.offZ??0));
+      { const rx=p.x-dz*m.lane+(m.offX??0), rz=p.z+dx*m.lane+(m.offZ??0);
+        const ry=elevationAt(m.route.line,m.route.ys,m.dist)+roadSurfaceY(m.route.cls);
+        const surf=surfaceAt(rx,rz,ry,true)?.y;
+        m.g.position.set(rx,surf!=null&&Math.abs(surf-ry)<1.4?surf:ry,rz); }
       m.g.rotation.y=Math.atan2(dx,dz); }
     rideTimer-=dt; if(rideTimer>0||transitState) return; rideTimer=1.2;
     // Parked two-wheelers at real sidewalk samples near the player
@@ -21366,7 +28409,7 @@ export function createGame(
         const pool=commercial.length?commercial:routes;
         for(let attempt=0;have<want&&attempt<55&&pool.length;attempt++){
           const s=pool[Math.floor(Math.random()*pool.length)] as typeof pool[number];
-          if(Math.hypot(s.x-pos.x,s.z-pos.z)<150&&inPlayerView(s.x,s.z)) continue;
+          if(inPlayerView(s.x,s.z,280)) continue;
           const centers=laneCenters(s.route);
           const dir=s.route.oneway!==0?s.route.oneway:(Math.random()<0.5?1:-1);
           const dist=THREE.MathUtils.clamp(s.dist,8,s.route.total-8);
@@ -21394,9 +28437,9 @@ export function createGame(
       for(let n=0;cyclists.length<target&&n<28&&rideSamples.length;n++){
         const pool=bridge.length&&Math.random()<0.72?bridge:cycle.length&&Math.random()<0.65?cycle:rideSamples;
         const s=pool[Math.floor(Math.random()*pool.length)] as PedSample;
-        if(Math.hypot(s.x-pos.x,s.z-pos.z)<130&&inPlayerView(s.x,s.z)) continue;
+        if(inPlayerView(s.x,s.z,300)) continue;
         const dir=cyclists.length%2?1:-1;
-        const offset=Math.min(0.8,Math.max(0.35,s.route.halfWidth*0.55));
+        const offset=Math.min(0.65,Math.max(0.18,s.route.halfWidth*0.34));
         const p=pointAt(s.route.line,s.dist); const dx=p.dx*dir,dz=p.dz*dir;
         const y=elevationAt(s.route.line,s.route.ys,s.dist)+s.route.yOff;
         if(!riderSpotClear(p.x-dz*offset,p.z+dx*offset,y,undefined,0.8)) continue;
@@ -21509,7 +28552,9 @@ export function createGame(
       if(taken){
         const {x,y,z}=taken.g.position; const rot=taken.g.rotation.y;
         if(moto>=0) motoTraffic.splice(moto,1); else cyclists.splice(cyc,1);
-        ejectDriver(x,z,y,rot);
+        const person=taken.g.getObjectByName("rider") as THREE.Group | undefined;
+        if(person) scene.attach(person);
+        ejectDriver(x,z,y,rot,person);
         enterDynamic(makeTwoWheeler(taken.type,x,z,y,rot,taken.g));
         return;
       }
@@ -21542,12 +28587,16 @@ export function createGame(
     player.root.rotation.set(0, facing, 0);
     if (transitState?.kind === "station") for (const t of transitState.trains) if (t) disposeGroup(t.group);
     if (transitState?.kind === "train") disposeGroup(transitState.vehicle.group);
-    transitState = null; tunnelGroup.visible = false;
+    transitState = null; tunnelGroup.visible = false; elGroup.visible = false;
     if (interiorState) { disposeGroup(interiorState.group); interiorState = null; }
-    swimming = false; blob.visible = true; lastGroundY = 0;
     if (stationVisual) stationVisual.group.visible = false;
-    player.root.visible = true;
+    // Exit first, reset last: leaving a water vehicle deliberately puts
+    // the player in the river, and that side effect must never survive a
+    // teleport or respawn onto land (the invisible swimmer on Water St).
     if (driving) exitCar();
+    swimming = false; swimEnergy = 100; blob.visible = true; lastGroundY = 0;
+    player.root.visible = true; player.root.rotation.set(0, facing, 0);
+    player.torso.rotation.set(0, 0, 0); player.head.rotation.set(0, 0, 0);
     pos.x = x; pos.z = z; pos.y = 0; vy = 0;
     clampRegion(pos, 4);
     groundY = knownY ?? surfaceAt(pos.x, pos.z, 0)?.y ?? 0;
@@ -21565,7 +28614,7 @@ export function createGame(
    * camera comes with the point, out in the street looking at the place
    * you asked for. */
   const arrivalPoint = (
-    x: number, z: number,
+    x: number, z: number, destination = "",
   ): { x: number; z: number; y: number; camYaw: number; facing: number } => {
     const classPenalty: Record<string, number> = {
       primary: 0, secondary: 2, pedestrian: 5, tertiary: 6,
@@ -21597,6 +28646,26 @@ export function createGame(
       // Never inside a monument: big solid colliders are walls, not landings.
       tilesNear(px, pz, 40).every((tile) => tile.colliders.every((c) =>
         (c.h ?? 4) < 6 || Math.hypot(c.x - px, c.z - pz) > c.r + 2.5));
+    // A named place or street address lands at the entrance that was
+    // actually allocated for it, facing its sign — not on the avenue
+    // around the corner because that road outranked its own street.
+    if (destination.trim()) {
+      const norm = (v?: string | null) => (v ?? "").toLowerCase().replace(/\b(st|street)\b/g,"street")
+        .replace(/\b(ave|av|avenue)\b/g,"avenue").replace(/[^a-z0-9]+/g," ").trim();
+      const wanted = norm(destination);
+      const matches = tilesNear(x,z,180).flatMap((t)=>t.places).map((q)=>{
+        const name=norm(q.place.name), addr=norm(q.place.address), d=Math.hypot(q.place.x-x,q.place.z-z);
+        const score=(name && wanted.includes(name)?0:1000)+(addr && wanted.includes(addr)?-500:0)+d;
+        return {q,d,score,hit:(!!name&&wanted.includes(name))||(!!addr&&wanted.includes(addr))};
+      }).filter((m)=>m.hit&&m.d<180).sort((a,b)=>a.score-b.score);
+      const m=matches[0];
+      if (m) for (const out of [7.5,6,9,4.5,11]) for (const side of [0,2,-2,4,-4]) {
+        const px=m.q.x+m.q.nx*out+m.q.nz*side, pz=m.q.z+m.q.nz*out-m.q.nx*side;
+        if (!clear(px,pz,0)) continue;
+        const look=Math.atan2(m.q.x-px,m.q.z-pz);
+        return {x:px,z:pz,y:surfaceAt(px,pz,0)?.y??0,camYaw:look+Math.PI,facing:look};
+      }
+    }
     // Penn Station and the Garden land you in front of a signed door,
     // facing it — not at a geocoder centroid or a random nearby sidewalk
     // from which the entrance has to be hunted. The snapped facade point
@@ -21702,7 +28771,7 @@ export function createGame(
     return { x: point.x, z: point.z, y: point.y, camYaw: look + Math.PI, facing: look };
   };
 
-  const teleport = async (x: number, z: number, signal?: AbortSignal): Promise<boolean> => {
+  const teleport = async (x: number, z: number, signal?: AbortSignal, destination = ""): Promise<boolean> => {
     if (progress.wanted >= 1) { say("Wanted — escape in the city. No quick travel."); return false; }
     seatState = null; handholdState = null; roofRide = null;
     const t = tileAt(x, z);
@@ -21771,8 +28840,8 @@ export function createGame(
     for (const tile of [...tiles.values()]) {
       if (tile.key !== key && rectDist(x, z, tile.data.bounds) > LOAD_RADIUS + (phone ? 110 : 330)) unloadTile(tile);
     }
-    const clear = arrivalPoint(x, z);
-    placePlayer(clear.x, clear.z, clear.camYaw, clear.y);
+    const clear = arrivalPoint(x, z, destination);
+    placePlayer(clear.x, clear.z, clear.camYaw, clear.y); safeLanding();
     facing = clear.facing;
     camPitch = 0.21;
     playerVel.x = 0;
@@ -21787,9 +28856,9 @@ export function createGame(
 
   // --- input: every pointer tracked by its own ID --------------------------------
   const el = renderer.domElement;
-  // The canvas must be able to own the keyboard. Inside the Muse shell,
-  // clicking back into the game pane after typing in chat left focus in
-  // the chat until a UI button was clicked — the canvas never asked.
+  // The canvas must be able to own the keyboard: clicking back into the
+  // game after typing elsewhere left focus outside it until a UI button
+  // was clicked — the canvas never asked.
   el.tabIndex = -1;
   el.style.outline = "none";
   const focusGame = () => {
@@ -21953,10 +29022,15 @@ export function createGame(
     stars.visible = elevation < -3;
     const dayness = THREE.MathUtils.clamp((elevation + 6) / 20, 0, 1);
     const duskness = Math.max(0, 1 - Math.abs(elevation) / 9);
+    // Golden hour from the real solar elevation (which is sunrise/sunset
+    // by construction, and agrees with the live feed's printed times):
+    // warm low sun, amber fog and sky bounce for roughly the hour the
+    // sun spends between the horizon and ten degrees.
+    const golden = elevation > -2.5 && elevation < 11 ? Math.sin((elevation+2.5)/13.5*Math.PI) : 0;
     const lerp = (a: number, b: number, t: number) => new THREE.Color(a).lerp(new THREE.Color(b), t);
-    const fog = lerp(0x353c60, 0xb9c9da, dayness).lerp(new THREE.Color(0x6a5570), duskness * 0.45);
+    const fog = lerp(0x353c60, 0xb9c9da, dayness).lerp(new THREE.Color(0x6a5570), duskness * 0.45).lerp(new THREE.Color(0xd98a5c), golden*0.38);
     scene.fog = new THREE.Fog(fog, 140 + dayness * 80, LOAD_RADIUS + 180 + dayness * 40);
-    hemi.color.copy(lerp(0x8fa3cc, 0xcfe2f5, dayness));
+    hemi.color.copy(lerp(0x8fa3cc, 0xcfe2f5, dayness).lerp(new THREE.Color(0xffc79a),golden*0.42));
     hemi.groundColor.copy(lerp(0x5a5062, 0x8a8578, dayness));
     // The solar math was right and the picture was wrong: at 10:53 on a
     // December morning the real sun over 7th Avenue stands 24.6 degrees
@@ -21974,7 +29048,7 @@ export function createGame(
       const el = (Math.max(2, elevation) * Math.PI) / 180;
       // Azimuth from north clockwise; game x is east, z is south.
       sunDirection.set(Math.sin(azimuth) * Math.cos(el) * 420, Math.sin(el) * 420 + 30, -Math.cos(azimuth) * Math.cos(el) * 420);
-      sun.color.copy(lerp(0xff9a62, 0xfff1d8, THREE.MathUtils.clamp(elevation / 18, 0, 1)));
+      sun.color.copy(lerp(0xff7a3c, 0xfff1d8, THREE.MathUtils.clamp(elevation / 18, 0, 1)).lerp(new THREE.Color(0xffa04e),golden*0.45));
       sun.intensity = Math.max(0.38 + THREE.MathUtils.clamp(elevation / 24, 0, 1) * 2.78, elevation < 7 ? 1.42 - Math.max(0, elevation) * 0.05 : 0);
     } else {
       sunDirection.set(180, 300, -140); // moonlight, so night still has form
@@ -21985,7 +29059,7 @@ export function createGame(
     groundMat.color.copy(lerp(0xa8aeb8, 0xb4b9c2, dayness));
     riverMat.color.copy(lerp(0x33455e, 0x8fb0c4, dayness));
     shared.lampHeads.emissiveIntensity = 0.1 + glow * 2.3;
-    renderer.toneMappingExposure = 1.32 - dayness * 0.18;
+    renderer.toneMappingExposure = 1.32 - dayness * 0.18 + golden*0.07;
     shared.lampPool.opacity = 0.42 + glow * 0.28;
     const weatherText = liveCity?.weather?.description.toLowerCase() ?? "";
     const wet = /rain|drizzle|shower|thunder|snow|sleet/.test(weatherText);
@@ -22008,7 +29082,8 @@ export function createGame(
     sceneHour = next === "day" ? 12.6 : 18.7;
     liveElevation = next === "day" ? 42 : -2;
     applyMaterials(next, next === "dusk", 1);
-    sunDirection.copy(next === "dusk" ? new THREE.Vector3(-240, 230, 90) : new THREE.Vector3(190, 330, 150));
+    { const th=seasonTheme(); const low=th==="winter"||th==="holiday"?0.55:th==="autumn"?0.78:th==="spring"?1:1.22;
+      sunDirection.copy(next === "dusk" ? new THREE.Vector3(-300, 150*low+40, 90) : new THREE.Vector3(190, 330*low, 150)); }
     (sky.material as THREE.MeshBasicMaterial).map = skyTexture(next);
     (sky.material as THREE.MeshBasicMaterial).needsUpdate = true;
     stars.visible = next === "dusk";
@@ -22115,6 +29190,16 @@ export function createGame(
       const dt = Math.min(0.05, Math.max(0.001, intervalMs / 1000));
       last = now;
       elapsed += dt;
+      impairment.alcohol = Math.max(0, impairment.alcohol - dt / 240);
+      impairment.weed = Math.max(0, impairment.weed - dt / 300);
+      impairment.nicotine = Math.max(0, impairment.nicotine - dt / 75);
+      impairment.sickT = Math.max(0, impairment.sickT - dt * (seatState ? 2.5 : 1));
+      if (driving && impairmentLevel() > 0.45 && Math.hypot(driving.vx, driving.vz) > 4 && !impairment.warnedDriving) {
+        impairment.warnedDriving = true;
+        addWanted(1.2, "impaired driving");
+        say("Impaired driving. The police can see it from a block away — park it.", 5);
+      }
+      if (!driving) impairment.warnedDriving = false;
       if (timeMode === "live") {
         liveTimer += dt;
         if (liveTimer > 20) { liveTimer = 0; applyLive(); }
@@ -22138,20 +29223,23 @@ export function createGame(
       if (seatState && mag > 0.35) standUp(); // moving stands you up first
       if (handholdState && mag > 0.35) handholdState = null; // moving lets go first
       if (handholdState && (driving || interiorState || transitState?.kind !== handholdState.kind)) handholdState = null;
-      if (seatState && (driving || interiorState ||
+      if (seatState && (driving || (seatState.kind === "interior" ? !interiorState : !!interiorState) ||
           (seatState.kind === "train" && transitState?.kind !== "train") ||
           (seatState.kind === "bus" && transitState?.kind !== "bus") ||
+          (seatState.kind === "ferry" && transitState?.kind !== "ferry") ||
           (seatState.kind === "bench" && !!transitState))) seatState = null;
       const running = runHeld || keys.has("ShiftLeft") || keys.has("ShiftRight");
       let targetSpeed = 0;
       const ridingTransit = transitState?.kind === "tram";
       if (started && ballparkMoment?.kind !== "bases" && !driving && !takeover && !ridingTransit && !cycloneRide && !wheelRide && !seatState && !handholdState && mag > 0.08) {
         const angle = Math.atan2(ix, -iy);
-        const dir = viewYaw - angle;
+        const buzz = impairmentLevel();
+        const dir = viewYaw - angle + (reduced ? 0 : Math.sin(elapsed * 1.6) * 0.16 * buzz + Math.sin(elapsed * 4.3) * 0.05 * buzz);
         const vx = -Math.sin(dir), vz = -Math.cos(dir);
-        targetSpeed = (swimming ? (running ? 3.7 : 2.7) : running ? 8.6 : 4.3) * mag;
-        if (interiorState || transitState?.kind === "station" || transitState?.kind === "train" || transitState?.kind === "bus") {
+        targetSpeed = (swimming ? (running ? 3.7 : 2.7) : running ? 8.6 : 4.3) * mag * (1 - Math.min(0.32, buzz * 0.18)) * (impairment.sickT > 0 ? 0.72 : 1);
+        if (interiorState || transitState?.kind === "station" || transitState?.kind === "train" || transitState?.kind === "bus" || transitState?.kind === "ferry") {
           if (interiorState) moveInInterior(vx, vz, dt, targetSpeed);
+          else if (transitState?.kind === "ferry") moveInFerry(vx, vz, dt, targetSpeed);
           else if (transitState?.kind === "station") moveInStation(vx, vz, dt, targetSpeed);
           else if (transitState?.kind === "bus") moveInBus(vx, vz, dt, Math.min(targetSpeed, 3.4));
           else moveInTrain(vx, vz, dt, Math.min(targetSpeed, 3.2));
@@ -22180,12 +29268,16 @@ export function createGame(
         collide();
         keepOnBuiltGround(pos, prevX, prevZ);
         let surface = validSurface(pos.x, pos.z, groundY);
-        if (swimming && surface && isDry(pos.x, pos.z)) {
+        if (swimming && surface) {
           swimming = false; say("Back on land.", 2);
         } else if (!surface && groundY < 3.2 && !isDry(pos.x, pos.z) && !memorialPoolAt(pos.x, pos.z)) {
           swimming = true; pos.y = 0; vy = 0;
           surface = { y: river.position.y - 1.02, seg: null, dist: 0 };
           say("Swimming — watch your energy.", 2.5);
+        }
+        if (!surface && groundY > 4) {
+          const below = validSurface(pos.x,pos.z,0);
+          if (below) { pos.y = Math.max(0, groundY-below.y); groundY=below.y; vy=Math.min(vy,0); surface=below; say("Off the edge — gravity has consequences.",2.5); }
         }
         if (!surface) {
           // Slide along a railing or shoreline instead of sticking to it.
@@ -22273,7 +29365,12 @@ export function createGame(
           const toward = c ? (c.vehicle.x - pos.x) * playerVel.x + (c.vehicle.z - pos.z) * playerVel.z : 0;
           if (c && prevFeet >= c.top - 0.72 && feet <= c.top + 0.3 && (c.dist <= 0.04 || toward > 0.2)) landOnRoof(c);
         }
-        if (!roofRide && pos.y <= 0) { pos.y = 0; vy = 0; if (!transitState) collide(); }
+        if (!roofRide && pos.y <= 0) {
+          const impact = -vy; pos.y = 0; vy = 0;
+          if (!interiorState && !transitState && !swimming && gameplayTime > fallGraceUntil && impact > 13)
+            damagePlayer(Math.min(92,(impact-11)*4.2), impact>24?"a fall from a roof":"a hard landing");
+          if (!transitState) collide();
+        }
       }
       footStuckCool = Math.max(0, footStuckCool - dt);
       {
@@ -22406,7 +29503,7 @@ export function createGame(
         }
       } else if (player.root.rotation.z !== 0) player.root.rotation.set(0, facing, 0);
       if (!driving && !cycloneRide) applyGameplayPose();
-      blob.position.set(pos.x, groundY + 0.08, pos.z);
+      blob.position.set(pos.x, groundY + 0.035, pos.z);
       const lift = Math.min(1, pos.y / 1.5);
       blob.scale.setScalar(1 - lift * 0.38);
       blobMat.opacity = 0.92 - lift * 0.52;
@@ -22443,9 +29540,10 @@ export function createGame(
         camYaw += diff * Math.min(1, dt * 1.6);
       }
       const target = new THREE.Vector3(pos.x, groundY + pos.y + (driving ? 2.1 : transitState?.kind === "train" || transitState?.kind === "bus" ? 1.68 : transitState || interiorState ? 2.05 : 2.5), pos.z);
-      const wantDist = transitState?.kind === "station" ? Math.min(camDist, 7)
+      const wantDist = transitState?.kind === "station" ? Math.min(camDist, 4.8)
         : transitState?.kind === "train" ? 3.6
         : transitState?.kind === "tram" ? 5.2
+        : transitState?.kind === "ferry" ? Math.max(camDist, 13)
         : transitState?.kind === "bus" ? 3.6
         : interiorState ? Math.min(camDist, interiorState.h > 8 ? 10 : 6.5)
         : cycloneRide ? 7.5 : wheelRide ? 13 : driving?.bus ? Math.max(camDist, 18) : driving?.vehicleType ? 7.5 : driving ? Math.max(camDist, 13) : camDist;
@@ -22521,11 +29619,16 @@ export function createGame(
         const st = transitState, vis = stationVisual;
         const island = vis.typology === "island";
         const stairV = island ? 7.3 : 8.55;
-        const box = st.u < -42 && Math.abs(st.v) <= 2.4 ? { u0: -59, u1: -40, v0: -2.1, v1: 2.1, y1: 2.6 }
-          : groundY > -9 && st.v > 9 ? { u0: -19, u1: 9, v0: 8.6, v1: 14.4, y1: -2.2 }
-          : groundY > -9 ? { u0: -45, u1: 17, v0: -8.6, v1: 8.6, y1: -2.2 }
-          : st.u >= 15 && st.u <= 35 && groundY > -12.7 ? { u0: 14, u1: 37, v0: Math.sign(st.v) * stairV - 1.2, v1: Math.sign(st.v) * stairV + 1.2, y1: -3.6 }
-          : { u0: -63, u1: 63, v0: island ? -13.2 : -10.2, v1: island ? 13.2 : 10.2, y1: -7.4 };
+        // Stair shafts first, at every height on the flight: choosing the
+        // room by groundY alone flipped the clamp box halfway down the
+        // stairs, which was the flicker and the wall filling the screen.
+        const { P, M, S } = stationLevels(vis);
+        const onStair = st.u >= 14.5 && st.u <= 35.5 && Math.abs(Math.abs(st.v) - stairV) < 1.35 && Math.abs(groundY - M) > 0.25 && Math.abs(groundY - P) > 0.05;
+        const box = st.u < -40.5 && Math.abs(st.v) <= 2.4 ? { u0: -59, u1: -39, v0: -1.65, v1: 1.65, y1: groundY + 2.7 }
+          : onStair ? { u0: 13, u1: 38, v0: Math.sign(st.v || 1) * stairV - 0.72, v1: Math.sign(st.v || 1) * stairV + 0.72, y1: groundY + 2.7 }
+          : mezzSide(groundY, vis) && st.v > 9 ? { u0: -19, u1: 9, v0: 8.6, v1: 14.4, y1: M + 4.3 }
+          : mezzSide(groundY, vis) ? { u0: -45, u1: 18, v0: -8.6, v1: 8.6, y1: M + 4.3 }
+          : { u0: -63, u1: 63, v0: island ? -13.2 : -10.2, v1: island ? 13.2 : 10.2, y1: P + 5.6 };
         let cu = (camera.position.x - vis.cx) * vis.tx + (camera.position.z - vis.cz) * vis.tz;
         let cv = (camera.position.x - vis.cx) * vis.tz - (camera.position.z - vis.cz) * vis.tx;
         cu = THREE.MathUtils.clamp(cu, box.u0, box.u1);
@@ -22533,6 +29636,17 @@ export function createGame(
         camera.position.x = vis.cx + vis.tx * cu + vis.tz * cv;
         camera.position.z = vis.cz + vis.tz * cu - vis.tx * cv;
         camera.position.y = THREE.MathUtils.clamp(camera.position.y, groundY + 1.2, Math.max(groundY + 1.6, box.y1));
+        if (onStair || (st.u < -40.5 && Math.abs(st.v) <= 2.4)) {
+          // Keep camera near player along flight and below sloped ceiling at
+          // its own u; fixed ceiling height put it inside gray slab.
+          cu = THREE.MathUtils.clamp(cu, st.u - 3.4, st.u + 3.4);
+          camera.position.x = vis.cx + vis.tx * cu + vis.tz * cv;
+          camera.position.z = vis.cz + vis.tz * cu - vis.tx * cv;
+          const stairY = onStair ? M + (THREE.MathUtils.clamp(cu,16,34)-16)/18*(P-M)
+            : S + (THREE.MathUtils.clamp(cu,-58,-42)+58)/16*(M-S);
+          camera.position.y = Math.min(camera.position.y, stairY + 2.55);
+          camera.position.y = Math.max(camera.position.y, groundY + 1.15);
+        }
       } else if (transitState?.kind === "train") {
         let cu = (camera.position.x - trainFrame.x) * trainFrame.tx + (camera.position.z - trainFrame.z) * trainFrame.tz;
         let cv = (camera.position.x - trainFrame.x) * trainFrame.tz - (camera.position.z - trainFrame.z) * trainFrame.tx;
@@ -22570,6 +29684,14 @@ export function createGame(
         camera.position.y = THREE.MathUtils.clamp(camera.position.y, 1.2, st.h - 0.5);
       }
       camera.lookAt(target.x + shakeX * 0.4, target.y + shakeY * 0.4, target.z);
+      if (!reduced && impairmentLevel() > 0.05) {
+        const buzz = impairmentLevel();
+        camera.rotateZ(Math.sin(elapsed * 1.25) * 0.055 * buzz);
+        camera.rotateX(Math.sin(elapsed * 0.9 + 1.3) * 0.02 * buzz);
+        const baseFov = camera.aspect < 0.8 ? 68 : 58;
+        const wantFov = baseFov + Math.sin(elapsed * 0.8) * 3.2 * buzz + impairment.weed * 2;
+        if (Math.abs(camera.fov - wantFov) > 0.05) { camera.fov = wantFov; camera.updateProjectionMatrix(); }
+      }
       if (Math.hypot(camera.position.x - pos.x, camera.position.z - pos.z) > 0.35) {
         viewYaw = Math.atan2(camera.position.x - pos.x, camera.position.z - pos.z);
       }
@@ -22636,7 +29758,7 @@ export function createGame(
       // their own groups all frame, so anything earlier leaks floating
       // cars, crowds and place pills into the station.
       {
-        const under = transitState?.kind === "station" || transitState?.kind === "train" || !!interiorState;
+        const under = (transitState?.kind === "station" && !stationVisual?.elevated) || (transitState?.kind === "train" && trainRideY < -1) || !!interiorState;
         renderer.setClearColor(under ? 0x191611 : 0x000000);
         for (const tile of tiles.values()) tile.group.visible = !under;
         sky.visible = !under; river.visible = !under; ground.visible = !under;
@@ -22824,14 +29946,25 @@ export function createGame(
       sendHud();
     },
     placePlayer: (x, z, yaw) => { placePlayer(x, z, yaw); sendHud(); },
-    teleport: async (x, z, signal) => {
-      const ok = await teleport(x, z, signal);
+    teleport: async (x, z, signal, destination) => {
+      const ok = await teleport(x, z, signal, destination);
       if (ok) sendHud();
       return ok;
     },
     debug: {
       state: () => ({
         x: pos.x, z: pos.z, y: groundY + pos.y, groundY, started, driving: !!driving, takeover: !!takeover,
+        roadmap: { closures: streetClosures.map((c) => ({ ...c })), alerts: liveCity?.transitAlerts.length ?? 0,
+          events: liveCity?.events.length ?? 0, interior: interiorState ? { name: interiorState.name, residential: interiorState.residential ?? null, detail: interiorState.detail } : null,
+          home: currentHome ? { address: currentHome.address, name: currentHome.name, era: currentHome.era, typology: currentHome.typology, floors: currentHome.floors, units: currentHome.units, elevator: currentHome.elevator, thin: currentHome.thin, photo: currentHome.photo ? { title: currentHome.photo.title, artist: currentHome.photo.artist, license: currentHome.photo.license } : null, record: currentHome.record ? { bbl: currentHome.record.bbl, buildingClass: currentHome.record.buildingClass, yearBuilt: currentHome.record.yearBuilt, complexLot: currentHome.record.complexLot, dobClass: currentHome.record.hpdBuilding?.dobClass ?? null, sources: currentHome.record.sources } : null } : null,
+          nearestHome: (() => { const h = nearestHome(30); return h ? { id: h.b.id, kind: h.b.kind, sure: h.sure, height: h.b.height, area: Math.round(h.poly.area), use: h.b.use ?? null, dist: Math.round(h.d * 10) / 10, name: h.b.name ?? h.b.address ?? null } : null; })(),
+          delivery: deliveryState ? { kind: deliveryState.kind ?? null, label: deliveryState.label, x: deliveryState.x, z: deliveryState.z, seconds: Math.round(deliveryState.seconds) } : null,
+          passport: progress.passport ?? {}, memory: Object.keys(progress.memory ?? {}).length, sax: !!saxGroup,
+          feeds: { rats: rats.length, ratRecord: liveCity?.nearby.rats ? { inspections: liveCity.nearby.rats.inspections, active: liveCity.nearby.rats.active } : null,
+            ferry: { state: transitState?.kind ?? null, boats: [ferryPose(0), ferryPose(1)].map((q) => ({ x: Math.round(q.x), z: Math.round(q.z), dwelling: q.dwelling, under: q.under, eta: Math.round(q.eta) })) },
+            linkNyc: liveCity?.nearby.linkNyc?.count ?? null, markets: liveCity?.nearby.markets.length ?? 0,
+            cityAtWork: liveCity?.nearby.cityAtWork ? { fiscalYear: liveCity.nearby.cityAtWork.fiscalYear, people: liveCity.nearby.cityAtWork.people } : null,
+            liveProps: livePropGroup.children.length } },
         speed: driving ? forwardSpeed(driving) : speedNow,
         loadedTiles: [...tiles.keys()], streaming: streamingCount(),
         damage: driving ? { ...driving.damage } : null,
@@ -22925,6 +30058,17 @@ export function createGame(
           phone, maxTiles: MAX_TILES, loadRadius: LOAD_RADIUS, pixelRatio,
           tileCache: tileCache.size, signs: signCache.size,
           photos: photoTextures.size, subway: subwayTextures.size,
+          photoFronts: (() => {
+            const fronts = [...tiles.values()].flatMap((t) => t.photoFronts);
+            return {
+              total: fronts.length,
+              half: fronts.filter((f) => f.tier === "half").length,
+              full: fronts.filter((f) => f.tier === "full").length,
+              fallback: fronts.filter((f) => f.tier === "fallback").length,
+              loading: fronts.filter((f) => f.loading).length,
+              fullNames: fronts.filter((f) => f.tier === "full").map((f) => f.building),
+            };
+          })(),
           geometries: renderer.info.memory.geometries,
           textures: renderer.info.memory.textures,
           builtCost: Math.round(builtCost()),

@@ -79,6 +79,7 @@ const LIMITS: Record<string, { max: number; windowMs: number }> = {
   geocode: { max: 120, windowMs: 60_000 },
   getTile: { max: 900, windowMs: 60_000 },
   getLiveCity: { max: 120, windowMs: 60_000 },
+  getBuilding: { max: 240, windowMs: 60_000 },
 };
 const DEFAULT_LIMIT = { max: 900, windowMs: 60_000 };
 const buckets = new Map<string, number[]>();
@@ -103,7 +104,7 @@ function rateLimited(request: Request, action: string): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// Actions: the same typed contract the Muse Space used, over plain HTTP.
+// Actions: one typed contract over plain HTTP.
 
 async function handleAction(request: Request): Promise<Response> {
   const player = playerFor(request);
@@ -122,7 +123,7 @@ async function handleAction(request: Request): Promise<Response> {
     }
   }
   const body = await request.text();
-  if (body.length > 256_000) return json({ error: "Request too large." }, 413, cookie);
+  if (body.length > 1_000_000) return json({ error: "Request too large." }, 413, cookie);
   let parsed: { action?: unknown; args?: unknown };
   try {
     parsed = JSON.parse(body) as { action?: unknown; args?: unknown };

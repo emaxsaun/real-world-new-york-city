@@ -1,6 +1,6 @@
 // The daily map refresh, in-process.
 //
-// The Muse Space had a platform cron job re-pull OpenStreetMap every day.
+// OpenStreetMap is re-pulled every day, in-process.
 // Render cron jobs are separate services and cannot share this service's
 // persistent disk, so the standalone game keeps its own clock instead: one
 // long-running process owns the SQLite file, serves the city, and re-pulls
