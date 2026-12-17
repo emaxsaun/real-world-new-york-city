@@ -12,9 +12,11 @@
 // growing from the first Midtown slice to all five boroughs — and
 // eventually anywhere OpenStreetMap is good — is a matter of widening the region below,
 // not a rewrite. A tile owns what stands in its core (buildings by centroid,
-// places and props by position, parks clipped to the border) and carries its
-// roads a margin past the border, so streets, sidewalks and traffic run
-// across seams instead of stopping at them.
+// props by position, parks clipped to the border) and carries its roads a
+// margin past the border, so streets, sidewalks and traffic run across seams
+// instead of stopping at them. A mapped place with a host building belongs
+// to that building's tile, even when its point falls across a seam: the
+// building, its tenants, their fronts and their doors are one unit.
 
 import {
 defineAction,
@@ -70,7 +72,7 @@ function regionTiles(): { tx: number; tz: number }[] {
  * margin elevation needs, bridge pylons no longer extruded as office
  * buildings across their own decks, pier/boardwalk ways at grade, and the
  * unnamed footway connectors that land bridge walkways. */
-const TILE_VERSION = 11; // + Overture Places category/brand enrichment
+const TILE_VERSION = 12; // + seam-aware host-building ownership for places
 /** Where the player steps in: the Broadway pedestrian plaza. */
 const SPAWN = { lat: 40.7587, lon: -73.98535 };
 const SPAWN_TILE = { tx: 0, tz: 0 };
@@ -522,31 +524,37 @@ async function ensureTile(ctx: Ctx, tx: number, tz: number): Promise<TileRow | n
     .select()
     .from(schema.worldSnapshots)
     .where(eq(schema.worldSnapshots.areaId, tileId(tx, tz)));
-  if (row && (row.payload.startsWith(`{"v":${TILE_VERSION},`) || row.payload.startsWith('{"v":10,'))) {
-    // A v10 tile is the same city; v11 only adds Overture category
-    // enrichment, so enrich it in memory rather than making the player
-    // wait on a live OpenStreetMap re-pull of every stored tile. The
-    // daily rotation re-pulls it for real, oldest first.
-    let payload = row.payload;
-    if (payload.startsWith('{"v":10,')) {
-      try {
-        const world = JSON.parse(payload) as { v: number; places: Parameters<typeof enrichWithOverture>[0] };
-        enrichWithOverture(world.places, tx, tz);
-        world.v = TILE_VERSION;
-        payload = JSON.stringify(world);
-      } catch { /* serve the stored city as it stands */ }
-    }
+  if (row && row.payload.startsWith(`{"v":${TILE_VERSION},`)) {
     return {
       areaId: row.areaId,
       tx,
       tz,
-      payload,
+      payload: row.payload,
       source: row.source,
       osmTimestamp: row.osmTimestamp,
       fetchedAt: row.fetchedAt.toISOString(),
     };
   }
-  const snapshot = await fetchTile(tx, tz, new AbortController().signal);
+  // An older recipe is re-pulled on approach. Version 12 cannot be repaired
+  // from one stored tile alone: a shop whose host building's centroid sits
+  // across a seam was never in the host tile's payload, and the host was
+  // never in the shop's. If OpenStreetMap is unreachable, the stored city
+  // is still better than a hole; the next approach or refresh tries again.
+  let snapshot: Snapshot;
+  try {
+    snapshot = await fetchTile(tx, tz, new AbortController().signal);
+  } catch (error) {
+    if (!row) throw error;
+    return {
+      areaId: row.areaId,
+      tx,
+      tz,
+      payload: row.payload,
+      source: row.source,
+      osmTimestamp: row.osmTimestamp,
+      fetchedAt: row.fetchedAt.toISOString(),
+    };
+  }
   await saveTile(ctx, tx, tz, snapshot);
   return {
     areaId: tileId(tx, tz),
@@ -1328,7 +1336,7 @@ function transform(tx: number, tz: number, elements: RawElement[]) {
     pts.reduce((sum, p) => sum + p[1], 0) / Math.max(1, pts.length),
   ];
 
-  const buildings: {
+  type TileBuilding = {
     id: number;
     name: string | null;
     kind: string;
@@ -1351,6 +1359,15 @@ function transform(tx: number, tz: number, elements: RawElement[]) {
     address: string | null;
     pts: number[];
     holes: number[][];
+  };
+  const buildings: TileBuilding[] = [];
+  /** Every building the wide pull can see, owned or not. Only the owned
+   * ones ship, but a seam shop can only find its host if the transform
+   * looks across the border before it decides who owns what. */
+  const buildingCandidates: {
+    building: TileBuilding;
+    cx: number; cz: number; owned: boolean;
+    pts: Pt[]; holes: Pt[][]; bounds: Bounds;
   }[] = [];
   const roads: {
     /** The OpenStreetMap way, so the client can tell one street from its
@@ -1382,7 +1399,10 @@ function transform(tx: number, tz: number, elements: RawElement[]) {
     "stars","rooms","grades","isced:level","ref","religion","school","education","short_name",
     "building:architecture","architecture","roof:shape",
   ].flatMap((k) => t[k] ? [`${k}:${t[k].slice(0, 64)}`] : []).slice(0, 18);
-  const places: { id: number; name: string; kind: string; sub: string | null; address: string | null; brand: string | null; localName: string | null; traits: string[]; x: number; z: number }[] = [];
+  type TilePlace = { id: number; name: string; kind: string; sub: string | null; address: string | null; brand: string | null; localName: string | null; traits: string[]; x: number; z: number };
+  /** Places from the whole wide pull, before host ownership is decided.
+   * `host` is set only when the place is the building way itself. */
+  const placeCandidates: { place: TilePlace; host: number | null }[] = [];
   const props: { id: number; kind: string; x: number; z: number; desc: string | null }[] = [];
   const areas: { kind: string; name: string | null; sub: string | null; pts: number[] }[] = [];
 
@@ -1441,7 +1461,7 @@ function transform(tx: number, tz: number, elements: RawElement[]) {
       // The tile that holds the centroid owns the whole building, even when
       // a tower straddles a seam — never half a building, never two.
       const [cx, cz] = centroid(projected);
-      if (!inBounds(cx, cz, core)) continue;
+      const owned = inBounds(cx, cz, core);
       let twiceArea = 0;
       projected.forEach(([x, z], i) => {
         const [nx, nz] = projected[(i + 1) % projected.length] ?? [x, z];
@@ -1454,7 +1474,7 @@ function transform(tx: number, tz: number, elements: RawElement[]) {
       if (buildingKeys.has(buildingKey)) continue;
       buildingKeys.add(buildingKey);
       const { height, estimated } = buildingHeight(t, area);
-      buildings.push({
+      const building: TileBuilding = {
         id: e.id,
         name: t.name ?? null,
         kind: t.building ?? t["building:part"] ?? "yes",
@@ -1478,17 +1498,30 @@ function transform(tx: number, tz: number, elements: RawElement[]) {
         architecture: (t["building:architecture"] ?? t.architecture ?? t["roof:material"])?.trim().toLowerCase().slice(0,40) || null,
         address: osmAddress(t),
         pts: flat(projected),
-        holes: (e.holes ?? []).flatMap((ring) => {
-          const pts = ring.slice();
-          const a = pts[0], b = pts[pts.length - 1];
-          if (a && b && a.lat === b.lat && a.lon === b.lon) pts.pop();
-          return pts.length >= 3 ? [flat(pts.map(project))] : [];
-        }),
+        holes: [],
+      };
+      const holeRings = (e.holes ?? []).flatMap((ring) => {
+        const pts = ring.slice();
+        const a = pts[0], b = pts[pts.length - 1];
+        if (a && b && a.lat === b.lat && a.lon === b.lon) pts.pop();
+        return pts.length >= 3 ? [pts.map(project)] : [];
       });
+      building.holes = holeRings.map(flat);
+      const hostIndex = buildingCandidates.length;
+      buildingCandidates.push({
+        building, cx, cz, owned, pts: projected, holes: holeRings,
+        bounds: {
+          minX: Math.min(...projected.map((q) => q[0])),
+          maxX: Math.max(...projected.map((q) => q[0])),
+          minZ: Math.min(...projected.map((q) => q[1])),
+          maxZ: Math.max(...projected.map((q) => q[1])),
+        },
+      });
+      if (owned) buildings.push(building);
       const wayKind = poiKind(t);
-      if (t.name && wayKind && !POI_SKIP.has(wayKind) &&
-          !places.some((p) => p.name === t.name && Math.hypot(p.x - cx, p.z - cz) < 24)) {
-        places.push({ id: e.id, name: t.name, kind: wayKind, sub: poiSubtype(t), address: osmAddress(t), brand: t.brand ?? t.operator ?? null, localName: osmLocalName(t), traits: osmTraits(t), x: cx, z: cz });
+      if (t.name && wayKind && !POI_SKIP.has(wayKind) && inBounds(cx, cz, wide) &&
+          !placeCandidates.some(({ place: p }) => p.name === t.name && Math.hypot(p.x - cx, p.z - cz) < 24)) {
+        placeCandidates.push({ host: hostIndex, place: { id: e.id, name: t.name, kind: wayKind, sub: poiSubtype(t), address: osmAddress(t), brand: t.brand ?? t.operator ?? null, localName: osmLocalName(t), traits: osmTraits(t), x: cx, z: cz } });
       }
     } else if (e.kind === "way" && areaKind(t) && e.pts.length >= 4) {
       const clipped = clipPolygon(e.pts.map(project), core);
@@ -1561,13 +1594,13 @@ function transform(tx: number, tz: number, elements: RawElement[]) {
       // The Cyclone, the Unisphere, a lighthouse: named structures that are
       // not buildings still deserve their name and their landmark hunt.
       const [x, z] = centroid(e.pts.map(project));
-      if (!inBounds(x, z, core)) continue;
-      if (places.some((q) => q.name === t.name && Math.hypot(q.x - x, q.z - z) < 30)) continue;
-      places.push({
+      if (!inBounds(x, z, wide)) continue;
+      if (placeCandidates.some(({ place: q }) => q.name === t.name && Math.hypot(q.x - x, q.z - z) < 30)) continue;
+      placeCandidates.push({ host: null, place: {
         id: e.id, name: t.name,
         kind: t.tourism ?? t.historic ?? t.man_made ?? t.leisure ?? "landmark", sub: poiSubtype(t), address: osmAddress(t), brand: t.brand ?? t.operator ?? null, localName: osmLocalName(t), traits: osmTraits(t),
         x: Math.round(x * 10) / 10, z: Math.round(z * 10) / 10,
-      });
+      } });
     } else if (e.kind === "node" && e.pts[0] && propKind(t)) {
       const [x = 0, z = 0] = project(e.pts[0]);
       if (!inBounds(x, z, core)) continue;
@@ -1586,10 +1619,98 @@ function transform(tx: number, tz: number, elements: RawElement[]) {
       if (POI_SKIP.has(kind)) continue;
       if (key === "railway" && kind !== "station") continue;
       const [x = 0, z = 0] = project(e.pts[0]);
-      if (!inBounds(x, z, core)) continue;
+      if (!inBounds(x, z, wide)) continue;
       // OSM sometimes maps the same business twice a few meters apart.
-      if (places.some((p) => p.name === t.name && Math.hypot(p.x - x, p.z - z) < 18)) continue;
-      places.push({ id: e.id, name: t.name, kind, sub: poiSubtype(t), address: osmAddress(t), brand: t.brand ?? t.operator ?? null, localName: osmLocalName(t), traits: osmTraits(t), x, z });
+      // Dedupe over the wide pull, so a duplicate pair straddling a seam
+      // resolves to the same one point in both tiles' transforms.
+      if (placeCandidates.some(({ place: p }) => p.name === t.name && Math.hypot(p.x - x, p.z - z) < 18)) continue;
+      placeCandidates.push({ host: null, place: { id: e.id, name: t.name, kind, sub: poiSubtype(t), address: osmAddress(t), brand: t.brand ?? t.operator ?? null, localName: osmLocalName(t), traits: osmTraits(t), x, z } });
+    }
+  }
+
+  // --- seam-aware place ownership -----------------------------------------
+  // Buildings are owned by centroid; a shop point is not. Key Food at 530
+  // Amsterdam sits in tile 1,-5 while its host building's centroid sits in
+  // 1,-6, so tile-local allocation could not see the host and the host tile
+  // rendered a blank base with no tenants. The same class runs citywide
+  // (125th Street, Fordham Road, New Dorp Lane, Northern Boulevard): any
+  // tenant of a building that straddles a seam. So a place travels with its
+  // host building — contained in the footprint, or mapped at its doorway a
+  // few meters outside it — and only a place with no host is owned by its
+  // own point. One building, one tenant list, one allocation, no duplicate
+  // front in the neighboring tile, and the host tile is self-contained
+  // whether or not its neighbor has built yet.
+  const outdoorKinds = new Set([
+    "station", "subway_entrance", "park", "playground", "pitch", "stadium",
+    "memorial", "monument", "artwork", "cemetery", "viewpoint", "fountain",
+    "parking", "bus_station", "pier", "bridge", "neighbourhood", "suburb",
+    "quarter", "locality", "island", "square", "garden", "nature_reserve",
+    "bicycle_rental", "car_sharing", "boat_rental", "scooter_rental",
+    "motorcycle_rental", "bus_stop", "tram_stop", "zoo", "aquarium",
+    "theme_park", "golf_course", "ruins", "archaeological_site", "shrine",
+    "tomb", "wreck", "shelter", "elevator",
+  ]);
+  const segmentDistance = (x: number, z: number, a: Pt, b: Pt) => {
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / ((dx * dx + dz * dz) || 1)));
+    return Math.hypot(x - (a[0] + dx * t), z - (a[1] + dz * t));
+  };
+  const hostFor = (place: TilePlace) => {
+    // First containing footprint in element order — the same answer the
+    // client's insideBuilding gives inside the host tile, parts and
+    // outlines included, courtyards excluded.
+    for (const candidate of buildingCandidates) {
+      const b = candidate.bounds;
+      if (place.x < b.minX || place.x > b.maxX || place.z < b.minZ || place.z > b.maxZ) continue;
+      if (inPolygon(place.x, place.z, candidate.pts) &&
+          !candidate.holes.some((hole) => inPolygon(place.x, place.z, hole))) return candidate;
+    }
+    // A node mapped at the doorway can sit a step outside the footprint
+    // (Express Brows on Broadway is 1.5 m out). Six meters is a doorway,
+    // not a guess across a street; outdoor places — Citi Bike docks,
+    // squares, stations — never adopt the nearest wall.
+    if (outdoorKinds.has(place.kind)) return null;
+    let best: (typeof buildingCandidates)[number] | null = null;
+    let bestDistance = 6;
+    for (const candidate of buildingCandidates) {
+      const b = candidate.bounds;
+      if (place.x < b.minX - 6 || place.x > b.maxX + 6 || place.z < b.minZ - 6 || place.z > b.maxZ + 6) continue;
+      let distance = Infinity;
+      for (let i = 0; i < candidate.pts.length; i++) {
+        const a = candidate.pts[i] ?? [0, 0];
+        const c = candidate.pts[(i + 1) % candidate.pts.length] ?? a;
+        distance = Math.min(distance, segmentDistance(place.x, place.z, a, c));
+      }
+      if (distance < bestDistance) { best = candidate; bestDistance = distance; }
+    }
+    return best;
+  };
+  const places: TilePlace[] = [];
+  for (const candidate of placeCandidates) {
+    const { place } = candidate;
+    const host = candidate.host != null
+      ? buildingCandidates[candidate.host] ?? null
+      : hostFor(place);
+    if (!host) {
+      if (inBounds(place.x, place.z, core)) places.push(place);
+      continue;
+    }
+    if (host.owned) { places.push(place); continue; }
+    // The host tile will claim this place from its own wide pull — unless
+    // the point lies beyond that pull's margin, which only a building
+    // hundreds of meters long can do. Then the point's tile keeps it, the
+    // old behavior, rather than the place vanishing from every tile.
+    const hostTile = {
+      tx: Math.floor((host.cx - TILE_OFFSET) / TILE_SIZE),
+      tz: Math.floor((host.cz - TILE_OFFSET) / TILE_SIZE),
+    };
+    const hostCore = tileBounds(hostTile.tx, hostTile.tz);
+    const hostWide: Bounds = {
+      minX: hostCore.minX - TILE_MARGIN + 1, maxX: hostCore.maxX + TILE_MARGIN - 1,
+      minZ: hostCore.minZ - TILE_MARGIN + 1, maxZ: hostCore.maxZ + TILE_MARGIN - 1,
+    };
+    if (!inBounds(place.x, place.z, hostWide) && inBounds(place.x, place.z, core)) {
+      places.push(place);
     }
   }
 

@@ -3243,6 +3243,13 @@ interface Edge {
   mz: number;
   street: boolean;
   roadName: string | null;
+  /** Distance to that nearest road's centerline, and how much of it lies
+   * straight out of this wall. A mapped lane count can make a real avenue
+   * frontage fail the street test — Amsterdam Avenue's building line is
+   * 15.8 m from a centerline the recipe draws 11 m wide — while the side
+   * wall's nearest road is almost entirely sideways. */
+  roadDist: number;
+  roadOut: number;
 }
 
 interface Segment {
@@ -4130,9 +4137,15 @@ export function createGame(
   const keyActive = (code: string) =>
     keys.has(code) || (keyUntil.get(code) ?? 0) > performance.now();
 
+  /** How far outside its owner's core a seam-straddling building — or a
+   * tenant front that travels with it — can sit. The server's wide pull
+   * is 190 m, so building, door and pill queries must look at least this
+   * far past a tile's bounds or a cross-seam front renders but cannot be
+   * entered, collided with or labelled. */
+  const SEAM_REACH = 200;
   /** Loaded tiles that could hold something at a point. Buildings are owned
    * by centroid and can straddle a seam, so the margin is generous. */
-  const tilesNear = (x: number, z: number, margin = 130): TileRuntime[] => {
+  const tilesNear = (x: number, z: number, margin = SEAM_REACH): TileRuntime[] => {
     const out: TileRuntime[] = [];
     for (const tile of tiles.values()) {
       if (rectDist(x, z, tile.data.bounds) <= margin) out.push(tile);
@@ -4285,7 +4298,7 @@ export function createGame(
     // A roof reached by fire escape is ground, but only from roof height:
     // street walkers never get lifted by a footprint overhead.
     if (!vehicle && currentY > 4) {
-      for (const tile of tilesNear(x,z,45)) for (const q of polysNear(tile,x,z)) {
+      for (const tile of tilesNear(x,z,SEAM_REACH)) for (const q of polysNear(tile,x,z)) {
         if (q.hidden || (q.minHeight??0)>3.5 || Math.abs(q.height-currentY)>3.2) continue;
         if (pointInBuilding(x,z,q)) return {y:q.height,seg:null,dist:0};
       }
@@ -4872,8 +4885,10 @@ export function createGame(
           const mz = (a[1] + b[1]) / 2;
           const road = ring.hole ? null
             : nearestSegment(mx, mz, (q) => q.cls !== "service" && q.ay < 3 && q.by < 3 && !HIGHWAY_CLASSES.has(q.cls));
-          const street = !!road && road.dist < road.seg.width / 2 + 8 && (road.x - mx) * nx + (road.z - mz) * nz > -1;
-          edges.push({ a, b, len, dx, dz, nx, nz, mx, mz, street, roadName: road?.seg.name ?? null });
+          const roadOut = road ? (road.x - mx) * nx + (road.z - mz) * nz : -Infinity;
+          const street = !!road && road.dist < road.seg.width / 2 + 8 && roadOut > -1;
+          edges.push({ a, b, len, dx, dz, nx, nz, mx, mz, street, roadName: road?.seg.name ?? null,
+            roadDist: road?.dist ?? Infinity, roadOut });
         }
       }
       buildingEdges.push(edges);
@@ -7564,7 +7579,7 @@ export function createGame(
           a: [at.x - nz * 5, at.z + nx * 5] as [number, number],
           b: [at.x + nz * 5, at.z - nx * 5] as [number, number],
           len: 10, dx: nz, dz: -nx, nx, nz, mx: at.x, mz: at.z,
-          street: true, roadName: road?.seg.name ?? null,
+          street: true, roadName: road?.seg.name ?? null, roadDist: 0, roadOut: 1,
         };
         return { edge, building: hostIndex ?? 0, x: at.x, z: at.z, dist: 0 };
       };
@@ -7597,10 +7612,22 @@ export function createGame(
         // A shopfront belongs on a street wall of its own building.
         // Side and rear walls made Metropolitan Bar stand sideways
         // against the next building; they are only a resort when the
-        // host has no street wall at all.
-        if (candidates.some((c) => c.edge.street)) {
-          for (let i = candidates.length - 1; i >= 0; i--)
-            if (!candidates[i]?.edge.street) candidates.splice(i, 1);
+        // host has no street wall at all. One exception, measured at 526
+        // Amsterdam Avenue: the wall the shop is actually addressed on,
+        // facing that road, can fail the street test when the mapped lane
+        // count draws the avenue narrower than its real building line
+        // (15.8 m to the centerline against a 13.5 m threshold), and
+        // filtering it out put Ample Hills and Flowers on the Park around
+        // the corner on West 85th. An addressed wall whose road lies
+        // straight out of it stays eligible; a side wall, whose nearest
+        // road is sideways, does not.
+        const addressedFrontage = (e: Edge) =>
+          addressPenalty(e) < 0 && e.roadDist <= 30 && e.roadOut > 2;
+        if (candidates.some((c) => c.edge.street || addressedFrontage(c.edge))) {
+          for (let i = candidates.length - 1; i >= 0; i--) {
+            const edge = candidates[i]?.edge;
+            if (!edge?.street && !(edge && addressedFrontage(edge))) candidates.splice(i, 1);
+          }
         }
         // Oriented footprints, not center distance. The old 2.6 m rule
         // for differently angled fronts let an unbacked corner shop
@@ -11090,7 +11117,7 @@ export function createGame(
   const signCache = new Map<number, THREE.Sprite>();
   let shownSigns: THREE.Sprite[] = [];
   const refreshSigns = (px: number, pz: number) => {
-    const nearbyTiles = tilesNear(px, pz, 240);
+    const nearbyTiles = tilesNear(px, pz, SEAM_REACH + 60);
     const spots = nearbyTiles.flatMap((t) => t.places);
     const near = spots
       .filter((s) => !/^citi ?bike\b/i.test(s.place.name) && !(matchBrand(s.place.brand ?? "") ?? matchBrand(s.place.name)))
@@ -17664,7 +17691,7 @@ export function createGame(
   /** A storefront door owns its threshold: no newsstand, cart or
    * encampment in the corridor a person walks through to enter. */
   const blocksEntrance = (x: number, z: number) => {
-    for (const tile of tilesNear(x, z, 40)) for (const q of tile.places) {
+    for (const tile of tilesNear(x, z, SEAM_REACH)) for (const q of tile.places) {
       const dx = x - q.x, dz = z - q.z;
       if (Math.abs(dx) > 12 || Math.abs(dz) > 12) continue;
       const outward = dx * q.nx + dz * q.nz;
@@ -18764,7 +18791,7 @@ export function createGame(
   ]);
   const nearestEnterable = (maxD = 9) => {
     let best: { place: Place; x: number; z: number; nx: number; nz: number; d: number } | null = null;
-    for (const tile of tilesNear(pos.x, pos.z, 40)) for (const s of tile.places) {
+    for (const tile of tilesNear(pos.x, pos.z, SEAM_REACH)) for (const s of tile.places) {
       if (ENTERABLE_EXCLUDE.has(s.place.kind) || /^citi ?bike\b/i.test(s.place.name)) continue;
       const d = Math.hypot(s.x - pos.x, s.z - pos.z);
       if (d < maxD && (!best || d < best.d)) best = { place: s.place, x: s.x, z: s.z, nx: s.nx, nz: s.nz, d };
@@ -18806,7 +18833,7 @@ export function createGame(
     shutterKey = key;
     if (shutterGroup) { disposeGroup(shutterGroup); shutterGroup = null; }
     const found: { place: Place; x: number; z: number; nx: number; nz: number; width?: number; d: number }[] = [];
-    for (const tile of tilesNear(pos.x, pos.z, 180)) for (const q of tile.places) {
+    for (const tile of tilesNear(pos.x, pos.z, SEAM_REACH + 170)) for (const q of tile.places) {
       if (ENTERABLE_EXCLUDE.has(q.place.kind)) continue;
       const d = Math.hypot(q.x - pos.x, q.z - pos.z);
       if (d < 170 && openingState(q.place).state === "closed") found.push({ ...q, d });
@@ -18843,7 +18870,7 @@ export function createGame(
     /\b(auto body|body shop|collision|auto repair|automotive|auto center|auto centre)\b/i.test(place.name);
   const nearestBodyShop = (maxD = 19) => {
     let best: { place: Place; x: number; z: number; d: number } | null = null;
-    for (const tile of tilesNear(pos.x, pos.z, 60)) for (const s of tile.places) {
+    for (const tile of tilesNear(pos.x, pos.z, SEAM_REACH)) for (const s of tile.places) {
       if (!isBodyShop(s.place)) continue;
       const d = Math.hypot(s.x - pos.x, s.z - pos.z);
       if (d < maxD && (!best || d < best.d)) best = { place: s.place, x: s.x, z: s.z, d };
@@ -19541,7 +19568,7 @@ export function createGame(
   };
   const nearestHome = (maxD = 9.5) => {
     let best: { b: Building; poly: Poly; x: number; z: number; nx: number; nz: number; d: number; sure: boolean } | null = null;
-    for (const tile of tilesNear(pos.x, pos.z, 60)) for (const poly of polysNear(tile, pos.x, pos.z)) {
+    for (const tile of tilesNear(pos.x, pos.z, SEAM_REACH)) for (const poly of polysNear(tile, pos.x, pos.z)) {
       const b = tile.data.buildings[poly.index];
       if (!b) continue;
       const candidate = homeCandidate(b, poly, commercialCore(tile));
@@ -19723,7 +19750,7 @@ export function createGame(
   };
   const nearestOfficeBuilding = (maxD = 9.5) => {
     let best: { b: Building; poly: Poly; x: number; z: number; nx: number; nz: number; d: number } | null = null;
-    for (const tile of tilesNear(pos.x, pos.z, 60)) for (const poly of polysNear(tile, pos.x, pos.z)) {
+    for (const tile of tilesNear(pos.x, pos.z, SEAM_REACH)) for (const poly of polysNear(tile, pos.x, pos.z)) {
       const b = tile.data.buildings[poly.index]; if (!b || b.part || (b.minHeight ?? 0) > 3.5) continue;
       const explicit = ["office", "commercial"].includes(b.kind) || ["office", "commercial"].includes(b.use ?? "");
       const coreTower = b.kind === "yes" && commercialCore(tile) && (b.height > 32 || poly.area > 1500);
@@ -19753,7 +19780,7 @@ export function createGame(
   };
   const nearestSpecialBuilding = (maxD = 10.5) => {
     let best: { b: Building; poly: Poly; kind: string; x: number; z: number; nx: number; nz: number; d: number } | null = null;
-    for (const tile of tilesNear(pos.x, pos.z, 65)) for (const poly of polysNear(tile, pos.x, pos.z)) {
+    for (const tile of tilesNear(pos.x, pos.z, SEAM_REACH)) for (const poly of polysNear(tile, pos.x, pos.z)) {
       const b = tile.data.buildings[poly.index];
       if (!b || b.part || (b.minHeight ?? 0) > 3.5 || poly.area < 55) continue;
       const kind = specialBuildingKind(b); if (!kind) continue;
@@ -20996,7 +21023,7 @@ export function createGame(
   let climbState: { esc: TileRuntime["fireEscapes"][number]; t:number; dur:number; up:boolean; streetY:number } | null = null;
   const nearestFireEscape = () => {
     let best: {esc:TileRuntime["fireEscapes"][number];d:number;up:boolean}|null=null;
-    for(const tile of tilesNear(pos.x,pos.z,35)) for(const esc of tile.fireEscapes){
+    for(const tile of tilesNear(pos.x,pos.z,SEAM_REACH)) for(const esc of tile.fireEscapes){
       const up=groundY<4;
       if(!up && Math.abs(esc.height-groundY)>3.2) continue;
       const d=Math.hypot(esc.x-pos.x,esc.z-pos.z);
@@ -22595,7 +22622,7 @@ export function createGame(
       if (door) buildLandmarkInterior(door);
       else {
         let best: { q: { place: Place; x: number; z: number; nx: number; nz: number }; score: number } | null = null;
-        for (const tile of tilesNear(pos.x, pos.z, 30)) for (const q of tile.places) {
+        for (const tile of tilesNear(pos.x, pos.z, SEAM_REACH)) for (const q of tile.places) {
           if (ENTERABLE_EXCLUDE.has(q.place.kind) || /^citi ?bike\b/i.test(q.place.name)) continue;
           if (Math.abs(q.x - pos.x) > 7 || Math.abs(q.z - pos.z) > 7) continue;
           const score = atThreshold(q.x, q.z, q.nx, q.nz, 2.1);
@@ -25677,7 +25704,7 @@ export function createGame(
     }
     for (let pass = 0; pass < 2; pass++) {
       for (const circle of carCircles(car)) {
-        for (const tile of tilesNear(circle.x, circle.z, 60)) {
+        for (const tile of tilesNear(circle.x, circle.z, SEAM_REACH)) {
           for (const p of polysNear(tile, circle.x, circle.z)) {
             if (p.hidden || car.y > p.height - 0.6 || (p.minHeight ?? 0) > car.y + 3) continue;
             if (circle.x < p.minX - circle.r || circle.x > p.maxX + circle.r ||
@@ -27193,7 +27220,7 @@ export function createGame(
     if (seatState?.kind === "bench") return; // seated on it, not pushed off it
     const radius = 0.45;
     for (let pass = 0; pass < 2; pass++) {
-      for (const tile of tilesNear(pos.x, pos.z, 70)) {
+      for (const tile of tilesNear(pos.x, pos.z, SEAM_REACH)) {
         for (const p of polysNear(tile, pos.x, pos.z)) {
           // The modeled ballpark walls/railings govern; the raw mapped
           // footprint would seal the gate and field it replaces.
@@ -28653,7 +28680,7 @@ export function createGame(
       const norm = (v?: string | null) => (v ?? "").toLowerCase().replace(/\b(st|street)\b/g,"street")
         .replace(/\b(ave|av|avenue)\b/g,"avenue").replace(/[^a-z0-9]+/g," ").trim();
       const wanted = norm(destination);
-      const matches = tilesNear(x,z,180).flatMap((t)=>t.places).map((q)=>{
+      const matches = tilesNear(x,z,SEAM_REACH+180).flatMap((t)=>t.places).map((q)=>{
         const name=norm(q.place.name), addr=norm(q.place.address), d=Math.hypot(q.place.x-x,q.place.z-z);
         const score=(name && wanted.includes(name)?0:1000)+(addr && wanted.includes(addr)?-500:0)+d;
         return {q,d,score,hit:(!!name&&wanted.includes(name))||(!!addr&&wanted.includes(addr))};
