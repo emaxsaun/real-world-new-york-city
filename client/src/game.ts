@@ -108,6 +108,21 @@ import {
 } from "./groundPaint";
 import { groundCovered, rollWheelSpin, TWO_WHEELER_WHEEL_RADIUS } from "./wheels";
 import {
+  AERIAL_LOD_DROP_ALTITUDE, aerialLodWanted, altitudeShadowBudget, flightViewBudget,
+  streamEvictionScore, tileYieldsBudget, TRAM_NEAR,
+} from "./altitudeView";
+import {
+  deployParachute, parachuteEligibility, stepParachute, type ParachuteStateLike,
+} from "./parachute";
+import {
+  chooseDodgeOffset, chooseLaneChangeOffset, laneChangeGoals, queuePatienceS,
+  type DodgeCircle, type DodgeSample, type LaneMirrorBody,
+} from "./rideDodge";
+import {
+  AIRPORTS, angleWrap, approachFloor, nearestAirport, runwayFrame, runwayPosition,
+  safeFloor, scenicTour, stepFlight, stickClimb, type Airport, type Runway,
+} from "./flight";
+import {
   constructionTrafficConeSpawns,
   isTheatreBuilding,
   planMarquee,
@@ -130,7 +145,7 @@ import {
   newCameraTouch,
   resetCameraTouch,
 } from "./touchCamera";
-import { advanceBuild, deckDestinationMatches, gradeDestination, pairs, retryDelayMs, sanitizeTileData, shallowWaterArea, undergroundStationOutline, wallHeight, type TravelDestination } from "./guards";
+import { addressedFrontageEligible, advanceBuild, deckDestinationMatches, gradeDestination, pairs, retryDelayMs, sanitizeTileData, shallowWaterArea, undergroundStationOutline, waterClass, wallHeight, type TravelDestination } from "./guards";
 import {
 ATLAS_CAPACITY,
 ATLAS_COLS,
@@ -183,6 +198,7 @@ streetSignTexture,
 stadiumWallTexture,
 landmarkFallbackTexture,
 grandCentralWallTexture,
+empireLobbyWallTexture,
 grandCentralCeilingTexture,
 marbleFloorTexture,
 pennConcourseTexture,
@@ -236,6 +252,8 @@ export interface Building {
     material?: string; style?: string; colour?: string;
   };
   pts: number[];
+  /** Self-crossing outline: walls stand, the partial roof is skipped. */
+  roofSkip?: boolean;
   /** Courtyard rings of a multipolygon building. */
   holes?: number[][];
 }
@@ -337,6 +355,9 @@ function nearRegionEdge(x: number, z: number): boolean {
     return !inRegion(t.tx, t.tz);
   });
 }
+/** Numeric spatial-grid key: collision asks hundreds of times a frame,
+ * and template strings per cell were pure allocation (Claude 3.1). */
+export const gridKey = (gx: number, gz: number) => (gx + 32768) * 65536 + (gz + 32768);
 function tileAt(x: number, z: number): { tx: number; tz: number } {
   return {
     tx: Math.floor((x - TILE_OFFSET) / TILE_SIZE),
@@ -398,12 +419,19 @@ export interface HudUpdate {
   /** Seconds of street-food sickness left; 0 when well. On the HUD the
    * whole time — a state you can only infer from slow feet is invisible. */
   sickSeconds: number;
+  /** 0..100. Dog poop is a points-and-shoes problem, never a health one. */
+  cleanliness: number;
   /** Exactly which on-screen controls can act in the current place. The
    * UI draws from this, so a button is never advertised where its verb
    * is taken away (the Cyclone, the tram cabin, open water). */
   controls: { move: boolean; fight: boolean; jump: boolean; run: boolean };
   season: { mode: SeasonMode; theme: string };
   fair: { name: string; x: number; z: number; active: boolean } | null;
+  /** Full permitted closures and today's built street fair, as the
+   * route planner needs them: real barricades, not scenery to clip. */
+  closures: { name: string; x: number; z: number; radius: number }[];
+  /** Present only in the scenic plane. */
+  flight: { phase: string; altitudeFt: number; speedKt: number; heading: number; airport: string } | null;
   radio: string | null;
   /** The nearest way to make money right now, always present on the
    * street so $0 is never a soft-lock. */
@@ -1885,6 +1913,42 @@ class CityAudio {
   scooterHorn() { this.hornVoice(0.1, 640, [[0, 0.34]]); }
   motorcycleHorn() { this.hornVoice(0.14, 330, [[0, 0.42]]); }
   busHorn() { this.hornVoice(0.2, 196, [[0, 0.72]]); }
+  /** A dog with something to say: two short saw barks, pitched by size. */
+  bark(size = 1, count = 2) {
+    for (let i = 0; i < count; i++) {
+      this.tone(190 / size, 0.11, 0.11, "sawtooth", 130 / size, i * 0.17);
+      this.noise(0.07, 900 / size, 0.05, "bandpass", 0.8, i * 0.17);
+    }
+  }
+  yelp(size = 1) { this.tone(880 / size, 0.18, 0.07, "triangle", 1400 / size); }
+  meow() { this.tone(620, 0.32, 0.045, "triangle", 440); this.tone(1240, 0.2, 0.014, "sine", 900); }
+  /** Two fingers, one yellow cab: the hail whistle. */
+  cabWhistle() {
+    this.tone(2350, 0.14, 0.06, "sine", 2900);
+    this.tone(2500, 0.3, 0.07, "sine", 2100, 0.18);
+  }
+  /** A ferry getting under way, low enough to feel. */
+  ferryHorn(level = 1) {
+    const v = Math.max(0, Math.min(1, level));
+    this.tone(98, 1.7, 0.13 * v, "sawtooth", 96);
+    this.tone(147, 1.7, 0.07 * v, "triangle", 145);
+    this.tone(196, 1.5, 0.035 * v, "sine", 194);
+  }
+  /** The Mister Softee truck, three blocks off and getting closer:
+   * music-box bells through a roof speaker, phrase and answer, the
+   * way every New York summer sounds. An original tune in that
+   * voice — the famous melody itself is somebody's copyright. */
+  iceCreamSong(level = 1) {
+    const v = Math.max(0, Math.min(1, level));
+    const phrase = [1568, 1318, 1046, 1318, 1568, 1568, 1318, 0, 1174, 1318, 1046, 880, 1046, 0, 0, 0];
+    const answer = [1568, 1318, 1046, 1318, 1760, 1568, 1318, 1174, 1046, 1174, 1318, 1046, 1046, 0, 0, 0];
+    [...phrase, ...answer].forEach((f, i) => {
+      if (!f) return;
+      this.tone(f, 0.5, 0.03 * v, "triangle", undefined, i * 0.27);
+      this.tone(f * 2, 0.28, 0.011 * v, "sine", undefined, i * 0.27);
+      this.tone(f * 3, 0.1, 0.004 * v, "sine", undefined, i * 0.27);
+    });
+  }
   punch() { this.noise(0.1, 180, 0.16); this.tone(82, 0.12, 0.12, "sine", 55); }
   splat() { this.noise(0.18, 900, 0.12); }
   splash() { this.noise(0.45, 1500, 0.12, "bandpass", 0.6); }
@@ -2936,7 +3000,7 @@ function buildCars(spots: CarSpot[], castShadow: boolean, moving = false): {
     const sign = taxiTrim.geometry();
     const blob = new THREE.PlaneGeometry(2.7, 5.6);
     blob.rotateX(-Math.PI / 2);
-    blob.translate(0, 0.085, 0);
+    blob.translate(0, 0.012, 0);
     // A crumpled end, centered on its own origin: crushed dark metal, a
     // twisted bumper hanging by one corner, exposed innards.
     const end = new GeoBatch();
@@ -3557,7 +3621,22 @@ export const PASSPORT_HOODS: { name: string; x: number; z: number; borough: stri
   { name: "Fort Lee", x: 1295, z: -10345, borough: "Across the bridge" },
 ];
 
+/** One quoted Scenic Route GPS ride, ready to drive. */
+export interface RidePlan {
+  mode: "taxi" | "rideshare" | "own";
+  label: string;
+  scenic: boolean;
+  distanceM: number;
+  durationS: number;
+  points: number[];
+  steps: { at: number; text: string; name: string }[];
+  fareTotal: number | null;
+}
+
 export interface GameHandle {
+  /** Hail the cab, call the car, or hand GPS the wheel. */
+  startRide: (plan: RidePlan) => boolean;
+  rideActive: () => boolean;
   dispose: () => void;
   setLiveCity: (data: LiveCityData) => void;
   setProgress: (progress: PlayerProgress) => void;
@@ -3626,6 +3705,15 @@ export interface GameOptions {
     hint?: { name: string | null; address: string | null; height: number }) => Promise<BuildingRecord | null>;
   onProgress?: (progress: PlayerProgress) => void;
   onSquareOne?: () => void;
+  /** Re-quote a ride around closures that appeared after it started.
+   * The shell owns the action call; the game owns knowing a barricade
+   * is on its route. Null means no honest detour came back. */
+  rerouteRide?: (ask: {
+    mode: "taxi" | "rideshare" | "own"; scenic: boolean;
+    from: { x: number; z: number }; to: { x: number; z: number };
+    avoid: { name: string; x: number; z: number; radius: number }[];
+  }) => Promise<{ points: number[]; steps: { at: number; text: string; name: string }[];
+    distanceM: number; durationS: number } | null>;
 }
 
 /** A retracted drop ladder ends above the tallest drawn storefront
@@ -3887,6 +3975,8 @@ interface TileRuntime {
   courts: { x: number; z: number; hoops: { x: number; z: number }[] }[];
   /** Open water only: rivers, harbor, lakes and ponds a person swims in. */
   waterPolys: [number, number][][];
+  /** Lakes, ponds and reservoirs: drawn over park grass, honestly wet. */
+  inlandPolys: [number, number][][];
   /** Fountain basins, pools and reflecting pools: drawn water, waded
    * in at ankle depth, never swum or drowned in. */
   shallowPolys: [number, number][][];
@@ -3897,13 +3987,13 @@ interface TileRuntime {
    * rescan every footprint, street segment, collider and parked car in
    * several tiles for pedestrians, camera collision and physics each
    * frame; these make those questions local. */
-  polyGrid: Map<string, Poly[]>;
-  segGrid: Map<string, Segment[]>;
-  colliderGrid: Map<string, Collider[]>;
-  knockableGrid: Map<string, Knockable[]>;
-  parkedGrid: Map<string, ParkedCar[]>;
-  railingGrid: Map<string, TileRuntime["railings"][number][]>;
-  signalGrid: Map<string, TrafficSignal[]>;
+  polyGrid: Map<number, Poly[]>;
+  segGrid: Map<number, Segment[]>;
+  colliderGrid: Map<number, Collider[]>;
+  knockableGrid: Map<number, Knockable[]>;
+  parkedGrid: Map<number, ParkedCar[]>;
+  railingGrid: Map<number, TileRuntime["railings"][number][]>;
+  signalGrid: Map<number, TrafficSignal[]>;
 }
 
 /** The one traffic cone (see streetFurniture.ts), origin at the
@@ -4529,6 +4619,11 @@ export function createGame(
   const updatePhotoFronts = (dt: number) => {
     photoTimer += dt;
     if (photoTimer < 0.6) return;
+    // Altitude LOD: photo distance is horizontal, so a plane or tram
+    // passing over a theatre earned its full-size original and swapped
+    // a texture no one up there could read. Fronts already proved stay
+    // exactly as they are; new tiers wait for the street.
+    if (groundY > 60) return;
     photoTimer = 0;
     const fronts = [...tiles.values()].flatMap((tile) => tile.photoFronts).filter((front) => front.alive);
     if (!fronts.length) return;
@@ -4730,6 +4825,16 @@ export function createGame(
   const joystick = { x: 0, y: 0 };
   let runHeld = false;
   let driving: DynamicCar | null = null;
+  let rideState: RideState | null = null;
+  let flightState: FlightRuntime | null = null;
+  let parachuteState: ParachuteRuntime | null = null;
+  /** The instructor flying the plane home after a bail-out. Independent
+   * of the canopy, so the plane keeps going after the player lands. */
+  let departingPlane: DepartingPlane | null = null;
+  /** A roof the canopy put the player on, and its honest way down. */
+  let parachuteRoofExit: { x: number; z: number; y: number; name: string | null } | null = null;
+  const flightInput = { x: 0, y: 0 };
+  let flightSuspendedUntil = 0;
   /** Seconds of driving input with no movement: the wedged-car detector. */
   let stuckTimer = 0;
   /** Tile churn counters, so flicker reports can be checked with numbers. */
@@ -4741,6 +4846,7 @@ export function createGame(
   let steerNow = 0;
   let touchSteer = 0;
   const pedals = { gas: false, brake: false };
+  let gasTapUntil = 0;
   let lookHoldUntil = 0;
   const keys = new Set<string>();
   const keyUntil = new Map<string, number>();
@@ -4759,22 +4865,28 @@ export function createGame(
   const tilesNear = (x: number, z: number, margin = SEAM_REACH): TileRuntime[] => {
     const out: TileRuntime[] = [];
     for (const tile of tiles.values()) {
-      if (rectDist(x, z, tile.data.bounds) <= margin) out.push(tile);
+      if (rectDist(x, z, tile.data.bounds) > margin) continue;
+      // Claude 3.1: numeric grid keys removed the per-cell string
+      // allocation. Solid-bounds pruning stays unshipped until a phone
+      // profile along a seam proves the iteration costs anything —
+      // callers use margins for different radii, and narrowing this
+      // blind could break the seam ownership the reach exists for.
+      out.push(tile);
     }
     return out;
   };
   const gridStamps = new WeakMap<object, number>();
   let gridStamp = 0;
-  const gridItems = <T,>(grid: Map<string, T[]>, x: number, z: number, cell: number, radius = 1): T[] => {
+  const gridItems = <T,>(grid: Map<number, T[]>, x: number, z: number, cell: number, radius = 1): T[] => {
     const cx = Math.floor(x / cell), cz = Math.floor(z / cell);
-    if (radius === 0) return grid.get(`${cx},${cz}`) ?? [];
+    if (radius === 0) return grid.get(gridKey(cx, cz)) ?? [];
     // Stamp dedupe instead of a fresh Set per query: collision asks this
     // hundreds of times a frame, and the Sets were GC pressure on phones.
     const stamp = ++gridStamp;
     const out: T[] = [];
     for (let gx = cx - radius; gx <= cx + radius; gx++)
       for (let gz = cz - radius; gz <= cz + radius; gz++)
-        for (const item of grid.get(`${gx},${gz}`) ?? []) {
+        for (const item of grid.get(gridKey(gx, gz)) ?? []) {
           if (gridStamps.get(item as object) === stamp) continue;
           gridStamps.set(item as object, stamp);
           out.push(item);
@@ -4871,32 +4983,30 @@ export function createGame(
     // Fountain of the Continents annulus past the Unisphere rim used
     // to drown the player in a fountain the grass drew over.
     if (tile.shallowPolys.some((pts) => pointInPoly(x, z, pts))) return true;
-    // Mapped water wins over the park/island polygon around it: the
-    // Reservoir is water even though Central Park and Manhattan are dry.
-    // (A mapped pier/deck segment still carries you in validSurface.)
-    {
-      const wet = tile.waterPolys.filter((pts) => pointInPoly(x, z, pts));
-      if (wet.length) {
-        // Smaller mapped polygon wins: the Reservoir (small) floods
-        // Central Park (large), but a broad water relation never floods
-        // a drawn lawn — that sank the player to the head in park grass.
-        const areaOf = (pts: [number, number][]) => Math.abs(pts.reduce((n, a, i) => { const b = pts[(i + 1) % pts.length] ?? a; return n + a[0] * b[1] - b[0] * a[1]; }, 0)) / 2;
-        const dry = tile.dryPolys.filter((pts) => pointInPoly(x, z, pts));
-        if (!dry.length || Math.min(...wet.map(areaOf)) <= Math.min(...dry.map(areaOf))) return false;
-        return true;
+    const onRoad = (pad: number) => {
+      for (const seg of segmentsNear(tile, x, z)) {
+        if (Math.max(seg.ay, seg.by) > 3.2) continue;
+        const reach = seg.width / 2 + pad;
+        if (x < Math.min(seg.ax, seg.bx) - reach || x > Math.max(seg.ax, seg.bx) + reach ||
+            z < Math.min(seg.az, seg.bz) - reach || z > Math.max(seg.az, seg.bz) + reach) continue;
+        if (closestOnSegment(x, z, seg.ax, seg.az, seg.bx, seg.bz).dist <= reach) return true;
       }
-    }
-    if (pointInPoly(x, z, islandRing)) return true;
+      return false;
+    };
+    // What is drawn is what is solid (2026-12-18, Roosevelt Island /
+    // Prospect Park). A causeway or path actually underfoot is dry; an
+    // inland lake/pond/reservoir — drawn above the park grass — is wet
+    // however large the park polygon around it; and every drawn dry
+    // surface wins over a broad river/harbor relation, whose open
+    // shoreline chord used to flood islands, lawns and streets. Open
+    // water needs no polygon: unclaimed ground is the harbor by default.
+    if (onRoad(0.3)) return true;
+    if (tile.inlandPolys.some((pts) => pointInPoly(x, z, pts))) return false;
+    if (tile.dryPolys.some((pts) => pointInPoly(x, z, pts))) return true;
     const b = tile.data.bounds;
     if (tile.landCells.has(`${Math.floor((x - b.minX) / 20)},${Math.floor((z - b.minZ) / 20)}`)) return true;
-    if (tile.dryPolys.some((pts) => pointInPoly(x, z, pts))) return true;
-    for (const seg of segmentsNear(tile, x, z)) {
-      if (Math.max(seg.ay, seg.by) > 3.2) continue;
-      const reach = seg.width / 2 + 3;
-      if (x < Math.min(seg.ax, seg.bx) - reach || x > Math.max(seg.ax, seg.bx) + reach ||
-          z < Math.min(seg.az, seg.bz) - reach || z > Math.max(seg.az, seg.bz) + reach) continue;
-      if (closestOnSegment(x, z, seg.ax, seg.az, seg.bx, seg.bz).dist <= reach) return true;
-    }
+    if (pointInPoly(x, z, islandRing)) return true;
+    if (onRoad(3)) return true;
     return false;
   };
 
@@ -5410,11 +5520,11 @@ export function createGame(
     {
       const candidates = data.buildings.map(toPoly);
       const cell = 60;
-      const grid = new Map<string, Poly[]>();
+      const grid = new Map<number, Poly[]>();
       for (const poly of candidates) {
         for (let gx = Math.floor(poly.minX / cell); gx <= Math.floor(poly.maxX / cell); gx++) {
           for (let gz = Math.floor(poly.minZ / cell); gz <= Math.floor(poly.maxZ / cell); gz++) {
-            const k = `${gx},${gz}`;
+            const k = gridKey(gx, gz);
             const list = grid.get(k) ?? [];
             list.push(poly);
             grid.set(k, list);
@@ -5444,7 +5554,7 @@ export function createGame(
             if (y < 4) continue;
             for (const off of [-half, -half / 2, 0, half / 2, half]) {
               const x = cx + nx * off, z = cz + nz * off;
-              for (const poly of grid.get(`${Math.floor(x / cell)},${Math.floor(z / cell)}`) ?? []) {
+              for (const poly of grid.get(gridKey(Math.floor(x / cell), Math.floor(z / cell))) ?? []) {
                 const host = data.buildings[poly.index];
                 const realBuilding = !!host &&
                   ((host.part && (host.minHeight ?? 0) > 2) ||
@@ -5552,12 +5662,12 @@ export function createGame(
     // thousands of times while it builds, and scanning every footprint and
     // segment for each answer is what made dense neighborhoods crawl.
     const CELL = 75;
-    const cellKey = (x: number, z: number) => `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`;
-    const polyGrid = new Map<string, Poly[]>();
+    const cellKey = (x: number, z: number) => gridKey(Math.floor(x / CELL), Math.floor(z / CELL));
+    const polyGrid = new Map<number, Poly[]>();
     for (const p of polys) {
       for (let gx = Math.floor(p.minX / CELL); gx <= Math.floor(p.maxX / CELL); gx++) {
         for (let gz = Math.floor(p.minZ / CELL); gz <= Math.floor(p.maxZ / CELL); gz++) {
-          const k = `${gx},${gz}`;
+          const k = gridKey(gx, gz);
           const list = polyGrid.get(k) ?? [];
           list.push(p);
           polyGrid.set(k, list);
@@ -5592,7 +5702,7 @@ export function createGame(
         segmentRoads.push(road);
       }
     }
-    const segGrid = new Map<string, Segment[]>();
+    const segGrid = new Map<number, Segment[]>();
     for (const seg of segments) {
       const x0 = Math.floor(Math.min(seg.ax, seg.bx) / CELL);
       const x1 = Math.floor(Math.max(seg.ax, seg.bx) / CELL);
@@ -5600,7 +5710,7 @@ export function createGame(
       const z1 = Math.floor(Math.max(seg.az, seg.bz) / CELL);
       for (let gx = x0; gx <= x1; gx++) {
         for (let gz = z0; gz <= z1; gz++) {
-          const k = `${gx},${gz}`;
+          const k = gridKey(gx, gz);
           const list = segGrid.get(k) ?? [];
           list.push(seg);
           segGrid.set(k, list);
@@ -5617,7 +5727,7 @@ export function createGame(
       const cz = Math.floor(z / CELL);
       for (let gx = cx - 2; gx <= cx + 2; gx++) {
         for (let gz = cz - 2; gz <= cz + 2; gz++) {
-          for (const seg of segGrid.get(`${gx},${gz}`) ?? []) seen.add(seg);
+          for (const seg of segGrid.get(gridKey(gx, gz)) ?? []) seen.add(seg);
         }
       }
       const hit = nearestSegmentIn([...seen], x, z, accept);
@@ -5635,7 +5745,7 @@ export function createGame(
     const laneClear = (x: number, z: number, clearance = 0.45): boolean => {
       const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL);
       for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gz = cz - 1; gz <= cz + 1; gz++) {
-        for (const seg of segGrid.get(`${gx},${gz}`) ?? []) {
+        for (const seg of segGrid.get(gridKey(gx, gz)) ?? []) {
           if (PED_CLASSES.has(seg.cls)) continue;
           const c = closestOnSegment(x, z, seg.ax, seg.az, seg.bx, seg.bz);
           if (c.dist >= seg.width / 2 + clearance) continue;
@@ -5828,12 +5938,19 @@ export function createGame(
     );
     const dryPolys: [number, number][][] = [];
     const waterPolys: [number, number][][] = [];
+    const inlandPolys: [number, number][][] = [];
     const shallowPolys: [number, number][][] = [];
+    const touchesEdge = (pts: [number, number][]) =>
+      pts.some(([x, z]) => x <= core.minX + 0.6 || x >= core.maxX - 0.6 || z <= core.minZ + 0.6 || z >= core.maxZ - 0.6);
     for (const a of data.areas ?? []) {
       const pts = pairs(a.pts);
       if (pts.length < 3) continue;
       if (shallowArea(a, pts)) { shallowPolys.push(pts); dryPolys.push(pts); }
-      else if (a.kind === "water") waterPolys.push(pts);
+      else if (a.kind === "water") {
+        const cls = waterClass(a, areaM2(pts), touchesEdge(pts));
+        if (cls === "wetland") dryPolys.push(pts);
+        else { waterPolys.push(pts); if (cls === "inland") inlandPolys.push(pts); }
+      }
       else dryPolys.push(pts);
     }
     // Land itself, tile by tile: a 20 m cell becomes ground when a mapped
@@ -5845,6 +5962,10 @@ export function createGame(
       const CELL_M = 20;
       const land = new Set<string>();
       const built = new Set<string>();
+      // Cells with real land evidence (a building, a mapped dry area, a
+      // place, an enclosed block interior) outrank a broad river chord;
+      // road-margin-only cells may still be trimmed at a shoreline.
+      const strong = new Set<string>();
       const claim = (set: Set<string>, x: number, z: number) => {
         if (x < core.minX - CELL_M || x >= core.maxX + CELL_M || z < core.minZ - CELL_M || z >= core.maxZ + CELL_M) return;
         set.add(`${Math.floor((x - core.minX) / CELL_M)},${Math.floor((z - core.minZ) / CELL_M)}`);
@@ -5856,6 +5977,7 @@ export function createGame(
           for (let z = poly.minZ - 12; z <= poly.maxZ + 12; z += 10) {
             claim(land, x, z);
             claim(built, x, z);
+            claim(strong, x, z);
           }
         }
       }
@@ -5880,7 +6002,7 @@ export function createGame(
       }
       // A bridge place sits mid-span: claiming its cell paved a dry
       // slab in the river under the Williamsburg deck.
-      for (const place of data.places) if (place.kind !== "bridge") claim(land, place.x, place.z);
+      for (const place of data.places) if (place.kind !== "bridge") { claim(land, place.x, place.z); claim(strong, place.x, place.z); }
       for (const prop of props) claim(land, prop.x, prop.z);
       // Mapped dry areas claim the ground they draw (a stadium plaza or
       // parking field is not harbor just because no street crosses it),
@@ -5891,7 +6013,7 @@ export function createGame(
         const x0 = Math.max(core.minX - CELL_M, Math.min(...xs)), x1 = Math.min(core.maxX + CELL_M, Math.max(...xs));
         const z0 = Math.max(core.minZ - CELL_M, Math.min(...zs)), z1 = Math.min(core.maxZ + CELL_M, Math.max(...zs));
         for (let x = x0; x <= x1; x += 10) for (let z = z0; z <= z1; z += 10)
-          if (pointInPoly(x, z, pts)) claim(land, x, z);
+          if (pointInPoly(x, z, pts)) { claim(land, x, z); claim(strong, x, z); }
         yield;
       }
       if (BALLPARK_GROUNDS.some((q) => q.x > core.minX - 150 && q.x < core.maxX + 150 && q.z > core.minZ - 150 && q.z < core.maxZ + 150)) {
@@ -5918,7 +6040,7 @@ export function createGame(
             if (neighbors < 4) continue;
             const mx = core.minX + (cx + 0.5) * CELL_M;
             const mz = core.minZ + (cz + 0.5) * CELL_M;
-            if (waterPolys.some((pts) => pts.length >= 3 && pointInPoly(mx, mz, pts))) continue;
+            if (inlandPolys.some((pts) => pointInPoly(mx, mz, pts))) continue;
             additions.push(key);
           }
         }
@@ -5940,7 +6062,7 @@ export function createGame(
         for (let cx = 0; cx < 30; cx++) for (let cz = 0; cz < 30; cz++) {
           const k = `${cx},${cz}`; if (land.has(k) || seen.has(k)) continue;
           const mx = core.minX + (cx + 0.5) * CELL_M, mz = core.minZ + (cz + 0.5) * CELL_M;
-          if (!waterPolys.some((pts) => pointInPoly(mx, mz, pts))) land.add(k);
+          if (!inlandPolys.some((pts) => pointInPoly(mx, mz, pts))) { land.add(k); strong.add(k); }
         }
       }
       const batch = new QuadBatch();
@@ -5955,12 +6077,13 @@ export function createGame(
         if (x1 <= x0 || z1 <= z0) continue;
         const mx = (x0 + x1) / 2;
         const mz = (z0 + z1) / 2;
-        if (!built.has(key) && waterPolys.some((pts) => pts.length >= 3 && pointInPoly(mx, mz, pts))) continue;
+        if (inlandPolys.some((pts) => pointInPoly(mx, mz, pts))) continue;
+        if (!strong.has(key) && waterPolys.some((pts) => pts.length >= 3 && pointInPoly(mx, mz, pts))) continue;
         // The ferry slips stay water even where a terminal bounding box
         // claimed the cell: built land ends at the terminal wall.
         if (ferrySlipAt(mx, mz, 3)) continue;
         landCells.add(key);
-        const tone = 0.78 + seeded(cx * 131 + cz * 17 + tx * 7 + tz) * 0.1;
+        const tone = 0.815 + seeded(cx * 131 + cz * 17 + tx * 7 + tz) * 0.025; // ground, not a checkerboard
         batch.flat(
           [[x0, z0], [x1, z0], [x1, z1], [x0, z1]], -0.12,
           [[x0 / 10, z0 / 10], [x1 / 10, z0 / 10], [x1 / 10, z1 / 10], [x0 / 10, z1 / 10]],
@@ -5994,7 +6117,8 @@ export function createGame(
         if (++areaN % 4 === 0 || area.pts.length > 400) yield;
         const pts = pairs(area.pts);
         if (pts.length < 3) continue;
-        const batch = area.kind === "parking" ? parking : area.kind === "water" || area.kind === "pool" || area.kind === "fountain" ? water
+        const wcls = waterClass(area, areaM2(pts), touchesEdge(pts));
+        const batch = area.kind === "parking" ? parking : (area.kind === "water" && wcls !== "wetland") || area.kind === "pool" || area.kind === "fountain" ? water
           : area.kind === "sand" ? sand
           : ["playground","track","rink","dog_park","rock"].includes(area.kind) ||
             (area.kind === "pitch" && !/soccer|baseball|american_football|rugby|cricket/.test(area.sub ?? "")) ? court : grass;
@@ -6029,7 +6153,13 @@ export function createGame(
         // lawn or plaza, so it draws just above the area band and well
         // under the paths — visible water you can see yourself wade
         // in, never grass that secretly drowns you.
-        const baseY = shallowArea(area, pts) ? 0.0265 : area.kind === "water" ? -0.19 : -0.04;
+        // Inland water sits above the dry-area band: a park polygon
+        // whose lake hole the tile recipe lost must not draw grass over
+        // its own lake. Rivers/harbor stay below every drawn land cell.
+        const baseY = shallowArea(area, pts) ? 0.0265 : wcls === "inland" ? 0.019 : area.kind === "water" && wcls !== "wetland" ? -0.19
+          // Mapped sand wins over the park/resort polygon that contains it:
+          // first-come levels let Rockaway's park grass draw over its beach.
+          : area.kind === "sand" ? 0.017 : -0.04;
         const abox = {
           minX: Math.min(...pts.map((q) => q[0])), maxX: Math.max(...pts.map((q) => q[0])),
           minZ: Math.min(...pts.map((q) => q[1])), maxZ: Math.max(...pts.map((q) => q[1])),
@@ -6350,7 +6480,7 @@ export function createGame(
       const seen = new Set<Segment>();
       const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL);
       for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gz = cz - 1; gz <= cz + 1; gz++) {
-        for (const seg of segGrid.get(`${gx},${gz}`) ?? []) {
+        for (const seg of segGrid.get(gridKey(gx, gz)) ?? []) {
           if (seen.has(seg)) continue;
           seen.add(seg);
           const reach = seg.width / 2 + 4;
@@ -6828,7 +6958,11 @@ export function createGame(
             hiddenBuildings.add(score(a)>=score(b)?j:i); if(hiddenBuildings.has(i))break;
           }}}
       data.buildings.forEach((b,bi)=>{ const q=polys[bi];
-        if (q && b.height < 32 && Math.hypot(q.cx-536,q.cz-20478) < 34) hiddenBuildings.add(bi); }); // the Wheel's own lot
+        if (q && b.height < 32 && Math.hypot(q.cx-536,q.cz-20478) < 34) hiddenBuildings.add(bi);
+        // The Cyclone's lot: the mapped shed/museum footprint stood
+        // where the wooden coaster is modeled, so the ride read as a
+        // museum with timber behind it.
+        if (q && ((q.cx-657)/52)**2 + ((q.cz-20420)/38)**2 < 1) hiddenBuildings.add(bi); });
       // Drawn geometry and colliders must agree. A suppressed outline
       // (terminal parts, duplicates, the Wheel lot) used to keep its
       // full footprint collider: the invisible wall behind Whitehall
@@ -7072,7 +7206,7 @@ export function createGame(
               colliders.push({ x: poly.cx + ax * ridgeHalf * 0.4, z: poly.cz + az * ridgeHalf * 0.4, r: 0.42, y: b.height - 0.4, h: 1.6 });
             }
           }
-        } else {
+        } else if (!b.roofSkip) {
           try {
             const contour = poly.pts.map(([x, z]) => new THREE.Vector2(x, z));
             const roofPts = [...poly.pts, ...poly.holes.flat()];
@@ -7208,7 +7342,9 @@ export function createGame(
         // because its brick texture happened to be on the list.
         const escapeChance = fireEscapeChance(b.cls, b.year, b.height, styleId, dense);
         if (escapeChance > 0 && !PHOTO_HOST_BUILDINGS.has(b.name ?? "") && seeded(b.id * 41 + 3) < escapeChance) {
-          const edge = edges.filter((e) => e.street && e.len >= 7).sort((x, y) => y.len - x.len)[0];
+          const edge = edges.filter((e) => e.street && e.len >= 7).sort((x, y) => y.len - x.len)[0]
+            ?? edges.filter((e) => e.len >= 7 && e.roadDist <= 30 && e.roadOut > 2)
+              .sort((x, y) => x.roadDist - y.roadDist || y.len - x.len)[0];
           if (edge) {
             const width = Math.min(8.4, edge.len * 0.6);
             // The first balcony clears a real storefront even on a low
@@ -7336,10 +7472,14 @@ export function createGame(
             const lat = (mx - ax) * nx + (mz - az) * nz;
             if (Math.abs(lat) > 38) continue;
             const y = (seg.ay + seg.by) / 2;
-            if (y > 8) ys.push(y);
+            if (y > 2) ys.push(y);
           }
-          if (!ys.length || Math.max(...ys) < bridge.deck - 9) return null;
-          return THREE.MathUtils.clamp(Math.min(...ys), bridge.deck - 8, bridge.deck + 2);
+          // Towers and cables belong to the span even where a tile's
+          // elevation solver read the deck low: gating steel on that
+          // reading left slabs with no cables (2026-12-18). Approaches
+          // (no mapped segment near the axis) still get no steel.
+          if (!ys.length) return t > 0.06 && t < 0.94 ? bridge.deck : null;
+          return THREE.MathUtils.clamp(Math.max(...ys), bridge.deck - 8, bridge.deck + 2);
         };
         const at = (t: number, side = 0): [number, number] => {
           const off = side <= 0 ? lo * Math.abs(side) : hi * side;
@@ -7921,6 +8061,21 @@ export function createGame(
               [x + dx * 92 + dz * 2.4, z + dz * 92 - dx * 2.4], [x + dx * 40 + dz * 2.4, z + dz * 40 - dx * 2.4]],
               0.11, [[0, 0], [0, 1], [1, 1], [1, 0]], C(0xcabfa4));
           }
+          // What you see is what stops you: exact oriented-box perimeters
+          // as solid railings, not a circle inscribed in a square. The
+          // old r=19 circle left the pedestal corners and the ends of
+          // every fort wall walk-through (2026-12-18: "i can clip
+          // through things"). Inscribed circles stay only so arrival
+          // logic knows the middle of a wall is not a landing.
+          const wallBox = (cx: number, cz: number, sx: number, sz: number, rotY: number, top: number) => {
+            const c = Math.cos(rotY), sn = Math.sin(rotY);
+            const corners = [[-sx/2,-sz/2],[sx/2,-sz/2],[sx/2,sz/2],[-sx/2,sz/2]]
+              .map(([lx=0,lz=0]) => [cx + lx*c + lz*sn, cz - lx*sn + lz*c] as [number, number]);
+            corners.forEach((a, i) => {
+              const b = corners[(i+1)%4] as [number, number];
+              railings.push({ ax: a[0], az: a[1], bx: b[0], bz: b[1], ay: 0, by: 0, top });
+            });
+          };
           // Fort Wood: the eleven-point star, walls, parapet and bastions.
           for (let i = 0; i < 11; i++) {
             const a = (i / 11) * Math.PI * 2 + 0.4;
@@ -7929,12 +8084,15 @@ export function createGame(
             solid.box(x + Math.cos(a) * 37, 7.2, z + Math.sin(a) * 37, 15.6, 1, 8.6, stoneDark, -a + Math.PI / 2);
             solid.box(x + Math.cos(a2) * 43, 3.8, z + Math.sin(a2) * 43, 7, 7.6, 10, C(0x7d6e5a), -a2 + Math.PI / 2);
             solid.cyl(x + Math.cos(a2) * 43, 8.2, z + Math.sin(a2) * 43, 2.2, 1.4, stoneDark, 10);
-            colliders.push({ x: x + Math.cos(a) * 37, z: z + Math.sin(a) * 37, r: 6.5, y: 0, h: 8 });
-            colliders.push({ x: x + Math.cos(a2) * 43, z: z + Math.sin(a2) * 43, r: 5, y: 0, h: 8 });
+            wallBox(x + Math.cos(a) * 37, z + Math.sin(a) * 37, 15.6, 8.6, -a + Math.PI / 2, 7.7);
+            wallBox(x + Math.cos(a2) * 43, z + Math.sin(a2) * 43, 7, 10, -a2 + Math.PI / 2, 7.6);
+            colliders.push({ x: x + Math.cos(a) * 37, z: z + Math.sin(a) * 37, r: 4.2, y: 0, h: 8 });
+            colliders.push({ x: x + Math.cos(a2) * 43, z: z + Math.sin(a2) * 43, r: 3.4, y: 0, h: 8 });
           }
           // Pedestal: stepped base, pilasters, arched windows, cornices,
           // the observation balcony — Hunt's stone, not a plain tower.
           solid.box(x, 2, z, 38, 4, 38, stoneDark, 0.4);
+          wallBox(x, z, 38, 38, 0.4, 50); // the pedestal itself, corners included
           solid.box(x, 6.5, z, 31, 5, 31, stone, 0.4);
           solid.box(x, 11, z, 26, 4, 26, stoneDark, 0.4);
           solid.box(x, 25, z, 19.5, 24, 19.5, stone, 0.4);
@@ -8851,7 +9009,7 @@ export function createGame(
         // straight out of it stays eligible; a side wall, whose nearest
         // road is sideways, does not.
         const addressedFrontage = (e: Edge) =>
-          addressPenalty(e) < 0 && e.roadDist <= 30 && e.roadOut > 2;
+          addressedFrontageEligible(addressPenalty(e), e.roadDist, e.roadOut);
         const honest = raw.some((c) => c.edge.street || addressedFrontage(c.edge))
           ? raw.filter((c) => c.edge.street || addressedFrontage(c.edge))
           : raw;
@@ -9915,7 +10073,7 @@ export function createGame(
       for (const plaza of plazas) if (pointInPoly(x, z, plaza.pts)) y = Math.max(y, plaza.y);
       const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL);
       for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gz = cz - 1; gz <= cz + 1; gz++) {
-        for (const seg of segGrid.get(`${gx},${gz}`) ?? []) {
+        for (const seg of segGrid.get(gridKey(gx, gz)) ?? []) {
           const c = closestOnSegment(x, z, seg.ax, seg.az, seg.bx, seg.bz);
           const elev = seg.ay + (seg.by - seg.ay) * c.t;
           if (elev >= 2.5 || !seg.surfaces) continue; // a deck overhead is not the ground
@@ -10042,7 +10200,7 @@ export function createGame(
       const pathClear = (x: number, z: number, pad = 1.5) => {
         const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL);
         for (let gx = cx-1; gx <= cx+1; gx++) for (let gz = cz-1; gz <= cz+1; gz++)
-          for (const seg of segGrid.get(`${gx},${gz}`) ?? []) {
+          for (const seg of segGrid.get(gridKey(gx, gz)) ?? []) {
             if (!PED_CLASSES.has(seg.cls) || Math.max(seg.ay, seg.by) >= 2.5) continue;
             if (closestOnSegment(x, z, seg.ax, seg.az, seg.bx, seg.bz).dist < seg.width/2 + pad) return false;
           }
@@ -10735,7 +10893,7 @@ export function createGame(
           const cx = Math.floor(circle.x / CELL), cz = Math.floor(circle.z / CELL);
           const seen = new Set<Poly>();
           for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gz = cz - 1; gz <= cz + 1; gz++)
-            for (const q of polyGrid.get(`${gx},${gz}`) ?? []) seen.add(q);
+            for (const q of polyGrid.get(gridKey(gx, gz)) ?? []) seen.add(q);
           for (const q of seen) {
             if (q.hidden || (q.minHeight ?? 0) > 3) continue;
             if (circle.x < q.minX - circle.r || circle.x > q.maxX + circle.r ||
@@ -10874,7 +11032,7 @@ export function createGame(
                   const rot = Math.atan2(vx * dir, vz * dir) + (seeded(seed * 3) - 0.5) * 0.04;
                   const look = carLook(seed, 0.04);
                   if (bodyClearLocal(x, z, rot, look.suv, false)) {
-                    parked.push({ id, tileKey: key, slot: parked.length, extracted: false, x, z, y: 0.02, rot, ...look });
+                    parked.push({ id, tileKey: key, slot: parked.length, extracted: false, x, z, y: 0.1, rot, ...look });
                     lotCars++;
                   }
                 }
@@ -11219,12 +11377,12 @@ export function createGame(
     }
     yield;
     const makeGrid = <T,>(items: T[], cell: number, bounds: (item: T) => [number, number, number, number]) => {
-      const grid = new Map<string, T[]>();
+      const grid = new Map<number, T[]>();
       for (const item of items) {
         const [minX, minZ, maxX, maxZ] = bounds(item);
         for (let gx = Math.floor(minX / cell); gx <= Math.floor(maxX / cell); gx++)
           for (let gz = Math.floor(minZ / cell); gz <= Math.floor(maxZ / cell); gz++) {
-            const k = `${gx},${gz}`;
+            const k = gridKey(gx, gz);
             const list = grid.get(k) ?? [];
             list.push(item);
             grid.set(k, list);
@@ -11243,7 +11401,7 @@ export function createGame(
       places, facadeMeshes, shopMeshes, screenMats, photoMats, photoFronts, fronts: builtFronts, ownedMats,
       lampGlow, lampPools, steam, landCells, dryPolys, subwayEntrances,
       trafficSignals, signalLamps, railings, plazas, benches: benchSeats,
-      waterPolys, shallowPolys, stairs: stairSurfaces, foliage, fireEscapes, courts: courtSpots,
+      waterPolys, inlandPolys, shallowPolys, stairs: stairSurfaces, foliage, fireEscapes, courts: courtSpots,
       polyGrid, segGrid, colliderGrid, knockableGrid, parkedGrid, railingGrid, signalGrid,
     };
   }
@@ -11285,6 +11443,9 @@ export function createGame(
   /** Keys from the latest streaming calculation: eviction may only take
    * ground the player no longer needs, or genuinely farther ground. */
   let desiredKeys = new Set<string>();
+  /** The same calculation's distances, so a plane's queues can build
+   * where the nose points instead of merely what is nearest the fuselage. */
+  let desiredDist = new Map<string, number>();
   /** Shops and stations hold the streamer still: the street outside is
    * invisible, and a tile parse or build slice landing in the same frame
    * as a detailed interior was part of the phone crash peak. Trains keep
@@ -11313,6 +11474,9 @@ export function createGame(
     tiles.set(tile.key, tile);
     tileInstalls++;
     scene.add(tile.group);
+    // Full streets replace aerial massing in the same frame: detail
+    // arrives, the city never blinks out from under it.
+    removeAerialTile(tile.key);
     if (old && old !== tile) unloadTile(old);
     shadowDirty = true;
     signsDirty = true;
@@ -11322,6 +11486,10 @@ export function createGame(
    * whose half-built canvases and cache entries otherwise stayed
    * until the next unload happened to sweep them. */
   const sweepSharedCaches = () => {
+    // A suspended sliced build references cached subway/brand assets
+    // no installed tile shows yet; pruning waits for completion,
+    // failure or cancellation (all of which sweep again).
+    if (building || travelingBuilds > 0) return;
     const inUse = new Set<THREE.Texture>();
     for (const t of tiles.values()) {
       for (const mat of t.ownedMats) {
@@ -11482,8 +11650,25 @@ export function createGame(
       lx *= lookCap / len;
       lz *= lookCap / len;
     }
-    const cx = pos.x + lx;
-    const cz = pos.z + lz;
+    let cx = pos.x + lx;
+    let cz = pos.z + lz;
+    // A ride knows where it is going: stream the route, not just the
+    // velocity, so a bridge approach loads before the cab reaches it.
+    if (rideState?.phase === "riding") {
+      const p = rideSample(rideState, rideState.dist + (phone ? 260 : 380));
+      cx = p.x; cz = p.z;
+    }
+    if (flightState) {
+      // A plane streams where the nose points, as far ahead as its
+      // speed spends: a fixed reach gave a fast plane too little time
+      // and a slow turn a centre swinging hundreds of metres, flipping
+      // the desired set as it went.
+      const reach = phone
+        ? THREE.MathUtils.clamp(flightState.speed * 7.5, 240, 380)
+        : THREE.MathUtils.clamp(flightState.speed * 11, 340, 620);
+      cx = pos.x + Math.sin(flightState.heading) * reach;
+      cz = pos.z + Math.cos(flightState.heading) * reach;
+    }
     const out: { tx: number; tz: number; key: string; dist: number }[] = [];
     // Only the rows that could possibly be near — the city is 3,744
     // possible tiles and this runs several times a second.
@@ -11500,7 +11685,11 @@ export function createGame(
           const key = tileKey(tx, tz);
           // Hysteresis: a built tile is worth 60 m of loyalty, so turning
           // a corner does not evict and rebuild the same blocks in a loop.
-          const dist = Math.min(rectDist(pos.x, pos.z, b), rectDist(cx, cz, b) - 60) - (tiles.has(key) ? 60 : 0);
+          // High up, where every tile edge is in plain sight and a turn
+          // sweeps the lookahead across boroughs, loyalty is worth more:
+          // simulated circling flight installs measurably fewer tiles.
+          const loyalty = flightState ? 140 : groundY > 40 ? 100 : 60;
+          const dist = Math.min(rectDist(pos.x, pos.z, b), rectDist(cx, cz, b) - 60) - (tiles.has(key) ? loyalty : 0);
           // Built tiles do not become "desired" merely by existing.
           // That loyalty let yesterday's neighborhood occupy the cap
           // while a nearer dense tile waited forever.
@@ -11520,6 +11709,7 @@ export function createGame(
     }
     const wanted = out.sort((a, b) => a.dist - b.dist).slice(0, MAX_TILES);
     desiredKeys = new Set(wanted.map((t) => t.key));
+    desiredDist = new Map(wanted.map((t) => [t.key, t.dist]));
     return wanted;
   };
 
@@ -11572,6 +11762,208 @@ export function createGame(
     }
   };
 
+  // --- aerial massing: the dense-Manhattan LOD ----------------------------
+  // altitudeView.ts says why. This is not a second city and never a
+  // substitute the player can land on: no colliders, no shops, no signs,
+  // no shadows, and it leaves in the frame the full tile installs. What
+  // it removes is the hole — a fetched, budget-blocked Washington Square
+  // tile used to be water and fog until its whole street detail could be
+  // afforded, then arrive all at once in plain sight.
+  const aerialTiles = new Map<string, THREE.Group>();
+  const aerialFailed = new Set<string>();
+  const removeAerialTile = (key: string) => {
+    const group = aerialTiles.get(key);
+    if (!group) return;
+    aerialTiles.delete(key);
+    scene.remove(group);
+    group.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      // Every material is shared; only the merged geometry is this
+      // tile's own.
+      if (mesh.geometry && !mesh.geometry.userData.shared) mesh.geometry.dispose();
+    });
+  };
+  const buildAerialTile = (raw: WorldData): THREE.Group => {
+    const data = sanitizeTileData(raw);
+    const core = data.bounds;
+    const inCore = (x: number, z: number) =>
+      x >= core.minX && x < core.maxX && z >= core.minZ && z < core.maxZ;
+    const group = new THREE.Group();
+    const walls = new QuadBatch();
+    const roofs = new QuadBatch();
+    const roads = new QuadBatch();
+    const grass = new QuadBatch();
+    const sand = new QuadBatch();
+    const land = new QuadBatch();
+    const triangulate = (
+      batch: QuadBatch, pts: [number, number][], y: number,
+      color: THREE.Color, uvM: number,
+    ) => {
+      try {
+        const contour = pts.map(([x, z]) => new THREE.Vector2(x, z));
+        for (const tri of THREE.ShapeUtils.triangulateShape(contour, [])) {
+          const [a, b, c] = tri.map((i): [number, number] => pts[i] ?? [0, 0]);
+          if (!a || !b || !c) continue;
+          batch.triangle(
+            [a[0], y, a[1]], [b[0], y, b[1]], [c[0], y, c[1]],
+            [[a[0] / uvM, a[1] / uvM], [b[0] / uvM, b[1] / uvM], [c[0] / uvM, c[1] / uvM]],
+            color,
+          );
+        }
+      } catch {
+        // A self-crossing outline keeps its walls and loses only its cap.
+      }
+    };
+
+    // Land first, claimed the way the full tile claims it in miniature:
+    // footprints, at-grade streets and real places, in 20 m cells inside
+    // the core. Bridges claim nothing, so the rivers stay rivers and an
+    // outer-borough skyline never floats on the harbor.
+    const cells = new Set<string>();
+    const claim = (x: number, z: number) => {
+      if (!inCore(x, z)) return;
+      cells.add(`${Math.floor((x - core.minX) / 20)},${Math.floor((z - core.minZ) / 20)}`);
+    };
+    const stationRoads = data.roads.filter((r) => !r.area).map((r) => {
+      const line = pairs(r.pts);
+      return { name: r.name, cls: r.cls, bridge: r.bridge, layer: r.layer, line, ys: line.map(() => 0) };
+    });
+
+    // One outline per building. Parts, exact duplicates and party walls
+    // are the full tile's known distance-flicker family; massing that
+    // repeated them would flicker all by itself.
+    const chosen = new Map<string, { b: Building; p: Poly }>();
+    data.buildings.forEach((b, i) => {
+      if (b.part || (b.minHeight ?? 0) > 3.5 || b.height < 2.5) return;
+      const p = toPoly(b, i);
+      if (!inCore(p.cx, p.cz) || footprintOnModeledGround(p)) return;
+      // The buried Times Square complex must not return as a slab just
+      // because this tile is only massing (guards.ts owns the verdict).
+      if (b.kind === "train_station" &&
+          undergroundStationOutline(b.estimated, p.pts, stationRoads)) return;
+      const key = `${Math.round(p.cx / 2)},${Math.round(p.cz / 2)},${Math.round(p.area / 25)}`;
+      const old = chosen.get(key);
+      const score = (q: Building) => (q.name ? 1000 : 0) + (q.levels ?? 0) * 20 + q.height;
+      if (!old || score(b) > score(old.b)) chosen.set(key, { b, p });
+    });
+    const wallPalette = [0x8a6a58, 0x9a7a62, 0x7c6a5e, 0xa08a72, 0x6e6258, 0x8d7d6b];
+    const towerPalette = [0x7d8794, 0x8b939c, 0x6f7a86, 0x99a0a6, 0x7a7268];
+    for (const { b, p } of chosen.values()) {
+      const height = /american museum of natural history/i.test(b.name ?? "")
+        ? Math.min(b.height, 26) : b.height;
+      const base = C(pick(height > 55 ? towerPalette : wallPalette, seeded(b.id * 31 + 7)));
+      const tone = 0.92 + seeded(b.id * 17 + 3) * 0.16;
+      const color = base.multiplyScalar(tone);
+      p.pts.forEach((a, i) => {
+        const c = p.pts[(i + 1) % p.pts.length] ?? a;
+        if (Math.hypot(c[0] - a[0], c[1] - a[1]) < 0.4) return;
+        walls.wall(a, c, 0, height, 0, 0, 1, 1, color);
+      });
+      if (!b.roofSkip) {
+        const roofTone = 0.72 + seeded(b.id * 13 + 5) * 0.3;
+        triangulate(roofs, p.pts, height + 0.04,
+          new THREE.Color(roofTone, roofTone * 0.97, roofTone * 0.92), 8);
+      }
+      for (let x = Math.max(core.minX, p.minX); x <= Math.min(core.maxX - 1, p.maxX); x += 10) {
+        for (let z = Math.max(core.minZ, p.minZ); z <= Math.min(core.maxZ - 1, p.maxZ); z += 10) claim(x, z);
+      }
+      claim(p.cx, p.cz);
+    }
+
+    for (const road of data.roads) {
+      if (road.area || road.bridge || (road.layer ?? 0) > 0 || HIGHWAY_CLASSES.has(road.cls)) continue;
+      const pts = pairs(road.pts);
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const a = pts[i] as [number, number], c = pts[i + 1] as [number, number];
+        // Margin copies belong to the neighbor: drawing them here would
+        // put two asphalts on one plane at every seam.
+        if (!inCore((a[0] + c[0]) / 2, (a[1] + c[1]) / 2)) continue;
+        const dx = c[0] - a[0], dz = c[1] - a[1];
+        const len = Math.hypot(dx, dz);
+        if (len < 1) continue;
+        const half = Math.min(16, Math.max(2.2, road.width / 2));
+        const nx = (-dz / len) * half, nz = (dx / len) * half;
+        roads.flat(
+          [[a[0] + nx, a[1] + nz], [c[0] + nx, c[1] + nz],
+           [c[0] - nx, c[1] - nz], [a[0] - nx, a[1] - nz]],
+          0.045,
+          [[a[0] / 10, a[1] / 10], [c[0] / 10, c[1] / 10],
+           [c[0] / 10, c[1] / 10], [a[0] / 10, a[1] / 10]],
+          PED_CLASSES.has(road.cls) ? C(0xb8b4aa) : WHITE,
+        );
+        const steps = Math.max(1, Math.ceil(len / 12));
+        for (let k = 0; k <= steps; k++) {
+          const x = a[0] + dx * k / steps, z = a[1] + dz * k / steps;
+          claim(x, z); claim(x + 14, z); claim(x - 14, z);
+          claim(x, z + 14); claim(x, z - 14);
+        }
+      }
+    }
+    for (const place of data.places) if (place.kind !== "bridge") claim(place.x, place.z);
+
+    for (const area of data.areas ?? []) {
+      if (["water", "pool", "fountain"].includes(area.kind)) continue;
+      const pts = pairs(area.pts);
+      if (pts.length < 3) continue;
+      const batch = area.kind === "sand" ? sand : area.kind === "parking" ? roads : grass;
+      triangulate(batch, pts, area.kind === "parking" ? 0.03 : 0.015, WHITE, 14);
+      const xs = pts.map((q) => q[0]), zs = pts.map((q) => q[1]);
+      for (let x = Math.max(core.minX, Math.min(...xs)); x < Math.min(core.maxX, Math.max(...xs)); x += 20) {
+        for (let z = Math.max(core.minZ, Math.min(...zs)); z < Math.min(core.maxZ, Math.max(...zs)); z += 20) {
+          if (pointInPoly(x + 10, z + 10, pts)) claim(x + 10, z + 10);
+        }
+      }
+    }
+    for (const key of cells) {
+      const [cx = 0, cz = 0] = key.split(",").map(Number);
+      const x0 = core.minX + cx * 20, z0 = core.minZ + cz * 20;
+      const x1 = Math.min(core.maxX, x0 + 20), z1 = Math.min(core.maxZ, z0 + 20);
+      if (x1 <= x0 || z1 <= z0 || ferrySlipAt((x0 + x1) / 2, (z0 + z1) / 2, 3)) continue;
+      land.flat(
+        [[x0, z0], [x1, z0], [x1, z1], [x0, z1]], -0.1,
+        [[x0 / 10, z0 / 10], [x1 / 10, z0 / 10], [x1 / 10, z1 / 10], [x0 / 10, z1 / 10]],
+        new THREE.Color(0.84, 0.825, 0.78),
+      );
+    }
+    if (!land.empty) group.add(land.build(shared.land, false, true));
+    if (!grass.empty) group.add(grass.build(shared.grass, false, true));
+    if (!sand.empty) group.add(sand.build(shared.sand, false, true));
+    if (!roads.empty) group.add(roads.build(shared.asphalt, false, true));
+    if (!walls.empty) group.add(walls.build(shared.trim, false, true));
+    if (!roofs.empty) group.add(roofs.build(shared.roof, false, true));
+    return group;
+  };
+  /** Keep the massing set honest, one new tile per streaming tick so a
+   * dense arrival can never hitch the frame it was meant to steady. */
+  const updateAerialTiles = () => {
+    const altitude = flightState?.y ?? parachuteState?.y ?? 0;
+    if (altitude < AERIAL_LOD_DROP_ALTITUDE) {
+      for (const key of [...aerialTiles.keys()]) removeAerialTile(key);
+      return;
+    }
+    for (const key of [...aerialTiles.keys()]) {
+      if (tiles.has(key) || !desiredKeys.has(key)) removeAerialTile(key);
+    }
+    const next = [...desiredKeys]
+      .filter((key) => !aerialTiles.has(key) && !aerialFailed.has(key) && aerialLodWanted({
+        altitude, desired: true, built: tiles.has(key), cached: tileCache.has(key),
+      }))
+      .sort((a, b) => (desiredDist.get(a) ?? 0) - (desiredDist.get(b) ?? 0))[0];
+    if (!next) return;
+    const data = tileCache.get(next);
+    if (!data) return;
+    try {
+      const group = buildAerialTile(data);
+      aerialTiles.set(next, group);
+      scene.add(group);
+    } catch {
+      // Massing is scenery: one malformed outline must never take the
+      // streamer, or the frame, with it. The full tile still builds,
+      // and this key is not retried every tick.
+      aerialFailed.add(next);
+    }
+  };
+
   const updateStreaming = (dt: number) => {
     updatePhotoFronts(dt);
     streamTimer += dt;
@@ -11588,10 +11980,21 @@ export function createGame(
         if (cached) buildQueue.push(cached);
         else if (options.fetchTile) fetchQueue.push(want);
       }
+      // A half-built tile the plane has turned away from is abandoned
+      // for real, not finished, installed in plain sight behind the
+      // wing and evicted a breath later. Replacements and anything
+      // still desired or near always finish.
+      if (flightState && building && !desiredKeys.has(building.key) && !replacements.has(building.key)) {
+        const [btx = 0, btz = 0] = building.key.split(",").map(Number);
+        if (rectDist(pos.x, pos.z, tileBounds(btx, btz)) > LOAD_RADIUS + 140) cancelStreamerBuild();
+      }
       // Drop what is behind — on a phone, promptly: hysteresis is a
-      // luxury measured in tens of megabytes per tile.
+      // luxury measured in tens of megabytes per tile. In flight the
+      // proactive drop waits until the tile is deep in the altitude
+      // haze; the hard cap and density budget below still decide what
+      // the plane may actually hold, so memory never grows for this.
       const here = tileAt(pos.x, pos.z);
-      const dropAt = LOAD_RADIUS + (phone ? 175 : 360);
+      const dropAt = LOAD_RADIUS + (flightState ? (phone ? 360 : 540) : phone ? 175 : 360);
       for (const tile of [...tiles.values()]) {
         if (tile.tx === here.tx && tile.tz === here.tz) continue;
         if (rectDist(pos.x, pos.z, tile.data.bounds) > dropAt) unloadTile(tile);
@@ -11613,7 +12016,12 @@ export function createGame(
       // Queues follow the player: nearest first, stale requests dropped
       const byDist = (a: { tx: number; tz: number }, b: { tx: number; tz: number }) =>
         rectDist(pos.x, pos.z, tileBounds(a.tx, a.tz)) - rectDist(pos.x, pos.z, tileBounds(b.tx, b.tz));
-      fetchQueue.sort(byDist);
+      // In flight the desired calculation already knows where the nose
+      // points; nearest-to-fuselage fetched the side street first.
+      const byDesired = (a: { tx: number; tz: number }, b: { tx: number; tz: number }) =>
+        (desiredDist.get(tileKey(a.tx, a.tz)) ?? rectDist(pos.x, pos.z, tileBounds(a.tx, a.tz))) -
+        (desiredDist.get(tileKey(b.tx, b.tz)) ?? rectDist(pos.x, pos.z, tileBounds(b.tx, b.tz)));
+      fetchQueue.sort(flightState ? byDesired : byDist);
       for (let i = buildQueue.length - 1; i >= 0; i--) {
         const queued = buildQueue[i] as WorldData;
         const qk = tileKey(queued.tx ?? 0, queued.tz ?? 0);
@@ -11623,12 +12031,17 @@ export function createGame(
       }
       for (let i = fetchQueue.length - 1; i >= 0; i--) {
         const q = fetchQueue[i] as { tx: number; tz: number };
-        if (rectDist(pos.x, pos.z, tileBounds(q.tx, q.tz)) > LOAD_RADIUS + (phone ? 200 : 420)) fetchQueue.splice(i, 1);
+        if (!desiredKeys.has(tileKey(q.tx, q.tz)) &&
+            rectDist(pos.x, pos.z, tileBounds(q.tx, q.tz)) > LOAD_RADIUS + (phone ? 200 : 420)) fetchQueue.splice(i, 1);
       }
+      updateAerialTiles();
     }
     // A few fetches at a time — one on a phone, where each answer is a
     // megabyte of JSON to parse on the same thread that draws the game.
-    while (fetching.size < (phone ? 1 : 2) && fetchQueue.length && options.fetchTile) {
+    // Desktop takes three: on a hosted copy (Render) the wire, not the
+    // thread, was the slow part, and two requests left it idle between
+    // parses. Phone stays at one large parse at a time.
+    while (fetching.size < (phone ? 1 : 3) && fetchQueue.length && options.fetchTile) {
       const next = fetchQueue.shift() as { tx: number; tz: number; key: string };
       if (tiles.has(next.key)) continue;
       fetching.add(next.key);
@@ -11663,9 +12076,18 @@ export function createGame(
     }
     // Build a few milliseconds at a time; more when the tile is close
     if (!building && buildQueue.length) {
-      buildQueue.sort((a, b) => rectDist(pos.x, pos.z, a.bounds) - rectDist(pos.x, pos.z, b.bounds));
+      buildQueue.sort((a, b) => flightState
+        ? (desiredDist.get(tileKey(a.tx ?? 0, a.tz ?? 0)) ?? rectDist(pos.x, pos.z, a.bounds)) -
+          (desiredDist.get(tileKey(b.tx ?? 0, b.tz ?? 0)) ?? rectDist(pos.x, pos.z, b.bounds))
+        : rectDist(pos.x, pos.z, a.bounds) - rectDist(pos.x, pos.z, b.bounds));
       const data = buildQueue[0] as WorldData;
       const k = tileKey(data.tx ?? 0, data.tz ?? 0);
+      // Street distance on the street; in flight, the desired
+      // calculation's nose-and-loyalty score (altitudeView.ts), so a
+      // dense tile ahead is not held hostage by one behind the wing.
+      const streamScore = (key: string, bounds: WorldData["bounds"]) =>
+        streamEvictionScore(desiredDist.get(key), rectDist(pos.x, pos.z, bounds), !!flightState);
+      const newScore = streamScore(k, data.bounds);
       if (tiles.has(k) && !replacements.has(k)) {
         buildQueue.shift();
       } else if (tiles.size >= MAX_TILES) {
@@ -11693,10 +12115,11 @@ export function createGame(
             const aDesired = desiredKeys.has(a.key) ? 1 : 0;
             const bDesired = desiredKeys.has(b.key) ? 1 : 0;
             return aDesired - bDesired ||
-              rectDist(pos.x, pos.z, b.data.bounds) - rectDist(pos.x, pos.z, a.data.bounds);
+              streamScore(b.key, b.data.bounds) - streamScore(a.key, a.data.bounds);
           })[0];
-        if (evictable && (replacements.has(k) || !desiredKeys.has(evictable.key) ||
-            newDist < 120 || rectDist(pos.x, pos.z, evictable.data.bounds) > newDist + 12)) {
+        if (evictable && (replacements.has(k) || newDist < 120 ||
+            tileYieldsBudget(streamScore(evictable.key, evictable.data.bounds), newScore,
+              desiredKeys.has(evictable.key), !!flightState))) {
           unloadTile(evictable);
         } else if (far && replacements.has(k)) {
           unloadTile(far);
@@ -11716,8 +12139,9 @@ export function createGame(
           const far = [...tiles.values()]
             .filter((t) => !(t.tx === here.tx && t.tz === here.tz) && t.key !== k &&
               rectDist(pos.x, pos.z, t.data.bounds) > 70 &&
-              (!desiredKeys.has(t.key) || rectDist(pos.x, pos.z, t.data.bounds) > newDist + 12))
-            .sort((a, b) => rectDist(pos.x, pos.z, b.data.bounds) - rectDist(pos.x, pos.z, a.data.bounds))[0];
+              tileYieldsBudget(streamScore(t.key, t.data.bounds), newScore,
+                desiredKeys.has(t.key), !!flightState))
+            .sort((a, b) => streamScore(b.key, b.data.bounds) - streamScore(a.key, a.data.bounds))[0];
           if (!far) break;
           unloadTile(far);
         }
@@ -11730,6 +12154,21 @@ export function createGame(
         const next = buildQueue.shift() as WorldData;
         const nk = tileKey(next.tx ?? 0, next.tz ?? 0);
         if (!tiles.has(nk) || replacements.has(nk)) building = { key: nk, gen: buildTile(next) };
+      } else if (!room && !building && tiles.size < MAX_TILES) {
+        // No head-of-line hostage: one 2,940-cost Manhattan tile waiting
+        // for budget used to stop every cheaper tile behind it in the
+        // queue, so "6 to go" stayed 6 while the plane crossed SoHo. The
+        // dense tile keeps its place and its aerial massing; a tile the
+        // budget can actually hold builds meanwhile.
+        const at = buildQueue.findIndex((d, i) => {
+          const qk = tileKey(d.tx ?? 0, d.tz ?? 0);
+          return i > 0 && !tiles.has(qk) && !replacements.has(qk) &&
+            builtCost() + tileCost(d) <= PHONE_TILE_BUDGET;
+        });
+        if (at > 0) {
+          const [next] = buildQueue.splice(at, 1);
+          if (next) building = { key: tileKey(next.tx ?? 0, next.tz ?? 0), gen: buildTile(next) };
+        }
       }
     }
     if (building) {
@@ -11750,6 +12189,7 @@ export function createGame(
           installTile(step.value);
           building = null;
           badTiles.delete(current.key);
+          sweepSharedCaches();
         }
       } catch (error) {
         // One malformed record must not freeze the canvas: render() is
@@ -12068,6 +12508,10 @@ export function createGame(
     phoneT?: number; phoneKind?: "film" | "call";
     appearance?: { coat:number; pants:number; skin:number; hair:number; shoes:number; shirt:number; bag:number; accent:number };
     handX?: number; handY?: number; handZ?: number;
+    /** Stopped for the player: a dog being petted, a word on the corner. */
+    pauseT?: number;
+    /** What a paused person is actually looking at (their dog, say). */
+    pauseLook?: { x: number; z: number } | null;
   }
   const PED_COUNT = lowPower ? 58 : phone ? 74 : 224;
   let pedLimit = PED_COUNT;
@@ -12498,24 +12942,37 @@ export function createGame(
 
   let pedTimer = 0;
   interface Vehicle { x: number; z: number; y: number; dx: number; dz: number; speed: number; player?: boolean }
+  const pedVehicles: Vehicle[] = [];
+  const pedVehiclePool: Vehicle[] = [];
+  const pedMatrix = new THREE.Matrix4();
+  const pedQuat = new THREE.Quaternion();
+  const pedEuler = new THREE.Euler(0, 0, 0, "YXZ");
+  const pedVec = new THREE.Vector3();
+  const pedScl = new THREE.Vector3();
   const updatePedestrians = (
     dt: number, px: number, pz: number,
     playerCar: Vehicle | null, playerSpeed: number,
   ) => {
     // Everything on wheels that a person might need to get out of the way
     // of: the traffic, and whatever the player is driving.
-    const vehicles: Vehicle[] = trafficCars
-      .filter((car) => car.route)
-      .map((car) => ({ x: car.x, z: car.z, y: car.y, dx: car.dx, dz: car.dz, speed: car.speed }));
+    // Scratch pool, refilled in place: no per-frame vehicle snapshots.
+    const vehicles = pedVehicles; vehicles.length = 0;
+    let vi = 0;
+    const pushVehicle = (x: number, z: number, y: number, dx: number, dz: number, speed: number, player?: boolean) => {
+      const v = pedVehiclePool[vi] ??= { x: 0, z: 0, y: 0, dx: 0, dz: 0, speed: 0 };
+      vi++; Object.assign(v, { x, z, y, dx, dz, speed, player }); vehicles.push(v);
+    };
+    for (const car of trafficCars) if (car.route)
+      pushVehicle(car.x, car.z, car.y, car.dx, car.dz, car.speed);
     // Cars with a history count too: a shoved taxi sliding toward the
     // sidewalk gets exactly the same respect as traffic.
     for (const car of dynamicCars) {
       if (car === driving) continue;
       const dx = Math.sin(car.rot);
       const dz = Math.cos(car.rot);
-      vehicles.push({ x: car.x, z: car.z, y: car.y, dx, dz, speed: car.vx * dx + car.vz * dz });
+      pushVehicle(car.x, car.z, car.y, dx, dz, car.vx * dx + car.vz * dz);
     }
-    if (playerCar) vehicles.push(playerCar);
+    if (playerCar) pushVehicle(playerCar.x, playerCar.z, playerCar.y, playerCar.dx, playerCar.dz, playerCar.speed, playerCar.player);
     pedTimer += dt;
     if (pedTimer > 0.7) {
       pedTimer = 0;
@@ -12531,11 +12988,7 @@ export function createGame(
         }
       }
     }
-    const matrix = new THREE.Matrix4();
-    const quat = new THREE.Quaternion();
-    const euler = new THREE.Euler(0, 0, 0, "YXZ"); // reused: thousands of parts a frame
-    const vec = new THREE.Vector3();
-    const scl = new THREE.Vector3();
+    const matrix = pedMatrix, quat = pedQuat, euler = pedEuler, vec = pedVec, scl = pedScl;
     const setPart = (
       mesh: THREE.InstancedMesh, i: number, x: number, y: number, z: number,
       yaw: number, pitch: number, scale: number, roll = 0, width = 1,
@@ -12554,7 +13007,11 @@ export function createGame(
         for (const mesh of Object.values(pedParts)) setPart(mesh, i, ped.rx, -6, ped.rz, 0, 0, 0.0001);
         return;
       }
-      if ((ped.phoneT ?? 0) > 0 && (ped.hostileT ?? 0) <= 0 && (ped.fleeT ?? 0) <= 0) {
+      if ((ped.pauseT ?? 0) > 0 && (ped.hostileT ?? 0) <= 0 && (ped.fleeT ?? 0) <= 0) {
+        ped.pauseT = Math.max(0, (ped.pauseT ?? 0) - dt);
+        ped.facing = Math.atan2((ped.pauseLook?.x ?? px) - ped.x, (ped.pauseLook?.z ?? pz) - ped.z);
+        if (ped.pauseT <= 0) ped.pauseLook = null;
+      } else if ((ped.phoneT ?? 0) > 0 && (ped.hostileT ?? 0) <= 0 && (ped.fleeT ?? 0) <= 0) {
         ped.phoneT = Math.max(0, (ped.phoneT ?? 0) - dt);
         ped.facing = Math.atan2(px - ped.x, pz - ped.z);
         ped.panic = Math.max(ped.panic, 0.25);
@@ -12834,7 +13291,8 @@ export function createGame(
       }
 
       const escSpeed = Math.hypot(ped.escVX, ped.escVZ);
-      ped.phase += dt * (ped.speed * 3.9 * ped.gait + escSpeed * 1.7 + ped.alarm * 1.1);
+      const standing = (ped.pauseT ?? 0) > 0 || (ped.phoneT ?? 0) > 0;
+      ped.phase += dt * (standing ? 0.6 : ped.speed * 3.9 * ped.gait + escSpeed * 1.7 + ped.alarm * 1.1);
       // Clamp after every term, not before avoidance was added: lane +
       // escape + separation + player avoidance could sum past a
       // walkway railing even though each term looked safe alone.
@@ -12872,7 +13330,7 @@ export function createGame(
       const rz = -Math.sin(yaw);
       const fx = Math.sin(yaw);
       const fz = Math.cos(yaw);
-      const stride = (0.4 + run * 0.27) * ped.gait * (ped.age > 0.82 ? 0.72 : 1);
+      const stride = (0.4 + run * 0.27) * ped.gait * (ped.age > 0.82 ? 0.72 : 1) * (standing ? 0.07 : 1);
       const hop = ped.hopT > 0 ? Math.sin(Math.min(1, ped.hopT / 0.4) * Math.PI) * 0.13 : 0;
       const bob = Math.abs(Math.cos(ped.phase)) * (0.024 + run * 0.04) * ped.gait + hop - 0.085 * react;
       const sway = Math.sin(ped.phase) * 0.035;
@@ -13034,7 +13492,10 @@ export function createGame(
     // place id, however many tiles answer.
     const spots = [...new Map(nearbyTiles.flatMap((t) => t.places)
       .map((spot) => [spot.place.id, spot])).values()];
-    const near = spots
+    const deduped = spots.filter((s, i) => !spots.slice(0, i).some((q) =>
+      q.place.name.toLowerCase() === s.place.name.toLowerCase() &&
+      Math.hypot(q.x - s.x, q.z - s.z) < 60));
+    const near = deduped
       .filter((s) => !/^citi ?bike\b/i.test(s.place.name) && !(matchBrand(s.place.brand ?? "") ?? matchBrand(s.place.name)))
       .map((s) => ({ s, d: Math.hypot(s.x - px, s.z - pz) }))
       .filter(({ d }) => d < 58)
@@ -13220,7 +13681,11 @@ export function createGame(
       return;
     }
     if (v.nextStop >= v.dir.stops.length) {
-      if (loop) { v.dist = 0; v.nextStop = 0; v.speed = 0; }
+      // A visible bus never pops to its route origin (Manus): it lays
+      // over at the terminus and only reseeds once safely out of view.
+      if (loop && Math.hypot(v.group.position.x - pos.x, v.group.position.z - pos.z) > 420) {
+        v.dist = 0; v.nextStop = 0; v.speed = 0;
+      } else v.speed = 0;
       return;
     }
     const target = v.path.stopDists[v.nextStop] ?? v.path.total;
@@ -14267,7 +14732,18 @@ export function createGame(
   // benches, ad panels and waiting people carry matching dynamic solids.
   // Tile shelter collision alone left this whole class walk-through.
   let busStopSolids: { x: number; z: number; rot: number; hw: number; hd: number; top: number; y: number }[] = [];
-  let busStopPeople: { x: number; z: number; y: number }[] = [];
+  /** The line at the stop is people, not dressing. They were static
+   * meshes with a collision circle — the one queue in the city a punch,
+   * a kick, a thrown trash can, a car and a rider all passed through
+   * (2026-12-18). Same body as a street performer, so the shared combat
+   * movement, melee clock, reactions and return-home carry them; every
+   * damage channel below knows them by name. */
+  interface BusStopPerson {
+    g: THREE.Group; x: number; z: number; y: number; homeX: number; homeZ: number;
+    homeYaw: number; stopKey: string; label: string; seed: number; health: number;
+    downT: number; hostileT: number; fleeT: number; phase: number; hitT: number; bumpT: number;
+  }
+  let busStopPeople: BusStopPerson[] = [];
   let busPoolTimer = 0;
   let busBoardCooldown = 0;
   const settleCurb = (x: number, z: number) => {
@@ -14345,10 +14821,21 @@ export function createGame(
         for (let i = 0; i < count; i++) {
           const person = simplePerson(passengerColors[(ci * 2 + i * 3) % passengerColors.length] ?? 0x333333,
             [0xe8c39a, 0xc99a78, 0x8a5c40, 0x5f3d2c][(ci + i) % 4]);
-          person.position.set(0.22 + (i % 2) * 0.38, 0, -1.6 + i * 1.25);
-          person.rotation.y = -Math.PI / 2 + (i - 1) * 0.25;
-          g.add(person);
-          busStopPeople.push({ ...stopLocal(person.position.x, person.position.z), y: g.position.y });
+          // World space under the pooled group, not the rotated stop:
+          // a person who can fight, run and come back to the line
+          // cannot be a child of the shelter.
+          const spot = stopLocal(0.22 + (i % 2) * 0.38, -1.6 + i * 1.25);
+          const homeYaw = g.rotation.y - Math.PI / 2 + (i - 1) * 0.25;
+          person.position.set(spot.x, g.position.y, spot.z);
+          person.rotation.y = homeYaw;
+          busStopGroup?.add(person);
+          busStopPeople.push({
+            g: person, x: spot.x, z: spot.z, y: g.position.y,
+            homeX: spot.x, homeZ: spot.z, homeYaw, stopKey: first.stop.id,
+            label: "person waiting for the bus",
+            seed: hashText(`${first.stop.id}:${i}`), health: 100,
+            downT: 0, hostileT: 0, fleeT: 0, phase: i * 1.7 + ci, hitT: 0, bumpT: 0,
+          });
         }
       }
     });
@@ -14477,7 +14964,14 @@ export function createGame(
     if (doorsUsable && door != null && state.v < -1.02) leaveBus(bus, door);
   };
   const updateBusNetwork = (dt: number) => {
-    if (!busStopGroup || Math.hypot(pos.x - busStopCenter.x, pos.z - busStopCenter.z) > 85) rebuildBusStops();
+    // A stop line mid-fight, mid-flight or down on the sidewalk is not
+    // rebuilt out of existence by the 85 m streaming step; the pool
+    // refreshes when the corner near the player is calm, like the
+    // performers. Far trouble never holds the stops ahead hostage.
+    if (!busStopGroup || (Math.hypot(pos.x - busStopCenter.x, pos.z - busStopCenter.z) > 85 &&
+        !busStopPeople.some((q) => (q.hostileT > 0 || q.fleeT > 0 || q.downT > 0) &&
+          Math.hypot(q.x - pos.x, q.z - pos.z) < 75))) rebuildBusStops();
+    updateBusStopPeople(dt);
     busPoolTimer -= dt;
     if (busPoolTimer <= 0 && started) {
       busPoolTimer = 2.4;
@@ -14575,7 +15069,7 @@ export function createGame(
           bus.speed = Math.max(0, bus.speed - 5.5 * dt);
         } else if (!blocked) {
           const before = bus.speed;
-          advanceVehicle(bus, dt, 9.5, mine ? 9 : 6.5, true);
+          advanceVehicle(bus, dt, 12.5, mine ? 7 : 5, true);
           // advanceVehicle accelerates toward its own target; keep the
           // braking cap by never letting a braked bus surge back up.
           if (before < bus.speed && bus.atStop == null) {
@@ -14678,6 +15172,9 @@ export function createGame(
     if (started && !driving && !cycloneRide && transitTime > busBoardCooldown &&
         (!transitState || transitState.kind === "waitingBus")) {
       for (const bus of buses) {
+        // Waiting for one route boards only that bus at that stop.
+        if (transitState?.kind === "waitingBus" &&
+            (transitState.vehicle !== bus || bus.atStop !== transitState.stopIndex)) continue;
         if (bus.atStop == null || (bus.doorOpen ?? 0) < 0.65 || Math.abs(bus.group.position.y - groundY) > 3) continue;
         const local = busLocal(bus, pos.x, pos.z);
         const door = BUS_DOORS.find((d) => Math.abs(d - local.u) < 0.72);
@@ -14835,6 +15332,9 @@ export function createGame(
     chair: { label: "chair", price: 0, heal: 0, damage: 44, wanted: 0.7, color: 0x5a4030, edible: false },
     "floor-lamp": { label: "floor lamp", price: 0, heal: 0, damage: 34, wanted: 0.6, color: 0x39424a, edible: false },
     pan: { label: "sauté pan", price: 0, heal: 0, damage: 46, wanted: 0.7, color: 0x2c3138, edible: false },
+    "honey-peanuts": { label: "honey-roasted peanuts", price: 4, heal: 12, damage: 6, wanted: 0.3, color: 0xb06a28, edible: true, splat: 0x8a5220 },
+    "honey-almonds": { label: "honey-roasted almonds", price: 5, heal: 14, damage: 6, wanted: 0.3, color: 0x7a4a22, edible: true, splat: 0x6e421e },
+    "honey-cashews": { label: "honey-roasted cashews", price: 6, heal: 16, damage: 6, wanted: 0.3, color: 0xd8a45c, edible: true, splat: 0xc89858 },
     "ice-cream": { label: "ice cream cone", price: 6, heal: 16, damage: 5, wanted: 0.25, color: 0xf3c6d4, edible: true, splat: 0xf3c6d4 },
     "ramen-bowl": { label: "ramen bowl", price: 16, heal: 38, damage: 18, wanted: 0.5, color: 0x20242c, edible: true, splat: 0xd98a32 },
     sandwich: { label: "deli sandwich", price: 12, heal: 34, damage: 9, wanted: 0.35, color: 0xd8b878, edible: true },
@@ -14874,6 +15374,7 @@ export function createGame(
     "pet-supplies": { label: "pet supplies", price: 0, heal: 0, damage: 10, wanted: 0.35, color: 0x2f855a, edible: false },
     baseball: { label: "baseball", price: 0, heal: 0, damage: 34, wanted: 0.65, color: 0xf6f2e8, edible: false },
     "baseball-bat": { label: "baseball bat", price: 0, heal: 0, damage: 72, wanted: 0.9, color: 0xc9a878, edible: false },
+    "dog-poop": { label: "dog poop", price: 0, heal: 0, damage: 5, wanted: 0.7, color: 0x4a3220, edible: false, splat: 0x4a3220 },
   };
   const cloneProgress = (): PlayerProgress => ({
     ...progress,
@@ -15110,6 +15611,18 @@ export function createGame(
       const len = id === "pool-cue" ? 1.25 : id === "umbrella" ? 0.8 : 0.28;
       const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.028, len, 8), mat); rod.rotation.z = 0.7; g.add(rod);
       if (id === "umbrella") { const top = new THREE.Mesh(new THREE.ConeGeometry(0.34, 0.18, 14), mat); top.position.set(0.28, 0.34, 0); g.add(top); }
+    } else if (id.startsWith("honey-")) {
+      // The warm paper bag, folded over, nuts at the mouth of it.
+      const bag = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.06, 0.24, 10),
+        new THREE.MeshStandardMaterial({ color: 0xe4ded2, roughness: 0.9 })); g.add(bag);
+      const stripe = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.082, 0.05, 10),
+        new THREE.MeshStandardMaterial({ color: 0xc43a32, roughness: 0.85 })); stripe.position.y = 0.02; g.add(stripe);
+      for (let i = 0; i < 7; i++) {
+        const nut = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 6), mat);
+        nut.scale.set(1, 0.75, 1.35);
+        nut.position.set(Math.sin(i * 2.4) * 0.045, 0.125 + (i % 3) * 0.012, Math.cos(i * 2.4) * 0.045);
+        nut.rotation.y = i * 1.1; g.add(nut);
+      }
     } else if (id === "ice-cream") {
       const cone = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.24, 12), pale); cone.rotation.x = Math.PI; cone.position.y = -0.08; g.add(cone);
       const scoop = new THREE.Mesh(new THREE.SphereGeometry(0.11, 14, 10), mat); scoop.position.y = 0.1; g.add(scoop);
@@ -15130,6 +15643,11 @@ export function createGame(
       const bat = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.022, 0.92, 12), mat); bat.position.y = 0.22; g.add(bat);
       const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.035, 12), pale); knob.position.y = -0.25; g.add(knob);
       const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.027, 0.024, 0.24, 10), new THREE.MeshStandardMaterial({ color: 0x2c2118, roughness: 0.9 })); grip.position.y = -0.12; g.add(grip);
+    } else if (id === "dog-poop") {
+      const base = new THREE.Mesh(new THREE.SphereGeometry(0.15, 11, 8), mat);
+      base.scale.set(1.15, 0.5, 1); base.position.y = -0.04; g.add(base);
+      const top = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.16, 9), mat);
+      top.position.y = 0.08; top.rotation.z = 0.25; g.add(top);
     } else if (id === "tool") {
       const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 0.34, 8),
         new THREE.MeshStandardMaterial({ color: 0x8a622e, roughness: 0.85 })); g.add(handle);
@@ -15223,7 +15741,7 @@ export function createGame(
     return p;
   };
   type StreetPickup = { item: string; d: number; loose?: LooseProp; cone?: TrafficConeState;
-    eventCone?: typeof eventCones[number]; prop?: Knockable };
+    eventCone?: typeof eventCones[number]; prop?: Knockable; poop?: DogPoop };
   const nearestStreetPickup = (): StreetPickup | null => {
     // No blanket height gate: loose props and cones carry their own y,
     // so a cone set down on a bridge walkway or roof can be picked back
@@ -15233,6 +15751,11 @@ export function createGame(
     for (const p of looseProps) {
       const d = Math.hypot(p.x - pos.x, p.z - pos.z);
       if (d < 3.4 && Math.abs(p.y - groundY) < 3) found.push({ item: p.item, d, loose: p });
+    }
+    for (const pile of dogPoops) {
+      const d = Math.hypot(pile.x - pos.x, pile.z - pos.z);
+      if (d < 3.4 && pile.cleanupT <= 0 && Math.abs(pile.y - groundY) < 3)
+        found.push({ item: "dog-poop", d, poop: pile });
     }
     for (const c of constructionCones) {
       if (trafficConeInReach(c, pos.x, pos.z, groundY)) {
@@ -15261,7 +15784,10 @@ export function createGame(
       say("Your hands are already full — THROW what you are carrying, or USE to set it down.", 4);
       return;
     }
-    if (found.loose) {
+    if (found.poop) {
+      removeDogPoop(found.poop);
+      setCleanliness(cleanliness() - 15);
+    } else if (found.loose) {
       const i = looseProps.indexOf(found.loose);
       if (i >= 0) looseProps.splice(i, 1);
       disposeGroup(found.loose.group);
@@ -15282,7 +15808,9 @@ export function createGame(
     addScore(0, "propsPickedUp");
     if ((progress.stats.propsPickedUp ?? 0) >= 3) achievement("Street Furniture, Portable");
     const label = ITEMS[found.item]?.label ?? found.item;
-    say(ITEMS[found.item]?.edible
+    say(found.item === "dog-poop"
+      ? `Dog poop in hand. Yes, really. Shoes and hands ${cleanliness()}% clean · THROW it, or USE to put it back down.`
+      : ITEMS[found.item]?.edible
       ? `${label[0]?.toUpperCase()}${label.slice(1)} back in hand, off the ground. USE eats it — your call — HIT swings it, THROW throws it again.`
       : `${label[0]?.toUpperCase()}${label.slice(1)} in hand · THROW it, swing it, or USE to set it down.`, 4.2);
     emitProgress();
@@ -15530,6 +16058,11 @@ export function createGame(
     for (const spot of faceSpots.values()) { scene.remove(spot); spot.geometry.dispose(); }
     faceSpots.clear();
     for (const vendor of allVendors()) for (const q of vendor.people ?? []) { q.health=80; q.downT=0; q.fleeT=0; q.g.rotation.x=0; }
+    for (const q of busStopPeople) {
+      q.health = 100; q.downT = 0; q.fleeT = 0; q.hostileT = 0; q.hitT = 0;
+      q.x = q.homeX; q.z = q.homeZ; q.g.rotation.set(0, q.homeYaw, 0);
+      q.g.position.set(q.x, q.y, q.z);
+    }
     if (interiorState) for (const q of (interiorState.group.userData.people ?? []) as InteriorPerson[]) { q.health=80; q.downT=0; q.fleeT=0; q.hostileT=0; q.g.rotation.x=0; }
   };
   const squareOne = (title: string) => {
@@ -15557,7 +16090,11 @@ export function createGame(
     const pool = KNOWN_PLACES.filter((p) => !/bridge|liberty|cyclone/i.test(p.name));
     const place = pool[Math.floor(Math.random() * pool.length)] ?? KNOWN_PLACES[0];
     if (place) {
-      void teleport(place.x, place.z).then((ok) => {
+      const trip = teleport(place.x, place.z);
+      const generation = teleportGeneration;
+      void trip.then((ok) => {
+        // A superseded square-one trip moves nobody (Manus).
+        if (disposed || generation !== teleportGeneration) return;
         if (!ok) placePlayer(spawn.x, spawn.z, 0);
         say(`Back to square one in ${place.name} — score 0 and the same $80 starting stake as a reset.`, 5);
       });
@@ -15628,6 +16165,7 @@ export function createGame(
     g: THREE.Group; x: number; z: number; homeX: number; homeZ: number;
     label: string; seed: number; health: number;
     downT: number; hostileT: number; fleeT: number; phase: number; hitT: number;
+    bumpT?: number;
   }
   const hurtPerformer = (q: StreetPerformer, dmg: number, why: string, heavy = false) => {
     if (q.downT > 0) return;
@@ -15653,10 +16191,66 @@ export function createGame(
     }
     reportCrime(q.x, q.z, why, { police: 0.95, crowd: 0.7, some: 0.45, none: 0.08 });
   };
+  /** One hurt path for the bus stop line, whatever connected: a fist, a
+   * kick, a held or thrown thing, a driven car, a rider. Some fight back
+   * on the shared melee clock, most run, the rest of the line scatters,
+   * the corner reacts, and the law hears about it from whoever saw it.
+   * The driven-vehicle caller owns its own wanted consequence, so it
+   * turns the crime report off rather than being charged twice. */
+  const hurtBusStopPerson = (q: BusStopPerson, dmg: number, why: string,
+      opts: { heavy?: boolean; byPlayer?: boolean; crime?: boolean } = {}) => {
+    if (q.downT > 0) return;
+    const byPlayer = opts.byPlayer ?? true;
+    q.health -= dmg;
+    for (const ped of peds.slice(0, pedLimit)) {
+      if (Math.hypot(ped.rx - q.x, ped.rz - q.z) < 22 && (ped.downT ?? 0) <= 0) {
+        ped.panic = Math.max(ped.panic, 0.85); ped.alarm = 1;
+      }
+    }
+    for (const other of busStopPeople) {
+      if (other !== q && other.stopKey === q.stopKey && other.downT <= 0) {
+        other.fleeT = Math.max(other.fleeT, 3.5); other.hostileT = 0;
+        startPersonReaction(other.g, "flinch", 0.7);
+      }
+    }
+    if (byPlayer) rememberMe(`person:bus-stop:${q.seed}`, "Someone at the bus stop", "person", -6, `You hurt them — ${why}`);
+    const near = Math.hypot(q.x - pos.x, q.z - pos.z) < 40;
+    if (q.health <= 0) {
+      q.downT = 8; q.hostileT = 0; q.fleeT = 0;
+      startPersonReaction(q.g, "fall", 1.1, 7.65);
+      if (near) say(byPlayer ? "Down at the bus stop. The whole line saw that."
+        : "Someone at the bus stop is down. The line scatters.", 4);
+    } else if (byPlayer && seeded(q.seed * 3 + 7) > 0.6) {
+      q.hostileT = 13; q.fleeT = 0;
+      startPersonReaction(q.g, opts.heavy ? "stagger" : "flinch", 1);
+      if (near) say("You hit someone waiting for the bus — and they fight back, right here at the stop.", 3.5);
+    } else {
+      q.fleeT = 8; q.hostileT = 0;
+      startPersonReaction(q.g, opts.heavy ? "stagger" : "flinch", 1);
+      if (near) say(byPlayer ? "Hit at the bus stop — they run, and the line scatters."
+        : "Hit at the bus stop — the line scatters.", 3.5);
+    }
+    if (byPlayer && (opts.crime ?? true))
+      reportCrime(q.x, q.z, why, { police: 0.95, crowd: 0.7, some: 0.45, none: 0.08 });
+  };
+  const updateBusStopPeople = (dt: number) => {
+    for (const q of busStopPeople) {
+      q.bumpT = Math.max(0, q.bumpT - dt);
+      // The shared combat body: down and getting up, chasing on the
+      // melee clock, running, then walking back to their place in line.
+      if (!updatePerformerCombat(q, dt) && Math.hypot(q.x - pos.x, q.z - pos.z) < 200) {
+        q.phase += dt * 1.1;
+        turnToward(q.g, q.homeYaw, dt, 3);
+        animatePersonWalk(q.g, q.phase, 0.05);
+      }
+      q.y = q.g.position.y;
+    }
+  };
   /** Combat movement for one performer; true when it owns the body this
    * frame, false when the caller should let them play. */
   const updatePerformerCombat = (q: StreetPerformer, dt: number): boolean => {
     q.hitT = Math.max(0, q.hitT - dt);
+    q.bumpT = Math.max(0, (q.bumpT ?? 0) - dt);
     if (q.downT > 0) {
       q.downT -= dt;
       if (q.downT <= 0) { q.health = 50; q.fleeT = 5; }
@@ -15790,6 +16384,490 @@ export function createGame(
       part.g.rotation.y += power * (i % 2 ? 0.9 : -0.7);
       if (power > 0.8 && i % 2 === 0) part.g.rotation.z = Math.min(1.2, power * 0.5);
     });
+  };
+  // --- people walking dogs -------------------------------------------------
+  // A New York sidewalk without dogs is a render. A pooled pack walks
+  // with real pedestrians — the owner is an ordinary ped, so every verb
+  // that works on a person already works on them — and the dog is a full
+  // NPC of its own: pet it, feed it what is in your hand, throw it a hot
+  // dog, or be the villain of the block and find out what the owner, the
+  // dog, the crowd and the law think. Leashes are drawn and physical:
+  // tension, a dropped leash when the owner goes down, a dog that stays
+  // by them or bolts, and a regroup when everyone can stand again.
+  // Nothing prevented, everything consequential, no gore.
+  interface Dog {
+    g: THREE.Group; head: THREE.Group; tail: THREE.Group;
+    legs: THREE.Group[]; leash: THREE.Line; leashPos: Float32Array;
+    owner: Ped | null; x: number; z: number; y: number; yaw: number;
+    vx: number; vz: number; name: string; breed: string; size: number;
+    health: number; downT: number; fleeT: number; biteT: number;
+    happyT: number; eatT: number; sickT: number; hitT: number;
+    barkT: number; biteCool: number; phase: number; wander: number;
+    dropped: boolean; nerve: number; lastOwnerHealth: number;
+    petAt: number; seed: number; poopT: number; squatT: number;
+  }
+  const DOG_BREEDS: { breed: string; size: number; coat: number; belly: number; flop: boolean; nerve: number }[] = [
+    { breed: "golden retriever", size: 1.12, coat: 0xc9a05e, belly: 0xe2c48e, flop: true, nerve: 0.3 },
+    { breed: "black lab", size: 1.1, coat: 0x242428, belly: 0x333338, flop: true, nerve: 0.45 },
+    { breed: "French bulldog", size: 0.68, coat: 0x8a7a6a, belly: 0xd8cfc0, flop: false, nerve: 0.6 },
+    { breed: "dachshund", size: 0.52, coat: 0x6e4226, belly: 0x8a5c32, flop: true, nerve: 0.75 },
+    { breed: "poodle mix", size: 0.82, coat: 0xd8cfc0, belly: 0xece4d4, flop: true, nerve: 0.35 },
+    { breed: "German shepherd", size: 1.18, coat: 0x5c4a34, belly: 0xa8825c, flop: false, nerve: 0.85 },
+    { breed: "pit mix", size: 1.0, coat: 0x7a6a5e, belly: 0xe4ded2, flop: true, nerve: 0.7 },
+    { breed: "corgi", size: 0.6, coat: 0xc47e3e, belly: 0xf0e6d4, flop: false, nerve: 0.5 },
+    { breed: "husky", size: 1.08, coat: 0x4a5058, belly: 0xe8ecf0, flop: false, nerve: 0.65 },
+    { breed: "old beagle", size: 0.72, coat: 0xa87e52, belly: 0xece2d0, flop: true, nerve: 0.25 },
+  ];
+  const DOG_NAMES = ["Biscuit", "Mabel", "Rocky", "Pepper", "Louie", "Dumpling", "Sadie", "Bagel", "Moose", "Pickle", "Frankie", "Olive", "Beans", "Stella", "Murphy", "Noodle"];
+  const buildDog = (seed: number) => {
+    const def = DOG_BREEDS[Math.abs(seed) % DOG_BREEDS.length] as typeof DOG_BREEDS[number];
+    const g = new THREE.Group();
+    const long = def.breed === "dachshund" ? 1.5 : def.breed === "corgi" ? 1.2 : 1;
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.30, 14, 10), transitMat(def.coat, 0.95));
+    body.scale.set(0.78, 0.82, 1.55 * long); body.position.y = 0.56; g.add(body);
+    const chest = new THREE.Mesh(new THREE.SphereGeometry(0.26, 12, 9), transitMat(def.belly, 0.95));
+    chest.scale.set(0.8, 0.9, 1.0); chest.position.set(0, 0.5, 0.34 * long); g.add(chest);
+    const head = new THREE.Group(); head.position.set(0, 0.78, 0.52 * long); g.add(head);
+    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.19, 13, 10), transitMat(def.coat, 0.95));
+    skull.scale.set(0.88, 0.92, 1.05); head.add(skull);
+    const snout = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), transitMat(def.belly, 0.95));
+    snout.scale.set(0.85, 0.72, 1.5); snout.position.set(0, -0.05, 0.2); head.add(snout);
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), transitMat(0x1a1416, 0.5));
+    nose.position.set(0, -0.02, 0.35); head.add(nose);
+    const tongue = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.015, 0.14), transitMat(0xc46a7a, 0.6));
+    tongue.position.set(0, -0.13, 0.24); tongue.rotation.x = 0.35; tongue.visible = false;
+    tongue.name = "tongue"; head.add(tongue);
+    for (const sx of [-1, 1]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.028, 7, 6),
+        new THREE.MeshBasicMaterial({ color: 0x14100c }));
+      eye.position.set(sx * 0.1, 0.05, 0.15); head.add(eye);
+      const ear = new THREE.Mesh(
+        def.flop ? new THREE.SphereGeometry(0.1, 9, 7) : new THREE.ConeGeometry(0.075, 0.24, 7),
+        transitMat(def.coat, 0.95));
+      if (def.flop) { ear.scale.set(0.45, 1.25, 0.8); ear.position.set(sx * 0.17, -0.02, -0.02); ear.rotation.z = sx * 0.25; }
+      else { ear.position.set(sx * 0.11, 0.24, -0.03); ear.rotation.z = sx * -0.18; }
+      head.add(ear);
+    }
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.032, 7, 16),
+      transitMat([0xc43a32, 0x24507f, 0x2f855a, 0xd98a32, 0x6e2f5a][Math.abs(seed * 3) % 5] as number, 0.7));
+    collar.position.set(0, 0.72, 0.42 * long); collar.rotation.x = Math.PI / 2 - 0.35; g.add(collar);
+    const tail = new THREE.Group(); tail.position.set(0, 0.68, -0.48 * long); g.add(tail);
+    const tailMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.055, 0.44, 8), transitMat(def.coat, 0.95));
+    tailMesh.position.set(0, 0.16, -0.1); tailMesh.rotation.x = -0.7; tail.add(tailMesh);
+    const legs: THREE.Group[] = [];
+    for (const [lx, lz] of [[-0.15, 0.34], [0.15, 0.34], [-0.15, -0.36], [0.15, -0.36]] as [number, number][]) {
+      const leg = new THREE.Group();
+      leg.position.set(lx, 0.48, lz * long);
+      const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.042, 0.34, 8), transitMat(def.coat, 0.95));
+      upper.position.y = -0.16; leg.add(upper);
+      const paw = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 6), transitMat(def.belly, 0.95));
+      paw.scale.set(1, 0.6, 1.5); paw.position.set(0, -0.45, 0.04); leg.add(paw);
+      g.add(leg); legs.push(leg);
+    }
+    g.scale.setScalar(def.size);
+    g.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).castShadow = true; });
+    return { g, head, tail, legs, def };
+  };
+  const dogs: Dog[] = [];
+  {
+    const count = lowPower ? 6 : phone ? 9 : 16;
+    for (let i = 0; i < count; i++) {
+      const seed = i * 131 + 17;
+      const built = buildDog(seed);
+      built.g.visible = false; scene.add(built.g);
+      const leashPos = new Float32Array(7 * 3);
+      const leashGeo = new THREE.BufferGeometry();
+      leashGeo.setAttribute("position", new THREE.BufferAttribute(leashPos, 3));
+      const leash = new THREE.Line(leashGeo,
+        new THREE.LineBasicMaterial({ color: [0xc43a32, 0x22262e, 0x24507f, 0x2f855a][i % 4] }));
+      leash.frustumCulled = false; leash.visible = false; scene.add(leash);
+      dogs.push({
+        ...built, leash, leashPos, owner: null, x: 0, z: 0, y: 0, yaw: 0, vx: 0, vz: 0,
+        name: DOG_NAMES[i % DOG_NAMES.length] as string, breed: built.def.breed,
+        size: built.def.size, health: 100, downT: 0, fleeT: 0, biteT: 0, happyT: 0,
+        eatT: 0, sickT: 0, hitT: 0, barkT: 0, biteCool: 0, phase: i * 1.7,
+        wander: i * 2.3, dropped: false, nerve: built.def.nerve,
+        lastOwnerHealth: 100, petAt: 0, seed, poopT: 20 + i * 7, squatT: 0,
+      });
+    }
+  }
+  const dogOf = (ped: Ped) => dogs.find((d) => d.owner === ped);
+  const nearestDog = (maxD = 4.6) => dogs
+    .filter((d) => d.owner && d.g.visible && Math.abs(d.y - groundY) < 3.5)
+    .map((d) => ({ d, dist: Math.hypot(d.x - pos.x, d.z - pos.z) }))
+    .filter((q) => q.dist < maxD).sort((a, b) => a.dist - b.dist)[0];
+  // --- the sidewalk truth: dog poop -------------------------------------
+  // Most New York owners bag it. Some look around and keep walking, and
+  // the city keeps the evidence. Step in it and it costs points — never
+  // health; this is embarrassment, not injury — plus clean shoes, and
+  // you leave prints until you scrape them. Bag somebody else's and
+  // the block owes you karma. Or pick it up, yes really, and throw it.
+  // Nothing prevented, everything consequential.
+  interface DogPoop {
+    g: THREE.Group; x: number; z: number; y: number; scale: number;
+    age: number; stepped: boolean; cleanupT: number; abandoned: boolean;
+    owner: Ped | null; dogName: string;
+  }
+  const dogPoops: DogPoop[] = [];
+  const cleanliness = () => THREE.MathUtils.clamp(progress.stats.cleanliness ?? 100, 0, 100);
+  const setCleanliness = (n: number) => {
+    progress.stats.cleanliness = Math.round(THREE.MathUtils.clamp(n, 0, 100));
+  };
+  const buildPoopPile = (scale = 1) => {
+    const g = new THREE.Group();
+    const mat = transitMat(0x4a3220, 0.95);
+    const base = new THREE.Mesh(new THREE.SphereGeometry(0.17, 11, 8), mat);
+    base.scale.set(1.15, 0.42, 1); base.position.y = 0.055; g.add(base);
+    const mid = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 8), transitMat(0x553a24, 0.95));
+    mid.scale.set(1.1, 0.55, 1); mid.position.set(0.02, 0.12, 0.01); g.add(mid);
+    const top = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.14, 9), mat);
+    top.position.set(-0.01, 0.2, 0); top.rotation.z = 0.25; g.add(top);
+    g.scale.setScalar(scale);
+    g.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).castShadow = true; });
+    return g;
+  };
+  const spawnDogPoop = (x: number, z: number, y: number,
+      opts: { owner?: Ped | null; dogName?: string; abandoned?: boolean; cleanupT?: number; scale?: number } = {}) => {
+    const scale = opts.scale ?? 1;
+    const g = buildPoopPile(scale);
+    g.position.set(x, y + 0.01, z);
+    g.rotation.y = Math.random() * Math.PI * 2;
+    scene.add(g);
+    const pile: DogPoop = { g, x, z, y, scale, age: 0, stepped: false,
+      cleanupT: opts.cleanupT ?? 0, abandoned: opts.abandoned ?? true,
+      owner: opts.owner ?? null, dogName: opts.dogName ?? "somebody's dog" };
+    dogPoops.push(pile);
+    while (dogPoops.length > 30) { const old = dogPoops.shift(); if (old) disposeGroup(old.g); }
+    return pile;
+  };
+  const removeDogPoop = (pile: DogPoop) => {
+    const i = dogPoops.indexOf(pile);
+    if (i >= 0) dogPoops.splice(i, 1);
+    disposeGroup(pile.g);
+  };
+  const nearestDogPoop = (maxD = 3.4) => dogPoops
+    .map((p) => ({ p, dist: Math.hypot(p.x - pos.x, p.z - pos.z) }))
+    .filter((q) => q.dist < maxD && Math.abs(q.p.y - groundY) < 3)
+    .sort((a, b) => a.dist - b.dist)[0];
+  const dirtyPrints: { g: THREE.Group; t: number }[] = [];
+  let lastPrint = { x: 1e9, z: 1e9, side: 1 };
+  let poopStepAt = 0;
+  const updateDogPoop = (dt: number) => {
+    for (let i = dogPoops.length - 1; i >= 0; i--) {
+      const p = dogPoops[i] as DogPoop;
+      p.age += dt;
+      p.g.visible = Math.hypot(p.x - pos.x, p.z - pos.z) < 220;
+      if (p.cleanupT > 0) {
+        // The responsible owner, bag over hand, the whole ritual.
+        p.cleanupT -= dt;
+        if (p.cleanupT < 0.6) p.g.scale.setScalar(Math.max(0.05, p.scale * p.cleanupT / 0.6));
+        if (p.cleanupT <= 0) { removeDogPoop(p); continue; }
+      }
+      // Sanitation, rain and time eventually win, even here.
+      if (p.age > 540 || Math.hypot(p.x - pos.x, p.z - pos.z) > 700) { removeDogPoop(p); continue; }
+    }
+    // The step. Points and clean shoes, never health.
+    if (!driving && !interiorState && !transitState && !swimming && pos.y <= 0.05 &&
+        gameplayTime > poopStepAt) {
+      const hit = dogPoops.find((p) => !p.stepped && p.cleanupT <= 0.6 &&
+        Math.hypot(p.x - pos.x, p.z - pos.z) < 0.44 && Math.abs(p.y - groundY) < 2.5);
+      if (hit) {
+        poopStepAt = gameplayTime + 1.2;
+        hit.stepped = true;
+        hit.g.scale.set(hit.scale * 1.4, hit.scale * 0.32, hit.scale * 1.4);
+        const before = progress.score;
+        addScore(-75, "poopSteps");
+        const lost = before - progress.score;
+        setCleanliness(cleanliness() - 40);
+        audio.splat();
+        achievement("Sidewalk Roulette");
+        say(`You stepped in ${hit.dogName === "somebody's dog" ? "dog poop" : `${hit.dogName}'s poop`}. ${lost > 0 ? `-${lost} points` : "No points left to lose"}, shoes ${cleanliness()}% clean, dignity pending. Scrape them from the street card.`, 5);
+        emitProgress();
+      }
+    }
+    // Dirty shoes sign their work for a while.
+    if (cleanliness() < 85 && !driving && !interiorState && !transitState && !swimming &&
+        pos.y <= 0.05 && speedNow > 0.6 && Math.hypot(pos.x - lastPrint.x, pos.z - lastPrint.z) > 0.85) {
+      lastPrint = { x: pos.x, z: pos.z, side: -lastPrint.side };
+      const g = new THREE.Group();
+      const print = new THREE.Mesh(new THREE.SphereGeometry(0.11, 9, 6),
+        new THREE.MeshStandardMaterial({ color: 0x4a3220, roughness: 1, transparent: true, opacity: 0.75 }));
+      print.scale.set(0.7, 0.08, 1.5); g.add(print);
+      g.position.set(pos.x + Math.cos(facing) * 0.14 * lastPrint.side, groundY + 0.02,
+        pos.z - Math.sin(facing) * 0.14 * lastPrint.side);
+      g.rotation.y = facing;
+      scene.add(g);
+      dirtyPrints.push({ g, t: 26 });
+      while (dirtyPrints.length > 44) { const old = dirtyPrints.shift(); if (old) disposeGroup(old.g); }
+    }
+    for (let i = dirtyPrints.length - 1; i >= 0; i--) {
+      const q = dirtyPrints[i] as typeof dirtyPrints[number];
+      q.t -= dt;
+      if (q.t <= 0) { disposeGroup(q.g); dirtyPrints.splice(i, 1); }
+    }
+  };
+  /** One hurt path for a dog, whatever connected. The owner answers —
+   * some come at you, some scoop the leash and run — the dog yelps,
+   * cowers, bolts or defends itself, the block reacts, and hurting a
+   * dog in New York is about the most witnessed crime there is. */
+  const hurtDog = (d: Dog, dmg: number, why: string,
+      opts: { crime?: boolean; vehicle?: boolean } = {}) => {
+    if (d.downT > 0) return;
+    d.health -= dmg; d.happyT = 0; d.eatT = 0;
+    audio.yelp(d.size);
+    const owner = d.owner;
+    for (const ped of peds.slice(0, pedLimit)) {
+      if (ped !== owner && Math.hypot(ped.rx - d.x, ped.rz - d.z) < 24 && (ped.downT ?? 0) <= 0) {
+        ped.panic = Math.max(ped.panic, 0.9); ped.alarm = 1;
+      }
+    }
+    if (owner) rememberMe(pedMemoryKey(owner), owner.identity.name, "person", -8,
+      `You hurt ${d.name}, their ${d.breed}`);
+    progress.stats.goodwill = Math.max(0, (progress.stats.goodwill ?? 0) - 18);
+    if (d.health <= 0) {
+      d.downT = 9; d.fleeT = 0; d.biteT = 0;
+      say(`${d.name} is down on the sidewalk, whimpering. ${owner ? owner.identity.name.split(" ")[0] : "The owner"} is screaming and the whole block is coming.`, 5);
+    } else if (d.nerve > 0.55 && !opts.vehicle) {
+      d.biteT = 7; d.fleeT = 0; audio.bark(d.size, 3);
+      say(`You hurt ${d.name} — a ${d.breed} with teeth and a grievance. It is coming at you.`, 4);
+    } else {
+      d.fleeT = 7; d.biteT = 0;
+      say(`${d.name} yelps and cowers behind ${owner ? owner.identity.name.split(" ")[0] : "the owner"}. Phones out, everywhere.`, 4);
+    }
+    if (owner && (owner.downT ?? 0) <= 0) {
+      owner.pauseT = 0; owner.freeX = owner.rx; owner.freeZ = owner.rz;
+      owner.panic = 1; owner.alarm = 1;
+      if (owner.nerve > 0.82 || d.downT > 0) { owner.hostileT = 15; owner.fleeT = 0; }
+      else { owner.fleeT = 9; owner.hostileT = 0; }
+    }
+    if (opts.crime !== false)
+      reportCrime(d.x, d.z, why, { police: 1.15, crowd: 0.9, some: 0.65, none: 0.3 });
+  };
+  const feedDog = (d: Dog, itemId: string, thrown = false) => {
+    const def = ITEMS[itemId];
+    if (!def) return;
+    d.eatT = 3.2; d.happyT = 6; d.fleeT = 0; d.biteT = 0;
+    d.health = Math.min(100, d.health + def.heal * 0.5);
+    if (d.owner && (d.owner.downT ?? 0) <= 0) d.owner.pauseT = Math.max(d.owner.pauseT ?? 0, 3.4);
+    // The dirty-water roulette applies to dogs too, at a dog's odds.
+    const risky = itemId === "hot-dog" || itemId === "halal-platter" || itemId === "meal";
+    if (risky && Math.random() < 0.14) {
+      d.sickT = 26;
+      say(`${d.name} inhales the ${def.label} — then sits down hard. ${d.owner ? `“What did you feed my dog?”` : "That cart water claims another."}`, 5);
+      if (d.owner) rememberMe(pedMemoryKey(d.owner), d.owner.identity.name, "person", -3, `Your ${def.label} made ${d.name} sick`);
+    } else {
+      say(thrown
+        ? `The thrown ${def.label} never lands. ${d.name} catches it like a shortstop — best day of a ${d.breed}'s life.`
+        : `${d.name} takes the ${def.label} gently, then not gently at all. Tail going like a windshield wiper.`, 4.5);
+      if (d.owner) rememberMe(pedMemoryKey(d.owner), d.owner.identity.name, "person", 2, `Fed ${d.name} a ${def.label}`, true);
+    }
+    addScore(45, "dogsFed");
+    if ((progress.stats.dogsFed ?? 0) >= 5) achievement("Every Dog's Best Friend");
+    emitProgress();
+  };
+  let dogAssignT = 0;
+  const updateDogs = (dt: number) => {
+    const enclosed = !!interiorState || transitState?.kind === "station" || transitState?.kind === "train";
+    for (const d of dogs) { d.g.visible = !!d.owner && !enclosed; d.leash.visible = d.g.visible && !d.dropped; }
+    if (enclosed) { for (const q of dogPoops) q.g.visible = false; return; }
+    updateDogPoop(dt);
+    dogAssignT -= dt;
+    if (dogAssignT <= 0) {
+      dogAssignT = 0.9;
+      for (const d of dogs) {
+        const owner = d.owner;
+        const calm = d.downT <= 0 && d.fleeT <= 0 && d.biteT <= 0;
+        const ownerGone = !owner || peds.indexOf(owner) >= pedLimit ||
+          (calm && Math.hypot(owner.rx - pos.x, owner.rz - pos.z) > 215);
+        if (!ownerGone || !calm) continue;
+        d.owner = null;
+        // A walker a little way off, never materializing at the player's
+        // elbow, never someone mid-fight or already holding a leash.
+        const candidates = peds.slice(0, pedLimit).filter((ped) => {
+          const dist = Math.hypot(ped.rx - pos.x, ped.rz - pos.z);
+          return dist > 16 && dist < 140 && ped.y < 6 && !dogOf(ped) &&
+            (ped.downT ?? 0) <= 0 && (ped.hostileT ?? 0) <= 0 && (ped.fleeT ?? 0) <= 0 && !ped.cross;
+        });
+        const pick = candidates[Math.floor(Math.random() * candidates.length)];
+        if (!pick) continue;
+        d.owner = pick; d.health = 100; d.dropped = false; d.sickT = 0;
+        d.lastOwnerHealth = pick.health ?? 100;
+        d.poopT = 24 + Math.random() * 75; d.squatT = 0;
+        d.x = pick.rx + Math.cos(pick.yaw) * 1.3; d.z = pick.rz - Math.sin(pick.yaw) * 1.3;
+        d.y = pick.y; d.yaw = pick.yaw; d.vx = 0; d.vz = 0;
+      }
+    }
+    for (const d of dogs) {
+      const owner = d.owner;
+      if (!owner) continue;
+      d.hitT = Math.max(0, d.hitT - dt); d.barkT = Math.max(0, d.barkT - dt);
+      d.biteCool = Math.max(0, d.biteCool - dt);
+      d.happyT = Math.max(0, d.happyT - dt); d.eatT = Math.max(0, d.eatT - dt);
+      d.sickT = Math.max(0, d.sickT - dt);
+      // The owner was hurt since last frame — by anything. The dog knows.
+      const ownerHealth = owner.health ?? 100;
+      if (ownerHealth < d.lastOwnerHealth - 2 && d.downT <= 0) {
+        audio.bark(d.size, 3);
+        if (d.nerve > 0.5 && !driving) d.biteT = Math.max(d.biteT, 6);
+        else d.fleeT = Math.max(d.fleeT, 4);
+        if ((owner.downT ?? 0) > 0) d.dropped = true;
+      }
+      d.lastOwnerHealth = ownerHealth;
+      if ((owner.downT ?? 0) > 0) d.dropped = true;
+      else if (d.dropped && d.downT <= 0 && Math.hypot(owner.rx - d.x, owner.rz - d.z) < 2.2) {
+        d.dropped = false; d.fleeT = 0; // leash back in hand
+      }
+      if (d.downT > 0) {
+        d.downT -= dt; d.vx = 0; d.vz = 0;
+        if (d.downT <= 0) { d.health = 48; d.fleeT = 5; }
+      }
+      // Business. Most owners bag it; some look around and keep walking.
+      if (d.squatT > 0) {
+        d.squatT -= dt;
+        owner.pauseT = Math.max(owner.pauseT ?? 0, 0.3);
+        owner.pauseLook = { x: d.x, z: d.z };
+        if (d.squatT <= 0) {
+          const px2 = d.x - Math.sin(d.yaw) * 0.6 * d.size;
+          const pz2 = d.z - Math.cos(d.yaw) * 0.6 * d.size;
+          const responsible = seeded(hashText(owner.identity.name) + d.seed * 3) < 0.68;
+          const pile = spawnDogPoop(px2, pz2, surfaceAt(px2, pz2, d.y)?.y ?? d.y,
+            { owner, dogName: d.name, abandoned: !responsible,
+              cleanupT: responsible ? 2.6 : 0, scale: 0.75 + d.size * 0.35 });
+          d.poopT = 85 + Math.random() * 115;
+          if (responsible) {
+            owner.pauseT = Math.max(owner.pauseT ?? 0, 2.8);
+            owner.pauseLook = { x: pile.x, z: pile.z };
+            if (!notice && Math.hypot(pos.x - d.x, pos.z - d.z) < 10)
+              say(`${owner.identity.name.split(" ")[0]} bags ${d.name}'s work without breaking stride. Most New Yorkers do.`, 3.5);
+          } else {
+            owner.pauseT = 0; owner.pauseLook = null;
+            if (!notice && Math.hypot(pos.x - d.x, pos.z - d.z) < 16)
+              say(`${d.name} finishes. ${owner.identity.name.split(" ")[0]} looks around, looks at the phone, and keeps walking. The sidewalk keeps the evidence.`, 4.5);
+          }
+        }
+      } else if (d.downT <= 0 && d.fleeT <= 0 && d.biteT <= 0 && d.eatT <= 0 && !d.dropped &&
+          (owner.downT ?? 0) <= 0 && (owner.hostileT ?? 0) <= 0 && (owner.fleeT ?? 0) <= 0 && d.y < 6) {
+        d.poopT -= dt;
+        if (d.poopT <= 0) {
+          if (Math.hypot(pos.x - d.x, pos.z - d.z) < 175) {
+            d.squatT = 2.4;
+            owner.pauseT = Math.max(owner.pauseT ?? 0, 2.6);
+            owner.pauseLook = { x: d.x, z: d.z };
+          } else d.poopT = 9;
+        }
+      }
+      // Where the dog wants to be.
+      d.wander += dt * 0.35;
+      let tx: number, tz: number, speed = 3.4;
+      const distPlayer = Math.hypot(pos.x - d.x, pos.z - d.z);
+      if (d.downT > 0 || d.eatT > 0 || d.sickT > 20 || d.squatT > 0) { tx = d.x; tz = d.z; speed = 0; }
+      else if (d.biteT > 0 && !driving && !interiorState && !transitState) {
+        d.biteT -= dt; tx = pos.x; tz = pos.z; speed = 5.6;
+        if (d.barkT <= 0) { audio.bark(d.size, 2); d.barkT = 1.1; }
+        // Reach by the dog: the solid capsule holds a shepherd's head
+        // farther from your center than a dachshund's, and the bite
+        // has to land from where the body actually is.
+        if (distPlayer < 0.95 + d.size * 0.45 && d.biteCool <= 0 && Math.abs(groundY - d.y) < 2.5) {
+          d.biteCool = 1.25;
+          if (damagePlayer(4 + d.size * 4, `${d.name} the ${d.breed} bit you`)) audio.bark(d.size, 1);
+        }
+        if (distPlayer > 55) d.biteT = 0;
+      } else if (d.fleeT > 0) {
+        d.fleeT -= dt;
+        // Behind the owner if they are standing, away with them if not.
+        const ax = d.x - pos.x, az = d.z - pos.z, al = Math.hypot(ax, az) || 1;
+        tx = (owner.downT ?? 0) > 0 ? d.x + ax / al * 9 : owner.rx + ax / al * 1.6;
+        tz = (owner.downT ?? 0) > 0 ? d.z + az / al * 9 : owner.rz + az / al * 1.6;
+        speed = 5.8;
+      } else if ((owner.downT ?? 0) > 0) {
+        tx = owner.rx + 0.9; tz = owner.rz + 0.4; speed = 2.2; // stays by them
+      } else if (d.happyT > 0 && distPlayer < 5 && !driving) {
+        tx = pos.x + (d.x - pos.x) * 0.25; tz = pos.z + (d.z - pos.z) * 0.25; speed = 2.4;
+      } else {
+        // The walk itself: ahead and to the side, veering for hydrants
+        // and smells only a dog can read, checking back at the owner.
+        const fx = Math.sin(owner.yaw), fz = Math.cos(owner.yaw);
+        const side = Math.sin(d.wander * 0.7 + d.seed) > 0 ? 1 : -1;
+        const ahead = 1.1 + Math.sin(d.wander * 1.3) * 0.7;
+        const lateral = side * (0.85 + Math.abs(Math.sin(d.wander * 0.9)) * 0.8);
+        tx = owner.rx + fx * ahead + fz * lateral;
+        tz = owner.rz + fz * ahead - fx * lateral;
+        speed = d.sickT > 0 ? 1.7 : 3.6;
+        if (distPlayer < 3.2 && !driving && d.barkT <= 0 && Math.random() < dt * 0.25) {
+          audio.bark(d.size, 1); d.barkT = 4;
+        }
+      }
+      const dx = tx - d.x, dz = tz - d.z, dist = Math.hypot(dx, dz);
+      const want = dist > 0.12 ? Math.min(speed, dist * 2.6) : 0;
+      const wvx = dist > 0.01 ? dx / dist * want : 0;
+      const wvz = dist > 0.01 ? dz / dist * want : 0;
+      const blend = 1 - Math.exp(-dt * 5);
+      d.vx += (wvx - d.vx) * blend; d.vz += (wvz - d.vz) * blend;
+      let nx = d.x + d.vx * dt, nz = d.z + d.vz * dt;
+      if (d.y < 4 && buildingAt(nx, nz)) {
+        if (!buildingAt(nx, d.z)) nz = d.z;
+        else if (!buildingAt(d.x, nz)) nx = d.x;
+        else { nx = d.x; nz = d.z; }
+      }
+      d.x = nx; d.z = nz;
+      // The leash is physical: 2.7 m of it, unless it is on the ground.
+      if (!d.dropped && d.downT <= 0) {
+        const lx = d.x - owner.rx, lz = d.z - owner.rz, ll = Math.hypot(lx, lz);
+        if (ll > 2.7) {
+          d.x = owner.rx + lx / ll * 2.7; d.z = owner.rz + lz / ll * 2.7;
+          if (d.biteT > 0 && (owner.hostileT ?? 0) <= 0 && (owner.fleeT ?? 0) <= 0) {
+            // Held back, lunging at the end of the leash.
+            owner.pauseT = Math.max(owner.pauseT ?? 0, 0.4);
+          }
+        }
+      }
+      // A recycled or teleported owner never drags a dog across the city.
+      if (Math.hypot(owner.rx - d.x, owner.rz - d.z) > 60) {
+        d.x = owner.rx + 1.2; d.z = owner.rz; d.vx = 0; d.vz = 0; d.dropped = false;
+      }
+      d.y = surfaceAt(d.x, d.z, owner.y)?.y ?? owner.y;
+      const moving = Math.hypot(d.vx, d.vz);
+      const wantYaw = d.eatT > 0 || d.happyT > 0
+        ? Math.atan2(pos.x - d.x, pos.z - d.z)
+        : moving > 0.35 ? Math.atan2(d.vx, d.vz) : d.yaw;
+      let diff = wantYaw - d.yaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      d.yaw += diff * Math.min(1, dt * 8);
+      d.phase += dt * (2 + moving * 3.4 / d.size);
+      const trot = Math.min(1, moving / 2.2);
+      d.g.position.set(d.x, d.y + Math.abs(Math.sin(d.phase)) * 0.045 * trot, d.z);
+      d.g.rotation.set(d.squatT > 0 ? -0.17 : 0, d.yaw, d.downT > 0 ? 1.35 : 0, "YXZ");
+      if (d.squatT > 0) d.g.position.y = d.y - 0.09 * d.size;
+      if (d.downT > 0) d.g.position.y = d.y + 0.1;
+      d.legs.forEach((leg, i) => {
+        leg.rotation.x = d.downT > 0 ? 0.3
+          : Math.sin(d.phase + (i === 0 || i === 3 ? 0 : Math.PI)) * 0.62 * trot;
+      });
+      const sniff = moving < 0.6 && d.eatT <= 0 && d.happyT <= 0 && d.downT <= 0
+        ? Math.max(0, Math.sin(d.wander * 2.1 + d.seed)) * 0.55 : 0;
+      d.head.rotation.x = d.eatT > 0 ? 0.62 + Math.sin(d.phase * 3) * 0.12
+        : d.sickT > 0 ? 0.4 : sniff - (d.happyT > 0 ? 0.18 : 0);
+      const tongue = d.head.getObjectByName("tongue");
+      if (tongue) tongue.visible = d.happyT > 0 || moving > 3.4;
+      d.tail.rotation.y = Math.sin(d.phase * (d.happyT > 0 ? 3.2 : 1.1)) * (d.happyT > 0 ? 0.85 : 0.3);
+      d.tail.rotation.x = d.fleeT > 0 || d.sickT > 0 ? 0.75 : d.happyT > 0 ? -0.25 : 0;
+      // The leash, with sag that vanishes under tension.
+      if (!d.dropped) {
+        const hx = owner.handX ?? owner.rx, hy = owner.handY ?? owner.y + 1.05, hz = owner.handZ ?? owner.rz;
+        const cx = d.x + Math.sin(d.yaw) * 0.42 * d.size, cy = d.y + 0.74 * d.size,
+          cz = d.z + Math.cos(d.yaw) * 0.42 * d.size;
+        const span = Math.hypot(cx - hx, cz - hz);
+        const sag = Math.max(0, 0.42 - span * 0.14);
+        for (let i = 0; i < 7; i++) {
+          const t = i / 6;
+          d.leashPos[i * 3] = hx + (cx - hx) * t;
+          d.leashPos[i * 3 + 1] = hy + (cy - hy) * t - Math.sin(t * Math.PI) * sag;
+          d.leashPos[i * 3 + 2] = hz + (cz - hz) * t;
+        }
+        (d.leash.geometry.getAttribute("position") as THREE.BufferAttribute).needsUpdate = true;
+      }
+    }
   };
   const attack = (kind: "punch" | "kick") => {
     // HIT is on screen indoors, in stations and on trains too, so it
@@ -15987,6 +17065,20 @@ export function createGame(
       addScore(kind === "kick" ? 45 : 35, "fights");
       emitProgress(); return;
     }
+    const busStopHit = busStopPeople.filter((q) => q.downT <= 0 && Math.abs(q.y - groundY) < 3)
+      .map((q) => ({ q, d: Math.hypot(q.x - pos.x, q.z - pos.z),
+        dot: ((q.x - pos.x) * fx + (q.z - pos.z) * fz) / Math.max(0.1, Math.hypot(q.x - pos.x, q.z - pos.z)) }))
+      .filter((x) => x.d < (kind === "kick" ? 2.9 : 2.45) && x.dot > -0.05).sort((a, b) => a.d - b.d)[0];
+    if (busStopHit) {
+      audio.punch();
+      const held0 = progress.heldItem ? ITEMS[progress.heldItem] : undefined;
+      hurtBusStopPerson(busStopHit.q,
+        (kind === "kick" ? 34 : 24) + (held0 && kind === "punch" ? held0.damage * 0.45 : 0),
+        "assaulting someone at a bus stop", { heavy: kind === "kick" });
+      if (held0 && kind === "punch" && held0.edible) consumeHeld();
+      addScore(kind === "kick" ? 45 : 35, "fights");
+      emitProgress(); return;
+    }
     const target = peds.slice(0, pedLimit)
       .filter((p) => (p.downT ?? 0) <= 0 && Math.abs(p.y - groundY) < 3)
       .map((p) => ({ p, d: Math.hypot(p.rx - pos.x, p.rz - pos.z), dot: ((p.rx - pos.x) * fx + (p.rz - pos.z) * fz) / Math.max(0.1, Math.hypot(p.rx - pos.x, p.rz - pos.z)) }))
@@ -16012,6 +17104,25 @@ export function createGame(
       emitProgress();
       return;
     }
+    // A dog at the end of a leash is a body in the fight, not scenery.
+    // The nearer of dog and owner takes the swing.
+    const dogHit = dogs.filter((d) => d.owner && d.downT <= 0 && Math.abs(d.y - groundY) < 3)
+      .map((d) => ({ d, dist: Math.hypot(d.x - pos.x, d.z - pos.z),
+        dot: ((d.x - pos.x) * fx + (d.z - pos.z) * fz) / Math.max(0.1, Math.hypot(d.x - pos.x, d.z - pos.z)) }))
+      .filter((q) => q.dist < (kind === "kick" ? 2.8 : 2.35) && q.dot > -0.05)
+      .sort((a, b) => a.dist - b.dist)[0];
+    if (dogHit && (!target || dogHit.dist <= target.d + 0.35)) {
+      audio.punch();
+      const held0 = progress.heldItem ? ITEMS[progress.heldItem] : undefined;
+      hurtDog(dogHit.d,
+        (kind === "kick" ? 30 : 20) + (held0 && kind === "punch" ? held0.damage * 0.45 : 0),
+        kind === "kick" ? "kicking a dog" : "hitting a dog");
+      if (held0 && kind === "punch" && held0.edible) consumeHeld();
+      emitProgress(); return;
+    }
+    const catHit = bodegaCats.find((c) => c.fleeT <= 0 &&
+      Math.hypot(c.x - pos.x, c.z - pos.z) < 2.2 && Math.abs(c.y - groundY) < 3);
+    if (catHit && !target) { scareCat(catHit, "going for a bodega cat"); emitProgress(); return; }
     // Officers on foot.
     const cop = police.filter((u) => u.officerOut && (u.downT ?? 0) <= 0 && sameLevel(u.officerY, groundY, 3))
       .map((u) => ({ u, d: Math.hypot(u.officerX - pos.x, u.officerZ - pos.z),
@@ -16227,7 +17338,11 @@ export function createGame(
     const def = id ? ITEMS[id] : undefined;
     if (!id || !def) { say("Nothing in hand — buy something at a cart or counter."); return; }
     if (driving) { say(id === "clothes" ? "Not while driving — the clothes stay in hand. Get out and press USE." : "Not while driving — it stays in hand.", 3.4); return; }
-    if ((isBulkyItem(id) || isDurableItem(id)) && id !== "tool" && id !== "clothes") {
+    if (id === "dog-poop" && !interiorState && !transitState) {
+      consumeHeld();
+      spawnDogPoop(pos.x + Math.sin(facing) * 0.8, pos.z + Math.cos(facing) * 0.8, groundY, {});
+      say("Put back on the sidewalk, where somebody else's shoes can find it. The city noticed.", 4);
+    } else if ((isBulkyItem(id) || isDurableItem(id)) && id !== "tool" && id !== "clothes") {
       consumeHeld();
       dropItemHere(id);
       say(`${def.label[0]?.toUpperCase()}${def.label.slice(1)} set down. Pick it up again whenever.`, 3.4);
@@ -16320,14 +17435,15 @@ export function createGame(
     const id = consumeHeld();
     if (!id) { say("Nothing in hand to throw."); return; }
     const group = itemMesh(id);
-    group.scale.setScalar(isBulkyItem(id) ? 1 : 1.35);
+    group.scale.setScalar(isBulkyItem(id) ? 1 : 1.9);
+    group.traverse((o) => { o.castShadow = true; });
     scene.add(group);
     const fx = Math.sin(facing), fz = Math.cos(facing);
     projectiles.push({
       id, group, x: pos.x + fx * 0.6, y: groundY + 1.55, z: pos.z + fz * 0.6,
-      vx: fx * (id === "trash-can" ? 10.5 : id === "traffic-cone" ? 13 : id === "baseball" ? 30 : id === "baseball-bat" ? 15 : interiorState || transitState ? 10 : 17) + (transitState ? 0 : playerVel.x * 0.4),
+      vx: fx * (id === "trash-can" ? 10.5 : id === "traffic-cone" ? 13 : id === "baseball" ? 30 : id === "baseball-bat" ? 15 : interiorState || transitState ? 9 : 13.5) + (transitState ? 0 : playerVel.x * 0.4),
       vy: id === "trash-can" ? 4.7 : id === "traffic-cone" ? 5.2 : 4.6,
-      vz: fz * (id === "trash-can" ? 10.5 : id === "traffic-cone" ? 13 : id === "baseball" ? 30 : id === "baseball-bat" ? 15 : interiorState || transitState ? 10 : 17) + (transitState ? 0 : playerVel.z * 0.4), t: 0,
+      vz: fz * (id === "trash-can" ? 10.5 : id === "traffic-cone" ? 13 : id === "baseball" ? 30 : id === "baseball-bat" ? 15 : interiorState || transitState ? 9 : 13.5) + (transitState ? 0 : playerVel.z * 0.4), t: 0,
       floor: groundY, enclosed: !!(interiorState || transitState), anchor: projectileAnchor(),
     });
     attackAnim = { kind: "punch", t: 0.32 };
@@ -16398,6 +17514,36 @@ export function createGame(
         addScore(70, "thrownHits");
         reportCrime(vendor.x, vendor.z, `throwing a ${def.label} at the ${vendor.label}`,
           { police: 0.9, crowd: 0.62, some: Math.max(0.4, def.wanted), none: 0.25 });
+        return true;
+      }
+      const dog = dogs.find((d) => d.owner && d.downT <= 0 &&
+        Math.hypot(d.x - p.x, d.z - p.z) < (bulky ? 1.0 : 0.85) &&
+        p.y >= d.y + 0.08 && p.y <= d.y + 1.25 * d.size);
+      if (dog) {
+        // Food thrown to a dog is lunch; a trash can is an assault.
+        if (def.edible && p.id !== "frozen-bagel" && p.id !== "coffee" && p.id !== "alcohol" && p.id !== "remedy") {
+          feedDog(dog, p.id, true);
+        } else {
+          thrownSound(p, def);
+          hurtDog(dog, def.damage, `throwing a ${def.label} at a dog`);
+        }
+        return true;
+      }
+      const cat = bodegaCats.find((c) => c.fleeT <= 0 &&
+        Math.hypot(c.x - p.x, c.z - p.z) < 0.8 && p.y >= c.y - 0.2 && p.y <= c.y + 0.9);
+      if (cat) {
+        // Food tossed to the cat is tribute; a frozen bagel, coffee or
+        // anything that is not food is an incident the counter saw.
+        if (catFood(p.id) && p.id !== "frozen-bagel") feedCat(cat, p.id, true);
+        else { thrownSound(p, def); scareCat(cat, `throwing a ${def.label} at a bodega cat`); }
+        return true;
+      }
+      const waiting = busStopPeople.find((q) => q.downT <= 0 && hits(q.g));
+      if (waiting) {
+        thrownSound(p, def); splatOn(waiting.g, def);
+        hurtBusStopPerson(waiting, def.damage,
+          `throwing a ${def.label} at someone at a bus stop`, { heavy: def.damage >= 26 });
+        addScore(70, "thrownHits");
         return true;
       }
       const player = ballplayers.find((q) => q.downT <= 0 && hits(q.g));
@@ -16554,14 +17700,22 @@ export function createGame(
         addWanted(def.wanted, p.id === "frozen-bagel" ? "assault by frozen bagel" : `throwing a ${def.label}`);
         if (p.id === "frozen-bagel") achievement("Frozen Bagel, Serious Projectile");
         if (p.id === "pizza-slice") achievement("Slice in the Face");
+        if (p.id === "dog-poop") achievement("Weaponized Sidewalk");
         done = true;
-      } else if (!p.enclosed && neighbors.some((n) => {
-          if ((n.downT ?? 0) > 0 || Math.hypot(n.x - p.x, n.z - p.z) >= (isBulkyItem(p.id) ? 1.0 : 0.82)) return false;
-          const base = n.group.position.y;
-          const top = base + (n.kind === "resting" || n.kind === "encampment" ? 0.55 : n.kind === "sitting" ? 1.18 : 1.78);
-          return p.y >= base + 0.12 && p.y <= top;
-        })) {
-        const n = neighbors.find((q) => (q.downT ?? 0) <= 0 && Math.hypot(q.x - p.x, q.z - p.z) < (isBulkyItem(p.id) ? 1.0 : 0.82)) as Neighbor;
+      } else if (!p.enclosed && (() => {
+          // One predicate, one neighbor: some()+find() could confirm a
+          // hit on one body and damage another at a different height.
+          const n = neighbors.find((q) => {
+            if ((q.downT ?? 0) > 0 || Math.hypot(q.x - p.x, q.z - p.z) >= (isBulkyItem(p.id) ? 1.0 : 0.82)) return false;
+            const base = q.group.position.y;
+            const top = base + (q.kind === "resting" || q.kind === "encampment" ? 0.55 : q.kind === "sitting" ? 1.18 : 1.78);
+            return p.y >= base + 0.12 && p.y <= top;
+          });
+          if (!n) return false;
+          (p as { hitNeighbor?: Neighbor }).hitNeighbor = n;
+          return true;
+        })()) {
+        const n = (p as { hitNeighbor?: Neighbor }).hitNeighbor as Neighbor;
         const sp = Math.hypot(p.vx, p.vz) || 1;
         thrownSound(p, def); splatOn(n.person, def);
         hurtNeighbor(n, def.damage, p.vx / sp, p.vz / sp, "throwing things at a neighbor");
@@ -16626,6 +17780,7 @@ export function createGame(
           const sp = Math.hypot(p.vx, p.vz) || 1;
           if (!p.enclosed && buildingAt(lx, lz)) { lx -= p.vx / sp * 1.5; lz -= p.vz / sp * 1.5; }
           if (p.enclosed) dropItemHere(p.id, isBulkyItem(p.id) ? 1.25 : 0.65, lx, lz);
+          else if (p.id === "dog-poop") spawnDogPoop(lx, lz, surfaceAt(lx, lz, groundY)?.y ?? groundY, {});
           else dropLooseProp(p.id, lx, lz, isBulkyItem(p.id) ? 1.38 : 0.65, Math.atan2(p.vx, p.vz));
           if (p.id === "trash-can" || p.id === "pan") audio.clang(0.55);
           else if (!def.edible) audio.thud(0.18);
@@ -17329,7 +18484,7 @@ export function createGame(
     s.u = THREE.MathUtils.clamp(s.u, -s.w / 2 + 0.7, s.w / 2 - 0.7);
     s.v = THREE.MathUtils.clamp(s.v, -s.d / 2 + 0.7, s.d / 2 - 0.25);
     if (s.v > s.d / 2 - 0.75 && Math.abs(s.u) > 1.8) s.v = s.d / 2 - 0.75;
-    for (const o of s.obstacles) {
+    for (let pass = 0; pass < 3; pass++) for (const o of s.obstacles) {
       if (o.hw && o.hd) {
         const dx=s.u-o.u, dz=s.v-o.v, px=o.hw+0.32-Math.abs(dx), pz=o.hd+0.32-Math.abs(dz);
         if (px>0 && pz>0) {
@@ -17359,7 +18514,7 @@ export function createGame(
     tBox(g, 1.8 + side, h / 2, d / 2, side * 2, h, 0.35, wall);
     tBox(g, 0, h - 0.65, d / 2, 3.6, 1.3, 0.35, wall);
     for (let x = -w / 2 + 4; x < w / 2; x += 8) {
-      tBox(g, x, h - 0.28, 0, 2.4, 0.08, 0.7, 0xfff2cf);
+      tBox(g, x, h - 0.19, 0, 2.4, 0.08, 0.7, 0xfff2cf); // flush with the ceiling slab, never floating
     }
   };
   interface InteriorPerson { g: THREE.Group; obstacle: {u:number;v:number;r:number}; health:number; downT:number; fleeT:number; hostileT:number; attackT:number; phase:number; staff:boolean; homeU:number; homeV:number; targetU?:number; targetV?:number; waitT?:number; bumpT?:number; seed:number }
@@ -17393,7 +18548,7 @@ export function createGame(
         role ? { pants: role.pants, shortSleeves: true } : undefined);
       if (role?.scale) person.scale.setScalar(role.scale);
       role?.dress?.(person);
-      person.position.set(u, 0.12, v); person.rotation.y = rot ?? (i % 2 ? Math.PI : 0);
+      person.position.set(u, 0.13, v); if (!role?.scale) person.scale.setScalar(1.05); person.rotation.y = rot ?? (i % 2 ? Math.PI : 0);
       g.add(person);
       const obstacle = { u, v, r: 0.34 }; obstacles.push(obstacle);
       people.push({ g: person, obstacle, health: 80, downT: 0, fleeT: 0, hostileT: 0, attackT: 0, phase: i * 1.7, staff: role?.staff ?? i < 2, homeU:u, homeV:v, waitT:i*0.22, seed:i*37+11 });
@@ -18290,14 +19445,18 @@ export function createGame(
       tBox(g,7.5,0.7,d/2-1.5,5,1.2,1,0x3a2430);solid(7.5,d/2-1.5,1.7);
       for(let i=0;i<8;i++)tBox(g,5.6+i*0.55,1.45,d/2-1.5,0.36,0.42,0.5,[0xc43a32,0xffd166,0x2b6cb0,0xe4d6c2][i%4] as number);
       const merch=textSign(["SOUVENIRS"],3.6,0.65,"#20242c","#ffffff");merch.position.set(7.5,2.5,d/2-0.35);merch.rotation.y=Math.PI;g.add(merch);
-      for(let row=0;row<7;row++){const z=6.5-row*1.55,y=0.15+row*0.03;tBox(g,0,y,z,19,0.18,1.25,row%2?0x34202a:0x2c1a24);for(let i=-8;i<=8;i++){if(Math.abs(i)<1||Math.abs(Math.abs(i)-5)<0.5)continue;const c=chair(i*1.05,z,kind==="cinema"?0x24304a:0x6e2230,Math.PI);c.position.y=y+0.08;}solidRect(-6,z,4.2,0.55);solidRect(6,z,4.2,0.55);}
+      for(let row=0;row<7;row++){const z=6.5-row*1.55,y=0.15+row*0.03;tBox(g,0,y,z,19,0.18,1.25,row%2?0x34202a:0x2c1a24);for(let i=-8;i<=8;i++){if(Math.abs(i)<1||Math.abs(Math.abs(i)-5)<0.5)continue;const seatColor=kind==="cinema"?0x24304a:0x6e2230;const sx=i*1.05;
+            tBox(g,sx,y+0.52,z,0.82,0.18,0.72,seatColor); // upholstered cushion
+            tBox(g,sx,y+0.92,z+0.38,0.82,0.92,0.18,seatColor); // high theatre back
+            tBox(g,sx-0.47,y+0.72,z,0.11,0.14,0.72,0x2b211d);tBox(g,sx+0.47,y+0.72,z,0.11,0.14,0.72,0x2b211d);
+            tBox(g,sx,y+0.24,z+0.18,0.58,0.42,0.16,0x241a18);}solidRect(-6,z,4.2,0.55);solidRect(6,z,4.2,0.55);}
       tBox(g,0,0.55,-8.2,18,1.1,5.2,0x4a3220); solidRect(0,-8.2,9,2.6); // stage
       for(const x of[-9.4,9.4]){tBox(g,x,3.8,-6.2,1.1,7.6,1,0x8a6a35);tBox(g,x,7.3,-6.2,1.5,0.5,1.3,0xc9a45c);}
       tBox(g,0,7.35,-6.2,20,0.8,1,0x8a6a35);
       const backdrop=textSign(kind==="cinema"?["FEATURE PRESENTATION"]:["A GAME PRESENTATION",place.name],13,4.8,kind==="cinema"?"#9fc0d4":"#31556b","#ffffff");
       backdrop.position.set(0,3.8,-10.6);g.add(backdrop);
       const curtains:THREE.Group[]=[];
-      for(const side of[-1,1]){const c=new THREE.Group();c.position.set(side*4.6,0,-6.0);g.add(c);for(let i=0;i<12;i++)tBox(c,-4.2+i*0.76,3.7,(i%2)*0.12,0.62,7,0.18,i%2?0x6e1224:0x8a1c30);c.userData.home=side*4.6;c.userData.side=side;curtains.push(c);}
+      for(const side of[-1,1]){const c=new THREE.Group();c.position.set(side*4.6,0,-6.0);g.add(c);for(let i=0;i<12;i++)tBox(c,-4.2+i*0.76,3.7,(i%2)*0.12,0.84,7,0.18,i%2?0x6e1224:0x8a1c30);c.userData.home=side*4.6;c.userData.side=side;curtains.push(c);}
       const performers:THREE.Group[]=[];
       const costumes=[0xd98a32,0xc43a32,0x2f855a,0x2b6cb0,0xe4c15c,0x7a3a6e,0xe4d6c2];
       for(let i=0;i<7;i++){const q=simplePerson(costumes[i] as number,[0xe8c39a,0xc99a78,0x8a5c40,0x5f3d2c][i%4]);q.position.set(-6+i*2,1.12,-8.4+(i%2)*1.1);q.scale.setScalar(1.12);q.userData.homeX=q.position.x;q.userData.homeZ=q.position.z;
@@ -19675,9 +20834,13 @@ export function createGame(
     tBox(g, 0, 6.48, 0.95, 11.8, 0.24, 2.1, trim);
     tBox(g, 0, 6.30, 0.95, 11.2, 0.09, 1.9, 0xffe2b0);
     for (let x = -5.5; x <= 5.6; x += 0.61) tBox(g, x, 6.48, 2.03, 0.15, 0.15, 0.08, 0xffe2b0);
-    tBox(g, 0, 7.65, 0.52, 11.85, 1.95, 0.18, 0x22262e);
+    // 10.3 m, not 11.85: the old board ran to +-5.925 and physically
+    // sliced through both blade signs at +-5.65, which is exactly the
+    // clipped PENN / STATION in the 2026-12-18 screenshot. Every
+    // landmark portal shares this geometry, so every one is fixed.
+    tBox(g, 0, 7.65, 0.52, 10.3, 1.95, 0.18, 0x22262e);
     for (const x of [-4.6, 0, 4.6]) tBox(g, x, 7.65, 0.22, 0.12, 0.12, 0.52, 0x22262e);
-    const sign = textSign([door.name.toUpperCase()], 11.6, 1.75,
+    const sign = textSign([door.name.toUpperCase()], 10.05, 1.75,
       door.kind === "penn" ? "#17456e" : door.kind === "msg" ? "#0d2c4f" : "#20242c",
       door.kind === "msg" ? "#ffb020" : "#ffffff");
     sign.position.set(0, 7.65, 0.72); g.add(sign);
@@ -19760,7 +20923,17 @@ export function createGame(
         // segment can carry it; short curved segments are penalized.
         const along = len > 11.4 ? THREE.MathUtils.clamp(c.t*len, 5.7, len-5.7) : len/2;
         const x=a[0]+ux*along, z=a[1]+uz*along;
-        const score = Math.hypot(door.x-x,door.z-z) + (1-dot)*38 + Math.max(0,13-len)*2.5;
+        // Exposure across the whole portal and its approach: a segment
+        // another footprint stands in front of is an internal or buried
+        // wall, however close its midpoint is. Penalized per covered
+        // sample, never disqualified, so a door cannot vanish because
+        // the test was imperfect — the most exposed wall simply wins.
+        let covered = 0;
+        for (const off of [-5.4,-3.6,-1.8,0,1.8,3.6,5.4]) for (const out of [1.3,3.2,5.5]) {
+          const q = buildingAt(x + ux*off + nx*out, z + uz*off + nz*out);
+          if (q && q !== host) covered++;
+        }
+        const score = Math.hypot(door.x-x,door.z-z) + (1-dot)*38 + Math.max(0,13-len)*2.5 + covered*26;
         if (!best || score < best.d) best={x,z,nx,nz,d:score};
       }
       if (!best) continue;
@@ -19784,7 +20957,8 @@ export function createGame(
     interiorShell(g, w, d, h, door.kind === "msg" ? 0x39424a : 0xd8cdb8, 0x8a8274);
     const obstacles: { u: number; v: number; r: number }[] = [];
     {
-      const wallTex = door.kind === "grand-central" || door.kind === "empire" || door.kind === "amnh" || door.kind === "hayden" ? grandCentralWallTexture()
+      const wallTex = door.kind === "empire" ? empireLobbyWallTexture()
+        : door.kind === "grand-central" || door.kind === "amnh" || door.kind === "hayden" ? grandCentralWallTexture()
         : door.kind === "penn" ? pennConcourseTexture() : arenaWallTexture();
       const repeats: [number, number] = door.kind === "msg" ? [2.4, 1] : [3, 1];
       texPlane(g, wallTex, w, h, 0, h / 2, -d / 2 + 0.24, 0, 0, repeats);
@@ -20197,6 +21371,7 @@ export function createGame(
     hotdog: { label: "hot dog cart", items: ["hot-dog", "pretzel", "drink"], color: 0xf2b705, sign: "HOT DOGS · PRETZELS" },
     halal: { label: "halal cart", items: ["halal-platter", "drink", "snack"], color: 0x2f855a, sign: "HALAL · CHICKEN · LAMB" },
     coffee: { label: "morning coffee cart", items: ["coffee", "croissant", "bagel", "frozen-bagel"], color: 0x31556b, sign: "COFFEE · BAGELS · CROISSANTS" },
+    nuts: { label: "Nuts 4 Nuts cart", items: ["honey-peanuts", "honey-almonds", "honey-cashews"], color: 0xc43a32, sign: "NUTS 4 NUTS · HONEY ROASTED" },
     newsstand: { label: "newsstand", items: ["newspaper", "snack", "drink"], color: 0x17456e, sign: "NEWS · SNACKS · LOTTERY" },
   };
   const laneClearRuntime = (x: number, z: number, clearance = 0.55) => {
@@ -20230,7 +21405,25 @@ export function createGame(
       const glass = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.62, 0.75),
         new THREE.MeshStandardMaterial({ color: 0x9fc0d4, transparent: true, opacity: 0.38, roughness: 0.15 }));
       glass.position.set(0, 1.82, 0.12); body.add(glass);
-      for (let i = 0; i < 7; i++) tBox(body, -0.85 + i * 0.28, 1.62, 0.12, 0.2, 0.18, 0.45,
+      if (vendor.kind === "nuts") {
+        // Three warm trays under the glass — peanuts, almonds, cashews —
+        // the roaster drum, and the paper bags waiting. You smell this
+        // cart half a block before the red umbrella resolves.
+        [0xb06a28, 0x7a4a22, 0xd8a45c].forEach((c, i) => {
+          tBox(body, -0.68 + i * 0.68, 1.58, 0.12, 0.6, 0.1, 0.6, 0x39424a);
+          for (let k = 0; k < 9; k++) {
+            const nut = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 6), transitMat(c, 0.7));
+            nut.scale.set(1, 0.62, 1.4);
+            nut.position.set(-0.68 + i * 0.68 + (seeded(k * 13 + i) - 0.5) * 0.42,
+              1.68 + (k % 3) * 0.035, 0.12 + (seeded(k * 7 + i * 3) - 0.5) * 0.4);
+            nut.rotation.y = k * 0.9; body.add(nut);
+          }
+        });
+        const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.62, 14), transitMat(0x8d939d, 0.45));
+        drum.rotation.z = Math.PI / 2; drum.position.set(-1.15, 1.85, -0.35); body.add(drum);
+        tBox(body, 0, 0.55, -0.66, 2.3, 0.55, 0.07, 0xc43a32);
+        for (let i = 0; i < 5; i++) tBox(body, 0.85 + i * 0.11, 1.68, 0.62, 0.09, 0.24, 0.05, 0xe4ded2);
+      } else for (let i = 0; i < 7; i++) tBox(body, -0.85 + i * 0.28, 1.62, 0.12, 0.2, 0.18, 0.45,
         [0xd98a32, 0xb33a22, 0xe4d6c2, 0x5a7a3a][i % 4] as number);
       for (const [x, z] of [[-0.95, 0.55], [0.95, 0.55], [-0.95, -0.55], [0.95, -0.55]] as [number, number][]) {
         const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.12, 12), transitMat(0x141519));
@@ -20377,18 +21570,21 @@ export function createGame(
       if (vendors.some((v) => Math.hypot(v.x - spot.x, v.z - spot.z) < 34)) continue;
       if ([...tiles.values()].some((t) => t.subwayEntrances.some((e) => Math.hypot(e.x - spot.x, e.z - spot.z) < 4.5))) continue;
       if (blocksEntrance(spot.x, spot.z)) continue; // the Red Lobster door stays a door
+      // Carts work streets and plazas, not park woods.
+      if (!tilesNear(spot.x, spot.z, 40).some((t) => segmentsNear(t, spot.x, spot.z).some((seg) =>
+        !PED_CLASSES.has(seg.cls) && closestOnSegment(spot.x, spot.z, seg.ax, seg.az, seg.bx, seg.bz).dist < 20))) continue;
       // First sight of a corner picks its trade from the spot's own hash
       // (morning corners lean coffee, lunch corners halal); after that
       // the map remembers, so returning later finds the same cart.
       const spotKey = `${Math.round(spot.x)},${Math.round(spot.z)}`;
       let kind = vendorKindBySpot.get(spotKey);
       if (!kind) {
-        const pick = Math.abs(hashText(spotKey)) % 4;
+        const pick = Math.abs(hashText(spotKey)) % 8;
         kind = sceneHour >= 6 && sceneHour < 10.5
-          ? (["coffee", "coffee", "newsstand", "hotdog"] as const)[pick] as string
+          ? (["coffee", "coffee", "coffee", "newsstand", "hotdog", "coffee", "newsstand", "nuts"] as const)[pick] as string
           : sceneHour >= 11 && sceneHour < 15
-            ? (["halal", "hotdog", "halal", "newsstand"] as const)[pick] as string
-            : (["hotdog", "halal", "newsstand", "coffee"] as const)[pick] as string;
+            ? (["halal", "hotdog", "halal", "newsstand", "nuts", "halal", "hotdog", "nuts"] as const)[pick] as string
+            : (["hotdog", "halal", "newsstand", "coffee", "nuts", "hotdog", "nuts", "halal"] as const)[pick] as string;
         if (vendorKindBySpot.size > 900) vendorKindBySpot.delete(vendorKindBySpot.keys().next().value as string);
         vendorKindBySpot.set(spotKey, kind);
       }
@@ -20861,8 +22057,8 @@ export function createGame(
       const sign = textSign([labels[i % labels.length] as string], 2.4, 0.55, "#20242c", "#ffffff");
       sign.position.set(0, 2.35, 0.85); g.add(sign);
     }
-    (["hotdog", "halal", "coffee"] as const).forEach((kind, i) => {
-      const t = -0.24 + i * 0.24;
+    (["hotdog", "nuts", "halal", "coffee"] as const).forEach((kind, i) => {
+      const t = -0.3 + i * 0.2;
       const vendor: Vendor = {
         id: `fair:${kind}`, kind, label: VENDOR_KINDS[kind]?.label ?? kind,
         x: cx + dx * len * t + nx * (i % 2 ? 2.6 : -2.6),
@@ -21581,7 +22777,7 @@ export function createGame(
     progress.passport ??= {};
     if (progress.passport[hood.h.name]) return;
     progress.passport[hood.h.name] = nyDateKey();
-    const count = Object.keys(progress.passport).length;
+    const count = PASSPORT_HOODS.filter((h) => progress.passport?.[h.name]).length;
     addScore(180, "passportStamps");
     audio.stamp();
     say(`Passport stamped — ${hood.h.name} · ${count} of ${PASSPORT_HOODS.length} neighborhoods · +180 score. The stamps live in your city panel.`, 5);
@@ -23853,6 +25049,15 @@ export function createGame(
     }
     const actions: NonNullable<HudUpdate["transit"]>["actions"] = [];
     let title = ""; let detail = "";
+    if (!driving && !flightState && groundY < 4) {
+      const airport = AIRPORTS.map((a) => ({ a, d: Math.hypot(a.x - pos.x, a.z - pos.z) }))
+        .filter((q) => q.d < 1100).sort((x, y) => x.d - y.d)[0];
+      if (airport) {
+        title = `${airport.a.name} · flight school`;
+        detail = "A small scenic plane, instructor aboard, real runway · the envelope keeps buildings and the Memorial out of reach, always";
+        actions.push({ id: `flight-start:${airport.a.id}`, label: `Discovery flight from ${airport.a.id} · $40` });
+      }
+    }
     const door = LANDMARK_INTERIORS.map((d) => ({ d, dist: Math.hypot(d.x - pos.x, d.z - pos.z) }))
       .filter((x) => x.dist < 17).sort((a, b) => a.dist - b.dist)[0];
     if (door) {
@@ -23913,6 +25118,85 @@ export function createGame(
         detail = `Water towers and bulkheads · the fire escape is ${Math.max(1, Math.round(escape.d))} m away and goes safely down`;
       } else if (!title) { title = "Fire escape"; detail = "Retracted drop ladder above the store, iron switchbacks, roof ladder · trespass has witnesses"; }
       actions.unshift({id:climbActionId(escape),label:escape.up?"Pull down the drop ladder and climb to the roof":"Climb down the fire escape to the street"});
+    }
+    const dogNear = !driving ? nearestDog(4.8) : undefined;
+    if (dogNear && dogNear.d.downT <= 0) {
+      const d = dogNear.d, owner = d.owner;
+      const memory = owner ? memoryOf(pedMemoryKey(owner)) : null;
+      if (!title || dogNear.dist < 3.2) {
+        title = `${d.name} the ${d.breed}`;
+        detail = d.biteT > 0 ? "Teeth out — you started this"
+          : d.sickT > 0 ? "Not feeling great. Somebody fed it cart food"
+          : d.happyT > 0 ? "Tail going. You are the best person on this block"
+          : `${owner ? `Walking ${owner.identity.name}` : "On a leash"}${memory && memory.affinity > 2 ? " · they remember you kindly" : memory && memory.affinity < -2 ? " · they remember you" : ""} · pet, feed, or be the villain`;
+      }
+      if (d.biteT <= 0) {
+        actions.unshift({ id: "dog-pet", label: `Pet ${d.name}` });
+        const held = progress.heldItem ? ITEMS[progress.heldItem] : undefined;
+        if (held?.edible && progress.heldItem !== "coffee" && progress.heldItem !== "alcohol" && progress.heldItem !== "remedy")
+          actions.push({ id: "dog-feed", label: `Feed ${d.name} the ${held.label}` });
+        if (owner) actions.push({ id: "dog-talk", label: `Ask ${owner.identity.name.split(" ")[0]} about ${d.name}` });
+      }
+    }
+    if (!driving) {
+      const pile = nearestDogPoop(3.4);
+      if (pile && pile.p.cleanupT <= 0) {
+        if (!title || pile.dist < 2.8) {
+          title = "Dog poop";
+          detail = pile.p.stepped ? "Already stepped in. Yours, probably"
+            : pile.p.abandoned ? `${pile.p.dogName === "somebody's dog" ? "Somebody" : `${pile.p.dogName}'s owner`} did not pick this up · -75 points if your shoe finds it`
+            : "Fresh evidence";
+        }
+        actions.push({ id: "poop-clean", label: "Bag it and bin it · karma" });
+        if (pile.p.owner && pile.p.abandoned &&
+            Math.hypot(pile.p.owner.rx - pos.x, pile.p.owner.rz - pos.z) < 16)
+          actions.push({ id: "poop-callout", label: "“You gonna pick that up?”" });
+      }
+      if (cleanliness() < 100) {
+        if (!title) { title = "Your shoes"; detail = `${cleanliness()}% clean · the sidewalk can tell`; }
+        actions.push({ id: "scrape-shoes", label: "Scrape your shoes clean" });
+      }
+      if (shoeShine && Math.hypot(shoeShine.x - pos.x, shoeShine.z - pos.z) < 4.5) {
+        if (!title) { title = "Shoe shine"; detail = "The chair, the cloth, the snap · $7"; }
+        actions.push({ id: "shoe-shine", label: cleanliness() < 100 ? "Get a shine · $7 · shoes forgiven" : "Get a shine · $7" });
+      }
+      if (stoopSale && Math.hypot(stoopSale.x - pos.x, stoopSale.z - pos.z) < 4.5) {
+        if (!title) { title = "Stoop sale"; detail = "Books, records, somebody's whole 2014 · no lowballers"; }
+        actions.push({ id: "stoop-buy", label: "Buy a book off the table · $5" });
+      }
+      if (openHydrant && Math.hypot(openHydrant.x - pos.x, openHydrant.z - pos.z) < 5) {
+        if (!title) { title = "Open hydrant"; detail = "Summer, the block's air conditioning"; }
+        actions.push({ id: "hydrant-run", label: "Run through it" });
+      }
+      const cat = bodegaCats.map((c) => ({ c, dist: Math.hypot(c.x - pos.x, c.z - pos.z) }))
+        .filter((q) => q.dist < 4.2 && q.c.fleeT <= 0).sort((a, b) => a.dist - b.dist)[0];
+      if (cat) {
+        if (!title || cat.dist < 2.8) {
+          title = `The ${cat.c.shop} cat`;
+          detail = cat.c.happyT > 0 ? "Purring. The store is in good hands" : "On duty by the door. Health inspector, greeter, owner";
+        }
+        actions.push({ id: "cat-pet", label: "Pet the bodega cat" });
+        // Dogs could be fed what is in your hand and cats could only be
+        // thrown at (player report, 2026-12-18) — same card, same hand.
+        const held = progress.heldItem ? ITEMS[progress.heldItem] : undefined;
+        if (held && catFood(progress.heldItem))
+          actions.push({ id: "cat-feed", label: `Feed the bodega cat the ${held.label}` });
+      }
+      const chess = chessSpots.map((c) => ({ c, dist: Math.hypot(c.x - pos.x, c.z - pos.z) }))
+        .filter((q) => q.dist < 5).sort((a, b) => a.dist - b.dist)[0];
+      if (chess) {
+        if (!title || chess.dist < 3.4) { title = "Park chess"; detail = "Concrete board, real clock, five dollars a game. He has seen your opening before"; }
+        actions.push({ id: "chess-play", label: "Play for $5" }, { id: "chess-watch", label: "Watch a game" });
+      }
+      if (iceCreamTruck && Math.hypot(iceCreamTruck.x - pos.x, iceCreamTruck.z - pos.z) < 6) {
+        if (!title) { title = "Mister Softee"; detail = "You heard the jingle three blocks ago. Soft serve, cones, cups, shakes — the line forms itself"; }
+        actions.push({ id: "ice-cream-buy", label: "Soft serve · $6" });
+      }
+      const flock = animals.filter((a) => a.kind === "pigeon" && a.flyT <= 0 &&
+        Math.hypot(a.x - pos.x, a.z - pos.z) < 9);
+      const heldFood = progress.heldItem ? ITEMS[progress.heldItem] : undefined;
+      if (flock.length >= 3 && heldFood?.edible && progress.heldItem !== "coffee" && progress.heldItem !== "alcohol")
+        actions.push({ id: "pigeons-feed", label: `Scatter the ${heldFood.label} for the pigeons` });
     }
     const performer = streetPerformers.filter(q=>q.downT<=0&&q.hostileT<=0).map(q=>({q,d:Math.hypot(q.x-pos.x,q.z-pos.z)})).filter(x=>x.d<6).sort((a,b)=>a.d-b.d)[0];
     if(performer){ if(!title){title=performer.q.label;detail="Playing the corner · case open";} actions.push({id:"performer-tip",label:"Tip the performer $5"}); }
@@ -24593,6 +25877,170 @@ export function createGame(
       }
       return true;
     }
+    if (id === "dog-pet" || id === "dog-feed" || id === "dog-talk") {
+      const near = nearestDog(6);
+      if (!near) { say("The dog has moved on. New York is full of them.", 3); return true; }
+      const d = near.d, owner = d.owner;
+      if (owner && (owner.downT ?? 0) <= 0) owner.pauseT = Math.max(owner.pauseT ?? 0, 3.6);
+      if (id === "dog-feed") {
+        const heldId = progress.heldItem;
+        const held = heldId ? ITEMS[heldId] : undefined;
+        if (!heldId || !held?.edible) { say("Nothing edible in hand — a cart or a deli nearby sells dog happiness.", 4); return true; }
+        consumeHeld();
+        feedDog(d, heldId);
+        return true;
+      }
+      if (id === "dog-talk" && owner) {
+        const lines = [
+          `“${d.name}. ${d.breed[0]?.toUpperCase()}${d.breed.slice(1)}, rescue, runs this whole block.”`,
+          `“We do this loop twice a day. ${d.name} knows every hydrant and every doorman with treats.”`,
+          `“Careful, ${d.name} will lean on you and then you live here now.”`,
+          `“${d.name} is friendly. The pigeons have a different lawyer.”`,
+        ];
+        say(`${owner.identity.name}: ${lines[Math.abs(d.seed + Math.floor(gameplayTime / 30)) % lines.length]}`, 5);
+        rememberMe(pedMemoryKey(owner), owner.identity.name, "person", 1, `Asked about ${d.name}`, true);
+        addScore(18, "dogTalks"); emitProgress();
+        return true;
+      }
+      d.happyT = 7; d.fleeT = 0;
+      const fresh = gameplayTime > d.petAt;
+      d.petAt = gameplayTime + 120;
+      if (owner) rememberMe(pedMemoryKey(owner), owner.identity.name, "person", 2, `Petted ${d.name}`, true);
+      if (fresh) {
+        addScore(35, "dogsPetted");
+        progress.stats.goodwill = (progress.stats.goodwill ?? 0) + 3;
+        if ((progress.stats.dogsPetted ?? 0) >= 10) achievement("Ten Dogs, One City");
+      }
+      say(d.sickT > 0
+        ? `${d.name} leans into your hand, miserable and grateful.`
+        : `${d.name} the ${d.breed} leans in, tail thumping the sidewalk.${owner ? ` “See? Best dog in New York.”` : ""}${fresh ? " +35" : ""}`, 4.5);
+      emitProgress();
+      return true;
+    }
+    if (id === "poop-clean" || id === "poop-callout" || id === "scrape-shoes") {
+      if (id === "scrape-shoes") {
+        setCleanliness(100);
+        say("Curb, tree pit, a little shuffle on the asphalt. Shoes clean, lesson kept.", 4);
+        emitProgress(); return true;
+      }
+      const near = nearestDogPoop(5);
+      if (!near || near.p.cleanupT > 0) { say("Already gone. Sanitation, rain, or a better New Yorker got there first.", 3.5); return true; }
+      const pile = near.p;
+      if (id === "poop-callout" && pile.owner) {
+        const owner = pile.owner;
+        if (seeded(hashText(owner.identity.name) + 991) < 0.58) {
+          removeDogPoop(pile);
+          owner.pauseT = Math.max(owner.pauseT ?? 0, 2.4);
+          owner.pauseLook = { x: pos.x, z: pos.z };
+          addScore(45, "poopCallouts");
+          progress.stats.goodwill = (progress.stats.goodwill ?? 0) + 4;
+          rememberMe(pedMemoryKey(owner), owner.identity.name, "person", -1, "You called out the dog poop", true);
+          say(`“I was getting a bag!” ${owner.identity.name.split(" ")[0]} was not getting a bag, but ${pile.dogName}'s work is bagged now. +45 · karma.`, 5);
+        } else {
+          owner.panic = Math.max(owner.panic, 0.7); owner.alarm = 1;
+          rememberMe(pedMemoryKey(owner), owner.identity.name, "person", -3, "You called out the dog poop", true);
+          say(`“Mind your business.” ${owner.identity.name.split(" ")[0]} and ${pile.dogName} keep walking. The pile stays — bag it yourself for the karma, or pick it up and settle this the other way.`, 5.5);
+        }
+        emitProgress(); return true;
+      }
+      removeDogPoop(pile);
+      addScore(60, "poopCleaned");
+      progress.stats.goodwill = (progress.stats.goodwill ?? 0) + 6;
+      if ((progress.stats.poopCleaned ?? 0) >= 5) achievement("Curb Karma");
+      say(`Bagged and binned, somebody else's dog and all. +60 points · goodwill ${progress.stats.goodwill}. The block is briefly a better place.`, 5);
+      emitProgress(); return true;
+    }
+    if (id === "shoe-shine" || id === "stoop-buy" || id === "hydrant-run") {
+      if (id === "hydrant-run") {
+        setCleanliness(100);
+        addScore(40, "hydrantRuns");
+        say("Straight through the spray, fully clothed, fully committed. Summer in New York. Shoes clean, everything else soaked.", 5);
+        emitProgress(); return true;
+      }
+      const price = id === "shoe-shine" ? 7 : 5;
+      if (progress.cash < price) { say(`That is $${price} and you are carrying $${progress.cash}. New York math is undefeated.`, 4); return true; }
+      progress.cash -= price;
+      if (id === "shoe-shine") {
+        const was = cleanliness();
+        setCleanliness(100);
+        addScore(35, "shoeShines");
+        say(was < 100
+          ? "He looks at the shoes, looks at you, says nothing, and goes to work. The cloth snaps. Citizens again."
+          : "Already clean, shined anyway. The cloth snaps like punctuation.", 5);
+      } else {
+        giveItem("book");
+        addScore(30, "stoopSaleFinds");
+        say("Five dollars, a paperback with somebody else's notes in the margins, and the seller throws in the story of the apartment. Worth it.", 5);
+      }
+      emitProgress(); return true;
+    }
+    if (id === "cat-pet" || id === "cat-feed") {
+      const cat = bodegaCats.map((c) => ({ c, dist: Math.hypot(c.x - pos.x, c.z - pos.z) }))
+        .filter((q) => q.dist < 6 && q.c.fleeT <= 0).sort((a, b) => a.dist - b.dist)[0]?.c;
+      if (!cat) { say("The cat has business in the back.", 3); return true; }
+      if (id === "cat-feed") {
+        const heldId = progress.heldItem;
+        if (!heldId || !catFood(heldId)) { say("Nothing in hand a cat would call food — the deli right here can fix that.", 4); return true; }
+        consumeHeld();
+        feedCat(cat, heldId);
+        return true;
+      }
+      cat.happyT = 9; audio.meow();
+      const fresh = gameplayTime > cat.petAt; cat.petAt = gameplayTime + 180;
+      if (fresh) {
+        addScore(40, "catsPetted");
+        if ((progress.stats.catsPetted ?? 0) >= 5) achievement("Known to Every Bodega");
+      }
+      say(`The ${cat.shop} cat allows it. From the counter: “He doesn't like anybody. You must be all right.”${fresh ? " +40" : ""}`, 5);
+      emitProgress(); return true;
+    }
+    if (id === "chess-watch" || id === "chess-play") {
+      if (id === "chess-watch") {
+        addScore(20, "chessWatched");
+        say("Blitz. Pieces slam, the clock slams harder, a queen goes for a rook and two pawns and nobody blinks. This is a contact sport here.", 5.5);
+        emitProgress(); return true;
+      }
+      if (progress.cash < 5) { say("“Five dollars. The board is free, the lesson isn't.”", 4); return true; }
+      progress.cash -= 5; audio.cash();
+      const roll = seeded(Math.floor(gameplayTime * 7) + (progress.stats.chessGames ?? 0) * 131);
+      progress.stats.chessGames = (progress.stats.chessGames ?? 0) + 1;
+      if (roll > 0.78) {
+        progress.cash += 10; addScore(220, "chessWins");
+        achievement("Took a Game Off the Hustler");
+        say("You win on time with a rook ending you will tell people about for years. He pays the ten like a gentleman: “Again?”", 5.5);
+      } else if (roll > 0.55) {
+        progress.cash += 5; addScore(90, "chessDraws");
+        say("Drawn, somehow, down a pawn the whole way. Your five comes back. “You play somewhere?”", 5);
+      } else {
+        addScore(35, "chessLessons");
+        say("Mated in the middlegame by a man eating a sandwich. “Good game. The sandwich was also winning.”", 5);
+      }
+      emitProgress(); return true;
+    }
+    if (id === "ice-cream-buy") {
+      if (progress.cash < 6) { say("Six dollars. The song is free; the cone is not.", 4); return true; }
+      progress.cash -= 6; audio.cash(); giveItem("ice-cream");
+      say("Soft serve with sprinkles from the Mister Softee window, jingle still going, like every summer of your life.", 4.5);
+      emitProgress(); return true;
+    }
+    if (id === "pigeons-feed") {
+      const heldId = progress.heldItem;
+      if (!heldId || !ITEMS[heldId]?.edible) return true;
+      consumeHeld();
+      const fx = Math.sin(facing), fz = Math.cos(facing);
+      let n = 0;
+      for (const a of animals) {
+        if (a.kind !== "pigeon" || Math.hypot(a.x - pos.x, a.z - pos.z) > 26) continue;
+        a.flyT = 0; a.wings?.forEach((w) => { w.visible = false; });
+        a.hx = pos.x + fx * 3.2; a.hz = pos.z + fz * 3.2;
+        a.tx = a.hx + (seeded(a.seed + n) - 0.5) * 2.6;
+        a.tz = a.hz + (seeded(a.seed + n + 9) - 0.5) * 2.6;
+        a.wait = 7; n++;
+      }
+      addScore(30, "pigeonsFed");
+      say(`${n} pigeons, one ${ITEMS[heldId]?.label}, zero manners. You are the mayor of this plaza now.`, 4.5);
+      emitProgress(); return true;
+    }
     if (id === "performer-tip") {
       if(progress.cash<5) say("Nothing to drop in the case.",3);
       else {progress.cash-=5;audio.cash();addScore(60,"buskersTipped");say("Five in the case. The next chorus is yours.",3.5);emitProgress();}
@@ -24861,7 +26309,7 @@ export function createGame(
         else if (spend(25)) {
           addScore(220, "shows"); achievement("Showtime");
           if (s.group.userData.show) {
-            showT = 14; s.u = 0; s.v = 5.2;
+            showT = 14; s.u = 2.1; s.v = 4.95; // an actual seat, not the centre aisle
             facing = s.rot + Math.PI; camYaw = facing + Math.PI; viewYaw = camYaw;
             syncInteriorPlayer();
             say(`Ticket in hand, seat in the house at ${s.name}. House lights down — a game presentation, not tonight's real production · -$25`, 6);
@@ -24957,8 +26405,26 @@ export function createGame(
       if (Math.abs(d.y - groundY) > 3.5 || pos.y >= d.top - 0.12 || Math.hypot(d.x - pos.x, d.z - pos.z) > 7) continue;
       pushRect(d.x, d.z, d.rot, d.hw, d.hd);
     }
-    if (!driving && pos.y < 1.1) for (const q of busStopPeople)
-      if (Math.abs(q.y - groundY) < 3.5 && Math.hypot(q.x - pos.x, q.z - pos.z) < 3) pushCircle(q.x, q.z, 0.34);
+    // Chess concrete, the cat's crate, the truck, the stands, the
+    // buckets and cases: drawn solid, solid, with the same real top
+    // the bus shelter bench has — a jump clears a stool, walking
+    // never passes through the board.
+    for (const d of streetLifeSolids) {
+      if (Math.abs(d.y - groundY) > 3.5 || pos.y >= d.top - 0.12 ||
+          Math.hypot(d.x - pos.x, d.z - pos.z) > d.hw + d.hd + 3) continue;
+      pushRect(d.x, d.z, d.rot, d.hw, d.hd);
+    }
+    // The Tuesday sax player's open case lives outside the pool.
+    if (saxGroup && saxSpot && pos.y < 0.1 && Math.hypot(saxSpot.x - pos.x, saxSpot.z - pos.z) < 4)
+      pushRect(saxSpot.x + 0.1, saxSpot.z + 0.85, 0, 0.43, 0.22);
+    if (!driving && pos.y < 1.1) for (const q of busStopPeople) {
+      if (q.downT > 0 || Math.abs(q.y - groundY) >= 3.5 || Math.hypot(q.x - pos.x, q.z - pos.z) >= 3) continue;
+      // Solid, and a shoulder through the line is noticed, not absorbed.
+      if (q.bumpT <= 0 && speedNow > 0.5 && Math.hypot(q.x - pos.x, q.z - pos.z) < 0.78) {
+        q.bumpT = 1.6; startPersonReaction(q.g, "flinch", speedNow > 3.2 ? 0.8 : 0.5);
+      }
+      pushCircle(q.x, q.z, 0.34);
+    }
     if (atGrade && !driving && pos.y < 0.85) for (const b of trashBags) if (Math.hypot(b.x-pos.x,b.z-pos.z)<4) pushCircle(b.x,b.z,b.r ?? 0.46);
     // People are solid, gently. Rendered position, not route position:
     // avoidance lag is exactly how a walker clipped through the player.
@@ -24979,6 +26445,44 @@ export function createGame(
       for (const u of police) if (u.officerOut && (u.downT ?? 0) <= 0 && Math.abs(u.y - groundY) < 2.2) pushCircle(u.officerX, u.officerZ, 0.34);
       for (const q of ballplayers) if (q.downT <= 0 && Math.abs(q.g.position.y - groundY) < 2.2) pushCircle(q.g.position.x, q.g.position.z, 0.34);
       for (const e of ejected) if (e.t > 1.7 && Math.abs(e.y - groundY) < 2.2) pushCircle(e.x, e.z, 0.34);
+      // Performers, chess players, stoop neighbors, the seller, the
+      // shiner, the doorman and the Tuesday sax man: full NPCs in a
+      // fight since the day they shipped, and the one family a walker
+      // could still stroll straight through (2026-12-18, inside the
+      // chess player). Solid like the bus line, and a shoulder
+      // through the music is noticed, not absorbed. Down is stepped
+      // over, never a wall.
+      for (const q of allPerformers()) {
+        if (q.downT > 0 || Math.abs(q.g.position.y - groundY) >= 2.6 ||
+            Math.hypot(q.x - pos.x, q.z - pos.z) >= 3) continue;
+        if ((q.bumpT ?? 0) <= 0 && speedNow > 0.5 && Math.hypot(q.x - pos.x, q.z - pos.z) < 0.78) {
+          q.bumpT = 1.6; startPersonReaction(q.g, "flinch", speedNow > 3.2 ? 0.8 : 0.5);
+        }
+        pushCircle(q.x, q.z, 0.34);
+      }
+      // Dogs are solid too — the whole dog. One small circle at the
+      // middle let a walker clip through the head and the tail of
+      // anything bigger than a corgi; the capsule follows the drawn
+      // body, dachshund length included. A shoulder through one
+      // still gets a bark.
+      for (const d of dogs) {
+        if (!d.owner || d.downT > 0 || Math.abs(d.y - groundY) > 2.2) continue;
+        if (Math.hypot(d.x - pos.x, d.z - pos.z) > 3.2) continue;
+        if (Math.hypot(d.x - pos.x, d.z - pos.z) < 0.85 && speedNow > 2.6 && d.barkT <= 0) {
+          audio.bark(d.size, 2); d.barkT = 2.5;
+          d.vx += (d.x - pos.x) * 2.2; d.vz += (d.z - pos.z) * 2.2;
+        }
+        const long = d.breed === "dachshund" ? 1.5 : d.breed === "corgi" ? 1.2 : 1;
+        const fx = Math.sin(d.yaw), fz = Math.cos(d.yaw);
+        for (const [along, r] of [[-0.36, 0.23], [0, 0.25], [0.34, 0.23], [0.6, 0.16]] as [number, number][])
+          pushCircle(d.x + fx * along * long * d.size, d.z + fz * along * long * d.size, r * d.size);
+      }
+      // The cat supervising from the crate is a body too; a fleeing
+      // one is gone under the shelves and pushes nobody.
+      for (const c of bodegaCats) {
+        if (c.fleeT > 0 || Math.abs(c.y - groundY) > 2.6 || Math.hypot(c.x - pos.x, c.z - pos.z) > 2.5) continue;
+        pushCircle(c.x, c.z, 0.2);
+      }
     }
     for (const n of atGrade ? neighbors : []) {
       if (Math.hypot(n.x - pos.x, n.z - pos.z) > 5) continue;
@@ -25076,6 +26580,19 @@ export function createGame(
         ped.panic = Math.max(ped.panic, bike ? 0.34 : 0.72); ped.alarm = 1;
         const side = dx * fz - dz * fx >= 0 ? 1 : -1;
         ped.escVX += fz * side * (bike ? 1.7 : 2.6); ped.escVZ += -fx * side * (bike ? 1.7 : 2.6);
+      }
+    }
+    for (const q of busStopPeople) {
+      const dx = q.x - pos.x, dz = q.z - pos.z;
+      if (q.downT <= 0 && Math.hypot(dx, dz) < (bike ? 14 : 24) && dx * fx + dz * fz > -3)
+        startPersonReaction(q.g, "flinch", bike ? 0.4 : 0.65);
+    }
+    for (const d of dogs) {
+      if (!d.owner || d.downT > 0) continue;
+      const dx = d.x - pos.x, dz = d.z - pos.z;
+      if (Math.hypot(dx, dz) < 20 && dx * fx + dz * fz > -3) {
+        audio.bark(d.size, 2); d.barkT = 2;
+        d.vx += dx * 0.22; d.vz += dz * 0.22; // startled, on the leash
       }
     }
     let answered = false;
@@ -25710,7 +27227,7 @@ export function createGame(
       return;
     }
     if (showT > 0) {
-      player.legL.joint.rotation.x=-1.35;player.legR.joint.rotation.x=-1.35;player.legL.mid.rotation.x=1.35;player.legR.mid.rotation.x=1.35;player.torso.rotation.x=0.05;player.head.rotation.x=-0.08;player.root.position.y-=0.38;return;
+      player.legL.joint.rotation.x=-1.35;player.legR.joint.rotation.x=-1.35;player.legL.mid.rotation.x=1.35;player.legR.mid.rotation.x=1.35;player.torso.rotation.x=0.05;player.head.rotation.x=-0.08;player.root.position.y-=0.3;return;
     }
     if (mealT > 0) {
       const t = gameplayTime * 3.4;
@@ -26226,6 +27743,9 @@ export function createGame(
       turnstiles.push({ v, rotor, vel: 0, angle: 0 });
     }
     for (const side of [-1, 1]) tBox(group, side * 8.55, M + 1.3, -30, 0.9, 2.6, 0.12, 0x39424a);
+    const fareSign = textSign(["$3 GAME FARE", "Walk through a turnstile to pay"], 5.6, 0.9, "#101114", "#ffd166");
+    fareSign.position.set(0, M + 3.15, -32.2); group.add(fareSign);
+    for (const x of [-2.2, 2.2]) tBox(group, x, M + 3.85, -32.2, 0.08, 0.65, 0.08, 0x22262e);
     const stairs = (z0: number, z1: number, y0: number, y1: number, v: number, w: number, slim = false) => {
       // The player's reference photograph, systematized: matte charcoal
       // stone treads, near-black risers, one narrow worn nosing at the
@@ -27096,6 +28616,19 @@ export function createGame(
     player.root.rotation.set(0, facing, 0);
   };
   const transitAction = (id: string) => {
+    if (flightAction(id)) return;
+    if (id === "ride-cancel") { endRide("cancel"); return; }
+    if (id === "ride-end") { endRide("early"); return; }
+    if (id === "ride-take-wheel") { takeRideWheel(); return; }
+    if (id === "ride-resume") { resumeRide(); return; }
+    if (id === "ride-speed") {
+      if (rideState) {
+        rideState.mult = rideState.mult === 1 ? 2 : rideState.mult === 2 ? 4 : 1;
+        say(rideState.mult === 1 ? "Real speed. The city at its own pace."
+          : `×${rideState.mult} — same streets, less of your life. The fare was quoted on the real clock.`, 3);
+      }
+      return;
+    }
     if (gameplayAction(id)) return;
     if (id === "ride-cyclone") { startCyclone(); return; }
     if (id === "cancel-cyclone-wait") { cycloneWaiting = false; return; }
@@ -27261,6 +28794,7 @@ export function createGame(
     const last = FERRY_ROUTE[FERRY_ROUTE.length - 1] as [number, number];
     return { x: last[0], z: last[1], rot: 0 };
   };
+  const ferryWasUnder = [false, false];
   const ferryPose = (boat: number) => {
     const cycle = (FERRY_CROSS + FERRY_DWELL) * 2;
     const t = ((transitTime + boat * (cycle / 2)) % cycle + cycle) % cycle;
@@ -27442,6 +28976,14 @@ export function createGame(
     ferryDressing ??= buildFerryDressing();
     ferryDressing.visible = true;
     const poses = [ferryPose(0), ferryPose(1)];
+    // One long blast leaving the slip, the harbor's oldest sentence.
+    poses.forEach((p, i) => {
+      if (p.under && !ferryWasUnder[i]) {
+        const d = Math.hypot(p.x - pos.x, p.z - pos.z);
+        if (d < 900) audio.ferryHorn(Math.max(0.15, 1 - d / 1000));
+      }
+      ferryWasUnder[i] = p.under;
+    });
     ferryBoats.forEach((boat, i) => {
       const p = poses[i] as ReturnType<typeof ferryPose>;
       boat.visible = true;
@@ -27616,6 +29158,17 @@ export function createGame(
     for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
       tBox(g, sx * 0.1, 0.045, sz * 0.16, 0.045, 0.09, 0.07, fur);
     }
+    if (Math.abs(seed) % 5 === 2) {
+      // Pizza Rat, first of the name, dragging dinner home.
+      const slice = new THREE.Group();
+      const crust = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.34, 7), transitMat(0xc9a05e));
+      crust.rotation.z = Math.PI / 2; crust.position.set(0, 0.05, 0.16); slice.add(crust);
+      const cheese = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.42, 3), transitMat(0xe0a030));
+      cheese.scale.y = 1; cheese.rotation.set(-Math.PI / 2, 0, Math.PI);
+      cheese.position.set(0, 0.045, -0.02); cheese.scale.set(1, 1, 0.12); slice.add(cheese);
+      slice.position.set(0.05, 0.02, 0.62); slice.rotation.y = 0.35;
+      g.add(slice);
+    }
     // A New York rat at game scale: big enough to read at dusk from a
     // platform edge, not a rodent of unusual size.
     g.scale.setScalar(1.32);
@@ -27756,6 +29309,26 @@ export function createGame(
   interface Animal{g:THREE.Group;x:number;z:number;hx:number;hz:number;tx:number;tz:number;seed:number;flyT:number;wait:number;kind:"pigeon"|"squirrel";wings?:THREE.Mesh[]}
   let animals:Animal[]=[];
   let streetPerformers:StreetPerformer[]=[];
+  // The pool's furniture is solid in the same breath it is drawn. The
+  // chess table and stools, the bodega cat's crate, the ice-cream
+  // truck, the stoop-sale table, the shoe-shine chair, the bucket
+  // drummer's buckets and every open case were scenery a walker
+  // clipped straight through (2026-12-18: standing inside the chess
+  // board, then inside the cat) because this pool never registered a
+  // collider the way the bus stops learned to. Oriented boxes with a
+  // real top, so a jump clears what a jump clears; `vehicle` marks
+  // the concrete and steel a bumper also answers to, never a crate or
+  // a guitar case turned into a wall.
+  interface StreetLifeSolid { x: number; z: number; rot: number; hw: number; hd: number; top: number; y: number; vehicle?: boolean }
+  let streetLifeSolids: StreetLifeSolid[] = [];
+  const streetSolid = (cx: number, cz: number, rot: number, y: number,
+      lx: number, lz: number, hw: number, hd: number, top: number, vehicle = false) => {
+    streetLifeSolids.push({
+      x: cx + lx * Math.cos(rot) + lz * Math.sin(rot),
+      z: cz - lx * Math.sin(rot) + lz * Math.cos(rot),
+      rot, hw, hd, top, y, vehicle,
+    });
+  };
   const buildPigeon=(seed:number)=>{
     const g=new THREE.Group(); const bodyC=[0x8b9096,0x6a7078,0xb9bdc4,0x555a61,0x7a6a62][Math.abs(seed)%5] as number;
     const body=new THREE.Mesh(new THREE.SphereGeometry(0.14,10,8),transitMat(bodyC));body.scale.set(.85,.8,1.45);body.position.y=.18;g.add(body);
@@ -27774,10 +29347,365 @@ export function createGame(
     const tail=new THREE.Mesh(new THREE.SphereGeometry(0.11,9,7),transitMat(fur));tail.scale.set(.75,1.9,.75);tail.position.set(0,.34,-.26);tail.rotation.x=-.45;g.add(tail);
     return g;
   };
+  // --- more real New York: bodega cats, park chess, the ice-cream truck --
+  // The performers, pigeons, steam, scaffolding, newsstands, pretzel
+  // carts, delivery bikes, trash day, handball and doormen were already
+  // here. What was missing was the cat asleep on the bread, the chess
+  // hustlers, and the truck you hear three blocks before you see it.
+  interface BodegaCat {
+    g: THREE.Group; head: THREE.Group; tail: THREE.Group; x: number; z: number; y: number;
+    hx: number; hz: number; shop: string; seed: number;
+    fleeT: number; happyT: number; eatT: number; petAt: number;
+  }
+  let bodegaCats: BodegaCat[] = [];
+  let chessSpots: { x: number; z: number; seed: number }[] = [];
+  let iceCreamTruck: { x: number; z: number; rot: number; songT: number } | null = null;
+  let shoeShine: { x: number; z: number } | null = null;
+  let stoopSale: { x: number; z: number; seed: number } | null = null;
+  let openHydrant: { x: number; z: number } | null = null;
+  const buildCat = (seed: number) => {
+    const g = new THREE.Group();
+    const fur = [0xd98a32, 0x2c2622, 0x8b9096, 0xe4ded2, 0x5c4a34][Math.abs(seed) % 5] as number;
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.19, 12, 9), transitMat(fur, 0.95));
+    body.scale.set(0.82, 0.78, 1.5); body.position.y = 0.24; g.add(body);
+    // One head group — skull, ears and eyes together — so eating can
+    // dip the whole head to the food without leaving the ears behind.
+    const head = new THREE.Group(); head.position.set(0, 0.42, 0.3); g.add(head);
+    head.add(new THREE.Mesh(new THREE.SphereGeometry(0.13, 12, 9), transitMat(fur, 0.95)));
+    for (const sx of [-1, 1]) {
+      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.14, 6), transitMat(fur, 0.95));
+      ear.position.set(sx * 0.08, 0.14, -0.02); head.add(ear);
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.02, 7, 6),
+        new THREE.MeshBasicMaterial({ color: 0x2f6e3a }));
+      eye.position.set(sx * 0.055, 0.03, 0.11); head.add(eye);
+      for (const sz of [-1, 1]) tBox(g, sx * 0.1, 0.09, sz * 0.18, 0.055, 0.18, 0.07, fur);
+    }
+    const tail = new THREE.Group(); tail.position.set(0, 0.34, -0.28); g.add(tail);
+    const tailMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.032, 0.42, 7), transitMat(fur, 0.95));
+    tailMesh.position.set(0, 0.18, -0.06); tailMesh.rotation.x = -0.35; tail.add(tailMesh);
+    return { g, head, tail };
+  };
+  const buildRealNy = (tilesHere: TileRuntime[], plazaPts: { x: number; z: number }[]) => {
+    bodegaCats = []; chessSpots = []; iceCreamTruck = null; shoeShine = null; stoopSale = null; openHydrant = null;
+    // Bodega cats at the mapped delis and groceries, on a crate by the
+    // door where the sun is. About half the delis; the other half's cat
+    // is asleep on the bread inside.
+    const delis = tilesHere.flatMap((t) => t.places)
+      .filter((q) => ["deli", "convenience", "supermarket", "greengrocer"].includes(resolvedPlaceKind(q.place)) &&
+        Math.hypot(q.x - pos.x, q.z - pos.z) < 250)
+      .filter((q) => seeded(q.place.id * 7 + 3) < 0.55)
+      .slice(0, phone || lowPower ? 5 : 9);
+    for (const q of delis) {
+      const x = q.x + q.nx * 1.6 + q.nz * 1.8, z = q.z + q.nz * 1.6 - q.nx * 1.8;
+      if (buildingAt(x, z) || !isDry(x, z)) continue;
+      const y = validSurface(x, z, 0)?.y ?? 0;
+      const crate = new THREE.Group(); crate.position.set(x, y, z);
+      crate.rotation.y = Math.atan2(q.nx, q.nz);
+      tBox(crate, 0, 0.17, 0, 0.62, 0.34, 0.46, 0x24507f);
+      tBox(crate, 0, 0.36, 0, 0.66, 0.05, 0.5, 0x1d3a5c);
+      streetLifeGroup.add(crate);
+      streetSolid(x, z, crate.rotation.y, y, 0, 0, 0.33, 0.25, 0.39); // the crate, and the cat on it
+      const built = buildCat(q.place.id);
+      built.g.position.set(x, y + 0.38, z);
+      built.g.rotation.y = Math.atan2(q.nx, q.nz) + (seeded(q.place.id) - 0.5);
+      streetLifeGroup.add(built.g);
+      bodegaCats.push({ ...built, x, z, y: y + 0.38, hx: x, hz: z, shop: q.place.name,
+        seed: q.place.id, fleeT: 0, happyT: 0, eatT: 0, petAt: 0 });
+    }
+    // Chess tables where the map has a plaza: concrete table, inlaid
+    // board, two players who are full NPCs and a game you can buy into.
+    for (const [i, a] of plazaPts.slice(0, phone || lowPower ? 1 : 2).entries()) {
+      if (buildingAt(a.x + 4, a.z + 3) || !isDry(a.x + 4, a.z + 3)) continue;
+      const x = a.x + 4, z = a.z + 3, y = validSurface(x, z, 0)?.y ?? 0;
+      const rot = seeded(Math.round(x + z)) * Math.PI;
+      const g = new THREE.Group(); g.position.set(x, y, z); g.rotation.y = rot;
+      tBox(g, 0, 0.36, 0, 0.24, 0.72, 0.24, 0x8d9096);
+      tBox(g, 0, 0.76, 0, 1.05, 0.09, 1.05, 0xb9bdc4);
+      for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++)
+        if ((r + c) % 2) tBox(g, -0.42 + c * 0.12, 0.815, -0.42 + r * 0.12, 0.115, 0.012, 0.115, 0x39424a);
+      for (let k = 0; k < 14; k++) {
+        const piece = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.032, 0.09 + (k % 3) * 0.03, 8),
+          transitMat(k % 2 ? 0x22242a : 0xece2d0));
+        piece.position.set(-0.4 + (k * 37 % 8) * 0.115, 0.87, -0.4 + (k * 53 % 8) * 0.115);
+        g.add(piece);
+      }
+      tBox(g, 0.62, 0.85, 0, 0.22, 0.09, 0.12, 0x22262e); // the clock
+      for (const s of [-1, 1]) tBox(g, 0, 0.24, s * 0.95, 0.55, 0.48, 0.4, 0x8d9096);
+      streetLifeGroup.add(g);
+      // Concrete is concrete: board, pedestal, clock overhang and both
+      // stools, to feet and to a bumper that found the plaza.
+      streetSolid(x, z, rot, y, 0.05, 0, 0.6, 0.53, 0.82, true);
+      for (const s of [-1, 1]) streetSolid(x, z, rot, y, 0, s * 0.95, 0.28, 0.2, 0.48, true);
+      chessSpots.push({ x, z, seed: Math.round(x * 3 + z) + i });
+      for (const s of [-1, 1]) {
+        const px2 = x + Math.sin(rot) * s * 0.95, pz2 = z + Math.cos(rot) * s * 0.95;
+        const person = simplePerson(s < 0 ? 0x39424a : 0x6e4226, s < 0 ? 0x5f3d2c : 0xc99a78);
+        person.position.set(px2, y + 0.02, pz2);
+        person.rotation.y = rot + (s < 0 ? 0 : Math.PI);
+        person.userData.chessSeat = true;
+        streetLifeGroup.add(person);
+        streetPerformers.push({ g: person, x: px2, z: pz2, homeX: px2, homeZ: pz2,
+          label: "Park chess player", seed: Math.round(x) + s * 71 + i * 13, health: 100,
+          downT: 0, hostileT: 0, fleeT: 0, phase: i * 2 + s, hitT: 0 });
+      }
+    }
+    // The Mister Softee truck, parked where a plaza gives it a line:
+    // white and blue, serving window, menu boards, the cone on the
+    // roof, and the music box carrying three blocks.
+    const spot = plazaPts.find((a) => !buildingAt(a.x - 7, a.z - 5) && isDry(a.x - 7, a.z - 5));
+    if (spot && sceneHour > 10 && sceneHour < 20) {
+      const x = spot.x - 7, z = spot.z - 5, y = validSurface(x, z, 0)?.y ?? 0;
+      const rot = Math.round(seeded(Math.round(x)) * 4) * Math.PI / 2 + 0.3;
+      const g = new THREE.Group(); g.position.set(x, y, z); g.rotation.y = rot;
+      tBox(g, 0, 1.55, -0.6, 2.15, 2.3, 4.6, 0xf2f0e8);
+      tBox(g, 0, 1.05, 2.35, 2.0, 1.3, 1.3, 0xe8ecf0);
+      tBox(g, 0, 1.62, 2.5, 1.8, 0.62, 0.9, 0x22384a);
+      tBox(g, 0, 2.86, -0.6, 2.2, 0.32, 4.7, 0x24507f);
+      for (const sx of [-1, 1]) {
+        tBox(g, sx * 1.09, 0.75, -0.6, 0.06, 0.5, 4.6, 0x2b6cb0);
+        tBox(g, sx * 1.09, 1.12, -0.6, 0.06, 0.14, 4.6, 0xc43a32);
+        const sign = textSign(["MISTER SOFTEE", "soft serve · cones · cups · shakes"], 3.6, 0.95, "#ffffff", "#24507f");
+        sign.position.set(sx * 1.12, 2.25, -0.6); sign.rotation.y = sx > 0 ? Math.PI / 2 : -Math.PI / 2; g.add(sign);
+        for (const sz of [-1.7, 1.9]) {
+          const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 0.24, 14), transitMat(0x1a1c20, 0.9));
+          wheel.rotation.z = Math.PI / 2; wheel.position.set(sx * 1.0, 0.4, sz); g.add(wheel);
+        }
+      }
+      tBox(g, 1.1, 1.7, -0.4, 0.08, 0.85, 1.9, 0x22384a); // serving window
+      tBox(g, 1.25, 2.3, -0.4, 0.5, 0.06, 2.1, 0x2b6cb0); // awning
+      for (const mz of [-1.85, 1.05]) {
+        const board = textSign(mz < 0 ? ["VANILLA · CHOCOLATE", "twist · sprinkles · dip"] : ["CONES · CUPS", "shakes · sundaes"], 1.15, 0.8, "#24507f", "#ffffff");
+        board.position.set(1.13, 1.7, mz); board.rotation.y = Math.PI / 2; g.add(board);
+      }
+      const speaker = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.3, 12), transitMat(0xe8ecf0, 0.6));
+      speaker.rotation.x = -Math.PI / 2; speaker.position.set(0, 3.2, 2.2); g.add(speaker);
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.85, 12), transitMat(0xc9a05e));
+      cone.rotation.x = Math.PI; cone.position.set(0, 3.45, 1.2); g.add(cone);
+      const scoop = new THREE.Mesh(new THREE.SphereGeometry(0.36, 14, 10), transitMat(0xf6f2e8, 0.6));
+      scoop.position.set(0, 4.0, 1.2); g.add(scoop);
+      streetLifeGroup.add(g);
+      streetSolid(x, z, rot, y, 0, 0.05, 1.1, 2.98, 3.05, true); // the whole truck, cab to cone
+      iceCreamTruck = { x, z, rot, songT: 2 };
+    }
+    // Stoop sitting: the original New York living room. Low residential
+    // fronts get neighbors on the steps with coffee, full NPCs like the
+    // chess players, and on a weekend one stoop runs a sale.
+    const weekend = ["Sat", "Sun"].includes(nyDate().weekday);
+    let stoopsMade = 0;
+    for (const tile of tilesHere) {
+      if (stoopsMade >= (phone || lowPower ? 3 : 5)) break;
+      for (const poly of tile.polys) {
+        if (stoopsMade >= (phone || lowPower ? 3 : 5)) break;
+        const b = tile.data.buildings[poly.index];
+        if (!b || b.part || b.height < 5 || b.height > 19 || poly.area < 70 || poly.area > 900) continue;
+        if (!["residential", "apartments", "terrace", "townhouse", "house", "yes"].includes(b.kind)) continue;
+        if (seeded(b.id * 11 + 5) > 0.16) continue;
+        const cx = (poly.minX + poly.maxX) / 2, cz = (poly.minZ + poly.maxZ) / 2;
+        if (Math.hypot(cx - pos.x, cz - pos.z) > 225 || Math.hypot(cx - pos.x, cz - pos.z) < 12) continue;
+        const hit = closestOnPoly(pos.x, pos.z, poly.pts);
+        const dx = pos.x - hit.x, dz = pos.z - hit.z, len = Math.hypot(dx, dz) || 1;
+        const nx = dx / len, nz = dz / len;
+        const x = hit.x + nx * 2.1, z = hit.z + nz * 2.1;
+        if (buildingAt(x, z) || !isDry(x, z)) continue;
+        const y = validSurface(x, z, 0)?.y ?? 0;
+        if (y > 4) continue;
+        const rot = Math.atan2(nx, nz);
+        stoopsMade++;
+        if (weekend && !stoopSale && sceneHour > 9 && sceneHour < 17) {
+          const g = new THREE.Group(); g.position.set(x, y, z); g.rotation.y = rot;
+          tBox(g, 0, 0.72, 0.7, 2.2, 0.07, 0.85, 0xd8d2c4);
+          for (const sx of [-1, 1]) tBox(g, sx * 1.0, 0.36, 0.7, 0.07, 0.72, 0.7, 0x6b5a44);
+          for (let k = 0; k < 7; k++)
+            tBox(g, -0.9 + k * 0.3, 0.86 + (k % 2) * 0.05, 0.7 + (k % 3 - 1) * 0.16, 0.2, 0.16 + (k % 3) * 0.07, 0.24,
+              [0x6e2f35, 0x31556b, 0xc8a45c, 0x14504e, 0x8b5a2b, 0xe4ded2, 0x39424a][k] as number);
+          tBox(g, -1.5, 0.3, 0.6, 0.7, 0.6, 0.55, 0xa9835c);
+          tBox(g, 1.55, 0.24, 0.7, 0.6, 0.48, 0.5, 0x96754e);
+          const sign = textSign(["STOOP SALE", "books · records · no lowballers"], 1.7, 0.62, "#f2e7c9", "#20242c");
+          sign.position.set(0, 1.35, 1.15); g.add(sign);
+          streetLifeGroup.add(g);
+          streetSolid(x, z, rot, y, 0, 0.7, 1.1, 0.43, 0.78, true); // the table
+          streetSolid(x, z, rot, y, -1.5, 0.6, 0.35, 0.28, 0.6); // the boxes
+          streetSolid(x, z, rot, y, 1.55, 0.7, 0.3, 0.25, 0.48);
+          stoopSale = { x, z, seed: b.id };
+          const seller = simplePerson(0xc8a45c, 0x8a5c40);
+          seller.position.set(x - nx * 0.4, y, z - nz * 0.4); seller.rotation.y = rot;
+          streetLifeGroup.add(seller);
+          streetPerformers.push({ g: seller, x: x - nx * 0.4, z: z - nz * 0.4, homeX: x - nx * 0.4, homeZ: z - nz * 0.4,
+            label: "Stoop sale seller", seed: b.id + 31, health: 100, downT: 0, hostileT: 0, fleeT: 0, phase: stoopsMade, hitT: 0 });
+          continue;
+        }
+        for (let k = 0; k < 2; k++) {
+          const off = (k - 0.5) * 1.1;
+          const px2 = x + nz * off, pz2 = z - nx * off;
+          const person = simplePerson([0x6e2230, 0x31556b, 0x14504e, 0x8b5a2b][(b.id + k) % 4] as number,
+            [0x8a5c40, 0xe8c39a, 0x5f3d2c, 0xc99a78][(b.id + k * 2) % 4] as number);
+          person.position.set(px2, y + 0.35, pz2); person.rotation.y = rot + (k ? 0.3 : -0.25);
+          person.userData.chessSeat = true;
+          streetLifeGroup.add(person);
+          streetPerformers.push({ g: person, x: px2, z: pz2, homeX: px2, homeZ: pz2,
+            label: "Stoop neighbor", seed: b.id + k * 17, health: 100, downT: 0, hostileT: 0, fleeT: 0, phase: k * 2.1, hitT: 0 });
+        }
+        const cup = new THREE.Group(); cup.position.set(x + nz * 0.9, y + 0.42, z - nx * 0.9);
+        tBox(cup, 0, 0.07, 0, 0.09, 0.14, 0.09, 0xf2f0e8);
+        streetLifeGroup.add(cup);
+      }
+    }
+    // The shoe-shine stand, which after the dog-poop update is not
+    // decoration: seven dollars and your shoes are citizens again.
+    const shineSpot = plazaPts.map((a) => ({ x: a.x - 4.5, z: a.z + 5 }))
+      .find((a) => !buildingAt(a.x, a.z) && isDry(a.x, a.z));
+    if (shineSpot && sceneHour > 7 && sceneHour < 19) {
+      const { x, z } = shineSpot, y = validSurface(x, z, 0)?.y ?? 0;
+      const rot = seeded(Math.round(x * 2 + z)) * Math.PI * 2;
+      const g = new THREE.Group(); g.position.set(x, y, z); g.rotation.y = rot;
+      tBox(g, 0, 0.55, -0.5, 0.75, 0.12, 0.7, 0x6e2230);
+      tBox(g, 0, 1.05, -0.88, 0.75, 0.95, 0.12, 0x6e2230);
+      for (const sx of [-1, 1]) tBox(g, sx * 0.32, 0.27, -0.5, 0.08, 0.55, 0.6, 0x39424a);
+      tBox(g, 0, 0.32, 0.25, 0.55, 0.1, 0.4, 0x22262e);
+      tBox(g, 0, 0.15, 0.25, 0.45, 0.3, 0.34, 0x4a3220);
+      for (let k = 0; k < 4; k++) tBox(g, -0.24 + k * 0.16, 0.42, 0.62, 0.11, 0.07, 0.11, [0x20242c, 0x6b4226, 0x8b5a2b, 0xe4ded2][k] as number);
+      const sign = textSign(["SHINE", "$7 · while you wait"], 0.95, 0.55, "#20242c", "#f2c14e");
+      sign.position.set(0, 1.75, -0.9); g.add(sign);
+      streetLifeGroup.add(g);
+      streetSolid(x, z, rot, y, 0, -0.62, 0.38, 0.36, 1.55, true); // the chair
+      streetSolid(x, z, rot, y, 0, 0.25, 0.28, 0.2, 0.4); // the box
+      shoeShine = { x, z };
+      const shiner = simplePerson(0x39424a, 0x5f3d2c);
+      const px2 = x + Math.sin(rot) * 1.0, pz2 = z + Math.cos(rot) * 1.0;
+      shiner.position.set(px2, y, pz2); shiner.rotation.y = rot + Math.PI;
+      streetLifeGroup.add(shiner);
+      streetPerformers.push({ g: shiner, x: px2, z: pz2, homeX: px2, homeZ: pz2, label: "Shoe shiner",
+        seed: Math.round(x + z) + 77, health: 100, downT: 0, hostileT: 0, fleeT: 0, phase: 3, hitT: 0 });
+    }
+    // Alternate-side parking: the signs that run half the city's week,
+    // standing over real parked rows with their real two days.
+    const parkedHere = tilesHere.flatMap((t) => t.parked)
+      .filter((q) => Math.hypot(q.x - pos.x, q.z - pos.z) < 220);
+    let signsMade = 0;
+    for (let i = 0; i < parkedHere.length && signsMade < 6; i += 23) {
+      const q = parkedHere[i] as typeof parkedHere[number];
+      const px2 = Math.cos(q.rot), pz2 = -Math.sin(q.rot);
+      let x = q.x + px2 * 2.6, z = q.z + pz2 * 2.6;
+      if (buildingAt(x, z) || !isDry(x, z)) { x = q.x - px2 * 2.6; z = q.z - pz2 * 2.6; }
+      if (buildingAt(x, z) || !isDry(x, z)) continue;
+      const y = validSurface(x, z, 0)?.y ?? 0;
+      if (y > 4) continue;
+      const days = [["MON", "THU"], ["TUE", "FRI"], ["WED", "SAT"], ["TUE", "THU"]][Math.abs(Math.round(x + z)) % 4] as string[];
+      const g = new THREE.Group(); g.position.set(x, y, z); g.rotation.y = q.rot + Math.PI / 2;
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 2.9, 8), transitMat(0x8b959c));
+      pole.position.y = 1.45; g.add(pole);
+      const sign = textSign(["NO PARKING", `${days[0]} ${days[1]} 8:30-10AM`, "STREET CLEANING"], 0.85, 0.95, "#f4f4f0", "#b4232a");
+      sign.position.y = 2.55; g.add(sign);
+      streetLifeGroup.add(g);
+      streetSolid(x, z, g.rotation.y, y, 0, 0, 0.07, 0.07, 2.9, true); // the pole
+      signsMade++;
+    }
+    // Summer, an open hydrant, and the whole block's air conditioning.
+    if (seasonTheme() === "summer" && sceneHour > 11.5 && sceneHour < 19.5) {
+      const hydrant = tilesHere.flatMap((t) => t.knockables)
+        .filter((q) => q.kind === "hydrant" && q.state === "up" && Math.hypot(q.x - pos.x, q.z - pos.z) < 210)
+        .sort((a, b2) => seeded(Math.round(a.x)) - seeded(Math.round(b2.x)))[0];
+      if (hydrant) openHydrant = { x: hydrant.x, z: hydrant.z };
+    }
+    // Rain: the doorman and the big umbrella, at the mapped hotels.
+    if (seasonState().falling === "rain") {
+      for (const q of tilesHere.flatMap((t) => t.places)
+          .filter((q) => resolvedPlaceKind(q.place) === "hotel" && Math.hypot(q.x - pos.x, q.z - pos.z) < 220)
+          .slice(0, 2)) {
+        const x = q.x + q.nx * 2.4, z = q.z + q.nz * 2.4;
+        if (buildingAt(x, z) || !isDry(x, z)) continue;
+        const y = validSurface(x, z, 0)?.y ?? 0;
+        const person = simplePerson(0x20242c, 0x8a5c40);
+        person.position.set(x, y, z); person.rotation.y = Math.atan2(q.nx, q.nz);
+        const umbrella = new THREE.Mesh(new THREE.ConeGeometry(1.05, 0.32, 14),
+          new THREE.MeshStandardMaterial({ color: 0x20242c, roughness: 0.75, side: THREE.DoubleSide }));
+        umbrella.position.set(0.25, 2.25, 0.15); person.add(umbrella);
+        tBox(person, 0.25, 1.7, 0.15, 0.03, 1.0, 0.03, 0x39424a);
+        streetLifeGroup.add(person);
+        streetPerformers.push({ g: person, x, z, homeX: x, homeZ: z, label: "Doorman",
+          seed: q.place.id + 53, health: 100, downT: 0, hostileT: 0, fleeT: 0, phase: 1, hitT: 0 });
+      }
+    }
+  };
+  const updateRealNy = (dt: number) => {
+    for (const c of bodegaCats) {
+      c.happyT = Math.max(0, c.happyT - dt);
+      c.eatT = c.fleeT > 0 ? 0 : Math.max(0, c.eatT - dt);
+      // Head down to the crate in small bites while there is food, back
+      // on duty the moment it is gone (or the cat is).
+      if (c.eatT > 0) {
+        c.head.position.set(0, 0.3 + Math.abs(Math.sin(transitTime * 7 + c.seed)) * 0.045, 0.37);
+        c.head.rotation.x = 0.55;
+      } else { c.head.position.set(0, 0.42, 0.3); c.head.rotation.x = 0; }
+      const dist = Math.hypot(pos.x - c.x, pos.z - c.z);
+      if (c.fleeT > 0) {
+        c.fleeT -= dt;
+        const ax = c.x - pos.x, az = c.z - pos.z, al = Math.hypot(ax, az) || 1;
+        const nx = c.x + ax / al * 5.5 * dt, nz = c.z + az / al * 5.5 * dt;
+        if (!buildingAt(nx, nz)) { c.x = nx; c.z = nz; }
+        c.g.rotation.y = Math.atan2(ax, az);
+        c.g.position.set(c.x, (validSurface(c.x, c.z, 0)?.y ?? 0) + Math.abs(Math.sin(transitTime * 16 + c.seed)) * 0.08, c.z);
+        if (c.fleeT <= 0) { c.x = c.hx; c.z = c.hz; c.g.position.set(c.x, c.y, c.z); }
+      } else {
+        // Supervising the sidewalk. The tail keeps its own counsel.
+        c.tail.rotation.y = Math.sin(transitTime * (c.happyT > 0 ? 3.4 : 0.8) + c.seed) * (c.happyT > 0 ? 0.6 : 0.22);
+        if (dist < 4 && !driving) {
+          const want = Math.atan2(pos.x - c.x, pos.z - c.z);
+          let diff = want - c.g.rotation.y;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          c.g.rotation.y += diff * Math.min(1, dt * 2.5);
+        }
+      }
+    }
+    if (openHydrant && Math.hypot(openHydrant.x - pos.x, openHydrant.z - pos.z) < 90)
+      effects.hydrantSpray(openHydrant.x, openHydrant.z, dt * 0.8);
+    // Hot-dog, halal and nuts carts breathe: the steam you smell first.
+    for (const v of vendors) {
+      if ((v.kind === "hotdog" || v.kind === "halal" || v.kind === "nuts") && (v.damage ?? 0) < 60 &&
+          Math.hypot(v.x - pos.x, v.z - pos.z) < 55 && Math.random() < dt * 2.4)
+        effects.steam(v.x, (validSurface(v.x, v.z, 0)?.y ?? 0) + 1.5, v.z, 0.45);
+    }
+    if (iceCreamTruck) {
+      iceCreamTruck.songT -= dt;
+      const dist = Math.hypot(iceCreamTruck.x - pos.x, iceCreamTruck.z - pos.z);
+      if (iceCreamTruck.songT <= 0 && dist < 130 && !interiorState && !transitState) {
+        audio.iceCreamSong(Math.max(0.12, 1 - dist / 140));
+        iceCreamTruck.songT = 16;
+      }
+    }
+  };
+
+  /** What a bodega cat will call food: anything edible in the hand
+   * except the drinks and medicine the edible flag also covers. A
+   * frozen bagel set down gently still counts — thrown, it does not. */
+  const catFood = (id: string | null | undefined) =>
+    !!id && !!ITEMS[id]?.edible && !["coffee", "alcohol", "remedy", "first-aid"].includes(id);
+  /** One feed path for the card and the toss, the way feedDog serves
+   * both: the item is already spent by the caller, the cat eats where
+   * it sits, and the store remembers who feeds its owner. */
+  const feedCat = (c: BodegaCat, itemId: string, thrown = false) => {
+    const def = ITEMS[itemId];
+    if (!def) return;
+    c.eatT = 3.4; c.happyT = 10; audio.meow();
+    rememberMe(`cat:${c.seed}`, c.shop, "place", 2, `Fed the bodega cat: ${def.label}`, true);
+    say(thrown
+      ? `The ${c.shop} cat accepts the ${def.label} the way royalty accepts tribute.`
+      : `You set the ${def.label} down on the crate. The ${c.shop} cat inspects it like the health department, then eats like it owns the place — because it does. +45`, 5);
+    addScore(thrown ? 30 : 45, "catsFed");
+    emitProgress();
+  };
+  const scareCat = (c: BodegaCat, why: string, crime = true) => {
+    if (c.fleeT > 0) return;
+    c.fleeT = 6; c.happyT = 0; c.eatT = 0; audio.meow();
+    say(`The ${c.shop} cat is gone under the shelves. The counterman saw that. Everybody saw that.`, 4);
+    rememberMe(`cat:${c.seed}`, c.shop, "place", -5, "You went for the bodega cat");
+    if (crime) reportCrime(c.x, c.z, why, { police: 0.7, crowd: 0.6, some: 0.4, none: 0.15 });
+  };
   const rebuildStreetLife=()=>{
     while(streetLifeGroup.children.length) { const c=streetLifeGroup.children[0] as THREE.Group; streetLifeGroup.remove(c); disposeGroup(c); }
-    animals=[];streetPerformers=[];
-    const day=sceneHour>6&&sceneHour<20.5; if(!day) return;
+    animals=[];streetPerformers=[];streetLifeSolids=[];
+    const day=sceneHour>6&&sceneHour<20.5; if(!day){bodegaCats=[];chessSpots=[];iceCreamTruck=null;return;}
     const tilesHere=tilesNear(pos.x,pos.z,300);
     const trees=tilesHere.flatMap(t=>t.knockables.filter(q=>q.kind==="tree"&&q.state==="up")).filter(q=>Math.hypot(q.x-pos.x,q.z-pos.z)<240);
     const benches=tilesHere.flatMap(t=>t.benches).filter(q=>Math.hypot(q.x-pos.x,q.z-pos.z)<220);
@@ -27801,21 +29729,42 @@ export function createGame(
       // Buckets and the open case belong to the spot, not the body: a
       // fight or a flight leaves them standing where the music was.
       const props=new THREE.Group();props.position.copy(g.position);props.rotation.y=g.rotation.y;streetLifeGroup.add(props);
-      if(i%4===1){for(const dx of[-.45,0,.45]){const b=new THREE.Mesh(new THREE.CylinderGeometry(.24,.2,.48,12),transitMat(0xe4e0d4));b.position.set(dx,.24,.65);props.add(b);}}
+      if(i%4===1){for(const dx of[-.45,0,.45]){const b=new THREE.Mesh(new THREE.CylinderGeometry(.24,.2,.48,12),transitMat(0xe4e0d4));b.position.set(dx,.24,.65);props.add(b);}streetSolid(a.x,a.z,g.rotation.y,y,0,.65,.72,.26,.48);}
       else if(i%4===2){const gt=new THREE.Mesh(new THREE.SphereGeometry(.3,12,9),transitMat(0x8a5c32));gt.scale.set(1,1.2,.32);gt.position.set(.12,1,.28);gt.rotation.z=-.5;g.add(gt);tBox(g,.48,1.32,.28,.65,.07,.06,0x4a3220);}
       else {const sax=new THREE.Mesh(new THREE.ConeGeometry(.13,.65,10),transitMat(0xc9a45c));sax.position.set(.18,1.05,.3);sax.rotation.z=.5;g.add(sax);}
       tBox(props,0,.07,1.05,.85,.12,.45,0x20242c); // open case
+      streetSolid(a.x,a.z,g.rotation.y,y,0,1.05,.43,.23,.14); // low, but not a hologram
       streetLifeGroup.add(g);streetPerformers.push({g,x:a.x,z:a.z,homeX:a.x,homeZ:a.z,label:labels[i%4] as string,seed:i*71+Math.round(a.x),health:100,downT:0,hostileT:0,fleeT:0,phase:i*1.7,hitT:0});
     });
+    buildRealNy(tilesHere, plazaPts);
   };
   const updateStreetLife=(dt:number)=>{
     const key=`${Math.round(pos.x/220)}:${Math.round(pos.z/220)}|${sceneHour>6&&sceneHour<20.5}|${tiles.size}`;
-    streetLifeGroup.visible=!interiorState&&transitState?.kind!=="station"&&transitState?.kind!=="train";
+    // Cats, chess and pigeons are sidewalk detail. Their rebuild key
+    // carries a 220 m cell and the tile count, so a plane over dense
+    // Manhattan rebuilt the whole pool every few seconds and on every
+    // tile swap — a synchronous hitch in the middle of the flicker it
+    // was blamed on. The pool waits, unchanged, for the descent.
+    const altitudeDetailOff=(flightState!=null&&flightState.y>45)||
+      (parachuteState!=null&&parachuteState.y>45)||
+      (transitState?.kind==="tram"&&groundY>40);
+    streetLifeGroup.visible=!altitudeDetailOff&&!interiorState&&transitState?.kind!=="station"&&transitState?.kind!=="train";
     if(!streetLifeGroup.visible)return;
     // A pooled performer mid-fight is not rebuilt out of existence by a
     // streaming key change; the pool refreshes when the corner is calm.
     if(key!==streetLifeKey&&!streetPerformers.some(q=>q.hostileT>0||q.fleeT>0||q.downT>0)){streetLifeKey=key;rebuildStreetLife();}
-    for(const q of streetPerformers) if(!updatePerformerCombat(q,dt)) animatePersonWalk(q.g,transitTime*2.2+q.seed,0.18);
+    updateRealNy(dt);
+    for(const q of streetPerformers) if(!updatePerformerCombat(q,dt)){
+      if(q.g.userData.chessSeat){
+        // Seated at the board, one hand over a piece, thinking in clocks.
+        animatePersonWalk(q.g,q.seed,0);
+        q.g.position.y=(validSurface(q.x,q.z,0)?.y??0)-0.44;
+        for(const n of["legL","legR"]){const o=limbOf(q.g,n);if(o)o.rotation.x=-1.45;}
+        for(const n of["kneeL","kneeR"]){const o=limbOf(q.g,n);if(o)o.rotation.x=1.5;}
+        const arm=limbOf(q.g,"armR"); if(arm) arm.rotation.x=-0.85+Math.sin(transitTime*0.7+q.seed)*0.22;
+        const elbow=limbOf(q.g,"elbowR"); if(elbow) elbow.rotation.x=-0.5;
+      } else animatePersonWalk(q.g,transitTime*2.2+q.seed,0.18);
+    }
     for(const a of animals){
       const dist=Math.hypot(a.x-pos.x,a.z-pos.z);a.g.visible=dist<170;if(!a.g.visible)continue;
       a.wait-=dt;
@@ -28199,6 +30148,23 @@ export function createGame(
   let pickIndex = 0;
   let pickKey = "";
   const transitHud = (): HudUpdate["transit"] => {
+    const flight = flightHud();
+    if (flight) {
+      const key = flight.actions.map((a) => a.id).join("|");
+      if (key !== pickKey) { pickKey = key; pickIndex = 0; }
+      pickIndex = Math.max(0, Math.min(pickIndex, Math.max(0, flight.actions.length - 1)));
+      return { ...flight, selected: pickIndex };
+    }
+    const ride = rideHud();
+    if (ride) {
+      // Tab cycles the ride card like every other card; it used to
+      // return selected 0 forever, so the keyboard could not reach
+      // Take the wheel at all.
+      const key = ride.actions.map((a) => a.id).join("|");
+      if (key !== pickKey) { pickKey = key; pickIndex = 0; }
+      pickIndex = Math.max(0, Math.min(pickIndex, ride.actions.length - 1));
+      return { ...ride, selected: pickIndex };
+    }
     if (cycloneRide) {
       return {
         title: "The Cyclone",
@@ -28866,6 +30832,11 @@ export function createGame(
         // LinkNYC kiosks, market tables, sign posts and event signs were
         // solid to feet but ghostly to bumpers — a kiosk through the roof.
         ...liveSolids,
+        // Chess concrete, the ice-cream truck, the sale table, the
+        // shine chair and the alternate-side poles. The crate, the
+        // buckets and the open cases stay feet-only: a bumper does
+        // not answer to a guitar case.
+        ...streetLifeSolids.filter((q) => q.vehicle && Math.abs(q.y - car.y) < 3.5),
         ...eventColliders.filter((c) => c.r >= 0.34).map((c) => ({ x: c.x, z: c.z, rot: 0, hw: c.r, hd: c.r })),
       ];
       for (const q of solids) {
@@ -28897,7 +30868,7 @@ export function createGame(
             q.vendor.hitCool = 1.4;
             const sp2 = Math.hypot(preV.x, preV.z) || 1;
             damageVendor(q.vendor, Math.min(0.85, hit * 0.075), preV.x / sp2, preV.z / sp2, car === driving);
-          } else if (car === driving && !q.vendor) say("Solid steel. The dock stays put.", 2.4);
+          } else if (car === driving && !q.vendor) say("Solid. It stays put.", 2.4);
         }
         if (car.kind === "traffic") car.stunned = Math.max(car.stunned, 0.8);
       }
@@ -29149,7 +31120,7 @@ export function createGame(
           x: bus.group.position.x + fx * u, z: bus.group.position.z + fz * u,
           y: bus.group.position.y, r: 1.35, vx: fx * bus.speed, vz: fz * bus.speed });
       }
-      for (const rider of [...motoTraffic, ...cyclists]) {
+      for (const riders of [motoTraffic, cyclists]) for (const rider of riders) {
         if (Math.hypot(rider.g.position.x - p.x, rider.g.position.z - p.z) > 5) continue;
         bodies.push({ x: rider.g.position.x, z: rider.g.position.z, y: rider.g.position.y, r: 0.48,
           vx: Math.sin(rider.g.rotation.y) * rider.speed, vz: Math.cos(rider.g.rotation.y) * rider.speed,
@@ -29301,9 +31272,11 @@ export function createGame(
 
   // --- traffic, with somewhere to be and opinions about obstacles --------------
   let trafficTimer = 0;
+  const signalMatrix = new THREE.Matrix4();
+  const signalHidden = new THREE.Matrix4().makeScale(0, 0, 0);
   const updateSignalLamps = () => {
-    const matrix = new THREE.Matrix4();
-    const hidden = new THREE.Matrix4().makeScale(0, 0, 0);
+    const matrix = signalMatrix;
+    const hidden = signalHidden;
     const now = Date.now() / 1000;
     for (const tile of tiles.values()) {
       tile.trafficSignals.forEach((signal, i) => {
@@ -29375,7 +31348,7 @@ export function createGame(
       let desired = wrecked || car.stunned > 0 || yielding ? 0 : car.cruise * (1 - car.damage.total * 0.58);
       let blockedByPlayer = false;
       let signalStopped = false;
-      const frameStart = { x: car.x, z: car.z };
+      const frameStartX = car.x, frameStartZ = car.z;
       // Lane discipline: traffic never swerves around an obstacle into a
       // lane it has not checked. It follows at a real gap, queues behind
       // the car ahead, stops for cross traffic in its path, and honks. A
@@ -29505,7 +31478,7 @@ export function createGame(
       // LinkNYC kiosks, market tables and Citi Bike docks in the lane
       // are obstacles traffic can see, not a surprise at the hard gate.
       // Long docks are sampled along their real length.
-      if (car.y < 4) for (const q of [...liveSolids, ...dockSolids]) {
+      if (car.y < 4) for (const solids of [liveSolids, dockSolids]) for (const q of solids) {
         if (Math.abs(q.x - car.x) > 42 || Math.abs(q.z - car.z) > 42) continue;
         const ax = Math.cos(q.rot), az = -Math.sin(q.rot);
         const span = Math.max(0, q.hw - 0.4);
@@ -29555,7 +31528,8 @@ export function createGame(
         car.honkT = 2.2 + Math.random() * 2.4;
       }
       car.stunned = Math.max(0, car.stunned - dt);
-      const prev = { dist: car.dist, lane: car.lane, offX: car.offX, offZ: car.offZ, rotOff: car.rotOff, route: car.route };
+      const prevDist = car.dist, prevLane = car.lane, prevOffX = car.offX, prevOffZ = car.offZ,
+        prevRotOff = car.rotOff, prevRoute = car.route;
       const wasClear = trafficClear(car);
       const wasFurnitureClear = !vehicleStreetFurnitureHit(car, car.y);
       if (car.laneGoal != null && !wrecked) {
@@ -29604,11 +31578,11 @@ export function createGame(
       // collideProps there too.)
       if (car.route && ((wasClear && !trafficClear(car)) ||
           (wasFurnitureClear && vehicleStreetFurnitureHit(car, car.y)))) {
-        car.route = prev.route;
-        car.dist = prev.dist;
-        car.offX = prev.offX;
-        car.offZ = prev.offZ;
-        car.rotOff = prev.rotOff;
+        car.route = prevRoute;
+        car.dist = prevDist;
+        car.offX = prevOffX;
+        car.offZ = prevOffZ;
+        car.rotOff = prevRotOff;
         car.speed = 0;
         car.offVX = 0;
         car.offVZ = 0;
@@ -29617,14 +31591,14 @@ export function createGame(
         // step was too much; if the lateral step itself touches bodywork,
         // take that back too.
         if (!trafficClear(car) || vehicleStreetFurnitureHit(car, car.y)) {
-          car.lane = prev.lane;
+          car.lane = prevLane;
           placeTrafficCar(car);
         }
       }
       // Wheels turn from ground actually covered, not commanded speed:
       // a car held by a light, queue, collision gate or route end has
       // stopped wheels.
-      const covered = (car.x - frameStart.x) * car.dx + (car.z - frameStart.z) * car.dz;
+      const covered = (car.x - frameStartX) * car.dx + (car.z - frameStartZ) * car.dz;
       if (Math.abs(covered) < 3) car.wheelSpin = (car.wheelSpin ?? 0) + covered / (car.suv ? 0.37 : 0.335);
       if (!wrecked && !yielding && car.stunned <= 0 && !signalStopped && !blockedByPlayer && Math.abs(covered) < dt * 0.22) car.stuckT += dt;
       else car.stuckT = Math.max(0, car.stuckT - dt * 3);
@@ -29646,7 +31620,7 @@ export function createGame(
   // --- driving ---------------------------------------------------------------------
   const driveCar = (dt: number) => {
     const car = driving as DynamicCar;
-    const gas = pedals.gas || keyActive("KeyW") || keyActive("ArrowUp");
+    const gas = pedals.gas || performance.now() < gasTapUntil || keyActive("KeyW") || keyActive("ArrowUp");
     const brake = pedals.brake || keyActive("KeyS") || keyActive("ArrowDown") || keyActive("Space");
     const steerWant = THREE.MathUtils.clamp(
       touchSteer + (reduced ? 0 : Math.sin(performance.now() / 620) * 0.22 * impairmentLevel()) +
@@ -29864,6 +31838,22 @@ export function createGame(
       hurtPerformer(q, amount, "hitting a street performer with a vehicle", true);
       consequence(c.x, c.z, 1.15, "hitting a street performer");
     }
+    for (const q of busStopPeople) {
+      if (q.downT > 0 || q.hitT > 0 || Math.abs(q.y - car.y) >= 3) continue;
+      const c = contact(q.x, q.z); if (!c) continue;
+      q.hitT = 1.4;
+      hurtBusStopPerson(q, amount, `hitting someone at a bus stop with your ${vehicle}`,
+        { heavy: true, crime: false });
+      consequence(c.x, c.z, speed < 2 ? 0.42 : 1.15, "hitting someone at a bus stop");
+    }
+    for (const d of dogs) {
+      if (!d.owner || d.downT > 0 || d.hitT > 0 || Math.abs(d.y - car.y) >= 3) continue;
+      const c = contact(d.x, d.z); if (!c) continue;
+      d.hitT = 1.4;
+      hurtDog(d, speed < 2 ? 26 : amount, `hitting a dog with your ${vehicle}`,
+        { crime: false, vehicle: true });
+      consequence(c.x, c.z, speed < 2 ? 0.55 : 1.3, "hitting a dog");
+    }
     for (const e of ejected) {
       if ((e.hitT ?? 0) > 0 || Math.abs(e.y - car.y) >= 3) continue;
       const c = contact(e.x, e.z); if (!c) continue;
@@ -29907,9 +31897,9 @@ export function createGame(
   const physicsStep = (dt: number) => {
     const before = new Map<DynamicCar, { x: number; z: number; y: number }>();
     for (const car of dynamicCars) before.set(car, { x: car.x, z: car.z, y: car.y });
-    if (driving && (driving.waterT == null || driving.waterT < 0.8)) driveCar(dt);
+    if (driving && rideKinematicCar() !== driving && (driving.waterT == null || driving.waterT < 0.8)) driveCar(dt);
     for (const car of dynamicCars) {
-      if (car === driving || car.waterT != null) continue;
+      if (car === driving || car === rideKinematicCar() || car.waterT != null) continue;
       const speed = Math.hypot(car.vx, car.vz);
       if (speed > 0.02 || Math.abs(car.angVel) > 0.02) {
         car.x += car.vx * dt;
@@ -29971,6 +31961,7 @@ export function createGame(
     // step, then each axis, so a ramp junction or shoreline slides like
     // a barrier instead of wedging the whole car in place.
     for (const car of dynamicCars) {
+      if (car === rideKinematicCar()) continue; // the ride owns its transform
       const prev = before.get(car);
       const body: SurfaceBody = car.vehicleType ? "two-wheeler" : true;
       if (car.waterT != null) { updateWaterCar(car, dt); continue; }
@@ -30096,7 +32087,7 @@ export function createGame(
     }
     // Collisions for anything that is moving, driven, or near enough to matter
     const active = dynamicCars.filter(
-      (car) => car.waterT == null && (car === driving || Math.hypot(car.vx, car.vz) > 0.25 ||
+      (car) => car.waterT == null && car !== rideKinematicCar() && (car === driving || Math.hypot(car.vx, car.vz) > 0.25 ||
         Math.hypot(car.x - pos.x, car.z - pos.z) < 60),
     );
     for (const car of active) {
@@ -30123,7 +32114,7 @@ export function createGame(
       for (let j = i + 1; j < dynamicCars.length; j++) {
         const a = active[i] as DynamicCar;
         const b = dynamicCars[j] as DynamicCar;
-        if (a !== b) collideCars(a, b);
+        if (a !== b && b !== rideKinematicCar()) collideCars(a, b);
       }
     }
     // Traffic pairs go through the same impulse solver: lane discipline
@@ -30542,7 +32533,7 @@ export function createGame(
     // JUMP is advertised indoors and in transit, so it jumps there too
     // (a little lower under a ceiling). Only a vehicle, the water and
     // the Cyclone take it away — and none of those show the button.
-    if (started && !driving && !swimming && !cycloneRide && pos.y <= 0.001) {
+    if (started && !driving && !parachuteState && !swimming && !cycloneRide && pos.y <= 0.001) {
       if (roofRide) leaveRoof(); // absolute height kept, street becomes the floor
       vy = interiorState || transitState ? 5.8 : 7.4;
     }
@@ -31030,11 +33021,11 @@ export function createGame(
   };
   const dockGroups=new Map<string,THREE.Group>(); const dockCounts=new Map<string,number>();
   const nearDock=(maxD=5)=>{ let best:{name:string;x:number;z:number;cap:number;d:number}|null=null;
-    for(const [name,x,z,cap] of CITI_DOCKS){ const d=Math.hypot(x-pos.x,z-pos.z); if(d<maxD&&(!best||d<best.d)) best={name,x,z,cap,d}; } return best; };
+    for(const [name,x,z,cap] of CITI_DOCKS){ if(cap<=0) continue; const d=Math.hypot(x-pos.x,z-pos.z); if(d<maxD&&(!best||d<best.d)) best={name,x,z,cap,d}; } return best; };
   const dockBikes=(dock:{name:string;cap:number})=>{
     if(!dockCounts.has(dock.name)){
       const live=liveCity?.citibike.find(d=>d.name===dock.name);
-      dockCounts.set(dock.name,live?(live.renting?live.bikes:0):Math.max(3,Math.floor(dock.cap*0.55)));
+      dockCounts.set(dock.name,dock.cap<=0?0:live?(live.renting?live.bikes:0):Math.min(dock.cap,Math.max(3,Math.floor(dock.cap*0.55))));
     }
     return dockCounts.get(dock.name)??0;
   };
@@ -31234,6 +33225,18 @@ export function createGame(
           continue;
         }
         ped.panic = Math.max(ped.panic, 0.8); ped.alarm = 1;
+        rider.speed = Math.min(rider.speed, 0.8);
+      }
+      const waiting = busStopPeople.find((q) => q.downT <= 0 && Math.abs(q.y - ry) < 3 &&
+        Math.hypot(q.x - rx, q.z - rz) < 0.85);
+      if (waiting) {
+        if (rider.speed > 5.5) {
+          hurtBusStopPerson(waiting, Math.min(55, rider.speed * 4), "hit by a rider",
+            { heavy: true, byPlayer: false });
+          knockRider(rider, rvx * 0.35, rvz * 0.35);
+          continue;
+        }
+        startPersonReaction(waiting.g, "flinch", 0.7);
         rider.speed = Math.min(rider.speed, 0.8);
       }
       for (const o of [...obstacles, ...parkedObs]) {
@@ -31733,7 +33736,7 @@ export function createGame(
     for(let i=cyclists.length-1;i>=0;i--){ const c=cyclists[i] as typeof cyclists[number];
       if(Math.hypot(c.g.position.x-pos.x,c.g.position.z-pos.z)>560||(Math.hypot(c.g.position.x-pos.x,c.g.position.z-pos.z)>320&&!inPlayerView(c.g.position.x,c.g.position.z))){ disposeGroup(c.g); cyclists.splice(i,1); } }
     // Real Citi Bike docks near the player
-    for(const [name,x,z,cap] of CITI_DOCKS){ const d=Math.hypot(x-pos.x,z-pos.z);
+    for(const [name,x,z,cap] of CITI_DOCKS){ if(cap<=0) continue; const d=Math.hypot(x-pos.x,z-pos.z);
       if(d<280&&!dockGroups.has(name)&&loadedAt(x,z)){
         const live=liveCity?.citibike.find(d=>d.name===name);
         if(live) dockCounts.set(name,live.renting?live.bikes:0);
@@ -31814,8 +33817,1581 @@ export function createGame(
     }
     return false;
   };
+  // --- Scenic Route GPS: yellow cabs, rideshare, your own car ------------
+  // The route is a real driving route over the same OpenStreetMap the
+  // city is built from (server/src/rides.ts), scenic or fastest, priced
+  // by the TLC meter or a labelled rideshare estimate, free in a car you
+  // hopped into. Subway and buses stay manual, the way the player asked:
+  // you board, you wait, you get off at your stop. This is the scenic
+  // one — sit back, watch the bridge come up, speed it up if you like.
+  //
+  // The ride car is kinematic and owns its transform: it brakes for
+  // traffic, buses and people, slows for turns, keeps the right-hand
+  // lane where the road is wide enough to have one, rides deck
+  // continuity over bridges, and will not drive into a tile that has
+  // not streamed in — it holds, honestly, while the next streets load.
+  interface RideState {
+    plan: RidePlan; car: DynamicCar;
+    /** "manual" is the player holding the wheel of their own GPS car:
+     * the route waits, the physics owns the car again, and Resume
+     * hands it back without a new quote. */
+    phase: "arriving" | "waiting" | "riding" | "leaving" | "manual";
+    pts: { x: number; z: number }[]; cum: number[]; total: number;
+    dist: number; speed: number; mult: number; offset: number;
+    waitT: number; driver: string; plate: string; carLabel: string;
+    heldT: number; boardT: number; paid: boolean;
+    /** The checked way around what is down in the lane (rideDodge.ts):
+     * the offset being steered to, the route distance it is held to,
+     * and the exact bodies it was planned around, which braking
+     * leaves to the steering. */
+    dodge: { goal: number; until: number; label: string; ignore: Set<object>;
+      kind: "blocker" | "queue" } | null;
+    dodgeCheckT: number; dodgeSayT: number;
+    /** Time spent creeping in a live queue, the pause before the next
+     * lane change may be considered, and the faster lane the driver
+     * took — held like a driver holds a lane, until a turn, the
+     * destination or a narrowing road gives it back. */
+    queueT: number; laneCoolT: number; laneHold: number | null;
+    /** A closure found on the route ahead, and the re-quote clock. */
+    closureAhead: { name: string; at: number } | null;
+    rerouteT: number; rerouting: boolean; closureCheckT: number;
+    /** Stopped behind something with no way around yet, and the slow
+     * nudge a fallen bike eventually gets on a street with no room. */
+    blockedT: number;
+    nudge: { bike: DynamicCar; t: number; pushT: number } | null;
+  }
+  /** The car the ride is steering right now, if any. A manual GPS car
+   * belongs to the physics and the player, exactly like any other. */
+  const rideKinematicCar = () => rideState && rideState.phase !== "manual" ? rideState.car : null;
+  const rideSample = (r: RideState, s: number): { x: number; z: number } => {
+    const pts = r.pts;
+    const first = pts[0] as { x: number; z: number };
+    const last = pts[pts.length - 1] as { x: number; z: number };
+    if (s <= 0) {
+      const b = rideSample(r, Math.min(24, r.total));
+      const dx = b.x - first.x, dz = b.z - first.z, l = Math.hypot(dx, dz) || 1;
+      return { x: first.x + dx / l * s, z: first.z + dz / l * s };
+    }
+    if (s >= r.total) {
+      const a = rideSample(r, Math.max(0, r.total - 24));
+      const dx = last.x - a.x, dz = last.z - a.z, l = Math.hypot(dx, dz) || 1;
+      return { x: last.x + dx / l * (s - r.total), z: last.z + dz / l * (s - r.total) };
+    }
+    let lo = 0, hi = r.cum.length - 1;
+    while (lo < hi - 1) { const mid = (lo + hi) >> 1; if ((r.cum[mid] as number) <= s) lo = mid; else hi = mid; }
+    const a = pts[lo] as { x: number; z: number }, b = pts[hi] as { x: number; z: number };
+    const span = (r.cum[hi] as number) - (r.cum[lo] as number) || 1;
+    const t = (s - (r.cum[lo] as number)) / span;
+    return { x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t };
+  };
+  const removeRideCar = (r: RideState) => {
+    if (r.plan.mode === "own") return; // your car stays your car
+    const i = dynamicCars.indexOf(r.car);
+    if (i >= 0) dynamicCars.splice(i, 1);
+    disposeGroup(r.car.group);
+  };
+  const endRide = (why: "arrived" | "early" | "cancel") => {
+    const r = rideState;
+    if (!r) return;
+    beacon.visible = false;
+    if (why === "cancel" || r.phase === "arriving" || r.phase === "waiting") {
+      r.phase = "leaving"; r.waitT = 0;
+      say(r.plan.mode === "taxi" ? "You wave the cab off. The driver has heard worse." : "Ride cancelled. The car pulls away.", 3.5);
+      return;
+    }
+    const frac = THREE.MathUtils.clamp(r.dist / Math.max(1, r.total), 0, 1);
+    let charge = 0;
+    if (r.plan.fareTotal != null && !r.paid) {
+      charge = why === "arrived" ? Math.round(r.plan.fareTotal)
+        : Math.max(4, Math.round(r.plan.fareTotal * frac));
+      progress.cash = Math.max(0, progress.cash - charge);
+      r.paid = true; audio.cash();
+    }
+    rideState = null;
+    if (r.plan.mode === "own") {
+      // Ending GPS from the driver's seat never stops the car for you.
+      if (r.phase !== "manual") { r.car.vx = 0; r.car.vz = 0; r.car.angVel = 0; }
+      say(why === "arrived"
+        ? `GPS: you have arrived at ${r.plan.label}. Free, because the car was already yours. The wheel is yours again.`
+        : "GPS off. The wheel is yours.", 4.5);
+    } else {
+      if (driving === r.car) exitCar();
+      r.car.vx = 0; r.car.vz = 0;
+      // The driver does not evaporate at the curb: the car waits a beat
+      // in the world and is pruned like any other dynamic car.
+      say(why === "arrived"
+        ? `${r.plan.label}. ${r.plan.mode === "taxi" ? `Meter $${r.plan.fareTotal?.toFixed(2)}` : `Ride $${r.plan.fareTotal?.toFixed(2)}`} — $${charge} game cash, tip included in the goodwill. “Take care now.”`
+        : `Out early. $${charge} for the part you rode. “Your city, your call.”`, 5.5);
+      if (why === "arrived") {
+        addScore(r.plan.scenic ? 160 : 110, r.plan.mode === "taxi" ? "cabRides" : "rideshares");
+        if (r.total > 9000) achievement("Borough to Borough");
+        if (r.plan.scenic) achievement("Scenic Route");
+      }
+    }
+    emitProgress();
+  };
+  const startRide = (plan: RidePlan): boolean => {
+    if (rideState || interiorState || transitState || cycloneRide || wheelRide) {
+      say("Finish the ride you are in first.", 3.5); return false;
+    }
+    const pts: { x: number; z: number }[] = [];
+    for (let i = 0; i + 1 < plan.points.length; i += 2)
+      pts.push({ x: plan.points[i] as number, z: plan.points[i + 1] as number });
+    if (pts.length < 2) { say("No drivable route came back for that.", 4); return false; }
+    let car: DynamicCar;
+    let join = 0;
+    const drivers = ["Sal", "Priya", "Marcus", "Elena", "Kwame", "Rosa", "Dmitri", "Grace", "Omar", "June"];
+    const driver = drivers[Math.floor(Math.random() * drivers.length)] as string;
+    const plate = `${"ABCDEFGHJKLMNPRSTVWXYZ"[Math.floor(Math.random() * 22)]}${"ABCDEFGHJKLMNPRSTVWXYZ"[Math.floor(Math.random() * 22)]}${"ABCDEFGHJKLMNPRSTVWXYZ"[Math.floor(Math.random() * 22)]}-${1000 + Math.floor(Math.random() * 9000)}`;
+    let carLabel = "yellow cab";
+    if (plan.mode === "own") {
+      if (!driving || driving.vehicleType || driving.bus) {
+        say("Hop into a car first — GPS needs a wheel to take.", 4); return false;
+      }
+      car = driving;
+      const start = pts[0] as { x: number; z: number };
+      const gap = Math.hypot(start.x - car.x, start.z - car.z);
+      if (gap > 60) { say("Drive to a street first — GPS will not clip you through a block.", 4.5); return false; }
+      for (let t = 0.15; t < 1; t += 0.15) {
+        if (buildingAt(car.x + (start.x - car.x) * t, car.z + (start.z - car.z) * t) && car.y < 4) {
+          say("There is a building between you and the route. Pull out to the street first.", 4.5);
+          return false;
+        }
+      }
+      pts.unshift({ x: car.x, z: car.z });
+      join = gap;
+      carLabel = "your car";
+    } else {
+      if (driving) { say("Get out of the car first — then hail one.", 3.5); return false; }
+      if (plan.fareTotal != null && progress.cash < Math.round(plan.fareTotal)) {
+        say(`That ride is $${plan.fareTotal.toFixed(2)} and you have $${progress.cash}. The subway is $3 and it is honest work.`, 5);
+        return false;
+      }
+      const taxi = plan.mode === "taxi";
+      const colors: [number, string][] = [[0x22262e, "black SUV"], [0xe8ecf0, "white sedan"],
+        [0x39424a, "gray SUV"], [0x24507f, "blue sedan"], [0x8d9096, "silver sedan"]];
+      const pick = colors[Math.floor(Math.random() * colors.length)] as [number, string];
+      carLabel = taxi ? "yellow cab" : pick[1];
+      const start = pts[0] as { x: number; z: number };
+      const render = buildCars([{ x: start.x, z: start.z, rot: 0,
+        color: new THREE.Color(taxi ? 0xf2b705 : pick[0]), suv: !taxi && pick[1].includes("SUV"), taxi }], false, true);
+      scene.add(render.group);
+      car = {
+        kind: "dynamic", id: `ride:${Date.now()}`, color: new THREE.Color(taxi ? 0xf2b705 : pick[0]),
+        render, group: render.group, x: start.x, z: start.z, rot: 0,
+        y: surfaceAt(start.x, start.z, groundY, true)?.y ?? groundY,
+        vx: 0, vz: 0, angVel: 0, mass: 1.05, suv: !taxi && pick[1].includes("SUV"), taxi,
+        damage: freshDamage(), pitch: 0, roll: 0, pitchV: 0, rollV: 0, smokeT: 0,
+      };
+      dynamicCars.push(car);
+    }
+    const cum = [0];
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1] as { x: number; z: number }, b = pts[i] as { x: number; z: number };
+      cum.push((cum[i - 1] as number) + Math.hypot(b.x - a.x, b.z - a.z));
+    }
+    const total = cum[cum.length - 1] as number;
+    rideState = {
+      plan: { ...plan, steps: plan.steps.map((s) => ({ ...s, at: s.at + join })) },
+      car, phase: plan.mode === "own" ? "riding" : "arriving",
+      pts, cum, total, dist: 0, speed: 0, mult: 1, offset: 0,
+      waitT: 0, driver, plate, carLabel, heldT: 0, boardT: 0, paid: false,
+      dodge: null, dodgeCheckT: 0, dodgeSayT: 0, blockedT: 0, nudge: null,
+      queueT: 0, laneCoolT: 0, laneHold: null, closureAhead: null, rerouteT: 0, rerouting: false, closureCheckT: 0,
+    };
+    if (plan.mode !== "own") {
+      // The car comes down the street like a car, from as far back as
+      // the loaded road honestly allows.
+      let back = 0;
+      for (const d of [70, 50, 34, 20]) {
+        const p = rideSample(rideState, -d);
+        if (loadedAt(p.x, p.z) && surfaceAt(p.x, p.z, groundY, true) && !buildingAt(p.x, p.z)) { back = d; break; }
+      }
+      rideState.dist = -back;
+      if (plan.mode === "taxi") {
+        audio.cabWhistle();
+        say(back > 0 ? "Arm up, whistle out — a yellow cab swings toward the curb." : "A yellow cab is already at the curb. New York provides.", 4);
+      } else {
+        say(`${driver} in a ${carLabel}, plate ${plate}, is on the way to you.`, 4.5);
+      }
+    } else {
+      say(`GPS to ${plan.label} — ${plan.scenic ? "scenic route" : "fastest route"}, free. Sit back or take the wheel any time.`, 4.5);
+    }
+    const end = pts[pts.length - 1] as { x: number; z: number };
+    beacon.position.set(end.x, 0, end.z); beacon.visible = true;
+    return true;
+  };
+  // Going around it. Braking was the ride driver's whole vocabulary,
+  // so two crashed scooters on Smith Street parked a GPS trip at
+  // 0 mph with 8.5 miles left (2026-12-18), and a cab driver would
+  // have done the same. Now the driver reads the lane the way the
+  // traffic AI already reads a dead wreck: what is stopped in it —
+  // fallen bikes, a rider queued behind them, a wreck, a bus at its
+  // stop, a cruiser — gets a checked corridor around it (rideDodge.ts:
+  // parked rows, oncoming traffic and its next two seconds, people,
+  // carts, buildings and the drawn road all vote), steered at road
+  // speed and held until the blocker is behind. A red-light queue is
+  // not a wreck to swerve around — it gets the lane change below,
+  // into a real lane, mirror checked, and the red light still stops
+  // the car at the front of it. No corridor means
+  // wait and look again as the oncoming lane clears; a fallen bike
+  // on a street with genuinely no room eventually gets the slow
+  // bumper nudge every New York driver has given one. The route
+  // itself never re-quotes: OSRM would hand back the same street,
+  // because the scooter is not in OpenStreetMap.
+  interface RideBlocker {
+    ref: object; x: number; z: number; fwd: number; lat: number;
+    halfLen: number; label: string; bike?: DynamicCar; rider?: RouteRider;
+    /** Live-queue bodies carry their speed and the mapped route and
+     * lane they are queued in — the lane centres beside them are the
+     * whole point. */
+    speed?: number; route?: TrafficRoute; lane?: number;
+  }
+  const rideBlockers = (r: RideState, fx: number, fz: number): RideBlocker[] => {
+    const car = r.car;
+    const out: RideBlocker[] = [];
+    const add = (ref: object, x: number, z: number, y: number, halfLen: number,
+        halfLat: number, label: string, bike?: DynamicCar, rider?: RouteRider,
+        extra?: { speed?: number; route?: TrafficRoute; lane?: number }) => {
+      if (Math.abs(y - car.y) > 3.5) return;
+      const dx = x - car.x, dz = z - car.z;
+      const fwd = dx * fx + dz * fz;
+      const lat = dx * fz - dz * fx;
+      if (fwd - halfLen > 44 || fwd + halfLen < 2.5 || Math.abs(lat) > halfLat) return;
+      out.push({ ref, x, z, fwd, lat, halfLen, label, bike, rider, ...extra });
+    };
+    for (const o of dynamicCars) {
+      if (o === car || Math.hypot(o.vx, o.vz) > 1.4) continue;
+      add(o, o.x, o.z, o.y, o.vehicleType ? 1.1 : o.bus ? 6.2 : 2.5, 2.3,
+        o.vehicleType ? (o.fallen ? "a crashed bike" : "a stopped bike")
+          : o.bus ? "a stopped bus" : o.damage.dead ? "a wreck" : "a stopped car",
+        o.vehicleType && o.fallen ? o : undefined);
+    }
+    for (const o of motoTraffic) {
+      if (o.speed > 1.6) continue;
+      add(o, o.g.position.x, o.g.position.z, o.g.position.y, 1.1, 2.1, "a stopped rider", undefined, o,
+        { speed: o.speed, route: o.route, lane: o.lane });
+    }
+    for (const o of cyclists) {
+      if (o.speed > 1.6) continue;
+      add(o, o.g.position.x, o.g.position.z, o.g.position.y, 1.1, 2.1, "a stopped rider", undefined, o);
+    }
+    for (const o of trafficCars) {
+      // Dead, stunned or stuck without a signal to blame — never the
+      // queue at a red, which is traffic, not an obstacle course.
+      if (!o.route || o.speed > 1.2 || !(o.damage.dead || o.stunned > 0.8 || o.stuckT > 4)) continue;
+      add(o, o.x, o.z, o.y, 2.5, 2.3, o.damage.dead ? "a wreck" : "a stopped car", undefined, undefined,
+        { speed: o.speed, route: o.route, lane: o.lane });
+    }
+    for (const b of buses) {
+      if (b.atStop == null || b.speed > 0.4) continue;
+      add(b, b.group.position.x, b.group.position.z, b.group.position.y, 6.2, 2.7, "a bus at its stop");
+    }
+    for (const u of police) {
+      if (u.speed > 0.5) continue;
+      add(u, u.x, u.z, u.y, 2.5, 2.3, "a stopped cruiser");
+    }
+    return out.sort((a, b) => (a.fwd - a.halfLen) - (b.fwd - b.halfLen));
+  };
+  /** The live queue in this lane: same-direction traffic, riders, a
+   * slow bus or cruiser, creeping or stopped for whatever reason —
+   * a red light, a merge, a bridge doing what bridges do. Oncoming
+   * traffic is never a queue, and neither is the bike lane. */
+  const rideQueue = (r: RideState, fx: number, fz: number): RideBlocker[] => {
+    const car = r.car;
+    const out: RideBlocker[] = [];
+    const add = (ref: object, x: number, z: number, y: number, rot: number, halfLen: number,
+        halfLat: number, speed: number, extra?: { route?: TrafficRoute; lane?: number }) => {
+      if (Math.abs(y - car.y) > 3.5) return;
+      if (Math.sin(rot) * fx + Math.cos(rot) * fz < 0.65) return; // same direction only
+      const dx = x - car.x, dz = z - car.z;
+      const fwd = dx * fx + dz * fz;
+      const lat = dx * fz - dz * fx;
+      if (fwd - halfLen > 72 || fwd + halfLen < 2.5 || Math.abs(lat) > halfLat) return;
+      out.push({ ref, x, z, fwd, lat, halfLen, label: "the queue", speed, ...extra });
+    };
+    for (const o of trafficCars) {
+      if (!o.route || o.speed > 3.0 || o.damage.dead) continue;
+      add(o, o.x, o.z, o.y, o.rot, 2.5, 2.3, o.speed, { route: o.route, lane: o.lane });
+    }
+    for (const o of motoTraffic) {
+      if (o.speed > 3.0) continue;
+      add(o, o.g.position.x, o.g.position.z, o.g.position.y, o.g.rotation.y, 1.1, 2.1, o.speed,
+        { route: o.route, lane: o.lane });
+    }
+    for (const b of buses) {
+      if (b.speed > 3.0) continue;
+      add(b, b.group.position.x, b.group.position.z, b.group.position.y, b.group.rotation.y, 6.2, 2.7, b.speed);
+    }
+    for (const u of police) {
+      if (u.speed > 3.0) continue;
+      add(u, u.x, u.z, u.y, u.rot, 2.5, 2.3, u.speed);
+    }
+    return out.sort((a, b) => (a.fwd - a.halfLen) - (b.fwd - b.halfLen));
+  };
+  const planRideDodge = (r: RideState, blockers: RideBlocker[],
+      kind: "blocker" | "queue" = "blocker"): boolean => {
+    const car = r.car;
+    const first = blockers[0];
+    if (!first) return false;
+    // A blocker is passed whole. A queue only has to be entered
+    // beside: the lane beyond the first car is driven, with ordinary
+    // braking for whoever is actually in it, not pre-cleared to the
+    // far end of the bridge.
+    const endFwd = kind === "queue"
+      ? Math.min(48, Math.max(30, first.fwd + first.halfLen + 18))
+      : Math.min(60, Math.max(...blockers.map((b) => b.fwd + b.halfLen)) + 9);
+    const hazards: DodgeCircle[] = [];
+    const near = (x: number, z: number) => Math.hypot(x - car.x, z - car.z) < 78;
+    const circles = (o: { x: number; z: number; rot: number; suv: boolean; vehicleType?: string; bus?: boolean },
+        vx = 0, vz = 0, scale = 1) => {
+      if (!near(o.x, o.z)) return;
+      for (const c of carCircles(o)) {
+        hazards.push({ ...c, r: c.r * scale });
+        // Oncoming traffic is where it is about to be, too.
+        if (Math.hypot(vx, vz) > 2) hazards.push({ x: c.x + vx * 2.2, z: c.z + vz * 2.2, r: c.r * scale });
+      }
+    };
+    const rect = (x: number, z: number, rot: number, hw: number, hd: number) => {
+      if (!near(x, z)) return;
+      const long = hd >= hw;
+      const ax = long ? Math.sin(rot) : Math.cos(rot);
+      const az = long ? Math.cos(rot) : -Math.sin(rot);
+      const span = Math.max(0, (long ? hd : hw) - 0.4);
+      for (let off = -span; off <= span + 0.01; off += 2.2) {
+        hazards.push({ x: x + ax * off, z: z + az * off, r: (long ? hw : hd) + 0.12 });
+        if (span === 0) break;
+      }
+    };
+    for (const o of trafficCars) if (o.route && Math.abs(o.y - car.y) < 3.5)
+      circles(o, Math.sin(o.rot) * o.speed + o.offVX, Math.cos(o.rot) * o.speed + o.offVZ);
+    for (const o of dynamicCars) if (o !== car && Math.abs(o.y - car.y) < 3.5) circles(o, o.vx, o.vz);
+    for (const o of [...motoTraffic, ...cyclists]) {
+      if (Math.abs(o.g.position.y - car.y) > 3.5) continue;
+      circles({ x: o.g.position.x, z: o.g.position.z, rot: o.g.rotation.y, suv: false, vehicleType: o.type },
+        Math.sin(o.g.rotation.y) * o.speed, Math.cos(o.g.rotation.y) * o.speed);
+    }
+    for (const b of buses) if (Math.abs(b.group.position.y - car.y) < 3.5)
+      circles({ x: b.group.position.x, z: b.group.position.z, rot: b.group.rotation.y, suv: true, bus: true },
+        Math.sin(b.group.rotation.y) * b.speed, Math.cos(b.group.rotation.y) * b.speed);
+    for (const u of police) if (Math.abs(u.y - car.y) < 3.5)
+      circles({ ...u, suv: false }, Math.sin(u.rot) * u.speed, Math.cos(u.rot) * u.speed);
+    // Parked rows at the same 0.88 the traffic AI judges them by: the
+    // lane itself runs closer to them than the raw circles allow.
+    if (car.y < 4) for (const tile of tilesNear(car.x, car.z, 60))
+      for (const spot of parkedNear(tile, car.x, car.z, 3))
+        if (!spot.extracted) circles(spot, 0, 0, 0.88);
+    for (const ped of peds.slice(0, pedLimit))
+      if ((ped.downT ?? 0) <= 0 && Math.abs(ped.y - car.y) < 3 && near(ped.rx, ped.rz))
+        hazards.push({ x: ped.rx, z: ped.rz, r: 0.38 });
+    for (const d of dogs)
+      if (d.owner && Math.abs(d.y - car.y) < 3 && near(d.x, d.z)) hazards.push({ x: d.x, z: d.z, r: 0.45 });
+    for (const q of allPerformers())
+      if (q.downT <= 0 && Math.abs(q.g.position.y - car.y) < 3 && near(q.x, q.z))
+        hazards.push({ x: q.x, z: q.z, r: 0.38 });
+    if (car.y < 4) {
+      for (const v of allVendors())
+        rect(v.x, v.z, v.rot, v.kind === "newsstand" ? 1.85 : 1.62, v.kind === "newsstand" ? 1.05 : 0.78);
+      for (const q of [...liveSolids, ...dockSolids]) rect(q.x, q.z, q.rot, q.hw, q.hd);
+      for (const q of streetLifeSolids) if (q.vehicle) rect(q.x, q.z, q.rot, q.hw, q.hd);
+    }
+    const samples: DodgeSample[] = [];
+    // Each sample carries the route's own deck height, walked in
+    // continuity from the car: a bridge ramp falls away under the
+    // corridor, and judging the far end against the car's height
+    // called the whole descent thin air.
+    let routeY = car.y;
+    for (let d = 3; d <= endFwd; d += 3.5) {
+      const p = rideSample(r, r.dist + d);
+      const a = rideSample(r, r.dist + d - 4), b = rideSample(r, r.dist + d + 4);
+      const rot = Math.atan2(b.x - a.x, b.z - a.z);
+      routeY = surfaceAt(p.x, p.z, routeY, true)?.y ?? routeY;
+      samples.push({ d, x: p.x, z: p.z, rx: -Math.cos(rot), rz: Math.sin(rot), y: routeY });
+    }
+    const checked = new Map<string, boolean>();
+    const clearPoint = (x: number, z: number, sample: DodgeSample) => {
+      const y = sample.y ?? car.y;
+      const key = `${Math.round(x * 2)}:${Math.round(z * 2)}:${Math.round(y)}`;
+      const known = checked.get(key);
+      if (known != null) return known;
+      let ok = !(y < 4 && buildingAt(x, z));
+      if (ok) {
+        const s = surfaceAt(x, z, y, true);
+        // On the drawn road at this deck, not the sidewalk, not the
+        // street underneath, not thin air beside a bridge.
+        ok = !!s && Math.abs(s.y - y) <= 1.8 && (!s.seg || s.dist <= s.seg.width / 2 - 0.35);
+      }
+      checked.set(key, ok);
+      return ok;
+    };
+    const shiftOver = THREE.MathUtils.clamp(first.fwd - first.halfLen - 2, 6, 20);
+    // A real lane first, whenever the mapped road has one: the queued
+    // or stopped body's own route names the same-direction centres,
+    // the mirror gets a vote, and the oncoming side is never offered.
+    // The squeeze offsets remain for the one-lane street with a bike
+    // down in it, which is what they were built for.
+    const laned = blockers.find((b) => b.route && b.lane != null);
+    const goals = laned?.route && laned.lane != null && laneCenters(laned.route).length >= 2
+      ? laneChangeGoals(r.offset, r.offset - laned.lat, laned.lane, laneCenters(laned.route))
+      : [];
+    const fx = Math.sin(car.rot), fz = Math.cos(car.rot);
+    const mirror: LaneMirrorBody[] = [];
+    const mirrored = (x: number, z: number, y: number, halfLen: number, vx: number, vz: number) => {
+      if (Math.abs(y - car.y) > 3.5) return;
+      const dx = x - car.x, dz = z - car.z;
+      const fwd = dx * fx + dz * fz;
+      if (fwd < -42 || fwd > 12) return;
+      mirror.push({ fwd, offset: r.offset - (dx * fz - dz * fx), halfLen, speed: vx * fx + vz * fz });
+    };
+    for (const o of trafficCars) if (o.route) mirrored(o.x, o.z, o.y, 2.5, o.vx, o.vz);
+    for (const o of dynamicCars) if (o !== car)
+      mirrored(o.x, o.z, o.y, o.vehicleType ? 1.1 : o.bus ? 6.2 : 2.5, o.vx, o.vz);
+    for (const o of motoTraffic)
+      mirrored(o.g.position.x, o.g.position.z, o.g.position.y, 1.1,
+        Math.sin(o.g.rotation.y) * o.speed, Math.cos(o.g.rotation.y) * o.speed);
+    for (const b of buses)
+      mirrored(b.group.position.x, b.group.position.z, b.group.position.y, 6.2,
+        Math.sin(b.group.rotation.y) * b.speed, Math.cos(b.group.rotation.y) * b.speed);
+    for (const u of police) mirrored(u.x, u.z, u.y, 2.5, Math.sin(u.rot) * u.speed, Math.cos(u.rot) * u.speed);
+    const laneGoal = goals.length
+      ? chooseLaneChangeOffset(samples, r.offset, goals, shiftOver, hazards, clearPoint, mirror, r.speed)
+      : null;
+    const goal = laneGoal ?? (kind === "queue" || goals.length
+      ? null
+      : chooseDodgeOffset(samples, r.offset, shiftOver, hazards, clearPoint));
+    if (goal == null) return false;
+    r.dodge = {
+      goal, kind,
+      until: r.dist + (kind === "queue" ? endFwd + 6
+        : Math.max(...blockers.map((b) => b.fwd + b.halfLen)) + 8),
+      label: first.label, ignore: new Set(blockers.map((b) => b.ref)),
+    };
+    // A lane taken is a lane held. Returning to the route's default
+    // offset at the end of the corridor merged the car back into the
+    // queue it had just left.
+    if (laneGoal != null) r.laneHold = laneGoal;
+    r.blockedT = 0; r.queueT = 0;
+    r.laneCoolT = r.plan.mode === "taxi" ? 5 : 7;
+    if (r.phase === "riding" && gameplayTime > r.dodgeSayT) {
+      r.dodgeSayT = gameplayTime + 14;
+      say(kind === "queue"
+        ? r.plan.mode === "own"
+          ? "GPS: this lane is not moving and the next one is open — mirror checked, changing lanes. The wheel is still yours any time."
+          : r.plan.mode === "taxi"
+            ? "“We are not sitting in this. Mirror, signal — there we go. That is the whole job, right there.”"
+            : `${r.driver} checks the mirror, signals, and takes the open lane.`
+        : r.plan.mode === "own"
+          ? `GPS: ${first.label} in the lane — going around it. The wheel is still yours any time.`
+          : r.plan.mode === "taxi"
+            ? `“${first.label[0]?.toUpperCase()}${first.label.slice(1)} in the lane. We go around — thirty years, I have seen worse.”`
+            : `${r.driver} checks the mirror and steers around ${first.label}.`, 4);
+    }
+    return true;
+  };
+  /** The player takes their own GPS car back, rolling: the route
+   * waits on the card, the physics and the consequences are the
+   * player's again, and Resume needs no new quote. */
+  const takeRideWheel = () => {
+    const r = rideState;
+    if (!r || r.plan.mode !== "own" || r.phase !== "riding") return;
+    r.phase = "manual"; r.dodge = null; r.nudge = null; r.blockedT = 0; r.queueT = 0; r.laneHold = null;
+    say(`The wheel is yours — GPS to ${r.plan.label} is paused on the card. Drive around it yourself, then Resume GPS when you want it back.`, 5);
+  };
+  const resumeRide = () => {
+    const r = rideState;
+    if (!r || r.phase !== "manual" || driving !== r.car) return;
+    const car = r.car;
+    // The nearest point of the route you left, biased to where you
+    // left it so a route that passes near itself joins the right leg.
+    let bestS = r.dist, bestGap = Infinity, bestScore = Infinity;
+    for (let s = 0; s <= r.total; s += 4) {
+      const p = rideSample(r, s);
+      const gap = Math.hypot(p.x - car.x, p.z - car.z);
+      const score = gap + Math.abs(s - r.dist) * 0.015;
+      if (score < bestScore) { bestScore = score; bestS = s; bestGap = gap; }
+    }
+    if (bestGap > 70) {
+      say(`GPS is ${Math.round(bestGap)} m from this car. Drive closer to the route, or end it and quote a fresh one from the Go panel.`, 5);
+      return;
+    }
+    if (r.total - bestS < 10 && bestGap < 25) { r.dist = r.total - 3; endRide("arrived"); return; }
+    // Join a little ahead of the nearest point, the way a driver
+    // merges, and never through a building to do it.
+    let joinS = Math.min(r.total - 4, bestS + THREE.MathUtils.clamp(bestGap * 0.8, 8, 30));
+    const blocked = (s: number) => {
+      const p = rideSample(r, s);
+      for (let t = 0.15; t < 1; t += 0.15)
+        if (car.y < 4 && buildingAt(car.x + (p.x - car.x) * t, car.z + (p.z - car.z) * t)) return true;
+      return false;
+    };
+    if (blocked(joinS)) joinS = Math.min(r.total - 4, bestS);
+    if (blocked(joinS)) {
+      say("There is a building between you and the route. Pull out to the street first, then Resume GPS.", 5);
+      return;
+    }
+    const join = rideSample(r, joinS);
+    const joinLen = Math.hypot(join.x - car.x, join.z - car.z);
+    const pts = [{ x: car.x, z: car.z }, join,
+      ...r.pts.filter((_, i) => (r.cum[i] as number) > joinS + 2)];
+    if (pts.length < 2) { endRide("arrived"); return; }
+    const cum = [0];
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1] as { x: number; z: number }, b = pts[i] as { x: number; z: number };
+      cum.push((cum[i - 1] as number) + Math.hypot(b.x - a.x, b.z - a.z));
+    }
+    const oldTotal = r.total;
+    r.pts = pts; r.cum = cum; r.total = cum[cum.length - 1] as number;
+    r.plan = { ...r.plan,
+      durationS: Math.max(30, r.plan.durationS * r.total / Math.max(1, oldTotal)),
+      steps: r.plan.steps.filter((s) => s.at > joinS)
+        .map((s) => ({ ...s, at: s.at - joinS + joinLen })) };
+    r.dist = 0; r.offset = 0; r.dodge = null; r.nudge = null; r.blockedT = 0; r.queueT = 0; r.laneHold = null;
+    r.speed = Math.min(Math.hypot(car.vx, car.vz), 6);
+    r.phase = "riding";
+    say(`GPS back on — ${r.plan.label}, ${r.plan.scenic ? "scenic way" : "fastest way"}. It goes around what is down in the lane now; the wheel is still yours any time.`, 4.5);
+  };
+
+  /** Barricades the planner must respect: today's permitted full
+   * closures where they actually stand, and the built street fair. */
+  const rideClosures = () => [
+    ...streetClosures.filter((c) => c.full).map((c) => ({ name: c.name, x: c.x, z: c.z, radius: 34 })),
+    ...(fairCenter ? [{ name: fairToday().name, x: fairCenter.x, z: fairCenter.z, radius: 62 }] : []),
+  ];
+  /** A fair or permitted closure can pop up after the quote — the
+   * events rebuild as their blocks stream in. Scan the route ahead,
+   * and when a barricade is genuinely on it, ask the shell for a real
+   * detour around every known closure instead of clipping the tents.
+   * The car brakes for the barricade while the answer is out; a
+   * destination inside the closed block is exempt, because arriving
+   * at the fair is the point of going. */
+  const checkRideClosure = (r: RideState) => {
+    if (r.phase !== "riding") { r.closureAhead = null; return; }
+    const end = r.pts[r.pts.length - 1] as { x: number; z: number };
+    let found: { name: string; at: number } | null = null;
+    for (const c of rideClosures()) {
+      if (Math.hypot(end.x - c.x, end.z - c.z) < c.radius + 70) continue;
+      for (let d = 18; d <= 520 && r.dist + d < r.total - 40; d += 12) {
+        const p = rideSample(r, r.dist + d);
+        if (Math.hypot(p.x - c.x, p.z - c.z) < Math.min(c.radius, 40)) {
+          if (!found || r.dist + d < found.at) found = { name: c.name, at: r.dist + d };
+          break;
+        }
+      }
+    }
+    r.closureAhead = found;
+    if (!found || r.rerouting || gameplayTime < r.rerouteT || !options.rerouteRide) return;
+    r.rerouting = true;
+    r.rerouteT = gameplayTime + 18;
+    const car = r.car;
+    say(r.plan.mode === "own"
+      ? `GPS: ${found.name} has the street ahead closed — rerouting around it.`
+      : r.plan.mode === "taxi"
+        ? `“Street's closed up ahead — ${found.name}. We go around, I know these blocks.”`
+        : `${r.driver}'s route updates: ${found.name} closes the street ahead. Rerouting.`, 4.5);
+    void options.rerouteRide({
+      mode: r.plan.mode, scenic: r.plan.scenic,
+      from: { x: car.x, z: car.z }, to: end, avoid: rideClosures(),
+    }).then((next) => {
+      r.rerouting = false;
+      if (rideState !== r || !next || next.points.length < 4) return;
+      const pts: { x: number; z: number }[] = [{ x: car.x, z: car.z }];
+      for (let i = 0; i + 1 < next.points.length; i += 2)
+        pts.push({ x: next.points[i] as number, z: next.points[i + 1] as number });
+      // Never accept a join through a building; the old route and the
+      // brake are safer than a clip through somebody's lobby.
+      const join = pts[1] as { x: number; z: number };
+      if (car.y < 4) for (let t = 0.15; t < 1; t += 0.15)
+        if (buildingAt(car.x + (join.x - car.x) * t, car.z + (join.z - car.z) * t)) return;
+      const cum = [0];
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1] as { x: number; z: number }, b = pts[i] as { x: number; z: number };
+        cum.push((cum[i - 1] as number) + Math.hypot(b.x - a.x, b.z - a.z));
+      }
+      r.pts = pts; r.cum = cum; r.total = cum[cum.length - 1] as number;
+      r.dist = 0; r.offset = 0; r.dodge = null; r.nudge = null;
+      r.queueT = 0; r.laneHold = null; r.closureAhead = null; r.blockedT = 0;
+      r.plan = { ...r.plan, steps: next.steps, distanceM: next.distanceM, durationS: next.durationS };
+      say("New route in — around the closure, same destination.", 3.5);
+    }).catch(() => { r.rerouting = false; });
+  };
+  const updateRide = (dt: number) => {
+    const r = rideState;
+    if (!r) return;
+    const car = r.car;
+    if (r.phase === "manual") {
+      // The player's car, the player's physics. Getting out ends the
+      // paused route cleanly rather than haunting the next car.
+      if (driving !== car) { rideState = null; beacon.visible = false; }
+      return;
+    }
+    if (r.phase === "waiting") {
+      r.waitT += dt; r.speed = 0;
+      const d = Math.hypot(pos.x - car.x, pos.z - car.z);
+      if (d < 8 && !driving) {
+        r.boardT += dt;
+        if (r.boardT > 0.5) {
+          r.phase = "riding"; r.waitT = 0;
+          enterDynamic(car);
+          say(r.plan.mode === "taxi"
+            ? `“${r.plan.label}? You got it. ${r.plan.scenic ? "Scenic way — good taste." : "Fastest way."}” The meter drops.`
+            : `“${r.plan.label}, right? I'm ${r.driver}.” Door shut, route up.`, 4.5);
+        }
+      } else if (r.waitT > 50) {
+        r.phase = "leaving"; r.waitT = 0;
+        say("The driver waited, circled once, and gave up on you. Fair.", 4);
+      }
+      return;
+    }
+    // Where this phase is trying to get to, and how fast the road allows.
+    const goal = r.phase === "arriving" ? 0
+      : r.phase === "leaving" ? r.total + 160 : r.total - 3;
+    const here = rideSample(r, r.dist);
+    const surf = surfaceAt(here.x, here.z, car.y, true);
+    const cls = surf?.seg?.cls ?? "";
+    let target = /motorway/.test(cls) ? 25 : /trunk/.test(cls) ? 18
+      : /primary/.test(cls) ? 14.5 : /secondary/.test(cls) ? 12 : 9.5;
+    if (r.phase === "riding") target = Math.min(33, target * r.mult);
+    if (r.phase === "arriving") target = Math.min(target, 11);
+    // Turns: read the road ahead the way a driver does.
+    const a1 = rideSample(r, r.dist + 6), a2 = rideSample(r, r.dist + 26);
+    const h1 = Math.atan2(a1.x - here.x, a1.z - here.z);
+    const h2 = Math.atan2(a2.x - a1.x, a2.z - a1.z);
+    let bend = Math.abs(h2 - h1);
+    if (bend > Math.PI) bend = Math.PI * 2 - bend;
+    target = Math.min(target, bend > 1.1 ? 4.5 : bend > 0.65 ? 7 : bend > 0.35 ? 10.5 : 99);
+    // The end of the phase is a stop, not a wall.
+    const remaining = goal - r.dist;
+    if (r.phase !== "leaving") target = Math.min(target, Math.max(0, remaining * 0.55 + (remaining > 6 ? 2 : 0)));
+    // Streaming gate: never into a hole. Hold while the streets load.
+    if (r.phase === "riding") {
+      for (let d = 24; d <= 130; d += 18) {
+        const p = rideSample(r, r.dist + d);
+        if (!loadedAt(p.x, p.z)) {
+          target = Math.min(target, Math.max(0, (d - 22) / 2.6));
+          if (target < 1.5 && gameplayTime > r.heldT) {
+            r.heldT = gameplayTime + 9;
+            say("Held up a moment while the next streets load in — the city is big and the phone is doing its best.", 4);
+          }
+          break;
+        }
+      }
+    }
+    // Traffic, buses, dynamic cars and people in the lane ahead —
+    // and first, the driver's look around what is stopped in it.
+    const fx = Math.sin(car.rot), fz = Math.cos(car.rot);
+    if (r.dodge && r.dist > r.dodge.until) r.dodge = null;
+    const blockers = rideBlockers(r, fx, fz);
+    const firstBlocker = blockers[0];
+    r.laneCoolT = Math.max(0, r.laneCoolT - dt);
+    if (gameplayTime > r.closureCheckT) { r.closureCheckT = gameplayTime + 1.2; checkRideClosure(r); }
+    if (r.closureAhead) {
+      // Brake for the barricade itself while the detour is being
+      // quoted; never nose into the tents to find out.
+      const gap = r.closureAhead.at - r.dist;
+      if (gap < 150) target = Math.min(target, Math.max(0, (gap - 26) * 0.32));
+    }
+    // The aggressive New York part (2026-12-18, Manhattan Bridge at
+    // 2 mph with open lanes both sides): a live creeping queue is not
+    // a reason to sit. Patience is short, shorter for a cab and at
+    // x4, and then the driver takes a real adjacent lane — mirror
+    // checked, same direction only, no squeeze, no oncoming side.
+    // A turn or the destination close ahead cancels the idea: nobody
+    // changes lanes away from their exit.
+    const queue = r.phase === "riding" ? rideQueue(r, fx, fz) : [];
+    const lead = queue[0];
+    const queueing = !!lead && !r.dodge && !r.nudge && !r.closureAhead &&
+      lead.fwd - lead.halfLen < 30 && (lead.speed ?? 0) < 2.8 &&
+      r.speed < Math.max(4.8, (lead.speed ?? 0) + 3.2) &&
+      r.total - r.dist > 80 && bend < 0.45 && r.laneCoolT <= 0;
+    if (queueing) r.queueT += dt;
+    else if (!lead || r.speed > 6) r.queueT = 0;
+    else r.queueT = Math.max(0, r.queueT - dt * 0.5);
+    if (!r.dodge && !r.nudge && gameplayTime > r.dodgeCheckT) {
+      if (queueing && r.queueT >= queuePatienceS(r.plan.mode, r.mult)) {
+        r.dodgeCheckT = gameplayTime + 0.7;
+        if (!planRideDodge(r, queue, "queue")) r.queueT = queuePatienceS(r.plan.mode, r.mult) * 0.55;
+      } else if (firstBlocker && firstBlocker.fwd - firstBlocker.halfLen < 34) {
+        r.dodgeCheckT = gameplayTime + 0.55;
+        planRideDodge(r, blockers);
+      }
+    }
+    // Stopped behind something with no corridor yet. Oncoming traffic
+    // clears and the next look finds the way; a fallen bike on a
+    // street with genuinely no room gets the slow nudge instead of
+    // the rest of the ride.
+    if (!r.dodge && !r.nudge && firstBlocker && firstBlocker.fwd < 15 && r.speed < 0.7 &&
+        r.phase !== "leaving") {
+      r.blockedT += dt;
+      if (r.blockedT > 1.5) {
+        // A honk, and the rider queued in the lane shuffles to the
+        // side they already lean to — people move, fallen bikes do
+        // not, and the nudge below has to be able to reach the bike.
+        if (r.blockedT - dt <= 1.5 && blockers.some((b) => b.rider)) audio.honk(6);
+        for (const b of blockers) {
+          if (!b.rider || b.fwd > 18) continue;
+          const side = b.lat >= 0 ? 1 : -1;
+          b.rider.offX = (b.rider.offX ?? 0) + fz * side * dt * 2.4;
+          b.rider.offZ = (b.rider.offZ ?? 0) - fx * side * dt * 2.4;
+        }
+      }
+      if (r.blockedT > 3.5 && firstBlocker.bike) {
+        r.nudge = { bike: firstBlocker.bike, t: 0, pushT: 0 };
+        r.blockedT = 0;
+        if (r.phase === "riding") say(r.plan.mode === "own"
+          ? "GPS: no room around the crashed bike — inching it to the curb, slowly."
+          : r.plan.mode === "taxi"
+            ? "“No room. Okay. We move the bike. Slowly, slowly — everybody relax.”"
+            : `${r.driver} inches the fallen bike toward the curb with the bumper. Slowly.`, 4.5);
+      }
+    } else if (!firstBlocker || r.speed > 1.5) r.blockedT = 0;
+    if (r.nudge) {
+      const bike = r.nudge.bike;
+      r.nudge.t += dt; r.nudge.pushT -= dt;
+      const dx = bike.x - car.x, dz = bike.z - car.z;
+      const fwd = dx * fx + dz * fz;
+      const lat = dx * fz - dz * fx;
+      target = Math.min(target, 1.25);
+      if (fwd > 1.5 && fwd < 3.8 && Math.abs(lat) < 1.6 && r.nudge.pushT <= 0) {
+        // Bumper to bike, toward the side it already leans to. The
+        // bike's own physics scrubs it to a stop; nobody is on it.
+        r.nudge.pushT = 0.85;
+        const side = lat >= 0 ? 1 : -1; // +lat is the driver's left
+        bike.vx = fx * 0.7 + fz * side * 2.3;
+        bike.vz = fz * 0.7 - fx * side * 2.3;
+        bike.angVel += side * 0.7;
+        audio.thud(0.22);
+      }
+      if (Math.abs(lat) > 2.1 || fwd < -2 || r.nudge.t > 9 || driving === bike) r.nudge = null;
+    }
+    if (r.dodge) {
+      // Around it at a driver's pace, and never faster than the
+      // steering: while a planned blocker is still in front of the
+      // bumper, creep until the shift has actually happened.
+      target = Math.min(target, r.dodge.kind === "queue" ? 8.5 + r.mult * 1.4 : 7.5);
+      for (const b of [...blockers, ...queue]) {
+        if (!r.dodge.ignore.has(b.ref)) continue;
+        if (b.fwd > 2 && Math.abs(b.lat) < 2.15)
+          target = Math.min(target, Math.max(0.25, (b.speed ?? 0) + (b.fwd - b.halfLen - 4.6) * 0.9));
+      }
+    }
+    const ignored = (o: object) => !!r.dodge?.ignore.has(o) || r.nudge?.bike === o;
+    const obstacle = (x: number, z: number, y: number, half: number, halfLen = 2.5) => {
+      if (Math.abs(y - car.y) > 3.5) return;
+      const dx = x - car.x, dz = z - car.z;
+      const fwd = dx * fx + dz * fz;
+      const lat = Math.abs(dx * fz - dz * fx);
+      // Length-aware: a center-only stop put the bumper inside a
+      // bus's rear overhang and left no corridor to plan from.
+      if (fwd > 2 && fwd < 36 && lat < half)
+        target = Math.min(target, Math.max(0, (fwd - halfLen - 5) * 0.85));
+    };
+    for (const o of trafficCars) {
+      if (!o.route || ignored(o)) continue;
+      // Oncoming traffic in its own lane is not an obstacle.
+      if (Math.sin(o.rot) * fx + Math.cos(o.rot) * fz < -0.35) continue;
+      obstacle(o.x, o.z, o.y, 2.3);
+    }
+    for (const o of dynamicCars) if (o !== car && !ignored(o))
+      obstacle(o.x, o.z, o.y, 2.3, o.vehicleType ? 1.1 : o.bus ? 6.2 : 2.5);
+    for (const b of buses) if (!ignored(b)) obstacle(b.group.position.x, b.group.position.z, b.group.position.y, 2.8, 6.2);
+    // Riders and cruisers were not obstacles at all: the ride car
+    // braked for the fallen scooter and would have driven through
+    // the rider queued behind it.
+    for (const o of [...motoTraffic, ...cyclists]) {
+      if (ignored(o)) continue;
+      if (Math.sin(o.g.rotation.y) * fx + Math.cos(o.g.rotation.y) * fz < -0.35) continue;
+      obstacle(o.g.position.x, o.g.position.z, o.g.position.y, 1.9, 1.1);
+    }
+    for (const u of police) if (!ignored(u)) obstacle(u.x, u.z, u.y, 2.3);
+    if (r.phase === "riding") for (const ped of peds.slice(0, pedLimit)) {
+      if ((ped.downT ?? 0) > 0) continue;
+      const dx = ped.rx - car.x, dz = ped.rz - car.z;
+      const fwd = dx * fx + dz * fz;
+      if (fwd > 2 && fwd < 20 && Math.abs(dx * fz - dz * fx) < 2 && Math.abs(ped.y - car.y) < 3) {
+        target = Math.min(target, Math.max(0, (fwd - 6) * 0.7));
+        ped.panic = Math.max(ped.panic, 0.8); ped.alarm = 1; // they hustle
+      }
+    }
+    // The ride car obeys the lights itself now. It used to stop only
+    // because traffic ahead stopped — fine in a queue, and a red
+    // light run the moment it changed into the open lane beside one.
+    // Same signals, same stop line and yellow rule as traffic, with
+    // a braking curve long enough for x4.
+    if (car.y < 3.2 && r.phase !== "leaving") {
+      for (const tile of tilesNear(car.x, car.z, 120)) {
+        for (const signal of signalsNear(tile, car.x, car.z)) {
+          if (signal.down || signal.dx * fx + signal.dz * fz < 0.8) continue;
+          const relX = signal.ix - signal.dx * 7.5 - car.x;
+          const relZ = signal.iz - signal.dz * 7.5 - car.z;
+          const forward = relX * fx + relZ * fz;
+          const lateral = relX * fz - relZ * fx;
+          if (forward < -2 || forward > 115 || Math.abs(lateral) > signal.width / 2 + 1) continue;
+          const state = signalState(signal);
+          if (state === "red" || (state === "yellow" && forward > 9))
+            target = Math.min(target, Math.sqrt(2 * 5.2 * Math.max(0, forward - 3)));
+        }
+      }
+    }
+    const accel = target > r.speed ? (r.dodge?.kind === "queue" ? 4.4 : 3.4) : 7.5;
+    r.speed += THREE.MathUtils.clamp(target - r.speed, -accel * dt, accel * dt);
+    r.speed = Math.max(0, r.speed);
+    r.dist += r.speed * dt;
+    if (r.phase === "arriving" && r.dist >= -0.5) {
+      r.dist = 0; r.speed = 0; r.phase = "waiting"; r.waitT = 0; r.boardT = 0;
+      say(r.plan.mode === "taxi" ? "Your cab is at the curb, roof light on." : `${r.driver} is here — ${r.carLabel}, ${r.plate}.`, 4);
+    }
+    if (r.phase === "riding" && r.dist >= r.total - 3.5) {
+      r.dist = r.total - 3; r.speed = 0;
+      poseRideCar(r, dt);
+      endRide("arrived");
+      return;
+    }
+    if (r.phase === "leaving" && (r.dist > r.total + 150 || Math.hypot(car.x - pos.x, car.z - pos.z) > 190)) {
+      removeRideCar(r); rideState = null; return;
+    }
+    poseRideCar(r, dt);
+  };
+  const poseRideCar = (r: RideState, dt: number) => {
+    const car = r.car;
+    const here = rideSample(r, r.dist);
+    const ahead = rideSample(r, r.dist + 9);
+    const behind = rideSample(r, r.dist - 5);
+    const wantRot = Math.atan2(ahead.x - behind.x, ahead.z - behind.z);
+    let diff = wantRot - car.rot;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    car.rot += diff * Math.min(1, dt * 4.5 + 0.08);
+    // Right-hand lane where the drawn road has one; the centerline on
+    // decks, ramps and narrow streets, where the route already is the lane.
+    const surf = surfaceAt(here.x, here.z, car.y, true);
+    const seg = surf?.seg;
+    let wantOffset = 0;
+    if (seg && car.y < 3.2 && !/motorway|trunk|_link/.test(seg.cls))
+      wantOffset = seg.width >= 10 ? 2.2 : seg.width >= 8.5 ? 1.4 : 0.5;
+    const rx = -Math.cos(car.rot), rz = Math.sin(car.rot); // driver's right
+    if (wantOffset > 0) {
+      const test = surfaceAt(here.x + rx * wantOffset, here.z + rz * wantOffset, car.y, true);
+      if (!test || Math.abs(test.y - car.y) > 1.6) wantOffset = 0;
+    }
+    if (r.laneHold != null && !r.dodge) {
+      // Hold the faster lane like a driver, until the road narrows,
+      // a real turn arrives or the destination does. The surface at
+      // the held offset has to still be this deck's drawn road.
+      const a1 = rideSample(r, r.dist + 8), a2 = rideSample(r, r.dist + 34);
+      let turn = Math.abs(Math.atan2(a2.x - a1.x, a2.z - a1.z) - Math.atan2(a1.x - here.x, a1.z - here.z));
+      if (turn > Math.PI) turn = Math.PI * 2 - turn;
+      const held = surfaceAt(here.x + rx * r.laneHold, here.z + rz * r.laneHold, car.y, true);
+      if (turn > 0.5 || r.total - r.dist < 65 || !held || Math.abs(held.y - car.y) > 1.8 ||
+          (held.seg && held.dist > held.seg.width / 2 - 0.3)) r.laneHold = null;
+      else wantOffset = r.laneHold;
+    }
+    if (r.dodge) {
+      // Steered, not slid: lateral speed a wheel would give at this
+      // road speed, with enough at a creep to finish the shift the
+      // corridor was checked for.
+      const rate = THREE.MathUtils.clamp(r.speed * 0.35, 0.85, 1.7);
+      r.offset += THREE.MathUtils.clamp(r.dodge.goal - r.offset, -rate * dt, rate * dt);
+    } else {
+      r.offset += (wantOffset - r.offset) * Math.min(1, dt * 1.6);
+    }
+    car.x = here.x + rx * r.offset;
+    car.z = here.z + rz * r.offset;
+    const ground = surfaceAt(car.x, car.z, car.y, true) ?? surf;
+    if (ground) car.y += (ground.y - car.y) * Math.min(1, dt * 7 + 0.15);
+    car.vx = Math.sin(car.rot) * r.speed;
+    car.vz = Math.cos(car.rot) * r.speed;
+    car.angVel = 0;
+  };
+  const rideHud = (): HudUpdate["transit"] => {
+    const r = rideState;
+    if (!r || r.phase === "leaving") return null;
+    const miles = (m: number) => m < 480 ? `${Math.round(m)} m` : `${(m / 1609.34).toFixed(1)} mi`;
+    if (r.phase === "arriving" || r.phase === "waiting") {
+      return {
+        title: r.plan.mode === "taxi" ? "Yellow cab" : `${r.driver} · ${r.carLabel} · ${r.plate}`,
+        detail: r.phase === "arriving"
+          ? `Coming down the street to you · then ${r.plan.label}`
+          : `At the curb — walk to the car to get in · ${r.plan.label}`,
+        actions: [{ id: "ride-cancel", label: "Cancel ride" }],
+        selected: 0,
+      };
+    }
+    const remaining = Math.max(0, r.total - r.dist);
+    if (r.phase === "manual") {
+      return {
+        title: `GPS paused → ${r.plan.label}`,
+        detail: `You have the wheel · about ${miles(remaining)} of route left · Resume joins it from wherever you are`,
+        actions: [
+          { id: "ride-resume", label: "Resume GPS" },
+          { id: "ride-end", label: "End GPS" },
+        ],
+        selected: 0,
+      };
+    }
+    const next = r.plan.steps.find((s) => s.at > r.dist + 12);
+    const etaMin = Math.max(1, Math.round(r.plan.durationS / 60 * remaining / Math.max(1, r.total)));
+    const meter = r.plan.fareTotal != null
+      ? ` · $${(r.plan.fareTotal * THREE.MathUtils.clamp(r.dist / Math.max(1, r.total), 0.08, 1)).toFixed(2)} of $${r.plan.fareTotal.toFixed(2)}`
+      : " · free";
+    const doing = r.closureAhead ? ` · ${r.closureAhead.name} closes the street ahead — rerouting`
+      : r.dodge?.kind === "queue" ? " · changing lanes around the queue"
+      : r.dodge ? ` · going around ${r.dodge.label}`
+      : r.queueT > 0.4 ? " · held in traffic — looking for a lane"
+      : r.nudge ? " · inching the crashed bike to the curb"
+      : r.blockedT > 1.2 ? (r.plan.mode === "own" ? " · blocked — looking for room, or take the wheel" : " · blocked — the driver is looking for room")
+      : r.speed < 0.6 ? " · held in traffic" : "";
+    return {
+      title: `${r.plan.mode === "taxi" ? "Yellow cab" : r.plan.mode === "rideshare" ? `${r.driver}'s ${r.carLabel}` : "GPS"} → ${r.plan.label}`,
+      detail: `${next ? `${next.text} in ${miles(next.at - r.dist)}` : "Almost there"} · ${miles(remaining)} left · about ${etaMin} min${meter}${doing}`,
+      // The wheel is the first thing on the card, not a +1 away: the
+      // player found it behind the expand button while parked behind
+      // two scooters.
+      actions: r.plan.mode === "own" ? [
+        { id: "ride-take-wheel", label: "Take the wheel" },
+        { id: "ride-speed", label: r.mult === 1 ? "Speed up ×2" : r.mult === 2 ? "Speed up ×4" : "Back to real speed" },
+        { id: "ride-end", label: "End GPS" },
+      ] : [
+        { id: "ride-speed", label: r.mult === 1 ? "Speed up ×2" : r.mult === 2 ? "Speed up ×4" : "Back to real speed" },
+        { id: "ride-end", label: "Get out here" },
+      ],
+      selected: 0,
+    };
+  };
+  // --- scenic flight: JFK and LaGuardia, instructor aboard ---------------
+  // flight.ts owns the envelope and says why: building contact is
+  // impossible by construction, the Memorial is high and quiet, and
+  // the plane's only way down is a real runway. This is the plane, the phases
+  // and the manners around it.
+  interface FlightRuntime {
+    group: THREE.Group; prop: THREE.Group;
+    phase: "takeoff" | "free" | "scenic" | "landing" | "final" | "rollout";
+    x: number; z: number; y: number; heading: number; speed: number; vy: number; bank: number;
+    airport: Airport; runway: Runway; from: "a" | "b";
+    dist: number; tour: number; tourName: string;
+    warnings: number; warnT: number; sayT: number; lateral: number;
+  }
+  interface ParachuteRuntime extends ParachuteStateLike {
+    group: THREE.Group; canopy: THREE.Group;
+    airport: Airport; fine: number; surfaceY: number;
+  }
+  interface DepartingPlane {
+    group: THREE.Group; prop: THREE.Group;
+    x: number; z: number; y: number; heading: number; speed: number;
+    vy: number; bank: number; airport: Airport; t: number;
+  }
+  let flightObstacles: { x: number; z: number; height: number }[] = [];
+  let flightScanT = 0;
+  const flightFloorAt = (x: number, z: number, approach: number | null = null) =>
+    safeFloor(x, z, flightObstacles
+      .map((b) => ({ dist: Math.hypot(b.x - x, b.z - z), height: b.height }))
+      .filter((b) => b.dist < 1300), approach);
+  const scanFlightObstacles = () => {
+    if (gameplayTime < flightScanT) return;
+    flightScanT = gameplayTime + 1.1;
+    const out: { x: number; z: number; height: number }[] = [];
+    for (const tile of tiles.values()) for (const poly of tile.polys) {
+      if (poly.hidden || poly.height < 32) continue;
+      const x = (poly.minX + poly.maxX) / 2, z = (poly.minZ + poly.maxZ) / 2;
+      if (Math.hypot(x - pos.x, z - pos.z) < 1900) out.push({ x, z, height: poly.height });
+    }
+    flightObstacles = out.sort((a, b) => b.height - a.height).slice(0, 420);
+  };
+  const buildScenicPlane = () => {
+    const g = new THREE.Group();
+    const white = 0xf2f0e8, blue = 0x24507f, red = 0xc43a32;
+    // High-wing trainer, nose to +z: fuselage, cabin glass with two
+    // people in it, struts, tail, gear, navigation lights.
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.3, 6.4, 14), transitMat(white, 0.5));
+    body.rotation.x = Math.PI / 2; body.position.set(0, 1.05, -0.2); g.add(body);
+    tBox(g, 0, 1.02, 2.9, 1.05, 0.85, 1.1, white); // cowling
+    tBox(g, 0, 0.78, 0.4, 1.28, 0.22, 5.6, blue); // cheatline belly
+    const glass = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.72, 1.9),
+      new THREE.MeshStandardMaterial({ color: 0x22384a, roughness: 0.15, transparent: true, opacity: 0.82 }));
+    glass.position.set(0, 1.62, 1.15); g.add(glass);
+    for (const sx of [-0.28, 0.28]) {
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.17, 10, 8), transitMat(sx < 0 ? 0xc99a78 : 0x8a5c40, 0.7));
+      head.position.set(sx, 1.72, 1.0); g.add(head);
+      tBox(g, sx, 1.32, 0.95, 0.36, 0.55, 0.3, sx < 0 ? 0x31556b : 0x39424a);
+    }
+    const wing = tBox(g, 0, 2.08, 1.05, 11, 0.14, 1.55, white);
+    wing.rotation.x = 0.03;
+    for (const sx of [-1, 1]) {
+      tBox(g, sx * 5.2, 2.1, 1.05, 0.7, 0.16, 1.5, blue);
+      const strut = tBox(g, sx * 1.5, 1.45, 1.15, 0.08, 1.5, 0.08, 0x8d939d);
+      strut.rotation.z = sx * 0.85;
+      const light = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6),
+        new THREE.MeshBasicMaterial({ color: sx < 0 ? 0xff2a2a : 0x2aff66 }));
+      light.position.set(sx * 5.55, 2.08, 1.5); g.add(light);
+      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.18, 12), transitMat(0x1a1c20, 0.9));
+      wheel.rotation.z = Math.PI / 2; wheel.position.set(sx * 0.95, 0.34, 1.15); g.add(wheel);
+      tBox(g, sx * 0.8, 0.68, 1.15, 0.09, 0.65, 0.09, 0x8d939d);
+    }
+    const noseWheel = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.14, 12), transitMat(0x1a1c20, 0.9));
+    noseWheel.rotation.z = Math.PI / 2; noseWheel.position.set(0, 0.26, 2.9); g.add(noseWheel);
+    tBox(g, 0, 1.75, -3.25, 0.12, 1.5, 0.95, blue); // fin
+    tBox(g, 0, 2.35, -3.35, 0.14, 0.35, 0.7, red);
+    tBox(g, 0, 1.18, -3.3, 3.4, 0.1, 0.85, white); // stabilizer
+    const sign = textSign(["N172NY"], 1.5, 0.34, "#f2f0e8", "#24507f");
+    sign.position.set(0.55, 1.15, -2.2); sign.rotation.y = Math.PI / 2; g.add(sign);
+    const prop = new THREE.Group(); prop.position.set(0, 1.05, 3.55); g.add(prop);
+    for (const a of [0, Math.PI / 2]) {
+      const blade = tBox(prop, 0, 0, 0, 0.14, 2.15, 0.05, 0x20242c);
+      blade.rotation.z = a;
+    }
+    const spinner = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.42, 12), transitMat(red, 0.4));
+    spinner.rotation.x = Math.PI / 2; spinner.position.z = 0.12; prop.add(spinner);
+    return { group: g, prop };
+  };
+  const endFlightClean = () => {
+    if (!flightState) return;
+    disposeGroup(flightState.group);
+    flightState = null;
+    player.root.visible = true; blob.visible = true;
+    if (scene.fog instanceof THREE.Fog) { scene.fog.near = 150; scene.fog.far = LOAD_RADIUS + 190; }
+  };
+  // --- parachute out: the instructor keeps the plane ----------------------
+  // parachute.ts owns the physics and the guarantees. This is the door,
+  // the canopy, the instructor flying home, and the paperwork.
+  const parachuteSurface = (x: number, z: number, y: number) => {
+    const support = supportBelow(x, z, y, false);
+    return support
+      ? { ...support, water: false }
+      : { y: river.position.y, seg: null, water: true };
+  };
+  const buildParachute = () => {
+    const group = new THREE.Group();
+    // The rig is on the player's back from the door, not conjured at
+    // deployment: container, shoulder straps and a reserve handle.
+    tBox(group, 0, 1.22, -0.3, 0.46, 0.66, 0.24, 0x24507f);
+    tBox(group, 0, 1.28, -0.44, 0.38, 0.18, 0.05, 0xc43a32);
+    for (const sx of [-0.18, 0.18]) {
+      tRod(group, [sx, 1.52, -0.28], [sx, 1.08, 0.18], 0.035, 0x20242c);
+      tRod(group, [sx, 0.95, -0.24], [sx * 1.4, 0.62, 0.08], 0.03, 0x20242c);
+    }
+    tBox(group, 0.24, 1.18, 0.2, 0.1, 0.16, 0.06, 0xd96a1e);
+    const canopy = new THREE.Group();
+    canopy.visible = false;
+    group.add(canopy);
+    // A ram-air wing, not a beach umbrella: nine cells in a shallow arc,
+    // red tips, white centre, blue underside band, and real lines to the
+    // risers at the player's shoulders.
+    const cells = [0xc43a32, 0xc43a32, 0xf2f0e8, 0xf2f0e8, 0x24507f, 0xf2f0e8, 0xf2f0e8, 0xc43a32, 0xc43a32];
+    cells.forEach((color, i) => {
+      const u = i - 4;
+      const x = u * 0.86;
+      const y = 5.35 - Math.abs(u) ** 1.55 * 0.11;
+      const cell = tBox(canopy, x, y, 0, 0.9, 0.2, 2.25, color);
+      cell.rotation.z = -u * 0.075;
+      cell.rotation.x = 0.06;
+      const lip = tBox(canopy, x, y - 0.13, 1.08, 0.86, 0.12, 0.12, 0x20242c);
+      lip.rotation.z = -u * 0.075;
+    });
+    for (const x of [-3.55, -2.6, -1.7, -0.85, 0.85, 1.7, 2.6, 3.55]) {
+      const y = 5.2 - Math.abs(x) ** 1.5 * 0.055;
+      const shoulder = x < 0 ? -0.24 : 0.24;
+      tRod(canopy, [x, y, 0.95], [shoulder, 1.58, 0.05], 0.012, 0x2c3138);
+      tRod(canopy, [x, y, -0.95], [shoulder, 1.58, -0.08], 0.012, 0x2c3138);
+    }
+    for (const sx of [-0.24, 0.24]) {
+      tBox(canopy, sx, 1.62, 0, 0.09, 0.34, 0.07, 0x20242c);
+      tRod(canopy, [sx * 5.5, 4.75, -1.05], [sx * 1.7, 1.72, -0.12], 0.014, 0xc43a32);
+    }
+    return { group, canopy };
+  };
+  const endParachuteClean = () => {
+    if (parachuteState) disposeGroup(parachuteState.group);
+    parachuteState = null;
+    parachuteRoofExit = null;
+    if (departingPlane) disposeGroup(departingPlane.group);
+    departingPlane = null;
+    player.root.visible = true;
+    player.root.rotation.set(0, facing, 0);
+    if (scene.fog instanceof THREE.Fog) { scene.fog.near = 150; scene.fog.far = LOAD_RADIUS + 190; }
+  };
+  const bailOut = (f: FlightRuntime) => {
+    const surface = parachuteSurface(f.x, f.z, f.y);
+    const allowed = parachuteEligibility({
+      phase: f.phase, x: f.x, z: f.z, y: f.y, surfaceY: surface.y,
+    });
+    if (!allowed.ok) {
+      say(allowed.reason === "restricted"
+        ? `“Absolutely not.” The instructor's hand stays on the door over ${allowed.zone ?? "restricted airspace"}.`
+        : allowed.reason === "low"
+          ? "“Not from here.” The instructor wants real height under the canopy first — climb, then ask the door again."
+          : "“Sit down.” Takeoff and landing belong to the instructor.", 5);
+      return;
+    }
+    const fine = Math.min(progress.cash, 75);
+    progress.cash -= fine;
+    flightSuspendedUntil = gameplayTime + 300;
+    departingPlane = {
+      group: f.group, prop: f.prop,
+      x: f.x, z: f.z, y: f.y, heading: f.heading, speed: f.speed,
+      vy: f.vy, bank: f.bank, airport: f.airport, t: 0,
+    };
+    const { group, canopy } = buildParachute();
+    scene.add(group);
+    // Out of the right door, with the plane's own speed still in the
+    // body. The plane itself never loses its pilot.
+    const sideX = -Math.cos(f.heading) * 2.4;
+    const sideZ = Math.sin(f.heading) * 2.4;
+    parachuteState = {
+      group, canopy, airport: f.airport, fine, surfaceY: surface.y,
+      x: f.x + sideX, z: f.z + sideZ, y: f.y + 0.6,
+      vx: Math.sin(f.heading) * f.speed, vz: Math.cos(f.heading) * f.speed,
+      vy: f.vy, heading: f.heading, phase: "freefall", t: 0, canopyT: 0,
+    };
+    flightState = null;
+    parachuteRoofExit = null;
+    pos.x = parachuteState.x; pos.z = parachuteState.z; pos.y = 0; vy = 0;
+    groundY = parachuteState.y; facing = f.heading;
+    player.root.visible = true; blob.visible = false;
+    group.position.set(pos.x, groundY, pos.z);
+    group.rotation.y = facing;
+    streamTimer = 1;
+    say(`Door open, wind, New York. “I have the plane — you have the paperwork!” The instructor is already turning for ${f.airport.name}. Stick or WASD flies your body; the card or Space opens the canopy, and the automatic device will not let you forget.`, 7);
+    emitProgress();
+  };
+  const openParachute = (automatic = false) => {
+    const s = parachuteState;
+    if (!s || !deployParachute(s)) return;
+    s.canopy.visible = true;
+    s.canopy.scale.set(0.18, 0.35, 0.18);
+    audio.thud(0.22);
+    say(automatic
+      ? "The automatic device fires. Canopy open, city quiet again — stick or WASD steers, and it flares itself at the bottom."
+      : "Canopy open. Stick or WASD steers for a street, a park, a roof or the river; it flares itself at the bottom.", 5.5);
+  };
+  const landParachute = (
+    s: ParachuteRuntime,
+    surface: ReturnType<typeof parachuteSurface>,
+  ) => {
+    const building = !surface.water ? buildingAt(s.x, s.z) : null;
+    const roof = !!building && surface.y > 4 && Math.abs(building.height - surface.y) < 0.25;
+    const deck = !roof && !!surface.seg && surface.y > 4;
+    disposeGroup(s.group);
+    parachuteState = null;
+    pos.x = s.x; pos.z = s.z; pos.y = 0; vy = 0;
+    facing = s.heading;
+    player.root.visible = true;
+    player.root.rotation.set(0, facing, 0);
+    if (surface.water) {
+      swimming = true; swimEnergy = 100;
+      groundY = river.position.y - 1.02;
+      blob.visible = true;
+      audio.splash();
+    } else {
+      swimming = false;
+      groundY = surface.y;
+      blob.visible = true;
+      audio.thud(0.28);
+    }
+    safeLanding();
+    parachuteRoofExit = roof
+      ? { x: s.x, z: s.z, y: surface.y, name: building?.name ?? null }
+      : null;
+    addScore(350, "parachuteJumps");
+    achievement("New York by Canopy");
+    addWanted(0.68, "an unlicensed parachute landing");
+    const place = surface.water ? "in the river, canopy collapsing around you like a wet flag"
+      : roof ? `on ${building?.name ? `the roof of ${building.name}` : "a roof"}, soft as a delivery`
+      : deck ? "on the deck, running out the last of the canopy"
+      : "on your feet, canopy settling behind you";
+    say(`Touchdown ${place}. Nobody is hurt. The school keeps ${s.fine ? `$${s.fine}` : "the deposit"}, your name is in the notebook for five minutes, ATC has the tail number, and half the block has video. +350.`, 7);
+    emitProgress();
+    streamTimer = 1;
+    signsDirty = true;
+  };
+  const updateParachute = (dt: number) => {
+    const s = parachuteState;
+    if (!s) return;
+    const before = parachuteSurface(s.x, s.z, s.y);
+    s.surfaceY = before.y;
+    const ix = flightInput.x, iy = flightInput.y;
+    let desired: number | null = null;
+    if (Math.hypot(ix, iy) > 0.08) {
+      // The walking stick's own geography: push where you want to go,
+      // judged from the camera. The plane's reversed yoke stays in the
+      // plane; a canopy is not a yoke.
+      const angle = Math.atan2(ix, -iy);
+      const dir = viewYaw - angle;
+      desired = Math.atan2(-Math.sin(dir), -Math.cos(dir));
+    }
+    const prevX = s.x, prevZ = s.z;
+    const result = stepParachute(s, desired, dt, before.y);
+    if (result.automatic) {
+      s.canopy.visible = true;
+      s.canopy.scale.set(0.18, 0.35, 0.18);
+      audio.thud(0.22);
+      say("The automatic device fires. Canopy open, city quiet again — stick or WASD steers, and it flares itself at the bottom.", 5.5);
+    }
+    clampRegion(s, 20);
+    // A tower side is a wall, not a shortcut through the building. Slide
+    // along whichever axis stays in open air; the roof itself remains a
+    // landing the moment the canopy is actually above it.
+    const blocked = (x: number, z: number) => {
+      const b = buildingAt(x, z);
+      return !!b && b.height > s.y + 0.45;
+    };
+    if (blocked(s.x, s.z)) {
+      if (!blocked(s.x, prevZ)) s.z = prevZ;
+      else if (!blocked(prevX, s.z)) s.x = prevX;
+      else { s.x = prevX; s.z = prevZ; s.vx *= 0.25; s.vz *= 0.25; }
+    }
+    // A frame of flare can cross the last few centimetres of a roof;
+    // asking from just above the body keeps that roof the surface,
+    // instead of supportBelow disowning it and calling the footprint water.
+    const surface = parachuteSurface(s.x, s.z, Math.max(s.y + 1.5, before.y));
+    s.surfaceY = surface.y;
+    if (s.phase === "canopy") {
+      const open = Math.min(1, s.canopyT / 0.85);
+      const ease = 1 - (1 - open) ** 3;
+      s.canopy.scale.set(0.18 + ease * 0.82, 0.35 + ease * 0.65, 0.18 + ease * 0.82);
+      // The wing breathes and banks into its turns; the player hangs
+      // under it rather than riding a rigid prop.
+      const turn = desired == null ? 0 : THREE.MathUtils.clamp(angleWrap(desired - s.heading), -1, 1);
+      s.canopy.rotation.z += ((-turn * 0.22 + Math.sin(s.t * 1.7) * 0.025) - s.canopy.rotation.z) * Math.min(1, dt * 3);
+      s.canopy.rotation.x = Math.sin(s.t * 1.25) * 0.03;
+    }
+    pos.x = s.x; pos.z = s.z; pos.y = 0; vy = 0; groundY = s.y;
+    facing = s.heading;
+    playerVel.x = s.vx; playerVel.z = s.vz;
+    player.root.visible = true; blob.visible = false;
+    s.group.position.set(s.x, s.y, s.z);
+    s.group.rotation.y = s.heading;
+    if (performance.now() > lookHoldUntil && s.phase === "freefall") {
+      camYaw += angleWrap(s.heading + Math.PI - camYaw) * Math.min(1, dt * 0.8);
+    }
+    // Touchdown only under an open canopy. Freefall cannot reach this
+    // line: the automatic device opens 170 m above the surface below.
+    if (s.phase === "canopy" && s.y <= surface.y + 0.02) {
+      s.y = surface.y;
+      landParachute(s, surface);
+    }
+  };
+  const updateDepartingPlane = (dt: number) => {
+    const f = departingPlane;
+    if (!f) return;
+    f.t += dt;
+    const desired = Math.atan2(f.airport.x - f.x, f.airport.z - f.z);
+    const diff = angleWrap(desired - f.heading);
+    f.heading = angleWrap(f.heading + THREE.MathUtils.clamp(diff, -0.2 * dt, 0.2 * dt));
+    f.bank += (THREE.MathUtils.clamp(-diff * 0.7, -0.42, 0.42) - f.bank) * Math.min(1, dt * 1.6);
+    f.speed += THREE.MathUtils.clamp(52 - f.speed, -3 * dt, 3 * dt);
+    // Home at a real safe altitude, whatever the player left it over.
+    const cruise = Math.min(720, Math.max(600, safeFloor(f.x, f.z).floor + 45));
+    f.vy += THREE.MathUtils.clamp(
+      THREE.MathUtils.clamp((cruise - f.y) * 0.08, -4, 7) - f.vy, -5 * dt, 5 * dt);
+    f.x += Math.sin(f.heading) * f.speed * dt;
+    f.z += Math.cos(f.heading) * f.speed * dt;
+    f.y = Math.max(safeFloor(f.x, f.z).floor, f.y + f.vy * dt);
+    f.prop.rotation.z += dt * (6 + f.speed * 1.6);
+    f.group.position.set(f.x, f.y, f.z);
+    f.group.rotation.set(THREE.MathUtils.clamp(-f.vy * 0.028, -0.24, 0.18), f.heading, f.bank, "YXZ");
+    if (f.t > 55 || (f.t > 8 && Math.hypot(f.x - pos.x, f.z - pos.z) > 1900)) {
+      disposeGroup(f.group);
+      departingPlane = null;
+    }
+  };
+  const applyParachutePose = () => {
+    const s = parachuteState;
+    if (!s) return;
+    if (s.phase === "freefall") {
+      // Belly to the city, arms and legs in the wind.
+      player.root.rotation.set(1.22, facing, Math.sin(s.t * 2.1) * 0.06, "YXZ");
+      player.root.position.y += 0.45;
+      s.group.rotation.set(1.22, facing, Math.sin(s.t * 2.1) * 0.06, "YXZ");
+      s.group.position.y = s.y + 0.45;
+      player.armL.joint.rotation.set(-0.45, 0, -1.05);
+      player.armR.joint.rotation.set(-0.45, 0, 1.05);
+      player.armL.mid.rotation.x = -0.55; player.armR.mid.rotation.x = -0.55;
+      player.legL.joint.rotation.set(0.28, 0, -0.28);
+      player.legR.joint.rotation.set(0.28, 0, 0.28);
+      player.legL.mid.rotation.x = 0.55; player.legR.mid.rotation.x = 0.55;
+      player.head.rotation.x = -0.5;
+    } else {
+      // Hanging in the harness, hands up on the toggles, knees soft for
+      // the landing the canopy has already promised.
+      player.root.rotation.set(Math.sin(s.t * 1.25) * 0.045, facing, s.canopy.rotation.z * 0.55, "YXZ");
+      s.group.rotation.set(0, facing, 0);
+      s.group.position.y = s.y;
+      player.armL.joint.rotation.set(-2.55, 0, -0.34);
+      player.armR.joint.rotation.set(-2.55, 0, 0.34);
+      player.armL.mid.rotation.x = -0.35; player.armR.mid.rotation.x = -0.35;
+      player.legL.joint.rotation.set(-0.38, 0, -0.12);
+      player.legR.joint.rotation.set(-0.3, 0, 0.12);
+      player.legL.mid.rotation.x = 0.62; player.legR.mid.rotation.x = 0.52;
+      player.torso.rotation.x = 0.08;
+      player.head.rotation.x = 0.12;
+    }
+  };
+  const startFlight = async (airport: Airport) => {
+    if (flightState || parachuteState || driving || transitState || interiorState || rideState) return;
+    if (progress.wanted >= 1) { say("No flight school in New York is renting you a plane with the police looking for you.", 5); return; }
+    if (gameplayTime < flightSuspendedUntil) {
+      say("The instructor has your name in a notebook. Not today — come back when the lesson has sunk in.", 5); return;
+    }
+    if (progress.cash < 40) { say(`A discovery flight is $40 and you have $${progress.cash}. Carts, fares and deliveries all pay.`, 5); return; }
+    const runway = airport.runways.find((r) => r.id === airport.departure.runway) as Runway;
+    const frame = runwayFrame(runway, airport.departure.from);
+    const start = { x: frame.start.x + frame.dx * 90, z: frame.start.z + frame.dz * 90 };
+    say(`Walking the ramp at ${airport.name} — preflight, instructor, runway ${runway.id}…`, 4);
+    const loaded = await teleport(start.x, start.z, undefined, airport.name).catch(() => false);
+    if (!loaded && !loadedAt(start.x, start.z)) { say("The airfield would not load just now. Try again in a moment.", 4.5); return; }
+    if (flightState || parachuteState || driving || progress.wanted >= 1 || progress.cash < 40) return;
+    progress.cash -= 40; audio.cash();
+    const { group, prop } = buildScenicPlane();
+    scene.add(group);
+    flightState = {
+      group, prop, phase: "takeoff",
+      x: start.x, z: start.z, y: 0, heading: frame.heading, speed: 0, vy: 0, bank: 0,
+      airport, runway, from: airport.departure.from, dist: 90, tour: 0, tourName: "",
+      warnings: 0, warnT: 0, sayT: 0, lateral: 0,
+    };
+    pos.x = start.x; pos.z = start.z; pos.y = 0; vy = 0; groundY = 0;
+    facing = frame.heading; camYaw = frame.heading + Math.PI; camPitch = 0.22;
+    player.root.visible = false; blob.visible = false;
+    say(`“${airport.id} tower, Cessna 172NY, runway ${runway.id}, scenic departure.” Cleared for takeoff. The instructor has the roll — the sky is yours at altitude, and the envelope is not negotiable.`, 6.5);
+    emitProgress();
+  };
+  const flightAutopilot = (f: FlightRuntime, tx: number, tz: number, ty: number, cruise = 48) => {
+    const desired = Math.atan2(tx - f.x, tz - f.z);
+    const diff = angleWrap(desired - f.heading);
+    return {
+      bank: THREE.MathUtils.clamp(-diff * 1.5, -0.85, 0.85),
+      climb: THREE.MathUtils.clamp((ty - f.y) / 55, -1, 1),
+      throttle: THREE.MathUtils.clamp((cruise - f.speed) / 7, -1, 1),
+    };
+  };
+  const beginLanding = (f: FlightRuntime, why = "") => {
+    const airport = nearestAirport(f.x, f.z);
+    let best: { runway: Runway; from: "a" | "b"; d: number } | null = null;
+    for (const runway of airport.runways) for (const from of ["a", "b"] as const) {
+      const fr = runwayFrame(runway, from);
+      const fx = fr.start.x - fr.dx * 3200, fz = fr.start.z - fr.dz * 3200;
+      const d = Math.hypot(fx - f.x, fz - f.z);
+      if (!best || d < best.d) best = { runway, from, d };
+    }
+    if (!best) return;
+    f.airport = airport; f.runway = best.runway; f.from = best.from; f.phase = "landing";
+    say(why || `“${airport.id} tower, 172NY inbound.” The instructor flies the approach to runway ${best.runway.id} — watch the city come back.`, 5.5);
+  };
+  const finishFlight = (f: FlightRuntime) => {
+    const airport = f.airport;
+    endFlightClean();
+    addScore(240, "flights");
+    achievement("New York from Above");
+    emitProgress();
+    say(`Touchdown at ${airport.name}, rollout, mixture lean. “Same time next week?”`, 5.5);
+    void teleport(airport.x, airport.z, undefined, airport.name).then((ok) => {
+      if (!ok) placePlayer(airport.x, airport.z);
+    }).catch(() => placePlayer(airport.x, airport.z));
+  };
+  const updateFlight = (dt: number) => {
+    const f = flightState;
+    if (!f) return;
+    scanFlightObstacles();
+    f.warnT -= dt; f.sayT -= dt;
+    const frame = runwayFrame(f.runway, f.from);
+    if (f.phase === "takeoff") {
+      f.speed = Math.min(38, f.speed + 3.4 * dt);
+      f.dist += f.speed * dt;
+      if (f.speed > 27) f.vy = Math.min(7.5, f.vy + 2.2 * dt);
+      f.y += f.vy * dt;
+      f.x = frame.start.x + frame.dx * f.dist;
+      f.z = frame.start.z + frame.dz * f.dist;
+      f.heading = frame.heading; f.bank = 0;
+      if (f.y >= 212) {
+        f.phase = "free";
+        say("“Your controls.” Stick or WASD banks and pitches like a real stick — W or push forward, nose down; S or pull back, climb — Shift and Space are the throttle. The card has the scenic tour, the parachute and the landing. Buildings, the Memorial and the stall are the instructor's, always.", 7);
+      }
+    } else if (f.phase === "final" || f.phase === "rollout") {
+      f.dist += f.speed * dt;
+      if (f.phase === "final") {
+        f.speed += THREE.MathUtils.clamp(34 - f.speed, -3 * dt, 3 * dt);
+        f.lateral *= Math.max(0, 1 - dt * 0.55);
+        const glide = f.dist < 0 ? -f.dist * 0.055 + 10 : Math.max(0, 10 - f.dist * 0.08);
+        f.y += (glide - f.y) * Math.min(1, dt * 1.4);
+        f.vy = f.dist < 0 ? -2.2 : -0.6;
+        if (f.dist >= 110 && f.y < 2.2) { f.y = 0; f.vy = 0; f.phase = "rollout"; audio.thud(0.3); }
+      } else {
+        f.speed = Math.max(0, f.speed - 3.4 * dt);
+        f.y = 0; f.vy = 0; f.lateral *= Math.max(0, 1 - dt * 2);
+        if (f.speed < 3.5 || f.dist > frame.len - 160) { finishFlight(f); return; }
+      }
+      f.bank *= Math.max(0, 1 - dt * 3);
+      f.heading += angleWrap(frame.heading - f.heading) * Math.min(1, dt * 1.6);
+      f.x = frame.start.x + frame.dx * f.dist + frame.dz * f.lateral;
+      f.z = frame.start.z + frame.dz * f.dist - frame.dx * f.lateral;
+    } else {
+      let input = { bank: 0, climb: 0, throttle: 0 };
+      let manual = false;
+      if (f.phase === "scenic") {
+        const tour = scenicTour(f.airport.id);
+        const wp = tour[Math.min(f.tour, tour.length - 1)] as typeof tour[number];
+        if (f.tourName !== wp.name) { f.tourName = wp.name; say(`Scenic: ${wp.name}. Take the controls any time.`, 4); }
+        input = flightAutopilot(f, wp.x, wp.z, wp.y, 50);
+        if (Math.hypot(wp.x - f.x, wp.z - f.z) < 650) {
+          if (f.tour >= tour.length - 1) beginLanding(f);
+          else f.tour++;
+        }
+      } else if (f.phase === "landing") {
+        const fx = frame.start.x - frame.dx * 3200, fz = frame.start.z - frame.dz * 3200;
+        input = flightAutopilot(f, fx, fz, 315, 46);
+        const q = runwayPosition(f.runway, f.from, f.x, f.z);
+        if (Math.hypot(fx - f.x, fz - f.z) < 700 || (q.along > -3400 && q.along < -600 && Math.abs(q.lateral) < 420)) {
+          f.phase = "final"; f.dist = Math.min(q.along, -500); f.lateral = q.lateral;
+          say(`“172NY, runway ${f.runway.id}, cleared to land.”`, 4);
+        }
+      } else {
+        manual = true;
+        input = {
+          bank: THREE.MathUtils.clamp(flightInput.x, -1, 1),
+          // Flight only: the shared axis keeps W up for walking and
+          // fighting, the yoke reads it reversed (flight.ts).
+          climb: stickClimb(flightInput.y),
+          throttle: (pedals.gas || keyActive("ShiftLeft") || keyActive("ShiftRight") ? 1 : 0) -
+            (pedals.brake || keyActive("Space") ? 1 : 0),
+        };
+      }
+      // A genuinely aligned, slow manual approach may descend to its
+      // runway; everything else keeps the full safe floor.
+      const approach = manual && f.speed <= 45 ? approachFloor(f.x, f.z, f.heading, f.y) : null;
+      const result = stepFlight(f, input, dt, (x, z) =>
+        flightFloorAt(x, z, approach && Math.hypot(x - f.x, z - f.z) < 900 ? approach.floor : null));
+      if (approach && f.y <= 2.5 && approach.along >= 0 && approach.along < runwayFrame(approach.runway, approach.from).len - 200) {
+        f.airport = approach.airport; f.runway = approach.runway; f.from = approach.from;
+        f.dist = approach.along; f.lateral = runwayPosition(f.runway, f.from, f.x, f.z).lateral;
+        f.phase = "rollout"; f.y = 0; audio.thud(0.35);
+        say("You landed it yourself, on the runway, like a person with a license.", 5);
+      } else if (result.protectedBy && f.sayT <= 0) {
+        f.sayT = 7;
+        const diving = manual && input.climb < -0.25;
+        if (diving || result.restricted) {
+          f.warnings++;
+          if (f.warnings === 1) say(`“I have the controls.” The instructor climbs away from ${result.protectedBy}. That airspace is not a suggestion.`, 5.5);
+          else if (f.warnings === 2) {
+            const fine = Math.min(progress.cash, 60);
+            progress.cash -= fine; emitProgress();
+            say(`ATC has the tail number and the school has $${fine} of your money. One more and this flight is over.`, 5.5);
+          } else {
+            flightSuspendedUntil = gameplayTime + 240;
+            beginLanding(f, "“We're done.” The instructor lands the plane, the school keeps the deposit, and your name goes in the notebook for a while.");
+          }
+        } else {
+          say(`The instructor eases the nose up over ${result.protectedBy} — safe altitude, always.`, 4);
+        }
+      }
+      // The mapped world has an edge; the instructor turns for home
+      // before the sky runs out of city.
+      if (f.phase === "free" && (f.x < REGION_BOUNDS.minX + 700 || f.x > REGION_BOUNDS.maxX - 700 ||
+          f.z < REGION_BOUNDS.minZ + 700 || f.z > REGION_BOUNDS.maxZ - 700) && f.sayT <= 0) {
+        f.sayT = 9;
+        f.heading = Math.atan2(f.airport.x - f.x, f.airport.z - f.z);
+        say("“That's the edge of our chart.” The instructor turns the plane for the city.", 4.5);
+      }
+      clampRegion(f, 60);
+    }
+    f.prop.rotation.z += dt * (6 + f.speed * 1.6);
+    f.group.position.set(f.x, f.y, f.z);
+    f.group.rotation.set(
+      THREE.MathUtils.clamp(-f.vy * 0.028 + (f.phase === "takeoff" && f.y < 30 ? -0.1 : 0), -0.32, 0.24),
+      f.heading, f.bank, "YXZ");
+    pos.x = f.x; pos.z = f.z; pos.y = 0; vy = 0; groundY = f.y;
+    facing = f.heading;
+    playerVel.x = Math.sin(f.heading) * f.speed;
+    playerVel.z = Math.cos(f.heading) * f.speed;
+    speedNow = f.speed;
+    player.root.visible = false; blob.visible = false;
+    // Fog, far plane and sky are one altitude budget, applied in the
+    // frame where the camera distance is known (altitudeView.ts). Fog
+    // opened alone here used to outrun the 1,250 m far plane and the
+    // 1,100 m sky, slicing towers mid-tile as the plane moved.
+    if (performance.now() > lookHoldUntil && f.phase !== "free") {
+      const want = f.heading + Math.PI;
+      camYaw += angleWrap(want - camYaw) * Math.min(1, dt * 1.2);
+    }
+  };
+  const flightHud = (): HudUpdate["transit"] => {
+    const jump = parachuteState;
+    if (jump) {
+      const ft = Math.round(jump.y * 3.28084 / 10) * 10;
+      const agl = Math.max(0, Math.round((jump.y - jump.surfaceY) * 3.28084 / 10) * 10);
+      return {
+        title: jump.phase === "freefall" ? "Freefall over New York" : "Canopy over New York",
+        detail: jump.phase === "freefall"
+          ? `${ft} ft · ${agl} ft above the city · stick or WASD flies your body · the automatic device has the last word`
+          : `${ft} ft · ${agl} ft to touchdown · stick or WASD steers · the instructor has the plane and the paperwork`,
+        actions: jump.phase === "freefall"
+          ? [{ id: "flight-parachute-open", label: "Open parachute" }]
+          : [],
+        selected: 0,
+      };
+    }
+    if (parachuteRoofExit) {
+      const roof = parachuteRoofExit;
+      if (groundY < roof.y - 3 || Math.hypot(pos.x - roof.x, pos.z - roof.z) > 90) {
+        parachuteRoofExit = null;
+      } else {
+        return {
+          title: roof.name ? `Roof of ${roof.name}` : "A New York roof",
+          detail: "Canopy gathered · the bulkhead door is open and building security has questions",
+          actions: [{ id: "flight-parachute-stairs", label: "Take the stairs down" }],
+          selected: 0,
+        };
+      }
+    }
+    const f = flightState;
+    if (!f) return null;
+    const ft = Math.round(f.y * 3.28084 / 10) * 10;
+    const kt = Math.round(f.speed * 1.94384);
+    const hdg = Math.round(((Math.atan2(Math.sin(f.heading), -Math.cos(f.heading)) * 180 / Math.PI) + 360) % 360);
+    const phase = f.phase === "takeoff" ? "Takeoff — instructor has the roll"
+      : f.phase === "free" ? "Your controls · stick banks · W nose down, S climbs · Shift/Space throttle"
+      : f.phase === "scenic" ? `Scenic tour · ${f.tourName || "the rivers"}`
+      : f.phase === "rollout" ? "Rollout" : `Approach · runway ${f.runway.id}`;
+    return {
+      title: `Cessna 172NY · ${f.airport.name}`,
+      detail: `${phase} · ${ft} ft · ${kt} kt · heading ${String(hdg).padStart(3, "0")}°${f.warnings ? ` · ${f.warnings} airspace warning${f.warnings > 1 ? "s" : ""}` : ""}`,
+      actions: f.phase === "free" ? [
+        { id: "flight-scenic", label: "Scenic tour autopilot" },
+        { id: "flight-parachute", label: "Parachute out" },
+        { id: "flight-land", label: "Land at the nearest airport" },
+      ] : f.phase === "scenic" ? [
+        { id: "flight-manual", label: "Take the controls" },
+        { id: "flight-parachute", label: "Parachute out" },
+        { id: "flight-land", label: "Land at the nearest airport" },
+      ] : [],
+      selected: 0,
+    };
+  };
+  const flightAction = (id: string): boolean => {
+    if (id.startsWith("flight-start:")) {
+      const airport = AIRPORTS.find((a) => a.id === id.slice(13));
+      if (airport) void startFlight(airport);
+      return true;
+    }
+    if (id === "flight-parachute-open") { openParachute(); return true; }
+    if (id === "flight-parachute-stairs" && parachuteRoofExit) {
+      const roof = parachuteRoofExit;
+      parachuteRoofExit = null;
+      const street = arrivalPoint(roof.x, roof.z);
+      placePlayer(street.x, street.z, street.camYaw, street.y);
+      safeLanding();
+      say("Bulkhead, fire stairs, a lobby, and a doorman who decides this is above his pay grade. Street level.", 5);
+      return true;
+    }
+    const f = flightState;
+    if (!f) return id.startsWith("flight-parachute");
+    if (id === "flight-parachute") { bailOut(f); return true; }
+    if (id === "flight-scenic" && f.phase === "free") { f.phase = "scenic"; f.tour = 0; f.tourName = ""; return true; }
+    if (id === "flight-manual" && f.phase === "scenic") { f.phase = "free"; say("“Your controls.”", 3); return true; }
+    if (id === "flight-land" && (f.phase === "free" || f.phase === "scenic")) { beginLanding(f); return true; }
+    return id.startsWith("flight-");
+  };
   const toggleCar = () => {
-    if (!started || transitState || cycloneRide) return;
+    if (!started || transitState || cycloneRide || flightState || parachuteState) return;
+    if (rideState?.phase === "riding") { endRide("early"); return; }
     if (!driving && Math.hypot(pos.x-657,pos.z-20420)<42 && groundY<4) { startCyclone(); return; }
     if (driving?.vehicleType==="citibike" && nearDock(8)) { useCitiBike(); return; }
     // F at a dock means the dock, even with a cab at the curb.
@@ -31861,6 +35437,9 @@ export function createGame(
     if (ballparkMoment?.ball) scene.remove(ballparkMoment.ball);
     ballparkMoment = null; ballparkRunSpeed = 0; gardenShot = null;
     seatState = null; handholdState = null; roofRide = null;
+    if (rideState) { removeRideCar(rideState); rideState = null; beacon.visible = false; }
+    endFlightClean();
+    endParachuteClean();
     player.root.rotation.set(0, facing, 0);
     if (transitState?.kind === "station") for (const t of transitState.trains) if (t) disposeGroup(t.group);
     if (transitState?.kind === "train") disposeGroup(transitState.vehicle.group);
@@ -31932,7 +35511,12 @@ export function createGame(
         .every(([dx = 0, dz = 0]) => !buildingAt(px + dx, pz + dz))) &&
       // Never inside a monument: big solid colliders are walls, not landings.
       tilesNear(px, pz, 40).every((tile) => tile.colliders.every((c) =>
-        (c.h ?? 4) < 6 || Math.hypot(c.x - px, c.z - pz) > c.r + 2.5));
+        (c.h ?? 4) < 6 || Math.hypot(c.x - px, c.z - pz) > c.r + 2.5)) &&
+      // Modeled walls are railings now (the pedestal, Fort Wood, the
+      // ballparks): a landing on the line of one is inside the stone.
+      tilesNear(px, pz, 30).every((tile) => railingsNear(tile, px, pz).every((r) =>
+        Math.abs(r.ay - py) > 3 || r.top < 2 ||
+        closestOnSegment(px, pz, r.ax, r.az, r.bx, r.bz).dist > 1.5));
     // Asking for the structure itself lands on it. A bridge is also a
     // named place at grade in the tile data, and the entrance branch
     // below used to win whenever the ground under the span read dry —
@@ -32012,6 +35596,66 @@ export function createGame(
         }
       }
     }
+    // A landmark gets a viewing ring, and asking for the landmark by
+    // name uses it BEFORE the named-place entrance branch: the Statue
+    // of Liberty is also a named place whose "door" is the pedestal,
+    // and that branch landed the player inside Fort Wood (2026-12-18).
+    // Coordinate-only arrivals still meet the ring in its old place
+    // below, so an address near the Flatiron keeps its own door.
+    const ringArrival = (wantId?: string) => {
+      // A landmark gets a viewing ring: open dry ground at a distance that
+      // frames it, camera looking at it — never inside the pedestal.
+      const ringRadii: Record<string, number[]> = {
+        liberty: [88, 76, 102, 64, 56], cyclone: [72, 56, 42], parachute: [56, 42, 32],
+        unisphere: [60, 46, 34], vessel: [50, 38, 28],
+        // The bowl wall rides at ~104 m; the old 95/75/58 ring landed the
+        // player inside Yankee Stadium with the camera in the geometry.
+        flatiron: [72, 58, 46], yankee: [158, 142, 128], "citi-field": [158, 142, 128], owtc: [185, 165, 145],
+      };
+      const anchor = LANDMARK_ANCHORS.find((a) => ringRadii[a.id] && (wantId ? a.id === wantId : Math.hypot(a.x - x, a.z - z) < 75));
+      if (anchor?.id === "citi-field" && loadedAt(anchor.x, anchor.z + 124)) {
+        // Not a viewing ring somewhere around the bowl: on the entrance
+        // carpet, facing the CITI FIELD portal and the turnstiles through
+        // it. Nobody should have to run the perimeter to find the gate.
+        const look = Math.atan2(anchor.x - anchor.x, (anchor.z + 103) - (anchor.z + 124));
+        return { x: anchor.x, z: anchor.z + 124, y: 0.12, camYaw: look + Math.PI, facing: look };
+      }
+      if (anchor) {
+        const radii = ringRadii[anchor.id] ?? [50];
+        for (const r of radii) {
+          const tries = Array.from({ length: 32 }, (_, i) => (i / 32) * Math.PI * 2)
+            .sort((a, b) => Math.abs(Math.atan2(Math.sin(a - 0.8), Math.cos(a - 0.8))) -
+              Math.abs(Math.atan2(Math.sin(b - 0.8), Math.cos(b - 0.8))));
+          for (const a of tries) {
+            const px = anchor.x + Math.cos(a) * r, pz = anchor.z + Math.sin(a) * r;
+            if (!clear(px, pz, 0)) continue;
+            const decked = tilesNear(px, pz, 40).some((tile) => tile.segments.some((seg) => {
+              if (Math.max(seg.ay, seg.by) < 3.4) return false;
+              const c = closestOnSegment(px, pz, seg.ax, seg.az, seg.bx, seg.bz);
+              return c.dist < seg.width / 2 + 3 && seg.ay + (seg.by - seg.ay) * c.t > 3.2;
+            }));
+            if (decked) continue;
+            const look = Math.atan2(anchor.x - px, anchor.z - pz);
+            return { x: px, z: pz, y: 0, camYaw: look + Math.PI, facing: look };
+          }
+        }
+      }
+      return null;
+    };
+    {
+      const ringNames: [string, RegExp][] = [
+        ["liberty", /statue of liberty|liberty island/i], ["cyclone", /\bcyclone\b/i],
+        ["parachute", /parachute jump/i], ["unisphere", /unisphere/i],
+        ["vessel", /\bvessel\b/i], ["flatiron", /flatiron/i],
+        ["yankee", /yankee stadium/i], ["citi-field", /citi field/i],
+        ["owtc", /one world trade|freedom tower/i],
+      ];
+      const asked = ringNames.find(([, re]) => re.test(label));
+      if (asked && LANDMARK_ANCHORS.some((a) => a.id === asked[0] && Math.hypot(a.x - x, a.z - z) < 220)) {
+        const ring = ringArrival(asked[0]);
+        if (ring) return ring;
+      }
+    }
     // A named place or street address lands at the entrance that was
     // actually allocated for it, facing its sign — not on the avenue
     // around the corner because that road outranked its own street.
@@ -32032,12 +35676,18 @@ export function createGame(
         const look=Math.atan2(m.q.x-px,m.q.z-pz);
         return {x:px,z:pz,y:surfaceAt(px,pz,0)?.y??0,camYaw:look+Math.PI,facing:look};
       }
-      // A big collider or a wet reading must not send a named arrival
-      // to a generic road point down the block: standing in front of
-      // the door, outside every building, always beats that.
+      // A wet reading must not send a named arrival to a generic road
+      // point down the block: standing in front of the door, outside
+      // every building, always beats that. A big modeled collider is
+      // different — ignoring it here is how "Statue of Liberty" landed
+      // the player 19 m from the anchor, inside the pedestal walls,
+      // because the modeled core suppresses the mapped footprint this
+      // fallback used to check (2026-12-18).
       if (m) for (const out of [5,7,3.5,9,12]) for (const side of [0,3,-3,6,-6]) {
         const px=m.q.x+m.q.nx*out+m.q.nz*side, pz=m.q.z+m.q.nz*out-m.q.nx*side;
-        if (!loadedAt(px,pz) || buildingAt(px,pz)) continue;
+        if (!loadedAt(px,pz) || buildingAt(px,pz) || !isDry(px,pz)) continue;
+        if (!tilesNear(px,pz,40).every((tile) => tile.colliders.every((c) =>
+          (c.h ?? 4) < 6 || Math.hypot(c.x-px,c.z-pz) > c.r + 1.2))) continue;
         const look=Math.atan2(m.q.x-px,m.q.z-pz);
         return {x:px,z:pz,y:surfaceAt(px,pz,0)?.y??0,camYaw:look+Math.PI,facing:look};
       }
@@ -32062,43 +35712,7 @@ export function createGame(
         return { x: px, z: pz, y: 0.1, camYaw: look + Math.PI, facing: look };
       }
     }
-    // A landmark gets a viewing ring: open dry ground at a distance that
-    // frames it, camera looking at it — never inside the pedestal.
-    const ringRadii: Record<string, number[]> = {
-      liberty: [102, 88, 72, 58, 46], cyclone: [72, 56, 42], parachute: [56, 42, 32],
-      unisphere: [60, 46, 34], vessel: [50, 38, 28],
-      // The bowl wall rides at ~104 m; the old 95/75/58 ring landed the
-      // player inside Yankee Stadium with the camera in the geometry.
-      yankee: [158, 142, 128], "citi-field": [158, 142, 128], owtc: [185, 165, 145],
-    };
-    const anchor = LANDMARK_ANCHORS.find((a) => ringRadii[a.id] && Math.hypot(a.x - x, a.z - z) < 75);
-    if (anchor?.id === "citi-field" && loadedAt(anchor.x, anchor.z + 124)) {
-      // Not a viewing ring somewhere around the bowl: on the entrance
-      // carpet, facing the CITI FIELD portal and the turnstiles through
-      // it. Nobody should have to run the perimeter to find the gate.
-      const look = Math.atan2(anchor.x - anchor.x, (anchor.z + 103) - (anchor.z + 124));
-      return { x: anchor.x, z: anchor.z + 124, y: 0.12, camYaw: look + Math.PI, facing: look };
-    }
-    if (anchor) {
-      const radii = ringRadii[anchor.id] ?? [50];
-      for (const r of radii) {
-        const tries = Array.from({ length: 32 }, (_, i) => (i / 32) * Math.PI * 2)
-          .sort((a, b) => Math.abs(Math.atan2(Math.sin(a - 0.8), Math.cos(a - 0.8))) -
-            Math.abs(Math.atan2(Math.sin(b - 0.8), Math.cos(b - 0.8))));
-        for (const a of tries) {
-          const px = anchor.x + Math.cos(a) * r, pz = anchor.z + Math.sin(a) * r;
-          if (!clear(px, pz, 0)) continue;
-          const decked = tilesNear(px, pz, 40).some((tile) => tile.segments.some((seg) => {
-            if (Math.max(seg.ay, seg.by) < 3.4) return false;
-            const c = closestOnSegment(px, pz, seg.ax, seg.az, seg.bx, seg.bz);
-            return c.dist < seg.width / 2 + 3 && seg.ay + (seg.by - seg.ay) * c.t > 3.2;
-          }));
-          if (decked) continue;
-          const look = Math.atan2(anchor.x - px, anchor.z - pz);
-          return { x: px, z: pz, y: 0, camYaw: look + Math.PI, facing: look };
-        }
-      }
-    }
+    { const ring = ringArrival(); if (ring) return ring; }
     // A deck overhead: arrival under a viaduct is a last resort, not a
     // landing. Open sidewalk a few meters away always wins.
     const decks: Segment[] = [];
@@ -32136,9 +35750,20 @@ export function createGame(
       }
     }
     const fallback = streetPoint(x, z);
-    const point = best ?? (isDry(fallback.x, fallback.z)
-      ? { ...fallback, y: 0 }
-      : roads[0]
+    // Never a flooded or floating spawn: if every scored candidate
+    // failed, walk expanding rings for loaded, dry, building-free
+    // ground with a real surface before giving up to the road itself.
+    let ring: { x: number; z: number; y: number } | null = null;
+    if (!best) outer: for (const r of [0, 8, 16, 28, 45, 70, 110, 160]) {
+      for (let i = 0; i < (r ? 24 : 1); i++) {
+        const a = (i / 24) * Math.PI * 2;
+        const px = fallback.x + Math.cos(a) * r, pz = fallback.z + Math.sin(a) * r;
+        if (!clear(px, pz, 0)) continue;
+        const surf = validSurface(px, pz, 0);
+        if (surf && surf.y <= 3.2) { ring = { x: px, z: pz, y: surf.y }; break outer; }
+      }
+    }
+    const point = best ?? ring ?? (roads[0]
         ? { x: roads[0].x, z: roads[0].z, y: roads[0].y }
         : { ...fallback, y: 0 });
     const dx = x - point.x;
@@ -32171,10 +35796,15 @@ export function createGame(
       if (!tiles.has(key)) {
         let data = tileCache.get(key) ?? null;
         if (!data && options.fetchTile) {
-          try {
-            data = await options.fetchTile(t.tx, t.tz);
-          } catch {
-            data = null;
+          // A far jump is one tile, not a streamer queue: a transient
+          // upstream failure gets two more tries before the player is
+          // told the neighborhood would not load (2026-12-18 pass:
+          // Brooklyn, St. George, Apollo, Liberty, AMNH all failed on
+          // a single attempt).
+          for (let attempt = 0; attempt < 3 && !data; attempt++) {
+            if (attempt) await new Promise((r) => setTimeout(r, 1200 * attempt));
+            if (superseded()) return false;
+            try { data = await options.fetchTile(t.tx, t.tz); } catch { data = null; }
           }
         }
         if (superseded()) return false;
@@ -32253,6 +35883,7 @@ export function createGame(
           return false;
         } finally {
           travelingBuilds = Math.max(0, travelingBuilds - 1);
+          sweepSharedCaches();
         }
         if (superseded() || invalidated()) return false;
       }
@@ -32311,8 +35942,32 @@ export function createGame(
   const focusGame = () => {
     try { el.focus({ preventScroll: true }); } catch { /* focus is best-effort */ }
   };
+  /** P picks up the nearest thing in reach, directly. Pickup was in
+   * the game all along, but only as a card button: on a keyboard it
+   * took Tab to highlight it (when the card had more than one action)
+   * and Enter to confirm, F skipped a single-action card for the car,
+   * and the controls panel never said any of it (2026-12-18). One key,
+   * no card priority to fight — a trash can beside a shop door, a
+   * station entrance or a parked car is still the thing P takes. It
+   * dispatches the same paths the buttons do, bulky-hands rule and
+   * all: street trash cans, cones and loose items, room props and
+   * bottles, and things dropped in a station, train, bus or ferry. */
+  const pickupNearestItem = () => {
+    if (driving || swimming || climbState || cycloneRide || wheelRide) {
+      say("Nothing to pick up from here.");
+    } else if (interiorState) {
+      const { prop, bottle } = nearestChaos(interiorState);
+      if (prop) chaosAction("interior:grab-prop");
+      else if (bottle) chaosAction("interior:grab-bottle");
+      else say("Nothing close enough to pick up.");
+    } else if (transitState) {
+      if (nearestTransitProp()) gameplayAction("pickup-transit-prop");
+      else say("Nothing close enough to pick up.");
+    } else pickupStreetProp();
+    sendHud();
+  };
   const GAME_KEYS = new Set([
-    "KeyW", "KeyA", "KeyS", "KeyD", "KeyF", "KeyR", "KeyJ", "KeyK", "KeyG", "KeyT", "KeyH", "KeyM", "Enter", "Space",
+    "KeyW", "KeyA", "KeyS", "KeyD", "KeyF", "KeyR", "KeyJ", "KeyK", "KeyG", "KeyT", "KeyH", "KeyM", "KeyP", "Enter", "Space",
     "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ShiftLeft", "ShiftRight",
   ]);
   const onKeyDown = (e: KeyboardEvent) => {
@@ -32329,7 +35984,8 @@ export function createGame(
         focusGame();
       }
     }
-    if (e.code === "Space") doJump();
+    if (e.code === "Space" && !e.repeat && parachuteState?.phase === "freefall") openParachute();
+    else if (e.code === "Space" && !flightState && !parachuteState) doJump();
     if (e.code === "Tab" && !e.repeat) {
       const hud = transitHud();
       if (hud && hud.actions.length > 1) {
@@ -32347,13 +36003,14 @@ export function createGame(
       else toggleCar();
     }
     if (e.code === "KeyR" && !e.repeat && driving) resetCarToRoad();
-    if (!e.repeat && started) {
+    if (!e.repeat && started && !flightState && !parachuteState) {
       if (e.code === "KeyJ") attack("punch");
       else if (e.code === "KeyK") attack("kick");
       else if (e.code === "KeyG") useItem();
       else if (e.code === "KeyT") throwItem();
       else if (e.code === "KeyH") horn();
       else if (e.code === "KeyM") cycleRadio();
+      else if (e.code === "KeyP") pickupNearestItem();
     }
     // Held means held. A 380 ms grace after every keydown kept the
     // player walking after the key came up, which compounded with the
@@ -32665,19 +36322,25 @@ export function createGame(
       notice, setback, setbackDetail,
       fare: fareState ? { phase: fareState.phase, label: fareState.label, seconds: Math.max(0, fareState.seconds), dist: Math.hypot(fareState.x - pos.x, fareState.z - pos.z), x: fareState.x, z: fareState.z }
         : deliveryState ? { phase: "delivery" as const, label: `${deliveryState.label} · $${deliveryState.pay}`, seconds: Math.max(0, deliveryState.seconds), dist: Math.hypot(deliveryState.x - pos.x, deliveryState.z - pos.z), x: deliveryState.x, z: deliveryState.z } : null,
-      swimming, swimEnergy, sickSeconds: Math.ceil(impairment.sickT),
+      swimming, swimEnergy, sickSeconds: Math.ceil(impairment.sickT), cleanliness: cleanliness(),
       controls: {
-        move: !downState && ballparkMoment?.kind !== "bases" && !driving && !wheelRide && transitState?.kind !== "tram" && cycloneRide?.phase !== "riding" && cycloneRide?.phase !== "boarding",
-        fight: !downState && !driving && !cycloneRide && !wheelRide,
-        jump: !downState && !driving && !cycloneRide && !wheelRide && !swimming,
-        run: !downState && !driving && !cycloneRide && transitState?.kind !== "tram",
+        move: !downState && !climbState && ballparkMoment?.kind !== "bases" && (!driving || !!flightState) && !wheelRide && transitState?.kind !== "tram" && cycloneRide?.phase !== "riding" && cycloneRide?.phase !== "boarding",
+        fight: !downState && !driving && !flightState && !parachuteState && !cycloneRide && !wheelRide,
+        jump: !downState && !climbState && !driving && !flightState && !parachuteState && !cycloneRide && !wheelRide && !swimming,
+        run: !downState && !climbState && !driving && !flightState && !parachuteState && !cycloneRide && transitState?.kind !== "tram",
       },
       season: { mode: seasonMode, theme: seasonTheme() },
       fair: (() => { const f = fairToday(); return { name: f.name, x: fairCenter?.x ?? f.x, z: fairCenter?.z ?? f.z, active: f.active }; })(),
+      closures: rideClosures(),
+      flight: flightState ? {
+        phase: flightState.phase, altitudeFt: Math.round(flightState.y * 3.28084),
+        speedKt: Math.round(flightState.speed * 1.94384),
+        heading: flightState.heading, airport: flightState.airport.id,
+      } : null,
       radio: driving && !driving.vehicleType && radioStation >= 0 ? RADIO_NAMES[radioStation] ?? null : null,
       opportunity: nearestOpportunity(),
       enclosed: !!interiorState || transitState?.kind === "station" || transitState?.kind === "train",
-      restorable: !interiorState && !transitState && !cycloneRide && !wheelRide &&
+      restorable: !interiorState && !transitState && !flightState && !parachuteState && !cycloneRide && !wheelRide &&
         !swimming && !climbState && !downState,
     });
   };
@@ -32736,6 +36399,7 @@ export function createGame(
         if (keyActive("KeyE")) camYaw -= dt * 1.9;
       }
       const mag = Math.min(1, Math.hypot(ix, iy));
+      flightInput.x = ix; flightInput.y = iy;
       if (cycloneRide?.phase === "station" && mag > 0.35) endCyclone();
       if (seatState && mag > 0.35) standUp(); // moving stands you up first
       if (handholdState && mag > 0.35) handholdState = null; // moving lets go first
@@ -32748,7 +36412,7 @@ export function createGame(
       const running = runHeld || keys.has("ShiftLeft") || keys.has("ShiftRight");
       let targetSpeed = 0;
       const ridingTransit = transitState?.kind === "tram";
-      if (started && ballparkMoment?.kind !== "bases" && !driving && !takeover && !ridingTransit && !cycloneRide && !wheelRide && !seatState && !handholdState && mag > 0.08) {
+      if (started && !flightState && !parachuteState && !climbState && ballparkMoment?.kind !== "bases" && !driving && !takeover && !ridingTransit && !cycloneRide && !wheelRide && !seatState && !handholdState && mag > 0.08) {
         const angle = Math.atan2(ix, -iy);
         const buzz = impairmentLevel();
         const dir = viewYaw - angle + (reduced ? 0 : Math.sin(elapsed * 1.6) * 0.16 * buzz + Math.sin(elapsed * 4.3) * 0.05 * buzz);
@@ -32783,14 +36447,21 @@ export function createGame(
           facing += diff * Math.min(1, dt * 12);
           syncRoofRide(true);
         } else {
-        pos.x += vx * targetSpeed * dt;
-        pos.z += vz * targetSpeed * dt;
+        // Substeps capped near 0.18 m: a sprint on a slow frame moves
+        // 0.43 m, wider than a railing's 0.42 m collision radius, so
+        // one step could land past a fort wall or bridge rail without
+        // ever touching it.
+        const footSteps = Math.min(4, Math.max(1, Math.ceil(targetSpeed * dt / 0.18)));
+        for (let i = 0; i < footSteps; i++) {
+          pos.x += vx * targetSpeed * dt / footSteps;
+          pos.z += vz * targetSpeed * dt / footSteps;
+          collide();
+        }
         const want = Math.atan2(vx, vz);
         let diff = want - facing;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
         facing += diff * Math.min(1, dt * 12);
-        collide();
         keepOnBuiltGround(pos, prevX, prevZ);
         let surface = validSurface(pos.x, pos.z, groundY);
         if (swimming && surface) {
@@ -32832,12 +36503,16 @@ export function createGame(
       const enclosedNow = transitState?.kind === "station" || transitState?.kind === "train" || !!interiorState;
       if (enclosedNow) densityTimer = 2.2; else updateDensity(dt);
       if (!enclosedNow) updateTraffic(dt);
-      if (!driving && !seatState && !roofRide) collideGameplay(); // buses and riders moved too; nobody passes through a standing player
+      if (!driving && !flightState && !parachuteState && !seatState && !roofRide) collideGameplay(); // buses and riders moved too; nobody passes through a standing player
       updateTakeover(dt);
       updateBallpark(dt);
       updateBallplayers(dt);
       updateGardenShot(dt);
       updateGameplay(dt);
+      if (!enclosedNow) updateRide(dt);
+      updateFlight(dt);
+      updateParachute(dt);
+      updateDepartingPlane(dt);
       if (!enclosedNow) {
         const fastest = driving ? Math.hypot(driving.vx, driving.vz) : 0;
         // Driving keeps anti-tunnel substeps. On foot, a slow frame must
@@ -32848,7 +36523,7 @@ export function createGame(
         for (let i = 0; i < steps; i++) {
           const carPrev = driving ? { x: driving.x, z: driving.z, rot: driving.rot, vx: driving.vx, vz: driving.vz } : null;
           physicsStep(dt / steps);
-          if (driving && carPrev) collideDrivenPeople(carPrev);
+          if (driving && carPrev && rideKinematicCar() !== driving) collideDrivenPeople(carPrev);
           if (driving && carPrev) {
             keepOnBuiltGround(driving, carPrev.x, carPrev.z, driving);
             if (clampRegion(driving, 5)) {
@@ -32899,7 +36574,7 @@ export function createGame(
       }
       footStuckCool = Math.max(0, footStuckCool - dt);
       {
-        const footInput = started && !driving && !interiorState && !transitState && !swimming &&
+        const footInput = started && !driving && !parachuteState && !interiorState && !transitState && !swimming &&
           !roofRide && !seatState && !cycloneRide && !wheelRide && mag > 0.35 && pos.y <= 0.05;
         if (footInput && Math.hypot(pos.x - prevX, pos.z - prevZ) < dt * 0.3) footStuckT += dt;
         else footStuckT = Math.max(0, footStuckT - dt * 2);
@@ -33038,6 +36713,7 @@ export function createGame(
         }
       } else if (player.root.rotation.z !== 0) player.root.rotation.set(0, facing, 0);
       if (!driving && !cycloneRide) applyGameplayPose();
+      applyParachutePose();
       blob.position.set(pos.x, groundY + 0.035, pos.z);
       const lift = Math.min(1, pos.y / 1.5);
       blob.scale.setScalar(1 - lift * 0.38);
@@ -33052,6 +36728,7 @@ export function createGame(
         } : null,
         speedNow,
       );
+      updateDogs(dt);
       if (!enclosedNow) updateProps(dt);
       updatePersonReactions(dt);
       if (!enclosedNow) effects.update(dt);
@@ -33074,7 +36751,7 @@ export function createGame(
         while (diff < -Math.PI) diff += Math.PI * 2;
         camYaw += diff * Math.min(1, dt * 1.6);
       }
-      const target = new THREE.Vector3(pos.x, groundY + pos.y + (driving ? 2.1 : transitState?.kind === "train" || transitState?.kind === "bus" ? 1.68 : transitState || interiorState ? 2.05 : 2.5), pos.z);
+      const target = new THREE.Vector3(pos.x, groundY + pos.y + (parachuteState?.phase === "canopy" ? 3.1 : driving ? 2.1 : transitState?.kind === "train" || transitState?.kind === "bus" ? 1.68 : transitState || interiorState ? 2.05 : 2.5), pos.z);
       // Every vehicle answers the same pinch, scroll and +/- zoom as
       // walking (cameraStability.ts): no pinned two-wheeler distance,
       // no car/bus floor eating zoom-in.
@@ -33088,6 +36765,8 @@ export function createGame(
         : interiorState ? Math.min(zoomDist, interiorState.h > 8 ? 10 : 6.5)
         : cycloneRide ? vehicleCameraDistance("cyclone", zoomDist)
         : wheelRide ? vehicleCameraDistance("wheel", zoomDist)
+        : flightState ? vehicleCameraDistance("plane", zoomDist)
+        : parachuteState ? Math.min(30, Math.max(12, zoomDist * 1.45))
         : driving?.bus ? vehicleCameraDistance("bus", zoomDist)
         : driving?.vehicleType ? vehicleCameraDistance("two-wheeler", zoomDist)
         : driving ? vehicleCameraDistance("car", zoomDist) : zoomDist;
@@ -33124,7 +36803,7 @@ export function createGame(
         }
       }
       let dist = wantDist;
-      if (!transitState && !interiorState && !cycloneRide) {
+      if (!transitState && !interiorState && !cycloneRide && !flightState && !parachuteState) {
         // Continuous camera collision. Discrete 0.6 m samples popped the
         // view in steps and flip-flopped at wall edges — the Penn Station
         // jitter — and poles, trees and globes were not collided at all,
@@ -33334,6 +37013,12 @@ export function createGame(
         camera.position.z = st.cz - dx * solved.u + dz * solved.v;
         camera.position.y = solved.y;
       }
+      if (!interiorState && !transitState) {
+        // Zooming out never goes under the ground the camera is over
+        // (Prospect Park), nor under a deck it has pulled back across.
+        const under = surfaceAt(camera.position.x, camera.position.z, groundY);
+        camera.position.y = Math.max(camera.position.y, (under?.y ?? 0) + 0.7, 0.7);
+      }
       camera.lookAt(target.x + shakeX * 0.4, target.y + shakeY * 0.4, target.z);
       if (!reduced && impairmentLevel() > 0.05) {
         const buzz = impairmentLevel();
@@ -33357,28 +37042,62 @@ export function createGame(
         // inside the 1,100 m sky sphere, so selecting a bus turned the
         // sky black. Only underground/interiors shrink the far plane.
         const underground = transitState?.kind === "station" || transitState?.kind === "train" || !!interiorState;
-        const inVehicle = transitState?.kind === "bus" || transitState?.kind === "tram";
         // Outdoors the near plane follows the camera distance: at normal
         // walking distance it sits near 1.6 m instead of 0.55 m, roughly
         // tripling depth precision on the background towers that flickered,
         // and only comes in when the camera is genuinely hugging a wall.
         // Quantized so easing camera distance never pumps the projection.
         const streetNear = Math.round(THREE.MathUtils.clamp(dist * 0.32, 0.35, 1.6) * 10) / 10;
-        const near = underground || inVehicle ? 0.12 : streetNear;
-        const far = underground ? 560 : 1250; // sky sphere is 1,100 m
+        // Flight is one budget (altitudeView.ts): horizontal haze the
+        // streamer can actually furnish, the far plane and sky moved out
+        // behind it in that order, and the near plane spent on depth
+        // precision below. The tram cabin affords double the bus's near
+        // plane, which is the same river-and-streets flicker from 75 m.
+        const altitudeNow = flightState?.y ?? parachuteState?.y;
+        const flightView = altitudeNow != null ? flightViewBudget(LOAD_RADIUS, altitudeNow, dist) : null;
+        if (flightView && scene.fog instanceof THREE.Fog) {
+          scene.fog.near = flightView.fogNear;
+          scene.fog.far = flightView.fogFar;
+        }
+        sky.scale.setScalar(flightView?.skyScale ?? 1);
+        stars.scale.setScalar(flightView?.skyScale ?? 1);
+        const near = underground || transitState?.kind === "bus" ? 0.12
+          : transitState?.kind === "tram" ? TRAM_NEAR
+          : flightView ? flightView.near : streetNear;
+        const far = underground ? 560 : flightView ? flightView.far : 1250; // street sky sphere is 1,100 m
         if (camera.near !== near || camera.far !== far) {
           camera.near = near; camera.far = far; camera.updateProjectionMatrix();
         }
       }
 
       const sunDir = sunDirection;
-      if (!enclosedNow && (Math.hypot(pos.x - shadowCenter.x, pos.z - shadowCenter.z) > (phone ? 36 : 8) || shadowDirty)) {
+      // A plane or tram shadows the ground, not its own altitude: the
+      // box widens, its far plane and bias follow, and it re-renders
+      // after real travel instead of every 8 m at 50 m/s
+      // (altitudeView.ts). On the street this is the old budget exactly.
+      const shadowAltitude = flightState ? flightState.y
+        : parachuteState ? parachuteState.y
+        : transitState?.kind === "tram" ? groundY : 0;
+      const shadowBudget = altitudeShadowBudget(shadowAltitude, phone || lowPower);
+      const shadowParamsChanged = sun.shadow.camera.right !== shadowBudget.half ||
+        sun.shadow.camera.far !== shadowBudget.far;
+      if (!enclosedNow && (Math.hypot(pos.x - shadowCenter.x, pos.z - shadowCenter.z) > shadowBudget.moveAt || shadowDirty || shadowParamsChanged)) {
+        if (shadowParamsChanged) {
+          sun.shadow.camera.left = -shadowBudget.half;
+          sun.shadow.camera.right = shadowBudget.half;
+          sun.shadow.camera.top = shadowBudget.half;
+          sun.shadow.camera.bottom = -shadowBudget.half;
+          sun.shadow.camera.far = shadowBudget.far;
+          sun.shadow.normalBias = shadowBudget.normalBias;
+          sun.shadow.camera.updateProjectionMatrix();
+        }
         // Snapped to a grid, so the static shadow map never shimmers a
         // texel at a time as the player walks.
-        shadowCenter = { x: Math.round(pos.x / 8) * 8, z: Math.round(pos.z / 8) * 8 };
+        shadowCenter = { x: Math.round(pos.x / shadowBudget.snap) * shadowBudget.snap, z: Math.round(pos.z / shadowBudget.snap) * shadowBudget.snap };
         shadowDirty = false;
-        sun.position.set(shadowCenter.x + sunDir.x, groundY + sunDir.y, shadowCenter.z + sunDir.z);
-        sun.target.position.set(shadowCenter.x, groundY, shadowCenter.z);
+        const shadowY = shadowAltitude > 0 ? 0 : groundY;
+        sun.position.set(shadowCenter.x + sunDir.x, shadowY + sunDir.y, shadowCenter.z + sunDir.z);
+        sun.target.position.set(shadowCenter.x, shadowY, shadowCenter.z);
         renderer.shadowMap.needsUpdate = true;
       }
       sky.position.set(pos.x, groundY, pos.z);
@@ -33388,7 +37107,17 @@ export function createGame(
         ring.scale.setScalar(1 + Math.sin(elapsed * 3.2) * 0.12);
       }
       signTimer += dt;
-      if (!enclosedNow && (signTimer > (phone ? 0.85 : 0.5) || signsDirty)) {
+      // Name pills are depth-test-free sidewalk detail within 58 m
+      // horizontally; from a plane or the tram they popped in and out
+      // under the wing every refresh. The city keeps its names for the
+      // street, where they can be read.
+      const altitudeDetailOff = (flightState != null && flightState.y > 45) ||
+        (parachuteState != null && parachuteState.y > 45) ||
+        (transitState?.kind === "tram" && groundY > 40);
+      if (altitudeDetailOff) {
+        for (const sprite of shownSigns) sprite.visible = false;
+        signsDirty = true; // repainted fresh on the way back down
+      } else if (!enclosedNow && (signTimer > (phone ? 0.85 : 0.5) || signsDirty)) {
         signTimer = 0;
         refreshSigns(pos.x, pos.z);
         // Stuck recovery: a tile that streamed in around the player, or a
@@ -33412,6 +37141,7 @@ export function createGame(
         const under = (transitState?.kind === "station" && !stationVisual?.elevated) || (transitState?.kind === "train" && trainRideY < -1) || !!interiorState;
         renderer.setClearColor(under ? 0x191611 : 0x000000);
         for (const tile of tiles.values()) tile.group.visible = !under;
+        for (const group of aerialTiles.values()) group.visible = !under;
         sky.visible = !under; river.visible = !under; ground.visible = !under;
         if (under) stars.visible = false;
         for (const mesh of Object.values(pedParts)) mesh.visible = !under;
@@ -33489,7 +37219,12 @@ export function createGame(
       // 17.4 ms sits just over a 60 Hz interval and well under the 19 ms
       // degrade line, so the two cannot flap; panels and teleports, whose
       // frames prove nothing, do not count toward recovery.
-      if (pixelRatio < pixelRatioHome && frameEma < 17.4 && !uiHold && teleportInFlight === 0) {
+      // Recovery waits for the ground: a flight that degraded pixels
+      // under streaming load, sped up, climbed back and slowed again
+      // changed its own sharpness every few seconds, which reads as
+      // flicker all by itself. Sustained slowness still degrades.
+      if (pixelRatio < pixelRatioHome && frameEma < 17.4 && !uiHold && teleportInFlight === 0 &&
+          !flightState && !parachuteState && transitState?.kind !== "tram") {
         recoveryTimer += dt;
         if (recoveryTimer > 4) {
           recoveryTimer = 0;
@@ -33525,6 +37260,8 @@ export function createGame(
       // game must not leave the old city's tiles, sounds or GPU context
       // holding their seats.
       for (const tile of [...tiles.values()]) unloadTile(tile);
+      for (const key of [...aerialTiles.keys()]) removeAerialTile(key);
+      endParachuteClean();
       audio.close();
       renderer.dispose();
       renderer.forceContextLoss();
@@ -33586,14 +37323,14 @@ export function createGame(
       // offset proved inside a loaded footprint returns to its mapped
       // road, and session state survives the refresh.
       const coneSpawns = constructionTrafficConeSpawns(
-        data.construction.flatMap((work) => work.lines), pos, 300)
+        data.construction.flatMap((work) => work.lines), pos, 190)
         .flatMap((spawn) => {
           if (!buildingAt(spawn.x, spawn.z)) return [spawn];
           return spawn.roadX != null && spawn.roadZ != null &&
             !buildingAt(spawn.roadX, spawn.roadZ)
             ? [{ ...spawn, x: spawn.roadX, z: spawn.roadZ }] : [];
         })
-        .slice(0, 240);
+        .slice(0, 160);
       constructionCones = reconcileTrafficCones(constructionConeMemory, coneSpawns,
         (x, z) => surfaceAt(x, z, 0)?.y ?? 0);
       constructionConeMesh = null;
@@ -33630,6 +37367,8 @@ export function createGame(
     horn: () => { horn(); sendHud(); },
     cycleRadio: () => { cycleRadio(); sendHud(); },
     transitAction: (id) => { transitAction(id); sendHud(); },
+    startRide: (plan) => { const ok = startRide(plan); sendHud(); return ok; },
+    rideActive: () => !!rideState,
     setJoystick: (x, y) => { joystick.x = x; joystick.y = y; },
     setRun: (run) => { runHeld = run; },
     jump: doJump,
@@ -33641,7 +37380,13 @@ export function createGame(
       setCameraDistance(stepCameraDistance(camDist, direction));
       lookHoldUntil = performance.now() + 2600;
     },
-    setPedals: (gas, brake) => { pedals.gas = gas; pedals.brake = brake; },
+    setPedals: (gas, brake) => {
+      pedals.gas = gas; pedals.brake = brake;
+      // A deliberate tap is still a pedal press, even if iOS delivers the
+      // down/up between rendered frames. Brake cancels the buffer.
+      if (gas) gasTapUntil = performance.now() + 180;
+      if (brake) gasTapUntil = 0;
+    },
     setBeacon: (target) => {
       if (target) { beacon.position.set(target.x, 0, target.z); beacon.visible = true; }
       else beacon.visible = false;
@@ -33774,6 +37519,10 @@ export function createGame(
         buses: buses.map((b) => ({ dist: b.dist, speed: b.speed, atStop: b.atStop, nextStop: b.nextStop })),
         dry: isDry(pos.x, pos.z),
         tileChurn: { installs: tileInstalls, unloads: tileUnloads },
+        aerialTiles: [...aerialTiles.keys()],
+        flight: flightState ? { phase: flightState.phase, x: flightState.x, z: flightState.z, y: flightState.y, heading: flightState.heading, speed: flightState.speed } : null,
+        parachute: parachuteState ? { phase: parachuteState.phase, x: parachuteState.x, z: parachuteState.z, y: parachuteState.y, vy: parachuteState.vy, heading: parachuteState.heading, surfaceY: parachuteState.surfaceY } : null,
+        departingPlane: departingPlane ? { x: departingPlane.x, z: departingPlane.z, y: departingPlane.y, airport: departingPlane.airport.id } : null,
         budget: {
           phone, maxTiles: MAX_TILES, loadRadius: LOAD_RADIUS, pixelRatio,
           tileCache: tileCache.size, signs: signCache.size,

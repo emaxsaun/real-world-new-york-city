@@ -146,6 +146,9 @@ export const STREET_FOOD_RISK: Record<string, { base: number; step: number; cap:
   "frozen-bagel": { base: 0.02, step: 0.01, cap: 0.08 },
   snack: { base: 0.015, step: 0.008, cap: 0.06 },
   coffee: { base: 0.01, step: 0.005, cap: 0.04 },
+  "honey-peanuts": { base: 0.02, step: 0.01, cap: 0.08 },
+  "honey-almonds": { base: 0.02, step: 0.01, cap: 0.08 },
+  "honey-cashews": { base: 0.02, step: 0.01, cap: 0.08 },
 };
 
 export function streetFoodOdds(id: string, streak: number): number {

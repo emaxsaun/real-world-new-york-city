@@ -126,7 +126,7 @@ export const TRAFFIC_CONE_PICKUP_RANGE = 3.4;
  * DOT commonly carries several permits for one block; at Times Square
  * on 2026-12-17, 90 records described 32 segments and stacked as
  * many as ten identical cones in one place. */
-export const TRAFFIC_CONE_MIN_SPACING = 4.5;
+export const TRAFFIC_CONE_MIN_SPACING = 6.5;
 
 export function trafficConeSpawnId(context: string, x: number, z: number): string {
   return `${context}:${Math.round(x * 2) / 2},${Math.round(z * 2) / 2}`;
@@ -184,7 +184,7 @@ export function constructionTrafficConeSpawns(
     const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
     const dx = (b[0] - a[0]) / len;
     const dz = (b[1] - a[1]) / len;
-    for (let d = 4; d < len; d += 11) {
+    for (let d = 5; d < len; d += 15) {
       const roadX = a[0] + dx * d;
       const roadZ = a[1] + dz * d;
       const x = roadX - dz * 3.4;

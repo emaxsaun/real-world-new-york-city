@@ -53,7 +53,7 @@ function lastWeekday(year: number, month: number, weekday: number): number {
   return last.getUTCDate() - ((last.getUTCDay() - weekday + 7) % 7);
 }
 
-function computedHoliday(date: string): string | null {
+export function computedHoliday(date: string): string | null {
   const [year = 2026, month = 1, day = 1] = date.split("-").map(Number);
   const fixed: Record<string, string> = {
     "1-1": "New Year's Day", "2-12": "Lincoln's Birthday", "6-19": "Juneteenth",
@@ -144,12 +144,22 @@ interface EspnEvent {
 }
 
 export async function getLiveCityData(x: number, z: number) {
-  const lat = ORIGIN.lat - z / METERS_PER_LAT;
-  const lon = ORIGIN.lon + x / METERS_PER_LON;
   const today = nyDate();
   const areaKey = `${Math.round(x / 600)}:${Math.round(z / 600)}`;
+  // Cache identity matches query scope (Claude 2.3 / Manus live feeds):
+  // every point-dependent loader queries the deterministic centre of
+  // the cell its key names, never the first caller's precise point.
+  // Weather does not vary at 600 m, so its cell is 3 km; radius feeds
+  // widen by the cell half-diagonal so no caller loses coverage.
+  const centre = (cell: number) => ({ x: Math.round(x / cell) * cell, z: Math.round(z / cell) * cell });
+  const cell600 = centre(600);
+  const lat600 = ORIGIN.lat - cell600.z / METERS_PER_LAT;
+  const lon600 = ORIGIN.lon + cell600.x / METERS_PER_LON;
+  const weatherCell = centre(3000);
+  const lat = ORIGIN.lat - weatherCell.z / METERS_PER_LAT;
+  const lon = ORIGIN.lon + weatherCell.x / METERS_PER_LON;
 
-  const weatherPromise = cached(`weather:${areaKey}`, 5 * 60_000, async () => {
+  const weatherPromise = cached(`weather:${weatherCell.x}:${weatherCell.z}`, 5 * 60_000, async () => {
     const at = `latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&timezone=America%2FNew_York`;
     const [forecast, air, nws] = await Promise.all([
       fetchJson<{
@@ -207,7 +217,7 @@ export async function getLiveCityData(x: number, z: number) {
       const sx = (station.lon - ORIGIN.lon) * METERS_PER_LON;
       const sz = -(station.lat - ORIGIN.lat) * METERS_PER_LAT;
       const s = byId.get(station.station_id);
-      if (!s || Math.hypot(sx - x, sz - z) > 3200) return [];
+      if (!s || Math.hypot(sx - cell600.x, sz - cell600.z) > 3650) return [];
       return [{
         name: station.name,
         bikes: s.num_bikes_available,
@@ -226,7 +236,7 @@ export async function getLiveCityData(x: number, z: number) {
   const constructionPromise = cached(`construction:${areaKey}:${today}`, 60 * 60_000, async () => {
     const params = new URLSearchParams({
       "$limit": "90",
-      "$where": `within_circle(the_geom,${lat},${lon},1100) AND work_start_date <= '${today}T00:00:00' AND work_end_date >= '${today}T00:00:00'`,
+      "$where": `within_circle(the_geom,${lat600},${lon600},1550) AND work_start_date <= '${today}T00:00:00' AND work_end_date >= '${today}T00:00:00'`,
     });
     const rows = await fetchJson<SocrataRow[]>(`https://data.cityofnewyork.us/resource/i6b5-j7bu.json?${params}`);
     return rows.flatMap((row) => {
@@ -376,7 +386,7 @@ export async function getLiveCityData(x: number, z: number) {
   });
 
   const nearbyPromise = cached(`nearby:${areaKey}:${today}`, 20 * 60_000,
-    () => getNearbyFeeds(x, z, today, (n) => nyDate(-n)));
+    () => getNearbyFeeds(cell600.x, cell600.z, today, (n) => nyDate(-n)));
   const [weather, tide, citi, construction, events, filmShoots, sports, transitAlerts, nearby] = await Promise.all([
     weatherPromise, tidePromise, citiPromise, constructionPromise,
     eventsPromise, filmPromise, sportsPromise, alertsPromise, nearbyPromise,

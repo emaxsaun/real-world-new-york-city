@@ -143,11 +143,13 @@ export function stableExteriorDistance(
   // threshold sits above float noise; a position jump is a teleport,
   // never a walk.
   const last = state.lastView;
-  state.lastView = view ? { ...view } : undefined;
   const turned = !!(view && last &&
     (Math.abs(Math.atan2(Math.sin(view.yaw - last.yaw), Math.cos(view.yaw - last.yaw))) > 0.00005 ||
       Math.abs(view.pitch - last.pitch) > 0.00005 ||
       Math.hypot(view.x - last.x, view.z - last.z) > 4));
+  // Updated in place after comparison: no per-frame view copies.
+  if (view) { if (state.lastView) Object.assign(state.lastView, view); else state.lastView = { ...view }; }
+  else state.lastView = undefined;
   state.sinceTurn = turned ? 0 : (state.sinceTurn ?? Infinity) + step;
   // Inside the window the distance is exactly the player's zoom
   // clamped by the wall behind them, every frame — so when the window
@@ -298,7 +300,7 @@ export function climbFramingDistance(framing: number, chosen: number): number {
 
 export type VehicleCameraKind =
   | "two-wheeler" | "car" | "bus" | "ferry"
-  | "train" | "tram" | "transit-bus" | "cyclone" | "wheel";
+  | "train" | "tram" | "transit-bus" | "cyclone" | "wheel" | "plane";
 
 /** Verified framing at the default zoom, and the closest/widest honest
  * camera for that vehicle. Cabins stay cabins; a bus still fits. */
@@ -312,6 +314,7 @@ export const VEHICLE_CAMERA: Record<VehicleCameraKind, { min: number; framing: n
   "transit-bus": { min: 2.2, framing: 3.6, max: 5.4 },
   cyclone: { min: 4.5, framing: 7.5, max: 15 },
   wheel: { min: 7, framing: 13, max: 24 },
+  plane: { min: 10, framing: 21, max: 40 },
 };
 
 /** Vehicle zoom parity (2026-12-17): two-wheelers were pinned at 7.5 m

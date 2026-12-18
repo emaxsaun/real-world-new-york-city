@@ -9,7 +9,8 @@
     "build": "bun ./client/build.mjs",
     "start": "bun server/src/index.ts",
     "dev": "bun run build && bun --watch server/src/index.ts",
-    "typecheck": "tsc --noEmit -p client/tsconfig.json && tsc --noEmit -p server/tsconfig.json"
+    "typecheck": "tsc --noEmit -p client/tsconfig.json && tsc --noEmit -p server/tsconfig.json",
+    "test": "bun tests/guards.check.ts"
   },
   "dependencies": {
     "@tanstack/react-query": "5.100.10",

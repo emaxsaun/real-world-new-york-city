@@ -153,6 +153,19 @@ was taken. CC BY-SA derivatives keep their license.
 - New 42nd Street Building above the Todd Haimes Theatre — Beyond My Ken, 2010, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:New_42nd_Street_Building.jpg
 - Grand Central Terminal, 42nd Street front — Fcb981, 2008, CC BY-SA 3.0 — https://commons.wikimedia.org/wiki/File:Grand_central_Station_Outside_Night.jpg
 
+## Driving routes and cab fares
+
+Yellow-cab, rideshare and GPS routes are real driving routes over
+OpenStreetMap from the public OSRM demo server
+(https://github.com/Project-OSRM/osrm-backend/wiki/Demo-server), used
+for explicit player requests only, serialized under one request a
+second and cached. Map data (c) OpenStreetMap contributors (ODbL);
+routing by OSRM. Yellow-cab fares follow the NYC TLC meter
+(https://www.nyc.gov/site/tlc/passengers/taxi-fare.page, read
+2026-12-18) including rush, overnight, holiday and congestion
+surcharges; rideshare prices are a labelled in-game estimate, not a
+real app quote.
+
 ## Software
 
 Bun, React, TanStack Query, three.js, Drizzle ORM, Zod, Tailwind CSS and

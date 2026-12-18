@@ -127,6 +127,27 @@ respawn somewhere else in the city with everything reset.
   Out NYC, vacant-storefront aggregates, restrooms, privately owned
   public spaces, litter baskets, beaches, facilities, Open Streets and
   schools. Failed feeds are absent and stale feeds keep their own dates.
+- **Scenic Route GPS** — hail a yellow cab (real TLC meter), order a
+  rideshare estimate, or hop into a car and drive free, routed over real
+  streets with scenic/fastest choices, rush/holiday pricing, aggressive
+  New York lane changes, red lights, fair/closure detours, crashed-bike
+  dodges, speed-up options, take-the-wheel and resume. Subway and bus
+  stay manual: wait, ride, get off at your stop.
+- **Dogs, cats and street life** — leashed dogs with owners you can pet,
+  feed, attack or call out; poop most owners bag and some leave (step
+  in it for points, clean it for karma, pick it up and throw it);
+  bodega cats you can feed, park chess, pizza rats, pigeon feeding,
+  Mister Softee trucks with an original jingle, Nuts 4 Nuts carts,
+  stoop sitters and sales, shoe shine, alternate-side signs, cart
+  steam, summer hydrants and rain doormen.
+- **Flight school** — JFK and LaGuardia discovery flights with an
+  instructor: real runway takeoff/landing, manual flight-stick sense
+  (W nose down, S climb), scenic autopilot, and a parachute out with
+  automatic canopy. An absolute envelope keeps safe altitude over every
+  building and high, quiet distance from the 9/11 Memorial; ATC
+  warnings, fines and suspension exact the consequences. Altitude LOD
+  keeps dense Manhattan standing as mapped massing while full tiles
+  stream.
 - **Address teleport** — type any NYC address, corner, or place name and
   spawn on the sidewalk facing it. Locked while wanted, obviously.
 
@@ -184,7 +205,7 @@ server/   Bun HTTP server, action API, OSM tile pipeline, live feeds
   Landmark photographs stream at half size — about 22% of the original
   bytes — and only the nearest fronts upgrade to full size when you are
   close enough to see the difference.
-- **Hardening pass.** Code audits were
+- **Hardening pass.** External code audits were
   reviewed finding by finding; the real issues were ported into the
   current code rather than applied as a stale patch, then regression-
   tested citywide. That pass covered save-state validation, geometry and
@@ -255,7 +276,7 @@ door in the city.
 
 Next, eventually:
 
-- Flying planes.
+- Expanding flight beyond discovery lessons.
 - Multiplayer — hundreds of people in one instance of New York causing
   havoc. The hardening pass and the single-instance Render shape
   (persistent disk, health check, one SQLite writer) are groundwork for

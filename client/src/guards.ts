@@ -39,29 +39,81 @@ function polygonArea(pts: [number, number][]): number {
  * over levels), min_height kept below the roof (an inverted extrusion
  * otherwise), and places, props and roads with non-finite geometry
  * left out. Real records pass through untouched. */
+/** A ring with any non-finite vertex is dropped whole (Claude 2.5 /
+ * Manus sanitation): skipping the bad pair invents a chord the server
+ * already refuses, and returning the raw array let density/pizza-run
+ * consumers read the invalid coordinates anyway. Repeated closing
+ * vertices are canonicalized so Three.js triangulation indices line up
+ * with the arrays roof lookup reads (legacy courtyard rings). */
+export function cleanRing(flat: number[]): [number, number][] | null {
+  if (!Array.isArray(flat) || flat.length < 6 || flat.length % 2) return null;
+  const pts: [number, number][] = [];
+  for (let i = 0; i + 1 < flat.length; i += 2) {
+    const x = flat[i], z = flat[i + 1];
+    if (!isFiniteNumber(x) || !isFiniteNumber(z)) return null;
+    const last = pts[pts.length - 1];
+    if (!last || last[0] !== x || last[1] !== z) pts.push([x, z]);
+  }
+  while (pts.length > 1) {
+    const a = pts[0] as [number, number], b = pts[pts.length - 1] as [number, number];
+    if (a[0] !== b[0] || a[1] !== b[1]) break;
+    pts.pop();
+  }
+  return pts.length >= 3 ? pts : null;
+}
+const segCross = (a: [number,number], b: [number,number], c: [number,number], d: [number,number]) => {
+  const o = (p: [number,number], q: [number,number], r: [number,number]) =>
+    (q[0]-p[0])*(r[1]-p[1]) - (q[1]-p[1])*(r[0]-p[0]);
+  const d1=o(c,d,a), d2=o(c,d,b), d3=o(a,b,c), d4=o(a,b,d);
+  return ((d1>0)!==(d2>0)) && ((d3>0)!==(d4>0)) && d1!==0 && d2!==0 && d3!==0 && d4!==0;
+};
+/** Non-adjacent edges crossing: Three.js returns a partial roof without
+ * throwing, so the malformed footprint is named here and its roof is
+ * skipped deliberately, walls kept. */
+export function ringSelfIntersects(pts: [number, number][]): boolean {
+  const n = pts.length;
+  for (let i = 0; i < n; i++) for (let j = i + 2; j < n; j++) {
+    if (i === 0 && j === n - 1) continue;
+    const a=pts[i] as [number,number], b=pts[(i+1)%n] as [number,number];
+    const c=pts[j] as [number,number], d=pts[(j+1)%n] as [number,number];
+    if (Math.max(a[0],b[0]) < Math.min(c[0],d[0]) || Math.max(c[0],d[0]) < Math.min(a[0],b[0]) ||
+        Math.max(a[1],b[1]) < Math.min(c[1],d[1]) || Math.max(c[1],d[1]) < Math.min(a[1],b[1])) continue;
+    if (segCross(a,b,c,d)) return true;
+  }
+  return false;
+}
 export function sanitizeTileData(data: WorldData): WorldData {
   const buildings = (data.buildings ?? []).flatMap((b) => {
-    const pts = pairs(b.pts);
-    if (pts.length < 3 || !(polygonArea(pts) >= 1) ||
+    const pts = cleanRing(b.pts);
+    if (!pts || !(polygonArea(pts) >= 1) ||
         !isFiniteNumber(b.height) || b.height <= 0) return [];
     const height = Math.min(420, b.height);
     const rawMin = isFiniteNumber(b.minHeight) && b.minHeight > 0 ? b.minHeight : 0;
+    const holes = (b.holes ?? []).flatMap((h) => {
+      const ring = cleanRing(h);
+      return ring && polygonArea(ring) >= 0.5 && !ringSelfIntersects(ring) ? [ring] : [];
+    });
     return [{
       ...b,
+      pts: pts.flat(),
       height,
       levels: isFiniteNumber(b.levels) && b.levels >= 1 && b.levels <= 200 ? b.levels : null,
       minHeight: rawMin >= height - 0.5 ? Math.max(0, height - 1) : rawMin,
-      holes: (b.holes ?? []).filter((h) => pairs(h).length >= 3),
+      holes: holes.map((h) => h.flat()),
+      roofSkip: ringSelfIntersects(pts) || undefined,
     }];
   });
-  const roads = (data.roads ?? []).filter((r) => {
-    const pts = pairs(r.pts);
-    return isFiniteNumber(r.width) && r.width > 0 &&
-      (r.area ? pts.length >= 3 && polygonArea(pts) >= 1 : pts.length >= 2);
+  const roads = (data.roads ?? []).flatMap((r) => {
+    if (!Array.isArray(r.pts) || r.pts.length % 2 ||
+        r.pts.some((v) => !isFiniteNumber(v))) return [];
+    const pts = r.area ? cleanRing(r.pts) : pairs(r.pts);
+    if (!pts || !isFiniteNumber(r.width) || r.width <= 0 ||
+        (r.area ? polygonArea(pts) < 1 : pts.length < 2)) return [];
+    return [{ ...r, pts: pts.flat() }];
   });
-  const areas = (data.areas ?? []).filter((a) => {
-    const pts = pairs(a.pts);
-    return pts.length >= 3 && polygonArea(pts) >= 1;
+  const areas = (data.areas ?? []).flatMap((a) => {
+    const pts = cleanRing(a.pts);
+    return pts && polygonArea(pts) >= 1 ? [{ ...a, pts: pts.flat() }] : [];
   });
   return {
     ...data,
@@ -470,4 +522,57 @@ export function undergroundStationOutline(
   const total = streets.reduce((n, v) => n + v, 0);
   if (estimated) return total > 60;
   return streets.filter((v) => v >= 20).length >= 3 && total > 250;
+}
+
+/** Which water this is, the distinction swimming-on-grass turned on
+ * (Roosevelt Island, Prospect Park, 2026-12-18).
+ *
+ * Two different failures shared one heuristic ("smaller polygon wins",
+ * judged on tile-clipped pieces): a broad river relation — often an
+ * open shoreline closed by an invented chord — flooded drawn island
+ * land, lawns and streets; and a park polygon (its lake hole lost in
+ * the tile recipe) drew grass straight over its own lake, which then
+ * swam. Identity, not clipped size, decides:
+ *
+ * - "inland": a lake, pond, reservoir or basin by tag or name, or a
+ *   modest enclosed body that touches no tile edge. It draws ABOVE the
+ *   park grass around it and wins over dry polygons and land cells —
+ *   visible water, honestly swimmable.
+ * - "open": rivers, bays, the harbor, channels, and any large or
+ *   edge-clipped unnamed body. It draws below land, and every drawn
+ *   dry surface (land cell, lawn, plaza, street, island) wins over it:
+ *   nobody swims on ground they can see. Unclaimed ground is still
+ *   water by default, so the harbor needs no polygon to be wet.
+ * - "wetland": marsh is ground you slog through, not the harbor. */
+export function waterClass(
+  area: { kind: string; name: string | null; sub?: string | null },
+  areaM2: number,
+  touchesTileEdge: boolean,
+): "inland" | "open" | "wetland" | null {
+  if (area.kind !== "water") return null;
+  const name = (area.name ?? "").toLowerCase();
+  const sub = (area.sub ?? "").toLowerCase();
+  if (sub === "wetland" || /\bmarsh\b|wetland|swamp/.test(name)) return "wetland";
+  if (/river|bay|harbor|harbour|channel|creek|inlet|sound|ocean|sea|strait|kill|canal|slip|basin$/.test(sub) &&
+      !/lake|pond|reservoir/.test(name)) {
+    // A named lake tagged oddly stays a lake; a river stays open even
+    // where a tile clip left a small piece of it.
+    if (sub !== "basin") return "open";
+  }
+  if (/^(lake|pond|reservoir|lagoon)$/.test(sub)) return "inland";
+  if (/\blake\b|\bpond\b|reservoir|conservatory water|\blagoon\b/.test(name)) return "inland";
+  if (/river|bay|harbor|channel|creek|inlet|sound|atlantic|narrows|kill\b|canal/.test(name)) return "open";
+  if (!touchesTileEdge && areaM2 < 260_000) return "inland";
+  return "open";
+}
+
+/** An addressed wall can fail the generic street test when a mapped lane
+ * count draws an avenue narrower than its building line. It remains a
+ * frontage only when the address names that road, the road is within a
+ * plausible building-line distance, and it lies straight out of the wall
+ * rather than sideways past a rear or side wall. */
+export function addressedFrontageEligible(
+  addressPenalty: number, roadDist: number, roadOut: number,
+): boolean {
+  return addressPenalty < 0 && roadDist <= 30 && roadOut > 2;
 }

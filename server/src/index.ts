@@ -46,6 +46,49 @@ function json(value: unknown, status = 200, extra: Record<string, string> = {}):
   });
 }
 
+/** Action answers, compressed. Static files were gzipped from the
+ * start, but a map tile — a megabyte of JSON, the thing the game
+ * actually streams — went out raw on every request, which is most of
+ * why the hosted copy loaded the city slower than the workshop did
+ * (2026-12-18). Tiles are shared city, not player data, so their
+ * gzipped answers are also cached in memory for ten minutes and
+ * dropped whenever a refresh replaces the map; a free instance's one
+ * slow core stops re-reading and re-compressing Times Square for
+ * every visitor. Player answers are never cached. */
+const tileAnswerCache = new Map<string, { at: number; gz: Uint8Array }>();
+function gzJson(gz: Uint8Array, extra: Record<string, string> = {}): Response {
+  return new Response(gz, {
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "content-encoding": "gzip",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      ...extra,
+    },
+  });
+}
+function actionJson(
+  request: Request, name: string, args: unknown, value: unknown,
+  extra: Record<string, string> = {},
+): Response {
+  const text = JSON.stringify(value);
+  const wantsGzip = (request.headers.get("accept-encoding") ?? "").includes("gzip");
+  if (!wantsGzip || text.length < 8192) {
+    return new Response(text, {
+      headers: { "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-store", "x-content-type-options": "nosniff", ...extra },
+    });
+  }
+  const gz = Bun.gzipSync(new TextEncoder().encode(text));
+  if (name === "getTile") {
+    const a = args as { tx?: number; tz?: number };
+    tileAnswerCache.set(`${a.tx},${a.tz}`, { at: Date.now(), gz });
+    while (tileAnswerCache.size > 160)
+      tileAnswerCache.delete(tileAnswerCache.keys().next().value as string);
+  }
+  return gzJson(gz, extra);
+}
+
 // ---------------------------------------------------------------------------
 // Anonymous players. No accounts: a random HttpOnly cookie keys progress and
 // discoveries, so the public URL is many private games over one shared city.
@@ -172,9 +215,15 @@ async function handleAction(request: Request): Promise<Response> {
     }
     return json({ error: "Invalid request." }, 400, cookie);
   }
+  if (name === "getTile" && (request.headers.get("accept-encoding") ?? "").includes("gzip")) {
+    const a = args as { tx?: number; tz?: number };
+    const held = tileAnswerCache.get(`${a.tx},${a.tz}`);
+    if (held && Date.now() - held.at < 10 * 60_000) return gzJson(held.gz, cookie);
+  }
   try {
     const result = await definition.handler(makeCtx(player.id), args);
-    return json(definition.response.parse(result), 200, cookie);
+    if (name === "refreshWorld") tileAnswerCache.clear();
+    return actionJson(request, name, args, definition.response.parse(result), cookie);
   } catch (error) {
     // Includes a handler result that fails its own response schema: that
     // is our bug, reported as a 500 (and logged), never blamed on the

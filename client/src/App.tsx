@@ -234,7 +234,12 @@ function GameScreen({
   const hudRef = useRef<HudUpdate | null>(null);
   const [mapOpen, setMapOpen] = useState(false);
   const [started, setStarted] = useState(false);
-  const [mode, setMode] = useState<TimeMode>("dusk");
+  const [mode, setMode] = useState<TimeMode>(() => {
+    try {
+      const saved = localStorage.getItem("rwnyc-time-mode");
+      return saved === "day" || saved === "live" || saved === "dusk" ? saved : "dusk";
+    } catch { return "dusk"; }
+  });
   const [running, setRunning] = useState(false);
   const [landmarks, setLandmarks] = useState<Landmark[]>([]);
   const [panel, setPanel] = useState<"none" | "landmarks" | "info" | "go">("none");
@@ -295,7 +300,7 @@ function GameScreen({
   const tileFetchStrikes = useRef(new Map<string, number>());
   const [gameNonce, setGameNonce] = useState(0);
   const startedRef = useRef(false);
-  const modeRef = useRef<TimeMode>("dusk");
+  const modeRef = useRef<TimeMode>(mode);
   const targetRef = useRef<Landmark | null>(null);
   const refreshWasPending = useRef(false);
   // Address teleport
@@ -305,6 +310,14 @@ function GameScreen({
     { label: string; detail: string; x: number; z: number; inCoverage: boolean }[]
   >([]);
   const [goNote, setGoNote] = useState<string | null>(null);
+  // Scenic Route GPS: the same destination, four ways to get there.
+  // Jump teleports; a yellow cab, a rideshare or GPS in a car you
+  // hopped into drives the real streets. Subway and buses stay manual.
+  const [goMode, setGoMode] = useState<"jump" | "taxi" | "rideshare" | "own">("jump");
+  const [rideQuote, setRideQuote] = useState<{
+    label: string; mode: "taxi" | "rideshare" | "own";
+    quote: Awaited<ReturnType<typeof api.getRideQuote>>;
+  } | null>(null);
   const [traveling, setTraveling] = useState<string | null>(null);
   const [inputReset, setInputReset] = useState(0);
   // Interaction picker state, keyed by what is in reach: walking up to a
@@ -350,15 +363,25 @@ function GameScreen({
   const progressQuery = useQuery({ queryKey: ["progress"], queryFn: () => api.getProgress({}), retry: 4 });
   const progressRef = useRef<PlayerProgress | null>(null);
   const hydrated = useRef(false);
+  const epochRef = useRef(0);
+  // A tab whose save was refused as pre-reset must never adopt the new
+  // epoch and keep saving its old in-memory game. It stops persisting
+  // until reload hydrates the post-reset state (or it resets itself).
+  const staleTabRef = useRef(false);
   // One ordered queue for every save: serialized, requeued on failure,
   // keepalive on tab hide without jumping the line, and cancellable by
   // a reset (see guards.ts).
   const saveQueue = useRef(createSaveQueue<PlayerProgress>(async (progress, keepalive) => {
+    if (staleTabRef.current) return;
     if (keepalive) {
-      const sent = saveProgressKeepalive(progress);
+      const sent = saveProgressKeepalive(progress, epochRef.current);
       if (sent) { await sent; return; }
     }
-    await api.saveProgress({ progress });
+    const r = await api.saveProgress({ progress, epoch: epochRef.current });
+    if (r.stale) {
+      staleTabRef.current = true;
+      setLongNotice("This game was reset in another tab. This tab has stopped saving so it cannot undo that reset — reload to play the current game.");
+    }
   }));
   useEffect(() => {
     const onHide = () => { if (document.visibilityState === "hidden") saveQueue.current.flush(true); };
@@ -393,6 +416,7 @@ function GameScreen({
     // progressRef check did) nor be saved over it.
     if (progressQuery.data && !hydrated.current) {
       hydrated.current = true;
+      epochRef.current = progressQuery.data.epoch;
       progressRef.current = progressQuery.data.progress;
       gameRef.current?.setProgress(progressQuery.data.progress);
     }
@@ -402,7 +426,9 @@ function GameScreen({
       // A save still waiting on its timer (or in flight, or emitted by
       // the still-running game mid-reset) used to land AFTER the reset
       // and quietly resurrect the old game.
-      return saveQueue.current.reset(() => api.resetGame({}));
+      return saveQueue.current.reset(async () => {
+        const r = await api.resetGame({}); epochRef.current = r.epoch; staleTabRef.current = false; return r;
+      });
     },
     onError: () => undefined,
     onSuccess: (result) => {
@@ -542,18 +568,35 @@ function GameScreen({
         fetchTile: (tx, tz, fresh) => fetchTileRef.current(tx, tz, fresh),
         fetchBuilding: async (x, z, hint) =>
           (await api.getBuilding({ x, z, name: hint?.name ?? null, address: hint?.address ?? null, height: hint?.height ?? null })).building,
+        rerouteRide: async (ask) => {
+          const quote = await api.getRideQuote({ mode: ask.mode, from: ask.from, to: ask.to, avoid: ask.avoid });
+          const option = quote.options.find((o) => (o.id === "scenic") === ask.scenic) ?? quote.options[0];
+          return option ? { points: option.points, steps: option.steps, distanceM: option.distanceM, durationS: option.durationS } : null;
+        },
         onProgress: (progress) => {
           // Never persist a default save over one the server has not
           // delivered yet, and never queue the old game during a reset.
-          if (!hydrated.current) return; // the queue itself holds callbacks during a reset
+          if (!hydrated.current || staleTabRef.current) return; // the queue itself holds callbacks during a reset
           progressRef.current = progress;
           saveQueue.current.queue(progress);
         },
         onSquareOne: () => {
+          // One atomic reset through the save queue (Manus): a separate
+          // discovery delete plus a debounced save could half-land, and
+          // a setback before hydration was dropped and then overwritten
+          // by the late query. Hydration is claimed first, so the old
+          // response can never restore the old game.
+          hydrated.current = true;
           setLongNotice(null);
           setDismissedLongNotice(null);
           marking.current.clear();
-          void api.resetDiscoveries({}).then(() => queryClient.invalidateQueries({ queryKey: ["world"] }));
+          void saveQueue.current.reset(async () => {
+            const r = await api.resetGame({}); epochRef.current = r.epoch; staleTabRef.current = false;
+            progressRef.current = r.progress; return r;
+          }).then(() => {
+            void queryClient.invalidateQueries({ queryKey: ["world"] });
+            void queryClient.invalidateQueries({ queryKey: ["progress"] });
+          }).catch(() => undefined); // queue keeps latest snapshot for retry
         },
       });
     } catch (e) {
@@ -648,12 +691,12 @@ function GameScreen({
     return () => window.clearTimeout(t);
   }, [refresh.isPending, refreshError, refreshOutcome]);
 
-  // Walking within 20 m of a landmark finds it.
+  // Within 65 m finds it: a stadium or coaster centroid is not a place a body can stand 20 m from.
   useEffect(() => {
     if (!hud || !started) return;
     for (const lm of landmarks) {
       if (discoveries.includes(lm.name) || marking.current.has(lm.name)) continue;
-      if (Math.hypot(lm.x - hud.x, lm.z - hud.z) < 20) {
+      if (Math.hypot(lm.x - hud.x, lm.z - hud.z) < 65) {
         marking.current.add(lm.name);
         mark.mutate(lm.name);
         gameRef.current?.awardLandmark(lm.name);
@@ -685,6 +728,7 @@ function GameScreen({
     const next: TimeMode = mode === "day" ? "dusk" : mode === "dusk" ? "live" : "day";
     setMode(next);
     modeRef.current = next;
+    try { localStorage.setItem("rwnyc-time-mode", next); } catch { /* preference only */ }
     gameRef.current?.setMode(next);
   };
   const toggleRun = () => {
@@ -813,6 +857,43 @@ function GameScreen({
       setGoNote(result.note);
     },
   });
+  const quoteRide = useMutation({
+    mutationFn: async (hit: { label: string; x: number; z: number }) => {
+      const mode = goMode === "jump" ? "taxi" : goMode;
+      const here = hudRef.current;
+      if (!here) throw new Error("The city is still waking up — try again in a second.");
+      const quote = await api.getRideQuote({ mode, from: { x: here.x, z: here.z }, to: { x: hit.x, z: hit.z }, avoid: here.closures });
+      return { label: hit.label, mode, quote };
+    },
+    onError: (e) => setGoNote(e instanceof Error ? e.message : "The route planner didn't answer. Try again."),
+    onSuccess: (result) => {
+      if (result.quote.note || result.quote.options.length === 0) {
+        setRideQuote(null);
+        setGoNote(result.quote.note ?? "No drivable route came back for that.");
+      } else {
+        setGoNote(null);
+        setRideQuote(result);
+      }
+    },
+  });
+  const chooseDestination = (hit: { label: string; detail?: string; x: number; z: number; inCoverage: boolean }) => {
+    if (!hit.inCoverage) return;
+    if (goMode === "jump") { void travelTo(hit); return; }
+    if (goMode === "own" && hudRef.current?.drivingType !== "car") {
+      setGoNote("Hop into a car first — GPS needs a wheel to take. Any car on the street will do.");
+      return;
+    }
+    if (goMode !== "own" && hudRef.current?.driving) {
+      setGoNote("Get out of the car first, then hail one — or pick GPS and keep this car, free.");
+      return;
+    }
+    if (hudRef.current?.enclosed) {
+      setGoNote("Head outside first — cabs do not come down the subway stairs.");
+      return;
+    }
+    setRideQuote(null); setGoNote(null);
+    quoteRide.mutate(hit);
+  };
   const submitAddress = () => {
     if (address.trim().length < 2) {
       setAddressError("Type an address, a corner, or a place name first.");
@@ -893,7 +974,7 @@ function GameScreen({
               {hud && hud.streaming > 0 && (
                 <span role="status" aria-label={`Streaming New York, ${hud.loadedTiles} areas built`} className="flex shrink-0 items-center gap-1.5 text-[10px] font-bold whitespace-nowrap text-[#aab4d4]">
                   <span className="h-2 w-2 animate-pulse rounded-full bg-[#22d3ee]" />
-                  {!compactHud && `Streaming… ${hud.loadedTiles} ${hud.loadedTiles === 1 ? "area" : "areas"}`}
+                  {!compactHud && `Streaming… ${hud.streaming} to go`}
                 </span>
               )}
             </div>
@@ -958,12 +1039,13 @@ function GameScreen({
                 <span className="tabular-nums">{hud.progress.score.toLocaleString()}</span>
                 <span className="text-[#2ee06e] tabular-nums">${hud.progress.cash}</span>
               </div>
-              {(hud.progress.wanted > 0.02 || hud.progress.heldItem || hud.swimming || hud.sickSeconds > 0) && (
+              {(hud.progress.wanted > 0.02 || hud.progress.heldItem || hud.swimming || hud.sickSeconds > 0 || hud.cleanliness < 100) && (
                 <div className="mt-0.5 flex gap-2 truncate">
                   {hud.progress.wanted >= 1 ? <span className="text-[#ffd166]" aria-label={`Wanted level ${Math.floor(hud.progress.wanted)}`}>{"★".repeat(Math.min(5, Math.floor(hud.progress.wanted)))}</span> : hud.progress.wanted > 0.02 ? <span className="text-[#ffb86b]" aria-label="Police heat building, no star yet">Heat {"▰".repeat(Math.max(1, Math.round(hud.progress.wanted * 5)))}{"▱".repeat(Math.max(0, 5 - Math.round(hud.progress.wanted * 5)))}</span> : null}
                   {hud.progress.heldItem && <span className="truncate text-[#aab4d4]">Holding {hud.progress.heldItem.replace(/-/g, " ")}</span>}
                   {hud.swimming && <span className="text-[#22d3ee]">Swim {Math.round(hud.swimEnergy)}%</span>}
                   {hud.sickSeconds > 0 && <span className="text-[#a3e635]" aria-label={`Sick from street food, ${hud.sickSeconds} seconds left`}>Sick · {hud.sickSeconds}s</span>}
+                  {hud.cleanliness < 100 && <span className="text-[#d8a878]" aria-label={`Shoes ${hud.cleanliness} percent clean`}>Shoes · {hud.cleanliness}% clean</span>}
                 </div>
               )}
             </button>
@@ -1058,7 +1140,7 @@ function GameScreen({
               </button>
             </div>
             <p className="mt-1 text-xs leading-relaxed text-[#aab4d4]">
-              Real places from the map data, nearest first. More appear as the city streams in. Pick one and a beacon rises over it; get within 20 m to find it.
+              Real places from the map data, nearest first. More appear as the city streams in. Pick one and a beacon rises over it; get within 65 m to find it.
             </p>
             <ul className="mt-3 space-y-1">
               {[...landmarks]
@@ -1104,7 +1186,7 @@ function GameScreen({
         )}
 
         {panel === "info" && (
-          <div className={`${plate} hud-panel absolute right-3 z-30 w-[min(330px,calc(100%-24px))] overflow-y-auto rounded-3xl p-4 text-sm`}>
+          <div className={`${plate} hud-panel absolute right-3 z-30 w-[min(330px,calc(100%-24px))] overflow-x-hidden overflow-y-auto rounded-3xl p-4 text-sm [overflow-wrap:anywhere]`}>
             <div className="flex items-baseline justify-between">
               <h2 className="font-display text-lg font-extrabold tracking-tight">This city is the real one</h2>
               <button type="button" aria-label="Close info" onClick={() => showPanel("none")} className="px-2 text-lg text-[#aab4d4]">
@@ -1138,7 +1220,7 @@ function GameScreen({
               <a className="underline" href="http://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">
                 OpenStreetMap contributors
               </a>{" "}
-              (ODbL), via {source === "overpass" ? "the Overpass API" : "the OpenStreetMap API"}. Subway routes, stations and transfers, and the full MTA bus network — routes, stops and shapes — are MTA GTFS; in-game headways are simulated, not realtime arrivals. Traffic signals cycle on simulated New York-scale timing because no free live phase feed exists. Vendor carts, the game street fair, prices, departure boards and stadium or arena presentations are game presentation at real places, never claimed as that day’s real schedule. Place categories, cuisines and brands are enriched from{" "}
+              (ODbL), via {source === "overpass" ? "the Overpass API" : "the OpenStreetMap API"}. Subway routes, stations and transfers, and the full MTA bus network — routes, stops and shapes — are MTA GTFS; in-game headways are simulated, not realtime arrivals. Cab, rideshare and GPS routes are real driving routes over that map from the public OSRM router; the yellow-cab fare is the TLC meter, rideshare a labelled in-game estimate. Traffic signals cycle on simulated New York-scale timing because no free live phase feed exists. Vendor carts, the game street fair, prices, departure boards and stadium or arena presentations are game presentation at real places, never claimed as that day’s real schedule. Place categories, cuisines and brands are enriched from{" "}
               <a className="underline" href="https://docs.overturemaps.org/guides/places/" target="_blank" rel="noreferrer">
                 Overture Maps Places
               </a>{" "}
@@ -1311,7 +1393,7 @@ function GameScreen({
                   ))}
                 </div>
                 <h3 className="font-display mt-5 text-sm font-extrabold tracking-wide">
-                  NEIGHBORHOOD PASSPORT · {Object.keys(hud.progress.passport ?? {}).length}/{PASSPORT_HOODS.length}
+                  NEIGHBORHOOD PASSPORT · {PASSPORT_HOODS.filter((h) => hud.progress.passport?.[h.name]).length}/{PASSPORT_HOODS.length}
                 </h3>
                 <p className="mt-1.5 text-xs leading-relaxed text-[#aab4d4]">
                   Stamped by actually being there, dated the New York day you arrived.
@@ -1374,9 +1456,13 @@ function GameScreen({
               <li>Day / Dusk / Live — Live is the real New York clock, sun and all</li>
               <li>Subway stations are enterable: stairs, mezzanine, turnstiles, platform, arrival board. Ride real MTA routes, transfer inside complexes, get off anywhere</li>
               <li>Every MTA bus route runs its real stops and shape: marked stops, open doors, walk aboard and walk off. The Roosevelt Island Tram takes passengers too</li>
-              <li>PUNCH and KICK on touch · J punch · K kick · G eat/use · T throw · H horn or bike bell · M radio in cars and buses · cones and trash cans can be knocked over, picked up and thrown</li>
+              <li>P — pick up the nearest trash can, traffic cone or item in reach (on touch, tap its “Pick up” button) · G sets it down, or eats/uses what you are holding · T throws it</li>
+              <li>PUNCH and KICK on touch · J punch · K kick · H horn or bike bell · M radio in cars and buses · cones and trash cans can be knocked over, picked up and thrown</li>
               <li>Walk into mapped stores and do the real thing there; carts sell physical food you can eat, splash or throw. A frozen bagel is serious</li>
               <li>Heat builds gradually from repeated or serious offenses; one minor crash is not a star. At a full star, break line of sight and get distance, lay low in a crowd or between buildings, change clothes at a clothing store, respray at a body shop, or escape by subway. Quick travel waits until you are clear</li>
+              <li>Go panel: Jump, or ride for real — hail a yellow cab on the TLC meter, call a rideshare, or Scenic Route GPS free in a car you hopped into. Scenic or fastest, priced by distance, time, rush hour, holidays and congestion; speed the ride up ×2 or ×4, get out any time. Crashed bikes, wrecks and buses at their stops get driven around, not waited behind; a creeping queue gets a mirror-checked New York lane change into the open lane (cabs quickest, ×4 quicker), red lights still stop the car, and street fairs and permitted closures get a real detour instead of a clip through the tents — and in your own car Take the wheel is first on the card (Tab and Enter reach it too), with Resume GPS to hand it back from wherever you drove. Subway and buses stay manual</li>
+              <li>People walk their dogs, and the dogs are real New Yorkers: pet them, feed them what is in your hand, throw them a hot dog — or be the villain and meet the owner, the teeth, the crowd and the law. Most owners bag the poop; some keep walking — step in it for -75 points and dirty shoes (never health), bag it for karma, call the owner out, or pick it up and throw it. Neighbors hold court on the stoops (weekends one runs a sale), shoe-shine stands forgive your shoes for $7, alternate-side signs run the parked rows, carts steam, summer opens a hydrant, rain brings the doorman's umbrella. Bodega cats supervise the delis — pet them, or feed them what is in your hand and the store remembers — chess hustlers hold the plaza tables, red Nuts 4 Nuts carts steam honey-roasted peanuts, almonds and cashews into the rotation with every other cart attribute, and the Mister Softee jingle can be heard three blocks out</li>
+              <li>JFK and LaGuardia run a flight school: a $40 discovery flight in a small plane, instructor aboard, real runway takeoff and landing. Stick or WASD banks and pitches like a real flight stick (W or push forward, nose down; S or pull back, climb — walking and fighting keep W up), Shift/Space or the THR buttons work the throttle, and the card flies a scenic river tour, lands you, or opens the door: parachute out in free flight, fly the freefall with the stick, open the canopy from the card or Space (the automatic device will not let you forget), then steer for a street, park, roof or river and land soft. The instructor keeps the plane and flies it home; the school keeps up to $75, suspends you for five minutes, ATC takes the tail number and the block takes video. The plane envelope is absolute — safe altitude over every building, high and quiet over the 9/11 Memorial, stall protection, and the plane only ever comes down on an aligned runway. Push it and ATC warns, fines, ends the flight and suspends you</li>
               <li>Taxis pick up fares. Swimming has limited energy. Busted, health empty or drowned is back to square one: score 0 and the same $80 starting stake as a reset</li>
               <li>Any residential building opens: lobby, elevator or stairs, hall, homes — built from its PLUTO/HPD/DOB/ACRIS public record</li>
               <li>The city remembers: regulars get waved over and charged less; people you hurt cross the street. Neighborhoods stamp your passport by being there</li>
@@ -1392,10 +1478,12 @@ function GameScreen({
               ahead of the city lot record — the photograph is credited and linked here, never pasted
               across the facade.
             </p>
-            <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-[#aab4d4]">
+            <details className="mt-2">
+              <summary className="cursor-pointer text-xs font-extrabold text-[#c3cbe6]">Photograph credits</summary>
+            <ul className="mt-2 min-w-0 space-y-1.5 text-xs leading-relaxed break-words text-[#aab4d4] [overflow-wrap:anywhere]">
               {PHOTO_FACADES.map((facade) => (
                 <li key={facade.label}>
-                  <a className="font-bold text-[#c3cbe6] underline underline-offset-2" href={facade.sourceUrl} target="_blank" rel="noreferrer">
+                  <a className="font-bold break-words text-[#c3cbe6] underline underline-offset-2 [overflow-wrap:anywhere]" href={facade.sourceUrl} target="_blank" rel="noreferrer">
                     {facade.label}
                   </a>{" "}
                   — {facade.author}, {facade.year}, {facade.license}
@@ -1403,11 +1491,12 @@ function GameScreen({
               ))}
               {[...new Map(tilesData.flatMap((t) => t.buildings).flatMap((b) => b.commons ? [[b.commons.file, b.commons] as const] : [])).values()].map((cm) => (
                 <li key={cm.file}>
-                  <a className="font-bold text-[#c3cbe6] underline underline-offset-2" href={cm.pageUrl} target="_blank" rel="noreferrer">{cm.title}</a>
+                  <a className="font-bold break-words text-[#c3cbe6] underline underline-offset-2 [overflow-wrap:anywhere]" href={cm.pageUrl} target="_blank" rel="noreferrer">{cm.title}</a>
                   {cm.artist ? ` — ${cm.artist}` : ""}{cm.license ? `, ${cm.license}` : ""}
                 </li>
               ))}
             </ul>
+            </details>
             <p className="mt-4 text-xs leading-relaxed text-[#aab4d4]">
               The 1999 idea, stage by stage: all five boroughs and across the George Washington
               Bridge, alive with people, that you can walk, drive, ride, enter, fight and work in.
@@ -1431,6 +1520,95 @@ function GameScreen({
               A street address, a corner, or a place name — looked up in the same OpenStreetMap the
               city is built from. You'll land on that sidewalk.
             </p>
+            <div className="mt-3 grid grid-cols-4 gap-1.5" role="group" aria-label="How to get there">
+              {([
+                ["jump", "Jump"], ["taxi", "Yellow cab"], ["rideshare", "Rideshare"], ["own", "GPS · free"],
+              ] as const).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={goMode === mode}
+                  onClick={() => { setGoMode(mode); setRideQuote(null); setGoNote(null); }}
+                  className={`rounded-full px-1 py-2 text-[11px] font-extrabold transition active:scale-95 ${goMode === mode ? mode === "taxi" ? "bg-[#f2b705] text-[#1a1400]" : "bg-[#ff2e88] text-white" : "border border-white/18 text-[#c3cbe6]"}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {goMode !== "jump" && (
+              <p className="mt-2 text-xs leading-relaxed text-[#aab4d4]">
+                {goMode === "taxi"
+                  ? "Hail a yellow cab and ride the real streets on the real TLC meter — rush hour, overnight, holidays and congestion charges included."
+                  : goMode === "rideshare"
+                    ? "A car comes to you. In-game estimate: distance, time, and demand when the city is busy."
+                    : "Scenic Route GPS in a car you hopped into — free, and the wheel is yours back any time."}{" "}
+                Pick an address or a place below. Subway and buses stay manual, as they should.
+              </p>
+            )}
+            {quoteRide.isPending && (
+              <p className="mt-3 text-xs font-bold text-[#22d3ee]">Routing the real streets and pricing the ride…</p>
+            )}
+            {rideQuote && (
+              <div className="mt-3 space-y-2">
+                <p className="text-xs font-bold text-[#aab4d4]">
+                  To {rideQuote.label} · {rideQuote.quote.conditions} · you have ${hud?.progress.cash ?? 0}
+                </p>
+                {rideQuote.quote.options.map((option) => {
+                  const afford = option.fare == null || (hud?.progress.cash ?? 0) >= Math.round(option.fare.total);
+                  return (
+                    <div key={option.id} className="rounded-2xl border border-white/14 bg-white/6 p-3">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <h3 className="font-display text-sm font-extrabold">{option.label}</h3>
+                        <span className="text-sm font-extrabold text-[#ffd166] tabular-nums">
+                          {option.fare ? `$${option.fare.total.toFixed(2)}` : "Free"}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-xs text-[#c3cbe6]">
+                        {(option.distanceM / 1609.34).toFixed(1)} mi · about {Math.max(1, Math.round(option.durationS / 60))} min on the real clock
+                        {option.highlights.length ? ` · ${option.highlights.join(", ")}` : ""}
+                      </p>
+                      {option.fare && (
+                        <ul className="mt-1.5 space-y-0.5 text-[11px] text-[#aab4d4]">
+                          {option.fare.lines.map((line) => (
+                            <li key={line.label} className="flex justify-between gap-3">
+                              <span>{line.label}</span>
+                              <span className="tabular-nums">${line.amount.toFixed(2)}</span>
+                            </li>
+                          ))}
+                          {option.fare.note && <li className="pt-0.5 text-[#8b95b8]">{option.fare.note}</li>}
+                        </ul>
+                      )}
+                      <button
+                        type="button"
+                        disabled={!afford}
+                        onClick={() => {
+                          const ok = gameRef.current?.startRide({
+                            mode: rideQuote.mode,
+                            label: rideQuote.label,
+                            scenic: option.id === "scenic",
+                            distanceM: option.distanceM,
+                            durationS: option.durationS,
+                            points: option.points,
+                            steps: option.steps,
+                            fareTotal: option.fare?.total ?? null,
+                          });
+                          if (ok) {
+                            setRideQuote(null); setGoResults([]);
+                            if (!startedRef.current) start();
+                            showPanel("none");
+                          }
+                        }}
+                        className={`mt-2.5 w-full rounded-full py-2.5 text-sm font-extrabold transition active:scale-95 disabled:opacity-45 ${rideQuote.mode === "taxi" ? "bg-[#f2b705] text-[#1a1400]" : "bg-[#ff2e88] text-white"}`}
+                      >
+                        {!afford ? `Not enough cash — $${Math.round(option.fare?.total ?? 0)}`
+                          : rideQuote.mode === "taxi" ? "Hail the cab"
+                          : rideQuote.mode === "rideshare" ? "Call the car" : "Start GPS"}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             <form
               className="mt-3 flex gap-2"
               onSubmit={(e) => {
@@ -1487,7 +1665,7 @@ function GameScreen({
                     <button
                       type="button"
                       disabled={!hit.inCoverage}
-                      onClick={() => void travelTo(hit)}
+                      onClick={() => chooseDestination(hit)}
                       className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition ${hit.inCoverage ? "hover:bg-white/6 active:scale-[0.98]" : "opacity-45"}`}
                     >
                       <span className={`text-sm ${hit.inCoverage ? "text-[#22d3ee]" : "text-[#aab4d4]"}`}>●</span>
@@ -1508,7 +1686,7 @@ function GameScreen({
               </ul>
             )}
             <h3 className="font-display mt-4 text-[11px] font-extrabold tracking-widest text-[#aab4d4]">
-              QUICK JUMPS
+              {goMode === "jump" ? "QUICK JUMPS" : "RIDE TO"}
             </h3>
             <div className="mt-2 flex flex-wrap gap-1.5">
               {QUICK_JUMPS.map((place) => (
@@ -1521,7 +1699,7 @@ function GameScreen({
                     // Straight to the known coordinates — no lookup that
                     // can come back empty. Every jump sits inside the
                     // mapped region; the teleport itself still checks.
-                    void travelTo({
+                    chooseDestination({
                       label: place.name,
                       x: place.x,
                       z: place.z,
@@ -1680,6 +1858,16 @@ function GameScreen({
                 The click handler remains only for keyboard activation
                 (detail 0), so nothing ever fires twice. */}
             <div className="absolute right-4 bottom-5 z-20 flex touch-none flex-col items-end gap-2">
+              {hud?.flight && (
+                <div className="flex gap-2">
+                  <HoldButton label="THR −" ariaLabel="Throttle down" resetSignal={inputReset} onHold={hold("brake")}
+                    className="h-14 w-[64px] rounded-[20px] border-[#ff5d5d]/60 bg-[#ff5d5d]/20 text-[10px] tracking-wide text-[#ffd7d7]"
+                    heldClassName="border-[#ff5d5d] bg-[#ff5d5d]/45" />
+                  <HoldButton label="THR +" ariaLabel="Throttle up" resetSignal={inputReset} onHold={hold("gas")}
+                    className="h-14 w-[64px] rounded-[20px] border-[#2ee06e]/60 bg-[#2ee06e]/20 text-[10px] tracking-wide text-[#d2ffe0]"
+                    heldClassName="border-[#2ee06e] bg-[#2ee06e]/45" />
+                </div>
+              )}
               {hud?.controls.fight && (
                 <>
                   {/* The full moveset on touch, not one ambiguous HIT:
@@ -2536,16 +2724,9 @@ function CityMap({
     // Harbor, rivers, the Atlantic
     g.fillStyle = "#10233a";
     g.fillRect(0, 0, size.w, size.h);
-    // The mapped city itself, tile row by tile row — the real shoreline
-    // the region was derived from, not a rectangle with ambitions.
-    g.fillStyle = "#29304a";
-    for (const [tz, spans] of REGION_ROWS) {
-      for (const [a, b] of spans) {
-        const x0 = TILE_OFFSET + a * TILE_SIZE;
-        const z0 = TILE_OFFSET + tz * TILE_SIZE;
-        g.fillRect(px(x0), pz(z0), (b - a + 1) * TILE_SIZE * scale + 0.6, TILE_SIZE * scale + 0.6);
-      }
-    }
+    // Real boundary polygons only: tile-row rectangles painted blocky
+    // land across the harbor and bays — the map's geography was the
+    // streaming grid, not New York.
     drawCityGeography(g, px, pz, view.cx, view.cz, view.span);
     // Loaded tiles in detail: parks and water always, streets as you
     // come closer, buildings at street level.

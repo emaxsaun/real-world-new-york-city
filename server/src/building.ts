@@ -57,19 +57,42 @@ const soft = async <T,>(load: () => Promise<T>): Promise<T | null> => {
 
 /** One bounded fetch: a slow open-data feed must never hold a front
  * door closed, so every section past PLUTO gets seconds, not minutes. */
-async function fetchBounded(url: string, ms: number): Promise<Response> {
+async function fetchBoundedJson<T>(url: string, ms: number): Promise<T> {
+  // The timer covers the BODY, not just headers: a stalled .json() used
+  // to hold a building lookup far past its deadline (Manus).
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
   try {
     const response = await fetch(url, {
       signal: controller.signal,
-      headers: { accept: "application/json", "user-agent": "RealWorldNYC/1.0 (open-data building record)" },
+      headers: { accept: "application/json", "user-agent": "RealWorldNYC/1.0 (https://github.com/emaxsaun/real-world-new-york-city; open-data building record)" },
     });
-    if (!response.ok) throw new Error(`${response.status} ${url.slice(0, 60)}`);
-    return response;
-  } finally {
-    clearTimeout(timer);
-  }
+    if (!response.ok) { await response.body?.cancel().catch(() => undefined); throw new Error(`${response.status} ${url.slice(0, 60)}`); }
+    return await response.json() as T;
+  } finally { clearTimeout(timer); }
+}
+/** Streamed bytes with the limit enforced as they arrive: an oversized
+ * thumbnail is cancelled at the cap, never fully buffered first. */
+async function fetchBoundedBytes(url: string, ms: number, cap: number): Promise<Uint8Array | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    const response = await fetch(url, { signal: controller.signal,
+      headers: { "user-agent": "RealWorldNYC/1.0 (https://github.com/emaxsaun/real-world-new-york-city; open-data building record)" } });
+    if (!response.ok || !response.body) { await response.body?.cancel().catch(() => undefined); return null; }
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = []; let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > cap) { await reader.cancel().catch(() => undefined); return null; }
+      chunks.push(value);
+    }
+    const out = new Uint8Array(total); let at = 0;
+    for (const c of chunks) { out.set(c, at); at += c.length; }
+    return out;
+  } finally { clearTimeout(timer); }
 }
 
 export interface BuildingPhoto {
@@ -113,9 +136,9 @@ async function commonsPhoto(lat: number, lon: number,
     action: "query", list: "geosearch", gscoord: `${lat}|${lon}`, gsradius: "300",
     gslimit: "40", gsnamespace: "6", format: "json",
   });
-  const found = await (await fetchBounded(`https://commons.wikimedia.org/w/api.php?${search}`, 6500)).json() as {
+  const found = await fetchBoundedJson<{
     query?: { geosearch?: { title: string; dist: number }[] };
-  };
+  }>(`https://commons.wikimedia.org/w/api.php?${search}`, 6500);
   const scored = (found.query?.geosearch ?? [])
     .filter((f) => /\.(jpe?g|png)$/i.test(f.title))
     .map((f) => {
@@ -137,17 +160,16 @@ async function commonsPhoto(lat: number, lon: number,
     action: "query", titles: best.title, prop: "imageinfo",
     iiprop: "url|extmetadata", iiurlwidth: "512", format: "json",
   });
-  const detail = await (await fetchBounded(`https://commons.wikimedia.org/w/api.php?${info}`, 6500)).json() as {
+  const detail = await fetchBoundedJson<{
     query?: { pages?: Record<string, { imageinfo?: {
       thumburl?: string; descriptionurl?: string;
       extmetadata?: Record<string, { value?: string }>;
     }[] }> };
-  };
+  }>(`https://commons.wikimedia.org/w/api.php?${info}`, 6500);
   const image = Object.values(detail.query?.pages ?? {})[0]?.imageinfo?.[0];
   if (!image?.thumburl || !image.descriptionurl) return null;
-  const bytes = new Uint8Array(await (await fetchBounded(image.thumburl, 8000)).arrayBuffer());
-  // One lobby photograph, never a first-load problem in a new costume.
-  if (!bytes.length || bytes.length > 450_000) return null;
+  const bytes = await fetchBoundedBytes(image.thumburl, 8000, 450_000);
+  if (!bytes?.length) return null;
   const clean = (value?: string) => value
     ? value.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim().slice(0, 90) || null
     : null;
@@ -272,7 +294,12 @@ const cache = new Map<string, { at: number; value: BuildingRecord }>();
  * implies; its totals are flagged as a whole complex, never this tower. */
 export async function getBuildingRecord(x: number, z: number,
   hint?: { name?: string | null; address?: string | null; height?: number | null }): Promise<BuildingRecord> {
-  const key = `${Math.round(x / 10)}:${Math.round(z / 10)}`;
+  // Hints change the answer (which HPD building, which photograph), so
+  // they are part of the identity — two buildings at one rounded point
+  // no longer share a record for six hours.
+  const key = [Math.round(x / 10), Math.round(z / 10),
+    (hint?.address ?? "").toLowerCase().trim(), (hint?.name ?? "").toLowerCase().trim(),
+    hint?.height == null ? "" : Math.round(hint.height)].join(":");
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < 6 * 60 * 60_000) return hit.value;
 
@@ -486,7 +513,7 @@ export async function getBuildingRecord(x: number, z: number,
   };
   // A cached record may carry a lobby photograph now, so the cache is
   // smaller than it was: a hundred buildings, not four hundred.
-  while (cache.size > 100) cache.delete(cache.keys().next().value as string);
   cache.set(key, { at: Date.now(), value });
+  while (cache.size > 100) cache.delete(cache.keys().next().value as string);
   return value;
 }

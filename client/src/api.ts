@@ -22,7 +22,7 @@ export type ActionClient = {
  * AbortSignal.timeout, which older Safari does not have — a missing
  * deadline API must never throw before the fetch itself. */
 const DEADLINE_MS: Record<string, number> = {
-  getTile: 100_000, getWorld: 100_000, refreshWorld: 250_000, getBuilding: 30_000, geocode: 25_000,
+  getTile: 100_000, getWorld: 100_000, refreshWorld: 250_000, getBuilding: 30_000, geocode: 25_000, getRideQuote: 35_000,
 };
 
 async function call(action: string, args: unknown): Promise<unknown> {
@@ -63,8 +63,8 @@ export const api = new Proxy({} as ActionClient, {
  * should send it the ordinary way. Same action endpoint and envelope
  * the typed client posts; the save queue decides when this may run, so
  * ordering is never this function's to break. */
-export function saveProgressKeepalive(progress: unknown): Promise<void> | null {
-  const body = JSON.stringify({ action: "saveProgress", args: { progress } });
+export function saveProgressKeepalive(progress: unknown, epoch = 0): Promise<void> | null {
+  const body = JSON.stringify({ action: "saveProgress", args: { progress, epoch } });
   if (body.length >= 60_000) return null;
   return fetch("/actions", {
     method: "POST",

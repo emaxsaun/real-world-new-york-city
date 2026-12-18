@@ -46,7 +46,7 @@ export function fireEscapeOffer(
   const d = up
     ? Math.min(Math.hypot(esc.x - x, esc.z - z), footD)
     : Math.hypot(esc.x - x, esc.z - z);
-  if (up) return d < 6.5 ? { esc, d, up, host: false } : null;
+  if (up) return d < 9.5 ? { esc, d, up, host: false } : null;
   // Anywhere on the host roof, however far the ladder is: the path
   // walks the player to it. Off the host, only genuinely at the top
   // of the iron — a 32 m radius offered a neighbour's escape across

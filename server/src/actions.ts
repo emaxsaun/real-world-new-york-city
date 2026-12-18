@@ -32,17 +32,22 @@ import {
 assembleRings,
 coerceProgress,
 createSerialCache,
+createPullSlot,
 createSingleFlight,
+openWaterMustDrop,
 osmLevels,
+ringIsOpen,
 sanitizeElements,
 sanitizeLiveCity,
+seamHostFor,
 withTimeout,
 type LatLon,
 type RawElement,
 } from "./guards";
-import { knownPlace, nearestKnownPlaces, nearestKnownPlacesTo, type KnownPlace } from "./places";
+import { knownPlace, nearestKnownPlaces, type KnownPlace } from "./places";
 import * as schema from "./schema";
 import { getLiveCityData } from "./live";
+import { rideQuote } from "./rides";
 import { getBuildingRecord } from "./building";
 import { OVERTURE, OVERTURE_RELEASE } from "./overture";
 import { enrichWithCommons, parseWikiTags, type CommonsEvidence, type WikiTags } from "./commons";
@@ -175,6 +180,16 @@ const progressSchema = z.object({
     path: z.array(z.number()).max(1600),
   })).optional(),
 });
+/** Monotonic reset fence, in its own row so deleting progress never
+ * erases it (Manus cross-tab race). */
+async function progressEpoch(ctx: Ctx): Promise<number> {
+  const db = ctx.db<typeof schema>();
+  const [row] = await db.select().from(schema.playerProgress)
+    .where(eq(schema.playerProgress.id, `${ctx.playerId}-epoch`));
+  let n = 0;
+  try { n = row ? Number(JSON.parse(row.payload)) : 0; } catch { n = 0; }
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
 const defaultProgress = () => ({
   health: 100, lives: 3, score: 0, cash: 80, wanted: 0,
   achievements: [] as string[], unlocks: [] as string[],
@@ -383,7 +398,7 @@ export const Actions = {
 
   geocode: defineAction({
     description:
-      "Resolves a typed address or place name to candidates in the world's meter space — curated known places from their own coordinates first, then OpenStreetMap Nominatim, then the nearest known places — each flagged for whether the mapped region covers it, so the player can teleport there.",
+      "Resolves a typed address or place name to candidates in the world's meter space — curated known places from their own coordinates first, then OpenStreetMap Nominatim; unrelated nearby places are never suggested — each flagged for whether the mapped region covers it, so the player can teleport there.",
     request: z.object({
       query: z.string().trim().min(2).max(160),
       /** Where the player stands, so a failed lookup can still offer the
@@ -405,6 +420,41 @@ export const Actions = {
     }),
     async handler(_ctx, args) {
       return geocodeAddress(args.query, args.near);
+    },
+  }),
+
+  getRideQuote: defineAction({
+    description: "Routes a real driving trip over OpenStreetMap through the public OSRM server (cached, serialized under one request a second) and prices it: the TLC yellow-cab meter with rush, overnight, holiday and congestion surcharges, a labelled in-game rideshare estimate, or free for a car the player hopped into. Scenic and fastest surface options; road tunnels are refused honestly until they are modeled.",
+    request: z.object({
+      mode: z.enum(["taxi", "rideshare", "own"]),
+      from: z.object({ x: z.number().min(-40000).max(40000), z: z.number().min(-40000).max(40000) }),
+      to: z.object({ x: z.number().min(-40000).max(40000), z: z.number().min(-40000).max(40000) }),
+      avoid: z.array(z.object({
+        name: z.string().max(160),
+        x: z.number().min(-40000).max(40000), z: z.number().min(-40000).max(40000),
+        radius: z.number().min(10).max(160),
+      })).max(16).optional(),
+    }),
+    response: z.object({
+      conditions: z.string(),
+      note: z.string().nullable(),
+      options: z.array(z.object({
+        id: z.enum(["scenic", "fastest"]),
+        label: z.string(),
+        distanceM: z.number(),
+        durationS: z.number(),
+        points: z.array(z.number()),
+        steps: z.array(z.object({ at: z.number(), text: z.string(), name: z.string() })),
+        highlights: z.array(z.string()),
+        fare: z.object({
+          lines: z.array(z.object({ label: z.string(), amount: z.number() })),
+          total: z.number(),
+          note: z.string(),
+        }).nullable(),
+      })),
+    }),
+    async handler(_ctx, args) {
+      return rideQuote(args.mode, args.from, args.to, args.avoid ?? []);
     },
   }),
 
@@ -467,17 +517,18 @@ export const Actions = {
   getProgress: defineAction({
     description: "Returns the sandbox player's durable health, lives, score, cash, wanted level, achievements, unlocks, inventory and counters.",
     request: z.object({}),
-    response: z.object({ progress: progressSchema }),
+    response: z.object({ progress: progressSchema, epoch: z.number() }),
     async handler(ctx) {
       const db = ctx.db<typeof schema>();
+      const epoch = await progressEpoch(ctx);
       const [row] = await db.select().from(schema.playerProgress).where(eq(schema.playerProgress.id, ctx.playerId));
-      if (!row) return { progress: defaultProgress() };
+      if (!row) return { progress: defaultProgress(), epoch };
       // A corrupt row must not 500 every load, and one bad field must
       // not reset a recoverable save: coerce first, then judge.
       let stored: unknown = null;
       try { stored = JSON.parse(row.payload); } catch { /* unparseable: start fresh below */ }
       const parsed = progressSchema.safeParse(coerceProgress(stored));
-      return { progress: parsed.success ? parsed.data : defaultProgress() };
+      return { progress: parsed.success ? parsed.data : defaultProgress(), epoch };
     },
   }),
 
@@ -486,29 +537,40 @@ export const Actions = {
     // Coerced before the strict schema: one NaN stat or out-of-range
     // score repairs its field instead of silently failing every
     // autosave for the rest of the session.
-    request: z.object({ progress: z.preprocess(coerceProgress, progressSchema) }),
-    response: z.object({ progress: progressSchema }),
+    request: z.object({ progress: z.preprocess(coerceProgress, progressSchema),
+      epoch: z.number().int().min(0).optional() }),
+    response: z.object({ progress: progressSchema, epoch: z.number(), stale: z.boolean() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+      const epoch = await progressEpoch(ctx);
+      // A delayed save from another tab must not resurrect a reset game:
+      // the reset epoch survives deletion, and older saves are refused.
+      if ((args.epoch ?? 0) < epoch) return { progress: defaultProgress(), epoch, stale: true };
       const row = { id: ctx.playerId, payload: JSON.stringify(args.progress), updatedAt: new Date() };
       await db.insert(schema.playerProgress).values(row)
         .onConflictDoUpdate({ target: schema.playerProgress.id, set: row });
-      return { progress: args.progress };
+      return { progress: args.progress, epoch, stale: false };
     },
   }),
 
   resetGame: defineAction({
     description: "Resets the sandbox completely, deleting player progress and landmark discoveries.",
     request: z.object({}),
-    response: z.object({ progress: progressSchema, discoveries: z.array(z.string()) }),
+    response: z.object({ progress: progressSchema, discoveries: z.array(z.string()), epoch: z.number() }),
     async handler(ctx) {
       const db = ctx.db<typeof schema>();
+      const epoch = (await progressEpoch(ctx)) + 1;
+      const fence = { id: `${ctx.playerId}-epoch`, payload: JSON.stringify(epoch), updatedAt: new Date() };
+      // One atomic batch: progress, discoveries and the epoch fence that
+      // keeps a stale tab's delayed save from undoing this reset.
       db.transaction((tx) => {
         tx.delete(schema.playerProgress).where(eq(schema.playerProgress.id, ctx.playerId)).run();
         tx.delete(schema.discoveries).where(eq(schema.discoveries.playerId, ctx.playerId)).run();
+        tx.insert(schema.playerProgress).values(fence)
+          .onConflictDoUpdate({ target: schema.playerProgress.id, set: fence }).run();
       });
       ctx.invalidateQueries();
-      return { progress: defaultProgress(), discoveries: [] };
+      return { progress: defaultProgress(), discoveries: [], epoch };
     },
   }),
 } satisfies ActionsModule;
@@ -522,6 +584,9 @@ interface Snapshot {
   source: string;
   osmTimestamp: string | null;
   buildings: number;
+  /** PLUTO or Commons failed: the tile stands, but is saved already
+   * stale so the next rotation re-pulls it first (Claude 3.2). */
+  degraded?: boolean;
 }
 
 interface TileRow {
@@ -539,6 +604,25 @@ interface TileRow {
  * to make a player wait at a border. One live pull per tile no matter how
  * many players walk toward it at once. */
 const tileFlight = createSingleFlight<TileRow | null>();
+/** At most four player-triggered heavy pulls at once (Claude 2.1): a
+ * recipe bump makes every stored tile stale, and N players x M tiles
+ * against free IP-rate-limited services can throttle the server for
+ * everyone. Refresh workers are already four. */
+const withPullSlot = createPullSlot(4);
+/** A failed refresh of a stale tile is remembered for five minutes; the
+ * stored copy serves meanwhile instead of every client retry launching
+ * another pull into the same outage. */
+const staleRetryAt = new Map<string, number>();
+/** Per-tile writer generations (Manus): a lazy pull that started before
+ * a forced refresh may not save over it by finishing last. Only the
+ * newest generation to START may persist. */
+const tileWriterGen = new Map<string, number>();
+const claimTileWrite = (tx: number, tz: number) => {
+  const k = tileId(tx, tz); const g = (tileWriterGen.get(k) ?? 0) + 1;
+  tileWriterGen.set(k, g); return g;
+};
+const tileWriteCurrent = (tx: number, tz: number, g: number) =>
+  tileWriterGen.get(tileId(tx, tz)) === g;
 function ensureTile(ctx: Ctx, tx: number, tz: number): Promise<TileRow | null> {
   return tileFlight(tileId(tx, tz), () => ensureTileOnce(ctx, tx, tz));
 }
@@ -565,15 +649,22 @@ async function ensureTileOnce(ctx: Ctx, tx: number, tz: number): Promise<TileRow
   // across a seam was never in the host tile's payload, and the host was
   // never in the shop's. If OpenStreetMap is unreachable, the stored city
   // is still better than a hole; the next approach or refresh tries again.
+  const stored = row ? {
+      areaId: row.areaId, tx, tz, payload: row.payload, source: row.source,
+      osmTimestamp: row.osmTimestamp, fetchedAt: row.fetchedAt.toISOString(),
+    } : null;
+  if (stored && (staleRetryAt.get(tileId(tx, tz)) ?? 0) > Date.now()) return stored;
   let snapshot: Snapshot;
+  const gen = claimTileWrite(tx, tz);
   try {
-    // A player-triggered pull gets a hard ceiling; it used to have none,
-    // so a stuck upstream held the request, the client's only phone
-    // fetch slot and the tile's retry loop open indefinitely. The
-    // client deadline for getTile sits just above this.
-    snapshot = await fetchTile(tx, tz, withTimeout(new AbortController().signal, 90_000));
+    // Bounded concurrency and a hard ceiling: 40 s when a stored copy
+    // exists to fall back on, 90 s for a first-ever pull. The client
+    // deadline for getTile sits just above the longer one.
+    snapshot = await withPullSlot(() =>
+      fetchTile(tx, tz, withTimeout(new AbortController().signal, row ? 40_000 : 90_000)));
   } catch (error) {
     if (!row) throw error;
+    staleRetryAt.set(tileId(tx, tz), Date.now() + 5 * 60_000);
     return {
       areaId: row.areaId,
       tx,
@@ -584,7 +675,8 @@ async function ensureTileOnce(ctx: Ctx, tx: number, tz: number): Promise<TileRow
       fetchedAt: row.fetchedAt.toISOString(),
     };
   }
-  await saveTile(ctx, tx, tz, snapshot);
+  staleRetryAt.delete(tileId(tx, tz));
+  if (tileWriteCurrent(tx, tz, gen)) await saveTile(ctx, tx, tz, snapshot);
   return {
     areaId: tileId(tx, tz),
     tx,
@@ -603,7 +695,7 @@ async function saveTile(ctx: Ctx, tx: number, tz: number, snapshot: Snapshot) {
     payload: snapshot.payload,
     source: snapshot.source,
     osmTimestamp: snapshot.osmTimestamp,
-    fetchedAt: new Date(),
+    fetchedAt: snapshot.degraded ? new Date(Date.now() - 21 * 60 * 60 * 1000) : new Date(),
   };
   await db
     .insert(schema.worldSnapshots)
@@ -786,7 +878,8 @@ async function fetchTile(tx: number, tz: number, signal: AbortSignal): Promise<S
   // tile, so a serial fetch would tax every first visit for evidence the
   // OSM wait already covers. A failed feed answers no lots and the tile
   // stands on OSM alone, exactly as v15 did.
-  const plutoLots = fetchPlutoLots(core, signal).catch(() => []);
+  let degraded = false;
+  const plutoLots = fetchPlutoLots(core, signal).catch(() => { degraded = true; return []; });
   let elements: RawElement[] | null = null;
   let source = "osm-api";
   let osmTimestamp: string | null = null;
@@ -820,7 +913,13 @@ async function fetchTile(tx: number, tz: number, signal: AbortSignal): Promise<S
   enrichWithPluto(world.buildings, await plutoLots);
   // Commons first where a strict image exists, PLUTO as fallback. Bounded
   // and fail-soft inside; a Commons outage never blocks a tile.
-  await enrichWithCommons(world.buildings, core).catch(() => null);
+  signal.throwIfAborted();
+  // Cosmetic traits only, so Commons gets 15 s of the tile's own
+  // deadline and the caller's signal through every stage — never an
+  // unbounded tail past a refresh that was told to stop.
+  await enrichWithCommons(world.buildings, core, withTimeout(signal, 15_000))
+    .catch(() => { if (!signal.aborted) degraded = true; return null; });
+  signal.throwIfAborted();
   // An empty tile is real geography, not a failure: the region's
   // northwest corner (-3,-2) is Hudson River water with a ferry route
   // and nothing to build. Rejecting it left that tile missing forever,
@@ -836,6 +935,7 @@ async function fetchTile(tx: number, tz: number, signal: AbortSignal): Promise<S
     source,
     osmTimestamp,
     buildings: world.buildings.length,
+    degraded,
   };
 }
 
@@ -924,7 +1024,10 @@ async function pullRegion(ctx: Ctx, force: boolean, center?: { tx: number; tz: n
             const { tx, tz } = wanted[next++] as { tx: number; tz: number };
             signal.throwIfAborted();
             try {
+              const gen = claimTileWrite(tx, tz);
               const snapshot = await fetchTile(tx, tz, signal);
+              signal.throwIfAborted();
+              if (!tileWriteCurrent(tx, tz, gen)) continue;
               // Saved the moment it lands: a pull that runs out of time
               // keeps every tile it already fetched, and the next pass
               // only owes the rest.
@@ -1006,6 +1109,7 @@ function relationElements(
   return outers.map((pts, i) => ({
     id: outers.length > 1 ? id * 100 + i : id,
     kind: "way" as const, tags, pts,
+    open: ringIsOpen(pts, METERS_PER_LAT, METERS_PER_LON),
     holes: inners.filter((h) => h[0] && latLonInRing(h[0], pts)),
   }));
 }
@@ -1147,6 +1251,7 @@ async function fetchOsmApiRaw(bbox: Bbox, signal: AbortSignal, depth = 0): Promi
     signal: withTimeout(signal, 32_000),
   });
   if (res.status === 400 && depth < 2) {
+    await res.body?.cancel().catch(() => undefined);
     const midLat = (bbox.south + bbox.north) / 2;
     const midLon = (bbox.west + bbox.east) / 2;
     const merged = new Map<string, OsmApiElement>();
@@ -1795,6 +1900,15 @@ function transform(tx: number, tz: number, rawElements: RawElement[]) {
         placeCandidates.push({ host: hostIndex, place: { id: e.id, name: t.name, kind: wayKind, sub: poiSubtype(t), address: osmAddress(t), brand: t.brand ?? t.operator ?? null, localName: osmLocalName(t), traits: osmTraits(t), x: cx, z: cz } });
       }
     } else if (e.kind === "way" && areaKind(t) && e.pts.length >= 4) {
+      // An open shoreline is not a polygon (Manus): Sutherland-Hodgman
+      // would close it with an invented chord across whatever island
+      // or lawn lies between its endpoints — the Roosevelt Island
+      // flood. Open water is dropped whole; unclaimed ground is water
+      // by default on the client, and bridge places claim no land, so
+      // the river stays a river without the chord. Closed lakes,
+      // ponds and reservoirs keep their real rings.
+      const openRing = ringIsOpen(e.pts, METERS_PER_LAT, METERS_PER_LON, e.open);
+      if (openWaterMustDrop(areaKind(t), openRing)) continue;
       const clipped = clipPolygon(e.pts.map(project), core);
       if (clipped.length >= 3 && polygonArea(clipped) >= 1) {
         areas.push({ kind: areaKind(t) ?? "park", name: t.name ?? null, sub: (t.water ?? t.sport ?? t.leisure ?? t.landuse ?? t.natural ?? t.tourism ?? t.amenity ?? null)?.slice(0, 40) ?? null, pts: flat(clipped) });
@@ -1921,41 +2035,7 @@ function transform(tx: number, tz: number, rawElements: RawElement[]) {
     "theme_park", "golf_course", "ruins", "archaeological_site", "shrine",
     "tomb", "wreck", "shelter", "elevator",
   ]);
-  const segmentDistance = (x: number, z: number, a: Pt, b: Pt) => {
-    const dx = b[0] - a[0], dz = b[1] - a[1];
-    const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / ((dx * dx + dz * dz) || 1)));
-    return Math.hypot(x - (a[0] + dx * t), z - (a[1] + dz * t));
-  };
-  const hostFor = (place: TilePlace) => {
-    // First containing footprint in element order — the same answer the
-    // client's insideBuilding gives inside the host tile, parts and
-    // outlines included, courtyards excluded.
-    for (const candidate of buildingCandidates) {
-      const b = candidate.bounds;
-      if (place.x < b.minX || place.x > b.maxX || place.z < b.minZ || place.z > b.maxZ) continue;
-      if (inPolygon(place.x, place.z, candidate.pts) &&
-          !candidate.holes.some((hole) => inPolygon(place.x, place.z, hole))) return candidate;
-    }
-    // A node mapped at the doorway can sit a step outside the footprint
-    // (Express Brows on Broadway is 1.5 m out). Six meters is a doorway,
-    // not a guess across a street; outdoor places — Citi Bike docks,
-    // squares, stations — never adopt the nearest wall.
-    if (outdoorKinds.has(place.kind)) return null;
-    let best: (typeof buildingCandidates)[number] | null = null;
-    let bestDistance = 6;
-    for (const candidate of buildingCandidates) {
-      const b = candidate.bounds;
-      if (place.x < b.minX - 6 || place.x > b.maxX + 6 || place.z < b.minZ - 6 || place.z > b.maxZ + 6) continue;
-      let distance = Infinity;
-      for (let i = 0; i < candidate.pts.length; i++) {
-        const a = candidate.pts[i] ?? [0, 0];
-        const c = candidate.pts[(i + 1) % candidate.pts.length] ?? a;
-        distance = Math.min(distance, segmentDistance(place.x, place.z, a, c));
-      }
-      if (distance < bestDistance) { best = candidate; bestDistance = distance; }
-    }
-    return best;
-  };
+  const hostFor = (place: TilePlace) => seamHostFor(place, buildingCandidates, outdoorKinds);
   const places: TilePlace[] = [];
   for (const candidate of placeCandidates) {
     const { place } = candidate;
@@ -2158,19 +2238,17 @@ function knownHit(place: KnownPlace): GeocodeHit {
 
 async function geocodeAddress(
   query: string,
-  near?: { x: number; z: number },
+  _near?: { x: number; z: number },
 ): Promise<{ results: GeocodeHit[]; note: string | null }> {
-  /** Every failed lookup lands somewhere real: known places the query
-   * nearly names first, and failing that the known places nearest the
-   * player — always labelled as not the place they asked for. */
+  /** A failed lookup may offer known places the query nearly names.
+   * It may not offer whatever landmark happens to be nearest: a
+   * nonsense query answering "Grand Central" is a wrong result, not
+   * a helpful dead end. */
   const fallback = (named: string, unnamed: string) => {
     const byName = nearestKnownPlaces(query);
     return byName.length
       ? { results: byName.map(knownHit), note: named }
-      : {
-          results: nearestKnownPlacesTo(near?.x ?? 0, near?.z ?? 0).map(knownHit),
-          note: unnamed,
-        };
+      : { results: [] as GeocodeHit[], note: unnamed };
   };
   // Somewhere the game already knows answers from its own coordinates,
   // before any search engine is asked. Nominatim has no hit at all for
@@ -2188,7 +2266,7 @@ async function geocodeAddress(
   } catch {
     return fallback(
       "The address lookup didn't answer, so here are the closest known places. Try the exact address again in a moment.",
-      "The address lookup didn't answer, and that isn't a place the game knows by name — here are the known places nearest you. Try again in a moment.",
+      "The address lookup didn't answer, and that isn't a place the game knows by name — Try again in a moment.",
     );
   }
   if (hits.length) return { results: hits, note: null };
@@ -2207,6 +2285,6 @@ async function geocodeAddress(
   }
   return fallback(
     "No exact match in OpenStreetMap — here are the closest known places.",
-    "No match in OpenStreetMap for that. Here are the known places nearest you, or try a street address (350 5th Avenue) or a corner (Main Street and Roosevelt Avenue, Flushing).",
+    "No match in OpenStreetMap for that. Try a street address (350 5th Avenue) or a corner (Main Street and Roosevelt Avenue, Flushing).",
   );
 }

@@ -3620,6 +3620,40 @@ export function grandCentralWallTexture(): THREE.CanvasTexture {
   });
 }
 
+/** Empire State lobby walls, deliberately not Grand Central's arched
+ * concourse: warm marble panels, dark bronze verticals, stepped Deco
+ * chevrons and restrained gold string courses. Elevator doors and desks
+ * are geometry in front of this elevation. */
+export function empireLobbyWallTexture(): THREE.CanvasTexture {
+  return cachedLandmarkTexture("empire-lobby-wall", () => {
+    const [c, g] = canvas(1024, 512);
+    const rand = rng(1931);
+    g.fillStyle = "#b7a58c"; g.fillRect(0, 0, 1024, 512);
+    marbleVeins(g, rand, 1024, 512, 190);
+    g.fillStyle = "#2b2118"; g.fillRect(0, 0, 1024, 34); g.fillRect(0, 470, 1024, 42);
+    g.fillStyle = "#c49a4a"; g.fillRect(0, 34, 1024, 7); g.fillRect(0, 462, 1024, 8);
+    for (let x = 0; x < 1024; x += 128) {
+      g.fillStyle = "#cbb99e"; g.fillRect(x + 10, 58, 108, 386);
+      g.strokeStyle = "rgba(62,46,30,0.55)"; g.lineWidth = 3;
+      g.strokeRect(x + 10, 58, 108, 386);
+      g.fillStyle = "#34271b"; g.fillRect(x + 58, 58, 12, 386);
+      g.fillStyle = "#c49a4a"; g.fillRect(x + 62, 58, 4, 386);
+      // Stepped sunburst/chevron medallion, Deco rather than an arch.
+      for (let i = 0; i < 5; i++) {
+        const w = 76 - i * 12, y = 92 + i * 17;
+        g.fillStyle = i % 2 ? "#6d532f" : "#c49a4a";
+        g.beginPath();
+        g.moveTo(x + 64 - w / 2, y + 22); g.lineTo(x + 64, y); g.lineTo(x + 64 + w / 2, y + 22);
+        g.lineTo(x + 64 + w / 2 - 8, y + 22); g.lineTo(x + 64, y + 9); g.lineTo(x + 64 - w / 2 + 8, y + 22);
+        g.closePath(); g.fill();
+      }
+      g.fillStyle = "rgba(43,33,24,0.72)";
+      g.fillRect(x + 24, 396, 80, 10); g.fillRect(x + 34, 416, 60, 7);
+    }
+    return toTexture(c);
+  });
+}
+
 /** The celestial ceiling as painted linework: zodiac band, constellation
  * figures suggested by connected stars, and the deep green-blue field. */
 export function grandCentralCeilingTexture(): THREE.CanvasTexture {

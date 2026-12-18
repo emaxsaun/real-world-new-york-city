@@ -17,6 +17,8 @@ export interface RawElement {
   pts: LatLon[];
   /** Courtyard rings of a multipolygon building, when mapped. */
   holes?: LatLon[][];
+  /** An area ring the request box left open (a shoreline, not a polygon). */
+  open?: boolean;
 }
 
 export const isFiniteNumber = (v: unknown): v is number =>
@@ -282,12 +284,19 @@ export function createSerialCache<T>(opts: {
   spacingMs: number; ttlMs: number; maxPending: number; maxEntries: number;
 }) {
   const cache = new Map<string, { at: number; value: T }>();
+  const inflight = new Map<string, Promise<T>>();
   let tail: Promise<unknown> = Promise.resolve();
   let pending = 0;
   return async (key: string, load: () => Promise<T>): Promise<T> => {
     const hit = cache.get(key);
     if (hit && Date.now() - hit.at < opts.ttlMs) return hit.value;
+    // Identical concurrent misses share one upstream call (Claude 2.4 /
+    // Manus Nominatim): three players typing the same address spent
+    // three seconds of the one-per-second budget on one answer.
+    const flying = inflight.get(key);
+    if (flying) return flying;
     if (pending >= opts.maxPending) throw new Error("upstream is busy");
+    const task = (async (): Promise<T> => {
     pending++;
     const run = tail.then(async () => {
       try {
@@ -305,6 +314,9 @@ export function createSerialCache<T>(opts: {
     } finally {
       pending--;
     }
+    })().finally(() => inflight.delete(key));
+    inflight.set(key, task);
+    return task;
   };
 }
 
@@ -371,3 +383,90 @@ export function sanitizeLiveCity<T>(data: T): T {
   }
   return out as T;
 }
+
+export interface SeamBuildingCandidate {
+  pts: [number, number][];
+  holes: [number, number][][];
+  bounds: { minX: number; minZ: number; maxX: number; maxZ: number };
+}
+
+function pointInRing(x: number, z: number, pts: [number, number][]): boolean {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const a = pts[i] ?? [0, 0], b = pts[j] ?? [0, 0];
+    if ((a[1] > z) !== (b[1] > z) &&
+        x < ((b[0] - a[0]) * (z - a[1])) / ((b[1] - a[1]) || 1e-9) + a[0]) inside = !inside;
+  }
+  return inside;
+}
+
+/** The building that owns a mapped place across a tile seam. Containment
+ * wins in candidate order, courtyards excluded. A non-outdoor doorway
+ * node may adopt the nearest wall within six metres; outdoor places never
+ * do. Both neighbouring tiles run this exact decision over their wide
+ * pulls, so it is pure and adversarially tested. */
+export function seamHostFor<T extends SeamBuildingCandidate>(
+  place: { x: number; z: number; kind: string },
+  candidates: readonly T[],
+  outdoorKinds: ReadonlySet<string>,
+): T | null {
+  for (const candidate of candidates) {
+    const b = candidate.bounds;
+    if (place.x < b.minX || place.x > b.maxX || place.z < b.minZ || place.z > b.maxZ) continue;
+    if (pointInRing(place.x, place.z, candidate.pts) &&
+        !candidate.holes.some((hole) => pointInRing(place.x, place.z, hole))) return candidate;
+  }
+  if (outdoorKinds.has(place.kind)) return null;
+  let best: T | null = null;
+  let bestDistance = 6;
+  for (const candidate of candidates) {
+    const b = candidate.bounds;
+    if (place.x < b.minX - 6 || place.x > b.maxX + 6 ||
+        place.z < b.minZ - 6 || place.z > b.maxZ + 6) continue;
+    let distance = Infinity;
+    for (let i = 0; i < candidate.pts.length; i++) {
+      const a = candidate.pts[i] ?? [0, 0];
+      const c = candidate.pts[(i + 1) % candidate.pts.length] ?? a;
+      const dx = c[0] - a[0], dz = c[1] - a[1];
+      const t = Math.max(0, Math.min(1,
+        ((place.x - a[0]) * dx + (place.z - a[1]) * dz) / ((dx * dx + dz * dz) || 1)));
+      distance = Math.min(distance, Math.hypot(place.x - (a[0] + dx * t), place.z - (a[1] + dz * t)));
+    }
+    if (distance < bestDistance) { best = candidate; bestDistance = distance; }
+  }
+  return best;
+}
+
+/** A fair bounded-concurrency slot. A released slot is handed directly
+ * to the oldest waiter; decrementing first would let a new caller jump
+ * in before the waiter's microtask and briefly exceed the cap. */
+export function createPullSlot(max = 4) {
+  let active = 0;
+  const waiters: (() => void)[] = [];
+  return async function withPullSlot<T>(run: () => Promise<T>): Promise<T> {
+    if (active >= max) await new Promise<void>((resolve) => waiters.push(resolve));
+    else active++;
+    try { return await run(); } finally {
+      const next = waiters.shift();
+      if (next) next();
+      else active--;
+    }
+  };
+}
+
+/** Whether a relation/way ring is genuinely open, rather than mapping
+ * sloppiness at the join. Explicit relation state wins when present. */
+export function ringIsOpen(
+  pts: readonly LatLon[], metersPerLat: number, metersPerLon: number,
+  explicit?: boolean,
+): boolean {
+  if (explicit != null) return explicit;
+  const a = pts[0], b = pts[pts.length - 1];
+  return !!a && !!b &&
+    Math.hypot((a.lat - b.lat) * metersPerLat, (a.lon - b.lon) * metersPerLon) > 30;
+}
+
+/** Open water must never enter polygon clipping: the clipper would invent
+ * an endpoint chord. Closed water and dry areas keep their existing path. */
+export const openWaterMustDrop = (kind: string | null | undefined, open: boolean) =>
+  open && kind === "water";
