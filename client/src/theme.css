@@ -92,3 +92,37 @@
   touch-action: pan-y;
   -webkit-overflow-scrolling: touch;
 }
+
+/* Backdrop blur over a WebGL canvas is compositor memory a phone WebView
+   does not have to spare: dozens of blurred pills plus a panel was part
+   of the reload peak. The plates are already near-opaque. */
+@media (pointer: coarse) {
+  .game-shell *, .game-shell *::before, .game-shell *::after {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+
+/* HUD edges. The safe-area plugin's pt-safe is the inset alone, so it
+   replaced the p-3 top padding with 0 wherever there is no notch inset
+   (every desktop, and the phone pane below its own header) and the top
+   plates sat flush against the browser edge while the bottom controls
+   kept their 20px. These keep a real 12px gutter and add the inset on
+   top of it, sides included for a landscape notch. */
+.hud-frame {
+  padding:
+    calc(var(--twsa-safe-area-inset-top, 0px) + 12px)
+    calc(var(--twsa-safe-area-inset-right, 0px) + 12px)
+    12px
+    calc(var(--twsa-safe-area-inset-left, 0px) + 12px);
+}
+.hud-panel {
+  top: calc(var(--twsa-safe-area-inset-top, 0px) + 64px);
+  max-height: calc(100% - var(--twsa-safe-area-inset-top, 0px) - 80px);
+}
+.hud-inset-top {
+  top: calc(var(--twsa-safe-area-inset-top, 0px) + 12px);
+}
+.hud-bottom-frame {
+  padding-bottom: calc(var(--twsa-safe-area-inset-bottom, 0px) + 12px);
+}

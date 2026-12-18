@@ -8,24 +8,16 @@
 // MTA and NYC Open Data.
 
 import { getNearbyFeeds } from "./nearby";
+import { createFeedCache, geoJsonLines } from "./guards";
 
 const ORIGIN = { lat: 40.758, lon: -73.9855 };
 const METERS_PER_LAT = 111_320;
 const METERS_PER_LON = 111_320 * Math.cos((ORIGIN.lat * Math.PI) / 180);
 
-const cache = new Map<string, { at: number; value: unknown }>();
-
-async function cached<T>(key: string, ttlMs: number, load: () => Promise<T>): Promise<T | null> {
-  const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < ttlMs) return hit.value as T;
-  try {
-    const value = await load();
-    cache.set(key, { at: Date.now(), value });
-    return value;
-  } catch {
-    return hit ? (hit.value as T) : null;
-  }
-}
+// Single-flight per key, negative caching, a 6 h stale cap and a bounded
+// sweep (see guards.ts): a lapsed TTL must not stampede an upstream, and
+// a weather alert must not outlive an outage by days.
+const cached = createFeedCache();
 
 async function fetchJson<T>(url: string): Promise<T> {
   const controller = new AbortController();
@@ -157,7 +149,7 @@ export async function getLiveCityData(x: number, z: number) {
   const today = nyDate();
   const areaKey = `${Math.round(x / 600)}:${Math.round(z / 600)}`;
 
-  const weatherPromise = cached("weather:nyc", 5 * 60_000, async () => {
+  const weatherPromise = cached(`weather:${areaKey}`, 5 * 60_000, async () => {
     const at = `latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&timezone=America%2FNew_York`;
     const [forecast, air, nws] = await Promise.all([
       fetchJson<{
@@ -238,20 +230,15 @@ export async function getLiveCityData(x: number, z: number) {
     });
     const rows = await fetchJson<SocrataRow[]>(`https://data.cityofnewyork.us/resource/i6b5-j7bu.json?${params}`);
     return rows.flatMap((row) => {
-      const geom = row.the_geom as { coordinates?: unknown } | undefined;
-      const lines = Array.isArray(geom?.coordinates) ? geom.coordinates : [];
-      const points: [number, number][] = [];
-      for (const line of lines) {
-        if (!Array.isArray(line)) continue;
-        for (const point of line) {
-          if (!Array.isArray(point) || typeof point[0] !== "number" || typeof point[1] !== "number") continue;
-          points.push([
-            Math.round((point[0] - ORIGIN.lon) * METERS_PER_LON * 10) / 10,
-            Math.round(-(point[1] - ORIGIN.lat) * METERS_PER_LAT * 10) / 10,
-          ]);
-        }
-      }
-      if (points.length < 2) return [];
+      // Lines stay lines: a MultiLineString permit must not acquire a
+      // fictional segment between two separate streets. The record
+      // also stays one permit, so the nearby-permit count stays true.
+      const lines = geoJsonLines(row.the_geom).slice(0, 12).map((line) =>
+        line.slice(0, 80).map(([lon, lat]): [number, number] => [
+          Math.round((lon - ORIGIN.lon) * METERS_PER_LON * 10) / 10,
+          Math.round(-(lat - ORIGIN.lat) * METERS_PER_LAT * 10) / 10,
+        ]));
+      if (!lines.length) return [];
       return [{
         street: text(row, "onstreetname") ?? "Mapped street",
         from: text(row, "fromstreetname"),
@@ -259,7 +246,7 @@ export async function getLiveCityData(x: number, z: number) {
         purpose: text(row, "purpose"),
         starts: text(row, "work_start_date"),
         ends: text(row, "work_end_date"),
-        points: points.slice(0, 80),
+        lines,
       }];
     });
   });

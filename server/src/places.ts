@@ -163,6 +163,30 @@ export const KNOWN_PLACES: KnownPlace[] = [
     aliases: ["grand central terminal", "grand central station", "grand central"],
   },
   {
+    // Mapped tower anchor already used by the 3D structure; arrival
+    // resolves to the signed 350 Fifth Avenue lobby portal snapped to
+    // the loaded footprint, never the centroid or a side street.
+    name: "Empire State Building",
+    detail: "350 Fifth Avenue, Manhattan · lobby entrance",
+    x: -13, z: 1064,
+    aliases: ["empire state building", "empire state"],
+  },
+  {
+    // OSM way 388436810 (the complex, inner ring of Theodore Roosevelt
+    // Park) and node 4778356621 (Hayden), read 2026-12-17; arrival
+    // resolves to the signed Central Park West / West 81st portals.
+    name: "American Museum of Natural History",
+    detail: "200 Central Park West, Manhattan · museum entrance",
+    x: 950, z: -2572,
+    aliases: ["american museum of natural history", "museum of natural history", "amnh", "natural history museum"],
+  },
+  {
+    name: "Hayden Planetarium",
+    detail: "Rose Center, West 81st Street, Manhattan",
+    x: 1027, z: -2605,
+    aliases: ["hayden planetarium", "rose center for earth and space", "rose center"],
+  },
+  {
     // node 895371274, read from OpenStreetMap 2026-12-15; arrival is
     // resolved to open street ground, then the concourse is entered on foot.
     name: "Penn Station",
@@ -226,24 +250,56 @@ function normalize(s: string): string {
     .replace(/\s+/g, " ");
 }
 
+/** Words that turn a known name into a different place. "Brooklyn
+ * Bridge Park" is not the Brooklyn Bridge, "Astoria Park" is not the
+ * neighborhood centroid, "Roosevelt Island Bridge" is not the island,
+ * and "Harlem Hospital" is not Harlem — those belong to the geocoder,
+ * which knows where they actually are. A word the alias itself carries
+ * ("Prospect Park", "Penn Station") never disqualifies it. */
+const DIFFERENT_PLACE = new Set([
+  "park", "pier", "plaza", "square", "station", "terminal", "building",
+  "hotel", "apartments", "lofts", "residences", "tower", "hall", "center",
+  "centre", "market", "museum", "school", "hospital", "church", "theater",
+  "theatre", "stadium", "arena", "library", "garden", "gardens",
+  "playground", "beach", "cemetery", "zoo", "aquarium", "university",
+  "college", "restaurant", "bridge", "island", "street", "avenue", "road",
+  "boulevard", "drive", "lane", "place", "court", "terrace", "ferry",
+]);
+
 /** The known place a query plainly names, or null. Whole-word alias match,
  * longest alias wins, so "main street flushing" beats a stray "flushing"
- * and an ordinary street address matches nothing here. */
+ * and an ordinary street address matches nothing here. An alias inside a
+ * longer name only counts when the query is still asking for that place:
+ * no head noun making it somewhere else ("Brooklyn Bridge Park"), and no
+ * locative making it a landmark to be near ("Marriott at the Brooklyn
+ * Bridge", "hotel near the Apollo"). */
 export function knownPlace(query: string): KnownPlace | null {
   // A query with a number in it is an address ("100 Prospect Park West",
   // "30 Hudson Yards"), not a landmark name — that is the geocoder's job,
   // and the fallback below still catches it if the geocoder comes up empty.
   if (/\d/.test(query)) return null;
-  const q = ` ${normalize(query)} `;
+  // Only the name before the first comma: what follows is where it sits
+  // ("Unisphere, Flushing Meadows Corona Park", "St. George, Staten
+  // Island"), not a head noun making it somewhere else.
+  const words = normalize(query.split(",")[0] ?? query).split(" ").filter(Boolean);
   let best: { place: KnownPlace; len: number } | null = null;
   for (const place of KNOWN_PLACES) {
     for (const alias of place.aliases) {
       const a = normalize(alias);
       // "st george" normalizes to "street george" on both sides, so the
       // abbreviation expansion above stays consistent.
-      if (q.includes(` ${a} `) && (!best || a.length > best.len)) {
-        best = { place, len: a.length };
-      }
+      const mine = a.split(" ").filter(Boolean);
+      const at = words.findIndex((_, i) => mine.every((t, j) => words[i + j] === t));
+      if (at < 0) continue;
+      if (words.some((t) => DIFFERENT_PLACE.has(t) && !mine.includes(t))) continue;
+      // "... at / under / near the X" asks for the thing before the
+      // preposition. "The Vessel at Hudson Yards" still finds the Vessel,
+      // whose own alias stands before it.
+      let before = at - 1;
+      if (words[before] === "the") before--;
+      if (before > 0 && ["at", "near", "under", "by", "beside", "opposite", "below", "above", "from"]
+        .includes(words[before] ?? "")) continue;
+      if (!best || a.length > best.len) best = { place, len: a.length };
     }
   }
   return best?.place ?? null;

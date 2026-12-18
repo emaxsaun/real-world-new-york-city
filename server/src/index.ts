@@ -84,10 +84,21 @@ const LIMITS: Record<string, { max: number; windowMs: number }> = {
 const DEFAULT_LIMIT = { max: 900, windowMs: 60_000 };
 const buckets = new Map<string, number[]>();
 
+/** The leftmost X-Forwarded-For entry is whatever the caller typed, so a
+ * script could rotate it to dodge every limit below. Count
+ * TRUSTED_PROXY_HOPS from the right instead (1 = Render's own load
+ * balancer, the default; set 2 if a CDN such as Cloudflare also sits in
+ * front, otherwise everyone behind it shares one bucket). */
+const TRUSTED_PROXY_HOPS = Math.max(1, Number(process.env.TRUSTED_PROXY_HOPS ?? 1) || 1);
+function clientIp(request: Request): string {
+  const chain = (request.headers.get("x-forwarded-for") ?? "")
+    .split(",").map((part) => part.trim()).filter(Boolean);
+  return chain[chain.length - TRUSTED_PROXY_HOPS] ?? chain[0] ?? "local";
+}
+
 function rateLimited(request: Request, action: string): boolean {
   const limit = LIMITS[action] ?? DEFAULT_LIMIT;
-  const ip =
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
+  const ip = clientIp(request);
   const key = `${ip}:${action}`;
   const now = Date.now();
   const hits = (buckets.get(key) ?? []).filter((at) => now - at < limit.windowMs);
@@ -122,6 +133,11 @@ async function handleAction(request: Request): Promise<Response> {
       return json({ error: "Cross-site action refused." }, 403, cookie);
     }
   }
+  // Refuse on the declared length first: request.text() buffers the whole
+  // body, so checking only afterwards let an oversized POST fill the heap
+  // before the 413. The buffered cap stays for chunked or lying senders.
+  const declared = Number(request.headers.get("content-length") ?? 0);
+  if (declared > 1_000_000) return json({ error: "Request too large." }, 413, cookie);
   const body = await request.text();
   if (body.length > 1_000_000) return json({ error: "Request too large." }, 413, cookie);
   let parsed: { action?: unknown; args?: unknown };
@@ -142,10 +158,9 @@ async function handleAction(request: Request): Promise<Response> {
       cookie,
     );
   }
+  let args: unknown;
   try {
-    const args = definition.request.parse(parsed.args ?? {});
-    const result = await definition.handler(makeCtx(player.id), args);
-    return json(definition.response.parse(result), 200, cookie);
+    args = definition.request.parse(parsed.args ?? {});
   } catch (error) {
     if (error instanceof ZodError) {
       const issue = error.issues[0];
@@ -155,8 +170,19 @@ async function handleAction(request: Request): Promise<Response> {
         cookie,
       );
     }
-    const message = error instanceof Error ? error.message : "The city did not answer.";
-    console.error(`[action ${name}] ${message}`);
+    return json({ error: "Invalid request." }, 400, cookie);
+  }
+  try {
+    const result = await definition.handler(makeCtx(player.id), args);
+    return json(definition.response.parse(result), 200, cookie);
+  } catch (error) {
+    // Includes a handler result that fails its own response schema: that
+    // is our bug, reported as a 500 (and logged), never blamed on the
+    // client as a 400.
+    const message = error instanceof ZodError
+      ? `The ${name} answer did not match its contract.`
+      : error instanceof Error ? error.message : "The city did not answer.";
+    console.error(`[action ${name}] ${error instanceof Error ? error.message : message}`);
     return json({ error: message }, 500, cookie);
   }
 }
@@ -219,7 +245,14 @@ const server = Bun.serve({
     if (request.method !== "GET" && request.method !== "HEAD") {
       return json({ error: "Not found." }, 404);
     }
-    return serveStatic(request, decodeURIComponent(url.pathname));
+    let pathname: string;
+    try {
+      pathname = decodeURIComponent(url.pathname);
+    } catch {
+      return json({ error: "Bad path." }, 400);
+    }
+    if (pathname.includes("\0")) return json({ error: "Bad path." }, 400);
+    return serveStatic(request, pathname);
   },
 });
 

@@ -1,0 +1,197 @@
+// Rules for things mounted on a building front.
+//
+// The 2026-12-17 West 44th screenshot found both halves of this file. A
+// curated St. James photograph had been stretched onto whatever plane
+// the registry named, because nothing in the registry knew the image's
+// own aspect; and the dark slab under the Broadhurst sign was the closed
+// roll-down shutter, which any mapped place with opening hours could
+// receive, theatres included. A photo now fits its host without changing
+// shape, and a shutter belongs to the kinds of front that really have
+// one.
+
+export interface PhotoFrontRequest {
+  /** Image width / image height, from the actual file. */
+  aspect: number;
+  /** Desired width, or null to use the host's whole street front. */
+  width: number | null;
+  /** Desired height. */
+  height: number;
+  /** Height of the plane's bottom edge. */
+  y0?: number;
+  /** Centre offset along the host front, from its midpoint. */
+  along?: number;
+  /** The host front's measured span. */
+  span: number;
+  /** The host building's height. */
+  buildingHeight: number;
+  /** Metres the plane may exceed the mapped span in total. Only for a
+   * mapped entrance sliver (the Imperial's 6.1 m front) whose real
+   * facade and marquee are wider than the footprint edge; without it
+   * the aspect fit shrank the whole theatre to 7 m tall with brick
+   * above it (2026-12-17, "imperial cut off at top"). */
+  overhang?: number;
+}
+
+export interface PhotoFrontFit {
+  width: number;
+  height: number;
+  y0: number;
+  along: number;
+}
+
+/** Fit a photograph inside its host wall, preserving aspect exactly.
+ * The desired size is a ceiling, not a shape: whichever of host span,
+ * desired width, desired height or remaining building height binds
+ * first scales both dimensions. Returns null rather than mounting a
+ * stamp when the mapped host is too small to carry the picture. */
+export function fitPhotoFront(request: PhotoFrontRequest): PhotoFrontFit | null {
+  const { aspect, span, buildingHeight } = request;
+  if (![aspect, span, buildingHeight, request.height].every(Number.isFinite)) return null;
+  if (aspect <= 0 || span < 4 || buildingHeight < 4 || request.height <= 0) return null;
+  const y0 = Math.max(0, Math.min(request.y0 ?? 0, buildingHeight - 2.5));
+  const maxWidth = Math.min(span - 0.3 + Math.max(0, request.overhang ?? 0), request.width ?? span - 0.3);
+  const maxHeight = Math.min(request.height, buildingHeight - y0 - 0.15);
+  if (maxWidth < 3.5 || maxHeight < 2.2) return null;
+  let width = maxWidth;
+  let height = width / aspect;
+  if (height > maxHeight) {
+    height = maxHeight;
+    width = height * aspect;
+  }
+  if (width < 3.5 || height < 2.2) return null;
+  const room = Math.max(0, (span - width) / 2 - 0.15);
+  const along = Math.max(-room, Math.min(room, request.along ?? 0));
+  return { width, height, y0, along };
+}
+
+/** Centre-crop a square fallback texture to a plane's aspect, so a slow
+ * or failed photograph never leaves a stretched named facade behind. */
+export function squareTextureCrop(aspect: number): {
+  repeatX: number; repeatY: number; offsetX: number; offsetY: number;
+} {
+  const safe = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;
+  if (safe >= 1) {
+    const repeatY = 1 / safe;
+    return { repeatX: 1, repeatY, offsetX: 0, offsetY: (1 - repeatY) / 2 };
+  }
+  return { repeatX: safe, repeatY: 1, offsetX: (1 - safe) / 2, offsetY: 0 };
+}
+
+/** Does a small RGBA readback look like one of the curated photographs,
+ * rather than the pure black WebGL returns for an incomplete texture?
+ * The 2026-12-17 Minskoff screenshot was exactly (0,0,0) across the
+ * whole plane: the half-size picture had been seen, then the close-range
+ * original replaced it with a texture the GPU would not sample. Every
+ * tier is now decoded to a canvas, checked here from its source pixels,
+ * uploaded and rendered to a 32x32 probe, and checked here again before
+ * it may touch a wall. Thresholds are deliberately far below all 39
+ * real fronts (source mean luminance 67-165, GPU-linear readback lower)
+ * and far above an incomplete, transparent or flat-black texture. */
+export function photoPixelsLookReal(pixels: Uint8Array | Uint8ClampedArray): boolean {
+  if (pixels.length < 64 || pixels.length % 4 !== 0) return false;
+  let opaque = 0;
+  let lit = 0;
+  let sum = 0;
+  let sumSquares = 0;
+  let brightest = 0;
+  const count = pixels.length / 4;
+  for (let i = 0; i < pixels.length; i += 4) {
+    const r = pixels[i] ?? 0;
+    const g = pixels[i + 1] ?? 0;
+    const b = pixels[i + 2] ?? 0;
+    const a = pixels[i + 3] ?? 0;
+    if (a < 200) continue;
+    opaque++;
+    const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    sum += luminance;
+    sumSquares += luminance * luminance;
+    brightest = Math.max(brightest, luminance);
+    if (luminance > 10) lit++;
+  }
+  if (opaque < count * 0.9 || lit < count * 0.55) return false;
+  const mean = sum / opaque;
+  const deviation = Math.sqrt(Math.max(0, sumSquares / opaque - mean * mean));
+  return mean > 6 && brightest > 28 && deviation > 3;
+}
+
+export interface MountedPhotoFront {
+  x: number;
+  z: number;
+  /** Unit vector along the wall. */
+  dx: number;
+  dz: number;
+  halfWidth: number;
+  y0: number;
+  height: number;
+}
+
+/** Would a screen centred here stand across a mounted photograph?
+ * Host-name exclusion alone is not enough: an unnamed building part or
+ * a neighbour's wall can share the same street plane as the named host.
+ * Geometry is the final word. Screens keep a metre of breathing room;
+ * a marquee already confined to its own allocated front passes zero,
+ * so only material overlap can refuse it — Broadway theatres stand
+ * shoulder to shoulder, and a neighbour's photograph ending at the
+ * lot line must not erase the next theatre's name. */
+export function screenCoversPhotoFront(
+  front: MountedPhotoFront,
+  x: number,
+  z: number,
+  y: number,
+  width: number,
+  height: number,
+  clearance = 1,
+): boolean {
+  if (![x, z, y, width, height, clearance].every(Number.isFinite) ||
+      width <= 0 || height <= 0 || clearance < 0) return false;
+  const along = (x - front.x) * front.dx + (z - front.z) * front.dz;
+  // dx/dz run along the wall, so (-dz, dx) is its outward normal.
+  const out = (x - front.x) * -front.dz + (z - front.z) * front.dx;
+  return Math.abs(along) < front.halfWidth + width / 2 + clearance &&
+    Math.abs(out) < 3 &&
+    y + height / 2 > front.y0 - clearance &&
+    y - height / 2 < front.y0 + front.height + clearance;
+}
+
+/** Fronts that really close behind a roll-down grille. An allowlist, so
+ * a new mapped kind defaults to no shutter rather than a grey slab over
+ * a theatre, church, school, hotel or museum entrance. */
+const SHUTTER_KINDS = new Set([
+  "restaurant", "fast_food", "cafe", "bar", "pub", "nightclub", "deli",
+  "bakery", "ice_cream", "confectionery", "supermarket", "convenience",
+  "clothes", "shoes", "pharmacy", "books", "electronics", "sports",
+  "bicycle", "hardware", "gift", "variety_store", "laundry",
+  "hairdresser", "nail_salon", "beauty_salon", "massage", "florist",
+  "pet", "toys", "jewelry", "alcohol", "stationery", "copyshop",
+  "repair", "optician", "photo_studio", "ticket_office", "car_repair",
+  "health_food", "butcher", "seafood", "music", "department_store",
+  "mobile_phone", "computer", "furniture", "interior_decoration",
+  "antiques", "art", "bag", "boutique", "cosmetics", "dry_cleaning",
+  "general", "greengrocer", "houseware", "kiosk", "marketplace",
+  "newsagent", "outdoor", "second_hand", "shoe_repair", "tailor",
+  "tattoo", "tobacco", "watches", "wholesale",
+]);
+
+export function shutterForKind(kind: string): boolean {
+  return SHUTTER_KINDS.has(kind);
+}
+
+/** Would curb furniture stand in front of a mounted photograph? A bus
+ * shelter is not on the wall — it is five or six metres out at the
+ * curb, which is exactly where it hid the Lyric and Music Box doors
+ * (2026-12-17 screenshots) — so the wall-plane screen test above can
+ * never see it. Furniture keeps clear of the whole photographed front
+ * plus its own half width, from the wall to past the curb; behind the
+ * wall or across the street is none of this test's business. */
+export function furnitureCoversPhotoFront(
+  front: MountedPhotoFront,
+  x: number,
+  z: number,
+  width: number,
+): boolean {
+  if (![x, z, width].every(Number.isFinite) || width <= 0) return false;
+  const along = (x - front.x) * front.dx + (z - front.z) * front.dz;
+  const out = (x - front.x) * -front.dz + (z - front.z) * front.dx;
+  return Math.abs(along) < front.halfWidth + width / 2 + 0.5 &&
+    out > -0.5 && out < 9.5;
+}

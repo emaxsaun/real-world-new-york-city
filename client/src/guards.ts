@@ -1,0 +1,473 @@
+// Defensive guards for streamed tile data, tile building and saving,
+// kept pure so adversarial offline tests can run the exact code the game
+// ships. The city arrives from thousands of mapped records nobody on
+// this project wrote, some of them stored by older recipes: one bad
+// record must degrade to a missing building or a flat tile for the
+// session — never a frozen canvas or a lost save.
+
+import type { WorldData } from "./game";
+
+export const isFiniteNumber = (v: unknown): v is number =>
+  typeof v === "number" && Number.isFinite(v);
+
+/** Flat [x, z, x, z, …] to points. JSON turns NaN into null, and reading
+ * null as 0 used to pin that vertex at Times Square and stretch the
+ * footprint across the city. Skip the bad pair instead; this also
+ * repairs tiles already stored without waiting for a re-pull. */
+export function pairs(flat: number[]): [number, number][] {
+  const out: [number, number][] = [];
+  if (!Array.isArray(flat)) return out;
+  for (let i = 0; i + 1 < flat.length; i += 2) {
+    const x = flat[i], z = flat[i + 1];
+    if (isFiniteNumber(x) && isFiniteNumber(z)) out.push([x, z]);
+  }
+  return out;
+}
+
+function polygonArea(pts: [number, number][]): number {
+  let twice = 0;
+  pts.forEach(([x, z], i) => {
+    const [nx, nz] = pts[(i + 1) % pts.length] ?? [x, z];
+    twice += x * nz - nx * z;
+  });
+  return Math.abs(twice) / 2;
+}
+
+/** One tile's data, made safe to build whatever recipe stored it:
+ * degenerate footprints and ground polygons dropped (NaN normals,
+ * zero-width flicker), absurd level counts nulled (the client loops
+ * over levels), min_height kept below the roof (an inverted extrusion
+ * otherwise), and places, props and roads with non-finite geometry
+ * left out. Real records pass through untouched. */
+export function sanitizeTileData(data: WorldData): WorldData {
+  const buildings = (data.buildings ?? []).flatMap((b) => {
+    const pts = pairs(b.pts);
+    if (pts.length < 3 || !(polygonArea(pts) >= 1) ||
+        !isFiniteNumber(b.height) || b.height <= 0) return [];
+    const height = Math.min(420, b.height);
+    const rawMin = isFiniteNumber(b.minHeight) && b.minHeight > 0 ? b.minHeight : 0;
+    return [{
+      ...b,
+      height,
+      levels: isFiniteNumber(b.levels) && b.levels >= 1 && b.levels <= 200 ? b.levels : null,
+      minHeight: rawMin >= height - 0.5 ? Math.max(0, height - 1) : rawMin,
+      holes: (b.holes ?? []).filter((h) => pairs(h).length >= 3),
+    }];
+  });
+  const roads = (data.roads ?? []).filter((r) => {
+    const pts = pairs(r.pts);
+    return isFiniteNumber(r.width) && r.width > 0 &&
+      (r.area ? pts.length >= 3 && polygonArea(pts) >= 1 : pts.length >= 2);
+  });
+  const areas = (data.areas ?? []).filter((a) => {
+    const pts = pairs(a.pts);
+    return pts.length >= 3 && polygonArea(pts) >= 1;
+  });
+  return {
+    ...data,
+    buildings,
+    roads,
+    areas,
+    places: (data.places ?? []).filter((p) => isFiniteNumber(p.x) && isFiniteNumber(p.z)),
+    props: (data.props ?? []).filter((p) => isFiniteNumber(p.x) && isFiniteNumber(p.z)),
+  };
+}
+
+/** Advance a tile-build generator for one time slice. A generator that
+ * threw answers { done: true, value: undefined } on its next step; that
+ * used to reach installTile(undefined), throw before the streamer
+ * cleared its building slot, and repeat every frame — render() sits
+ * after the streamer, so one malformed record froze the canvas for the
+ * rest of the session. A missing tile is an error here, where the
+ * caller catches it, strikes the tile and keeps drawing. */
+export function advanceBuild<T>(
+  gen: Generator<void, T, void>,
+  step: (gen: Generator<void, T, void>) => IteratorResult<void, T>,
+  budgetMs: number,
+  now: () => number = () => performance.now(),
+): { done: false } | { done: true; value: T } {
+  const t0 = now();
+  let s = step(gen);
+  while (!s.done && now() - t0 < budgetMs) s = step(gen);
+  if (!s.done) return { done: false };
+  if (s.value == null) throw new Error("tile build produced no tile");
+  return { done: true, value: s.value };
+}
+
+/** Exponential retry delay for a tile whose fetch or build keeps
+ * failing: 4.5 s, 9 s, 18 s … capped at two minutes, instead of a flat
+ * retry against a struggling upstream forever. */
+export function retryDelayMs(strikes: number, baseMs = 4500, capMs = 120_000): number {
+  return Math.min(capMs, baseMs * 2 ** Math.max(0, strikes - 1));
+}
+
+/** The save queue. Saves go out one at a time, in order (two in-flight
+ * POSTs could land reversed and persist the older state); only the
+ * newest pending state is kept; a failed save is requeued and retried
+ * instead of silently dropped; a keepalive flush on tab hide still
+ * waits its turn behind an in-flight save, so ordering holds as far as
+ * the browser allows; and a reset cancels whatever is pending and waits
+ * out whatever is in flight, so a 700 ms timer can never resurrect the
+ * old game after the reset lands. */
+export function createSaveQueue<T>(
+  send: (value: T, keepalive: boolean) => Promise<void>,
+  opts: { delayMs?: number; retryMs?: number } = {},
+) {
+  const delayMs = opts.delayMs ?? 700;
+  const retryMs = opts.retryMs ?? 5000;
+  let pending: T | null = null;
+  let latest: T | null = null;
+  let blocked = false;
+  let resetChain: Promise<unknown> = Promise.resolve();
+  let inFlight = false;
+  let keepaliveWanted = false;
+  let generation = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let chain: Promise<void> = Promise.resolve();
+  const clearTimer = () => {
+    if (timer) { clearTimeout(timer); timer = null; }
+  };
+  const flush = (keepalive = false) => {
+    clearTimer();
+    if (keepalive) keepaliveWanted = true;
+    if (blocked || inFlight || pending === null) return;
+    inFlight = true;
+    chain = (async () => {
+      try {
+        while (pending !== null) {
+          const value = pending;
+          pending = null;
+          const ka = keepaliveWanted;
+          keepaliveWanted = false;
+          const gen = generation;
+          try {
+            await send(value, ka);
+          } catch {
+            if (gen === generation) {
+              pending ??= value;
+              clearTimer();
+              timer = setTimeout(() => flush(), retryMs);
+            }
+            break;
+          }
+        }
+      } finally {
+        inFlight = false;
+      }
+    })();
+  };
+  return {
+    queue(value: T) {
+      latest = value;
+      // During a reset the callback is remembered, never scheduled:
+      // the old game must not land after the reset, but if the reset
+      // fails the newest state is still here to reschedule.
+      if (blocked) return;
+      pending = value;
+      clearTimer();
+      timer = setTimeout(() => flush(), delayMs);
+    },
+    flush,
+    /** Drop the pending save and wait out the in-flight one. */
+    async cancelAndWait() {
+      generation++;
+      clearTimer();
+      pending = null;
+      keepaliveWanted = false;
+      await chain;
+    },
+    /** A reset, serialized with saves and other resets: the debounce
+     * is cancelled at the start and again at the end, progress
+     * callbacks while it runs are held (not scheduled), a success
+     * drops them with the old game, and a failure reschedules the
+     * latest state instead of losing it. */
+    reset<R>(run: () => Promise<R>): Promise<R> {
+      const task = resetChain.then(async () => {
+        blocked = true;
+        generation++;
+        clearTimer();
+        pending = null;
+        keepaliveWanted = false;
+        await chain;
+        try {
+          const result = await run();
+          generation++;
+          clearTimer();
+          pending = null;
+          latest = null;
+          keepaliveWanted = false;
+          return result;
+        } catch (error) {
+          blocked = false;
+          if (latest !== null) {
+            pending = latest;
+            clearTimer();
+            timer = setTimeout(() => flush(), delayMs);
+          }
+          throw error;
+        } finally {
+          blocked = false;
+        }
+      });
+      resetChain = task.catch(() => undefined);
+      return task;
+    },
+  };
+}
+
+/** A travel destination as the UI knows it: the label is the place
+ * itself, the detail is only where it sits (a street address, a
+ * neighborhood, a borough). Arrival judges decks by the label alone —
+ * "Brooklyn Bridge" whose detail mentions a park is still the bridge,
+ * and a park whose detail mentions the bridge is still the park. */
+export interface TravelDestination { label: string; detail?: string }
+
+const NAME_ABBREV: Record<string, string> = {
+  st: "street", ave: "avenue", av: "avenue", blvd: "boulevard", rd: "road",
+  pl: "place", sq: "square", pkwy: "parkway", hwy: "highway", expy: "expressway",
+  br: "bridge", sta: "station", ln: "lane", ct: "court", ter: "terrace",
+  n: "north", s: "south", e: "east", w: "west",
+};
+function nameTokens(v: string): string[] {
+  return v.toLowerCase().replace(/&/g, " and ").replace(/['\u2019]/g, "")
+    .replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(Boolean)
+    .map((t) => NAME_ABBREV[t] ?? t);
+}
+/** Words that name somewhere at grade, whatever structure they borrow
+ * their name from: a park, pier, plaza, station, building or street is
+ * not the deck overhead. */
+const GRADE_NOUNS = new Set([
+  "park", "pier", "plaza", "square", "station", "terminal", "building",
+  "hotel", "apartments", "apartment", "lofts", "residences", "residence",
+  "condos", "condominiums", "houses", "house", "homes", "tower", "towers",
+  "hall", "center", "centre", "market", "museum", "school", "hospital",
+  "church", "cathedral", "theater", "theatre", "stadium", "arena",
+  "library", "garden", "gardens", "playground", "beach", "cemetery",
+  "zoo", "aquarium", "university", "college", "restaurant", "cafe",
+  "store", "shop", "bank", "office", "offices", "ferry", "landing",
+  "street", "avenue", "road", "boulevard", "drive", "lane", "place",
+  "court", "terrace", "alley", "row",
+]);
+const WALKWAY_WORDS = new Set([
+  "promenade", "walkway", "bicycle", "bike", "bikeway", "path", "footway",
+  "cycleway", "pedestrian", "greenway", "walk", "esplanade", "boardwalk",
+  "trail", "crossing",
+]);
+
+/** Does the label plainly name somewhere at grade — a park, station,
+ * building or street, or a numbered address ("1 Hotel Brooklyn
+ * Bridge", "526 Amsterdam Avenue")? Such a destination never uses an
+ * elevated footway even as a fallback. A structure whose own name
+ * carries one of these words ("Park Avenue Viaduct", "145th Street
+ * Bridge") is still claimed by the deck branch first, which matches
+ * the whole name; this only governs the generic landing after it. */
+export function gradeDestination(label: string): boolean {
+  return nameTokens(label).some((t) => GRADE_NOUNS.has(t) || /^\d+$/.test(t));
+}
+
+/** Does an elevated segment's name name the destination itself?
+ *
+ * The first version asked only that every word of the segment appear
+ * somewhere in the destination, so "Brooklyn Bridge Park" and
+ * "Williamsburg Bridge Park" matched their bridges and a typed park
+ * search could land on the promenade. Identity is stricter than
+ * overlap:
+ *
+ * - the segment's core name (walkway words and trailing level/side
+ *   modifiers dropped: "Brooklyn Bridge Promenade", "George Washington
+ *   Bridge South Walk", "Verrazzano-Narrows Bridge Upper Level") must
+ *   appear in the label as one contiguous phrase. A mapped honorific
+ *   the label omits is forgiven ("Ed Koch Queensboro Bridge" answers
+ *   to "Queensboro Bridge"), and so is one the label adds;
+ * - whatever follows the phrase may only be walkway, level, side or
+ *   city words — "Promenade", "pedestrian walkway", "Upper Level",
+ *   "Manhattan side". A following park, pier, plaza, station,
+ *   apartments, market or any other head noun is a different place
+ *   that borrowed the bridge's name, and lands at grade;
+ * - whatever precedes it may not be a grade place, a house number, or
+ *   a locative ("1 Hotel Brooklyn Bridge", "New York Marriott at the
+ *   Brooklyn Bridge", "the park under the Williamsburg Bridge").
+ *
+ * So the bridge, its promenade and its walkway land on the deck, while
+ * the parks, piers, plazas, stations, buildings and addresses under
+ * or beside it — bridge name and all — never match it. */
+export function deckDestinationMatches(destination: string, segmentName: string | null): boolean {
+  const wanted = nameTokens(destination).filter((t) => t !== "the");
+  const core = nameTokens(segmentName ?? "")
+    .filter((t) => t !== "the" && !WALKWAY_WORDS.has(t));
+  const trailing = new Set([
+    "upper", "lower", "north", "south", "east", "west", "level", "deck",
+    "span", "approach", "ramp", "entrance", "main",
+  ]);
+  while (core.length > 2 && trailing.has(core[core.length - 1] ?? "")) core.pop();
+  if (core.length < 2 || wanted.length < 2) return false;
+  // The head noun decides first: a label ending in park, plaza,
+  // station, street or the like is that thing, even when a mapped
+  // path carries its whole name ("Brooklyn Bridge Park Greenway" is
+  // at grade in the tile, but the park must never claim a deck
+  // through it). Structures keep their own heads: "Squibb Park
+  // Bridge", "Park Avenue Viaduct", "145th Street Bridge".
+  const head = [...wanted];
+  const placeTail = new Set([
+    "manhattan", "brooklyn", "queens", "bronx", "staten", "island",
+    "new", "york", "ny", "nyc", "jersey", "nj", "fort", "lee", "river",
+    "hudson", "harlem", "in", "of", "and", "side", "end",
+  ]);
+  while (head.length > 1 && placeTail.has(head[head.length - 1] ?? "")) head.pop();
+  if (GRADE_NOUNS.has(head[head.length - 1] ?? "")) return false;
+  const suffixOk = new Set([
+    ...WALKWAY_WORDS, ...trailing, "side", "end", "and", "of", "in",
+    "manhattan", "brooklyn", "queens", "bronx", "staten", "island",
+    "new", "york", "ny", "nyc", "jersey", "nj", "fort", "lee", "river",
+    "hudson", "harlem",
+  ]);
+  const locative = new Set([
+    "at", "near", "under", "by", "beside", "opposite", "below", "above",
+    "over", "of", "from", "to", "into", "across", "behind", "front",
+  ]);
+  // Full core first, then the core without a mapped honorific prefix.
+  for (let drop = 0; drop <= core.length - 2; drop++) {
+    const phrase = core.slice(drop);
+    for (let i = 0; i + phrase.length <= wanted.length; i++) {
+      if (!phrase.every((t, j) => wanted[i + j] === t)) continue;
+      const prefix = wanted.slice(0, i);
+      const suffix = wanted.slice(i + phrase.length);
+      if (!suffix.every((t) => suffixOk.has(t))) continue;
+      if (prefix.some((t) => GRADE_NOUNS.has(t) || /^\d/.test(t))) continue;
+      // "... at / under / near the Brooklyn Bridge" names the thing
+      // before the preposition, not the bridge.
+      if (prefix.length > 1 && locative.has(prefix[prefix.length - 1] ?? "")) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Is this mapped water a fountain basin, pool or reflecting pool —
+ * ankle-deep water a person wades in — rather than open water they
+ * swim and can drown in?
+ *
+ * The map does not say so cleanly. The Fountain of the Continents
+ * around the Unisphere arrives as plain `natural=water`, 6,711 m2 of
+ * it, well past the modeled basin rim, so the annulus between rim and
+ * lawn was the harbor: swim energy draining in a fountain, in water
+ * the park grass drew straight over. Bethesda, Washington Square,
+ * Pulitzer and the memorial pools arrive the same way. So the kind
+ * and tags decide where they exist, the mapped name where they do
+ * not, and size only for the unnamed remainder:
+ *
+ * - a fountain or pool kind, a fountain / reflecting / memorial-pool
+ *   name or tag, is shallow at any size;
+ * - a named pool is shallow only when it is pool-sized — Central
+ *   Park's Upper and Lower Pools are ponds, and ponds stay swimmable;
+ * - an unnamed enclosed basin under 1,200 m2 is shallow, but a piece
+ *   touching the tile edge is a clipped river or lake until proven
+ *   otherwise, however small the clip left it.
+ *
+ * Rivers, the harbor, the Reservoir, Conservatory Water, Turtle Pond
+ * and Industry Pond all stay open water. Pure and offline-tested
+ * against the stored tiles, so tiles stored by older recipes are
+ * repaired without a recipe bump. */
+export function shallowWaterArea(
+  area: { kind: string; name: string | null; sub?: string | null },
+  areaM2: number,
+  touchesTileEdge: boolean,
+): boolean {
+  if (area.kind === "fountain" || area.kind === "pool") return true;
+  if (area.kind !== "water") return false;
+  const name = (area.name ?? "").toLowerCase();
+  const sub = (area.sub ?? "").toLowerCase();
+  if (/fountain|reflecting|memorial.*pool|wading|splash/.test(name)) return true;
+  if (/fountain|reflecting|basin|wading/.test(sub)) return true;
+  if (/\bpool\b/.test(name) && areaM2 < 2000 && !touchesTileEdge) return true;
+  if (!name && !touchesTileEdge && areaM2 < 1200 && sub !== "wetland") return true;
+  return false;
+}
+
+/** Wall top for a building of `height` wearing `roofRise` of pitched
+ * roof. The old floor of 3 m stood a 2 m shed's walls a metre above
+ * its own roof cap; the wall now never passes the mapped height (a
+ * building:part keeps its 6 cm of pride over the outline it details,
+ * and the shared-wall pass still judges overlap by mapped height). */
+export function wallHeight(height: number, roofRise: number, part: boolean): number {
+  return Math.min(height, Math.max(3, height - roofRise)) + (part ? 0.06 : 0);
+}
+
+export interface StreetLineForStation {
+  name: string | null;
+  cls: string;
+  bridge?: boolean;
+  layer?: number;
+  line: [number, number][];
+  ys: number[];
+}
+
+/** Is a `building=train_station` outline a station below the streets
+ * rather than a terminal standing between them?
+ *
+ * The first version of this rule also demanded an estimated height,
+ * and that is exactly why the Nederlander stayed broken through two
+ * fixes (2026-12-17, three screenshots): OpenStreetMap's underground
+ * Times Square / Port Authority complex has no mapped height, but a
+ * PLUTO tax-lot point for a 48-floor office tower stands inside the
+ * buried outline, so enrichment dressed the subway as a 152.4 m,
+ * not-estimated building. Its wall runs a metre in front of the
+ * Nederlander photograph, every West 41st arrival candidate read as
+ * "inside a building", and the player spawned in the gap beside the
+ * Hampton with the theatre pill behind the wall.
+ *
+ * Geometry is the tell, and only public streets at grade may testify:
+ * service drives, footways, highways and anything on a bridge or a
+ * raised layer are excluded, so Grand Central — Park Avenue's
+ * viaduct over it, Depew Place's service drive beside it — measures
+ * zero crossed metres, as do Penn Station's three outlines and the
+ * Port Authority Bus Terminal (live tiles, 2026-12-17). The buried
+ * Times Square complex measures about 1,350 m of eight named streets
+ * (West 40th through 44th, Broadway, Seventh, Eighth). An estimated
+ * outline keeps the old 60 m line; a heighted one must be crossed by
+ * at least three distinct streets for 250 m in total, which no
+ * standing terminal can be — the streets would be through its hall. */
+export function undergroundStationOutline(
+  estimated: boolean,
+  pts: [number, number][],
+  roads: StreetLineForStation[],
+): boolean {
+  if (pts.length < 3) return false;
+  const quiet = new Set([
+    "footway", "cycleway", "path", "steps", "pedestrian", "service",
+    "motorway", "motorway_link", "trunk", "trunk_link",
+    "primary_link", "secondary_link", "tertiary_link", "runway", "taxiway",
+  ]);
+  const minX = Math.min(...pts.map((q) => q[0])), maxX = Math.max(...pts.map((q) => q[0]));
+  const minZ = Math.min(...pts.map((q) => q[1])), maxZ = Math.max(...pts.map((q) => q[1]));
+  const inside = (x: number, z: number) => {
+    let hit = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const a = pts[i] ?? [0, 0], c = pts[j] ?? [0, 0];
+      if ((a[1] > z) !== (c[1] > z) &&
+          x < ((c[0] - a[0]) * (z - a[1])) / ((c[1] - a[1]) || 1e-9) + a[0]) hit = !hit;
+    }
+    return hit;
+  };
+  const crossed = new Map<string, number>();
+  for (const road of roads) {
+    if (!road.name || quiet.has(road.cls) || road.bridge || (road.layer ?? 0) > 0) continue;
+    for (let k = 0; k + 1 < road.line.length; k++) {
+      const a = road.line[k] as [number, number], c = road.line[k + 1] as [number, number];
+      if (Math.max(road.ys[k] ?? 0, road.ys[k + 1] ?? 0) > 3) continue;
+      if (Math.max(a[0], c[0]) < minX || Math.min(a[0], c[0]) > maxX ||
+          Math.max(a[1], c[1]) < minZ || Math.min(a[1], c[1]) > maxZ) continue;
+      const len = Math.hypot(c[0] - a[0], c[1] - a[1]);
+      const steps = Math.max(1, Math.ceil(len / 4));
+      for (let t = 0; t < steps; t++) {
+        const x = a[0] + ((c[0] - a[0]) * (t + 0.5)) / steps;
+        const z = a[1] + ((c[1] - a[1]) * (t + 0.5)) / steps;
+        if (inside(x, z)) crossed.set(road.name, (crossed.get(road.name) ?? 0) + len / steps);
+      }
+    }
+  }
+  const streets = [...crossed.values()];
+  const total = streets.reduce((n, v) => n + v, 0);
+  if (estimated) return total > 60;
+  return streets.filter((v) => v >= 20).length >= 3 && total > 250;
+}

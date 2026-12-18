@@ -27,12 +27,25 @@ z,
 type ActionsModule,
 type Ctx,
 } from "./runtime";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
+import {
+assembleRings,
+coerceProgress,
+createSerialCache,
+createSingleFlight,
+osmLevels,
+sanitizeElements,
+sanitizeLiveCity,
+withTimeout,
+type LatLon,
+type RawElement,
+} from "./guards";
 import { knownPlace, nearestKnownPlaces, nearestKnownPlacesTo, type KnownPlace } from "./places";
 import * as schema from "./schema";
 import { getLiveCityData } from "./live";
 import { getBuildingRecord } from "./building";
 import { OVERTURE, OVERTURE_RELEASE } from "./overture";
+import { enrichWithCommons, parseWikiTags, type CommonsEvidence, type WikiTags } from "./commons";
 
 const WORLD_REFRESH = "world";
 
@@ -48,6 +61,23 @@ const TILE_OFFSET = -300;
  * just past a seam must be visible to both tiles or the two halves of a
  * deck disagree about how high they are where they meet. */
 const TILE_MARGIN = 190;
+/** The OSM API request box reaches much farther than the tile keeps.
+ * /map returns a way only when at least one of its nodes is inside the
+ * box, and bridge decks are mapped as kilometre-long two-node segments:
+ * the Brooklyn Bridge roadways are single 1,054 m and 937 m segments,
+ * Queensboro 1,134 m, Throgs Neck 1,088 m, Rikers Island Bridge
+ * 1,294 m (the longest found in a 2026-12-17 audit of every crossing,
+ * airport and elevated corridor). A 190 m margin box can be crossed
+ * corner to corner by such a segment with both nodes outside, so the
+ * middle Brooklyn tile simply had no highway in its payload and the
+ * deck stopped in mid-air on both sides. A 520 m halo guarantees any
+ * segment under about 1.47 km that crosses the 600 m core has a node
+ * in the box. Ownership is unchanged: the transform still drops every
+ * element whose bounds miss core+190 m and clips roads to that margin,
+ * so seam ownership, hosts and drawing see exactly the old tile, only
+ * complete. Dense halo boxes past the API's 50,000-node cap are split
+ * into quadrants and merged before conversion (see fetchOsmApi). */
+const TILE_FETCH_HALO = 520;
 /** This stage's region: all five boroughs plus Fort Lee across the George
  * Washington Bridge — 3,744 possible 600 m tiles, fetched live only when
  * somebody actually goes there. Coverage is tile-rows of spans
@@ -72,7 +102,7 @@ function regionTiles(): { tx: number; tz: number }[] {
  * margin elevation needs, bridge pylons no longer extruded as office
  * buildings across their own decks, pier/boardwalk ways at grade, and the
  * unnamed footway connectors that land bridge walkways. */
-const TILE_VERSION = 12; // + seam-aware host-building ownership for places
+const TILE_VERSION = 18; // v17 Commons evidence as traits only: category material/style/colour beside Wikidata, no photograph ever mapped onto a facade (unaligned street scenes flickered and looked crazy, 2026-12-17); curated rectified fronts and PLUTO unchanged
 /** Where the player steps in: the Broadway pedestrian plaza. */
 const SPAWN = { lat: 40.7587, lon: -73.98535 };
 const SPAWN_TILE = { tx: 0, tz: 0 };
@@ -167,7 +197,7 @@ const liveCitySchema = z.object({
   construction: z.array(z.object({
     street: z.string(), from: z.string().nullable(), to: z.string().nullable(),
     purpose: z.string().nullable(), starts: z.string().nullable(), ends: z.string().nullable(),
-    points: z.array(z.tuple([z.number(), z.number()])),
+    lines: z.array(z.array(z.tuple([z.number(), z.number()]))),
   })),
   events: z.array(z.object({
     name: z.string(), type: z.string(), location: z.string(),
@@ -304,8 +334,11 @@ export const Actions = {
     }),
     response: z.object({ tile: tileSchema.nullable() }),
     async handler(ctx, args) {
+      // Null means one thing only: outside the mapped region. A failed
+      // pull throws, so the client can tell a hole in geography from a
+      // transient upstream and back off instead of retrying flat-out.
       if (!inRegion(args.tx, args.tz)) return { tile: null };
-      return { tile: await ensureTile(ctx, args.tx, args.tz).catch(() => null) };
+      return { tile: await ensureTile(ctx, args.tx, args.tz) };
     },
   }),
 
@@ -331,19 +364,8 @@ export const Actions = {
       const center =
         args.tx != null && args.tz != null ? { tx: args.tx, tz: args.tz } : undefined;
       if (!center && !ctx.internal) {
-        // The full-city rotation belongs to the daily scheduler. The one
-        // public exception is a brand-new database, where the loading
-        // screen's "Pull the city" has to be able to open the doors.
-        const stored = await ctx
-          .db<typeof schema>()
-          .select({ areaId: schema.worldSnapshots.areaId })
-          .from(schema.worldSnapshots)
-          .limit(1);
-        if (stored.length) {
-          throw new Error(
-            "The full city re-pulls itself daily. Use \u201cRe-pull this area\u201d for the neighborhood you are standing in.",
-          );
-        }
+        const stored = await ctx.db<typeof schema>().select({ areaId: schema.worldSnapshots.areaId }).from(schema.worldSnapshots).limit(1);
+        if (stored.length) throw new Error("The full city re-pulls itself daily. Use Re-pull this area for the neighborhood you are standing in.");
       }
       const { status, outcome } = await pullRegion(ctx, args.force ?? false, center);
       ctx.invalidateQueries();
@@ -420,7 +442,8 @@ export const Actions = {
     request: z.object({ x: z.number().min(-40000).max(40000), z: z.number().min(-40000).max(40000) }),
     response: liveCitySchema,
     async handler(_ctx, args) {
-      return getLiveCityData(args.x, args.z);
+      // One NaN in one feed absents that section, never the whole city.
+      return sanitizeLiveCity(await getLiveCityData(args.x, args.z));
     },
   }),
 
@@ -449,14 +472,21 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const [row] = await db.select().from(schema.playerProgress).where(eq(schema.playerProgress.id, ctx.playerId));
       if (!row) return { progress: defaultProgress() };
-      const parsed = progressSchema.safeParse(JSON.parse(row.payload));
+      // A corrupt row must not 500 every load, and one bad field must
+      // not reset a recoverable save: coerce first, then judge.
+      let stored: unknown = null;
+      try { stored = JSON.parse(row.payload); } catch { /* unparseable: start fresh below */ }
+      const parsed = progressSchema.safeParse(coerceProgress(stored));
       return { progress: parsed.success ? parsed.data : defaultProgress() };
     },
   }),
 
   saveProgress: defineAction({
     description: "Saves the sandbox player's durable progress after gameplay changes it.",
-    request: z.object({ progress: progressSchema }),
+    // Coerced before the strict schema: one NaN stat or out-of-range
+    // score repairs its field instead of silently failing every
+    // autosave for the rest of the session.
+    request: z.object({ progress: z.preprocess(coerceProgress, progressSchema) }),
     response: z.object({ progress: progressSchema }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
@@ -473,8 +503,10 @@ export const Actions = {
     response: z.object({ progress: progressSchema, discoveries: z.array(z.string()) }),
     async handler(ctx) {
       const db = ctx.db<typeof schema>();
-      await db.delete(schema.playerProgress).where(eq(schema.playerProgress.id, ctx.playerId));
-      await db.delete(schema.discoveries).where(eq(schema.discoveries.playerId, ctx.playerId));
+      db.transaction((tx) => {
+        tx.delete(schema.playerProgress).where(eq(schema.playerProgress.id, ctx.playerId)).run();
+        tx.delete(schema.discoveries).where(eq(schema.discoveries.playerId, ctx.playerId)).run();
+      });
       ctx.invalidateQueries();
       return { progress: defaultProgress(), discoveries: [] };
     },
@@ -484,19 +516,6 @@ export const Actions = {
 // ---------------------------------------------------------------------------
 // Fetching and transforming the real city
 // ---------------------------------------------------------------------------
-
-interface LatLon {
-  lat: number;
-  lon: number;
-}
-interface RawElement {
-  id: number;
-  kind: "way" | "node";
-  tags: Record<string, string>;
-  pts: LatLon[];
-  /** Courtyard rings of a multipolygon building, when mapped. */
-  holes?: LatLon[][];
-}
 
 interface Snapshot {
   payload: string;
@@ -517,8 +536,14 @@ interface TileRow {
 
 /** A tile from the store, or pulled live and stored the first time anyone
  * walks toward it. Stale tiles are the daily refresh's job, never a reason
- * to make a player wait at a border. */
-async function ensureTile(ctx: Ctx, tx: number, tz: number): Promise<TileRow | null> {
+ * to make a player wait at a border. One live pull per tile no matter how
+ * many players walk toward it at once. */
+const tileFlight = createSingleFlight<TileRow | null>();
+function ensureTile(ctx: Ctx, tx: number, tz: number): Promise<TileRow | null> {
+  return tileFlight(tileId(tx, tz), () => ensureTileOnce(ctx, tx, tz));
+}
+
+async function ensureTileOnce(ctx: Ctx, tx: number, tz: number): Promise<TileRow | null> {
   const db = ctx.db<typeof schema>();
   const [row] = await db
     .select()
@@ -542,7 +567,11 @@ async function ensureTile(ctx: Ctx, tx: number, tz: number): Promise<TileRow | n
   // is still better than a hole; the next approach or refresh tries again.
   let snapshot: Snapshot;
   try {
-    snapshot = await fetchTile(tx, tz, new AbortController().signal);
+    // A player-triggered pull gets a hard ceiling; it used to have none,
+    // so a stuck upstream held the request, the client's only phone
+    // fetch slot and the tile's retry loop open indefinitely. The
+    // client deadline for getTile sits just above this.
+    snapshot = await fetchTile(tx, tz, withTimeout(new AbortController().signal, 90_000));
   } catch (error) {
     if (!row) throw error;
     return {
@@ -582,16 +611,182 @@ async function saveTile(ctx: Ctx, tx: number, tz: number, snapshot: Snapshot) {
     .onConflictDoUpdate({ target: schema.worldSnapshots.areaId, set: row });
 }
 
+/** The city's own record of every lot in the tile, for facade identity.
+ *
+ * OSM facade facts are a rounding error: measured live 2026-12-17, the
+ * Upper West Side tile held 564 buildings with 8 mapped years, 0
+ * materials and 0 colours, Park Slope 1,180 with 0/1/0 — so a resolver
+ * fed on OSM alone dresses nearly the whole city from a seeded generic
+ * table, which is how the player kept meeting the same tan block and
+ * only recognized the buildings he personally knew. PLUTO (NYC City
+ * Planning, 64uk-42ks) records year built, building class, floors and
+ * historic-district/landmark status for essentially every lot: the same
+ * audit matched 98% of UWS buildings, 100% of Park Slope, 93% of
+ * Astoria, 92% of Mott Haven, 86% of St. George and 91-95% of Midtown,
+ * with a real year and class on nearly every match (Empire State O4
+ * 1931, 102 floors; P.S. 321 W2 1931). One bounded Socrata query per
+ * tile pull, cached in the tile payload; Fort Lee simply has no lots.
+ * No owner names, no listing data — the same public record the building
+ * card already reads, asked once for the tile instead of once a door. */
+interface PlutoLot {
+  x: number; z: number; cls: string | null; year: number | null;
+  floors: number | null; hist: boolean;
+}
+async function fetchPlutoLots(core: Bounds, signal: AbortSignal): Promise<PlutoLot[]> {
+  const b = bboxFor({
+    minX: core.minX - 45, maxX: core.maxX + 45,
+    minZ: core.minZ - 45, maxZ: core.maxZ + 45,
+  });
+  const params = new URLSearchParams({
+    "$limit": "6000",
+    "$select": "bldgclass,numfloors,yearbuilt,histdist,landmark,latitude,longitude",
+    "$where": `latitude between ${b.south} and ${b.north} AND longitude between ${b.west} and ${b.east}`,
+  });
+  // Socrata answers a cold query with a 503 often enough to measure
+  // (twice in the 2026-12-17 audit); one retry, then the tile goes
+  // without rather than holding the player's only fetch slot.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await fetch(
+        `https://data.cityofnewyork.us/resource/64uk-42ks.json?${params}`,
+        { signal: withTimeout(signal, 14_000),
+          headers: { accept: "application/json", "user-agent": "RealWorldNYC/1.0 (PLUTO facade record)" } },
+      );
+      if (!response.ok) throw new Error(`PLUTO ${response.status}`);
+      const rows = (await response.json()) as Record<string, unknown>[];
+      const lots: PlutoLot[] = [];
+      for (const row of rows) {
+        const lat = Number(row.latitude), lon = Number(row.longitude);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+        const year = Number(row.yearbuilt);
+        const floors = Number(row.numfloors);
+        lots.push({
+          x: (lon - ORIGIN.lon) * METERS_PER_LON,
+          z: -(lat - ORIGIN.lat) * METERS_PER_LAT,
+          cls: typeof row.bldgclass === "string" && row.bldgclass.trim()
+            ? row.bldgclass.trim().slice(0, 4) : null,
+          year: Number.isFinite(year) && year >= 1600 && year <= 2100 ? Math.round(year) : null,
+          floors: Number.isFinite(floors) && floors >= 1 && floors <= 200 ? floors : null,
+          hist: !!(row.histdist || row.landmark),
+        });
+      }
+      return lots;
+    } catch (error) {
+      signal.throwIfAborted();
+      if (attempt === 1) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+    }
+  }
+  return [];
+}
+
+/** Match each footprint to its tax lot. A lot point inside the footprint
+ * is the building's own record; a point a few metres off the wall only
+ * speaks when it stands inside no other footprint, so a dense row of
+ * houses never borrows the neighbour's year. Building parts keep their
+ * outline's record by the same test. PLUTO fills what OSM did not map
+ * and corrects only a plainly estimated height: a surveyed OSM height,
+ * material or colour always outranks the lot. */
+function enrichWithPluto(
+  buildings: ReturnType<typeof transform>["buildings"], lots: PlutoLot[],
+) {
+  if (!lots.length || !buildings.length) return;
+  const polys = buildings.map((b) => {
+    const pts: [number, number][] = [];
+    for (let i = 0; i + 1 < b.pts.length; i += 2) pts.push([b.pts[i] ?? 0, b.pts[i + 1] ?? 0]);
+    return {
+      pts,
+      minX: Math.min(...pts.map((q) => q[0])), maxX: Math.max(...pts.map((q) => q[0])),
+      minZ: Math.min(...pts.map((q) => q[1])), maxZ: Math.max(...pts.map((q) => q[1])),
+      cx: pts.reduce((n, q) => n + q[0], 0) / Math.max(1, pts.length),
+      cz: pts.reduce((n, q) => n + q[1], 0) / Math.max(1, pts.length),
+    };
+  });
+  const inside = (x: number, z: number, pts: [number, number][]) => {
+    let hit = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const a = pts[i] ?? [0, 0], c = pts[j] ?? [0, 0];
+      if ((a[1] > z) !== (c[1] > z) && x < ((c[0] - a[0]) * (z - a[1])) / ((c[1] - a[1]) || 1e-9) + a[0]) hit = !hit;
+    }
+    return hit;
+  };
+  const edgeDist = (x: number, z: number, pts: [number, number][]) => {
+    let best = Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i] ?? [0, 0], c = pts[(i + 1) % pts.length] ?? a;
+      const dx = c[0] - a[0], dz = c[1] - a[1];
+      const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz || 1)));
+      best = Math.min(best, Math.hypot(x - (a[0] + dx * t), z - (a[1] + dz * t)));
+    }
+    return best;
+  };
+  // Which lots already stand inside a footprint: those lots are spoken
+  // for and may not dress the building next door.
+  const claimed = lots.map((lot) => polys.some((q) =>
+    lot.x >= q.minX && lot.x <= q.maxX && lot.z >= q.minZ && lot.z <= q.maxZ &&
+    inside(lot.x, lot.z, q.pts)));
+  buildings.forEach((b, bi) => {
+    const q = polys[bi];
+    if (!q || q.pts.length < 3) return;
+    let best: { lot: PlutoLot; score: number } | null = null;
+    lots.forEach((lot, li) => {
+      if (lot.x < q.minX - 8 || lot.x > q.maxX + 8 || lot.z < q.minZ - 8 || lot.z > q.maxZ + 8) return;
+      const inPoly = inside(lot.x, lot.z, q.pts);
+      if (!inPoly && claimed[li]) return;
+      const dist = inPoly ? 0 : edgeDist(lot.x, lot.z, q.pts);
+      if (dist > 8) return;
+      // A whole complex on one lot (the museum, a housing project) and a
+      // footprint holding several lots both resolve to the lot nearest
+      // the footprint's own centre, inside always beating beside.
+      const score = (inPoly ? 0 : 100) + dist + Math.hypot(lot.x - q.cx, lot.z - q.cz) * 0.05;
+      if (!best || score < best.score) best = { lot, score };
+    });
+    if (!best) return;
+    const lot = (best as { lot: PlutoLot }).lot;
+    b.cls = lot.cls;
+    b.hist = lot.hist;
+    if (b.year == null) b.year = lot.year;
+    if (b.levels == null && lot.floors != null) b.levels = Math.round(lot.floors);
+    // A default slab becomes the recorded building: the city's floor
+    // count at ordinary floor height. One recorded floor only lowers
+    // the low commercial and industrial stock it plainly describes — a
+    // one-floor church or library keeps its taller plain massing.
+    if (b.estimated && !b.part && lot.floors != null) {
+      if (lot.floors >= 2) {
+        b.height = Math.round(Math.min(390, lot.floors * 3.15 + 1.2) * 10) / 10;
+        b.estimated = false;
+      } else if (/^[KEFG]/.test(lot.cls ?? "")) {
+        b.height = 5.6;
+        b.estimated = false;
+      }
+      if ((b.minHeight ?? 0) >= b.height - 0.5) b.minHeight = Math.max(0, b.height - 1);
+    }
+  });
+}
+
 /** One tile, live. The OSM API answers a 600 m tile in a few seconds, which
  * is what streaming needs; Overpass is the slower fallback. */
 async function fetchTile(tx: number, tz: number, signal: AbortSignal): Promise<Snapshot> {
   const core = tileBounds(tx, tz);
   const bbox = bboxFor({
+    minX: core.minX - TILE_FETCH_HALO,
+    maxX: core.maxX + TILE_FETCH_HALO,
+    minZ: core.minZ - TILE_FETCH_HALO,
+    maxZ: core.maxZ + TILE_FETCH_HALO,
+  });
+  // Overpass bbox semantics already return ways a long segment merely
+  // crosses, so the fallback keeps the small, faster box.
+  const overpassBbox = bboxFor({
     minX: core.minX - TILE_MARGIN,
     maxX: core.maxX + TILE_MARGIN,
     minZ: core.minZ - TILE_MARGIN,
     maxZ: core.maxZ + TILE_MARGIN,
   });
+  // PLUTO rides beside the OSM pull, never after it: measured 0.9-8 s a
+  // tile, so a serial fetch would tax every first visit for evidence the
+  // OSM wait already covers. A failed feed answers no lots and the tile
+  // stands on OSM alone, exactly as v15 did.
+  const plutoLots = fetchPlutoLots(core, signal).catch(() => []);
   let elements: RawElement[] | null = null;
   let source = "osm-api";
   let osmTimestamp: string | null = null;
@@ -602,12 +797,16 @@ async function fetchTile(tx: number, tz: number, signal: AbortSignal): Promise<S
     } catch (error) {
       signal.throwIfAborted();
       osmError = error instanceof Error ? error.message : String(error);
+      // A 400 that survived quadrant splitting (see fetchOsmApi) will
+      // fail identically again, so go straight to Overpass.
+      const status = (error as { status?: number })?.status;
+      if (status === 400 || status === 404) break;
       if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 900));
     }
   }
   if (!elements) {
     try {
-      const result = await fetchOverpass(bbox, signal);
+      const result = await fetchOverpass(overpassBbox, signal);
       elements = result.elements;
       osmTimestamp = result.osmTimestamp;
       source = "overpass";
@@ -618,6 +817,10 @@ async function fetchTile(tx: number, tz: number, signal: AbortSignal): Promise<S
     }
   }
   const world = transform(tx, tz, elements);
+  enrichWithPluto(world.buildings, await plutoLots);
+  // Commons first where a strict image exists, PLUTO as fallback. Bounded
+  // and fail-soft inside; a Commons outage never blocks a tile.
+  await enrichWithCommons(world.buildings, core).catch(() => null);
   // An empty tile is real geography, not a failure: the region's
   // northwest corner (-3,-2) is Hudson River water with a ferry route
   // and nothing to build. Rejecting it left that tile missing forever,
@@ -660,7 +863,15 @@ async function pullRegion(ctx: Ctx, force: boolean, center?: { tx: number; tz: n
       timeoutMs: center ? 240_000 : 570_000,
       isEmpty: (data) => data.checked === 0,
       fetch: async (signal) => {
-        const rows = await db.select().from(schema.worldSnapshots);
+        // Only the version prefix, never the payload itself: this ran
+        // `select *` over every stored tile (each hundreds of KB to
+        // MBs) on every daily run and every manual re-pull, just to
+        // read `{"v":12,` and a timestamp.
+        const rows = await db.select({
+          areaId: schema.worldSnapshots.areaId,
+          fetchedAt: schema.worldSnapshots.fetchedAt,
+          payload: sql<string>`substr(${schema.worldSnapshots.payload}, 1, 12)`,
+        }).from(schema.worldSnapshots);
         const current = (r: (typeof rows)[number]) =>
           r.payload.startsWith(`{"v":${TILE_VERSION},`) &&
           Date.now() - r.fetchedAt.getTime() < 20 * 60 * 60 * 1000;
@@ -768,45 +979,6 @@ function bboxFor(b: Bounds): Bbox {
 
 const USER_AGENT = "RealWorldNYC/1.0 (browser game; daily OpenStreetMap refresh)";
 
-/** Abort `signal` after `ms`, so a stuck Overpass queue leaves room for the fallback. */
-function withTimeout(signal: AbortSignal, ms: number): AbortSignal {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error("timed out")), ms);
-  signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
-  controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
-  return controller.signal;
-}
-
-
-/** Join relation member ways into closed rings. A courtyard building's
- * outer wall is often several ways end to end; dropping relations
- * outright is why the Belnord's whole block at West 86th and Broadway
- * was an empty plaza, and the same void waited at every multipolygon
- * apartment house, hospital and campus in the city. */
-function assembleRings(ways: LatLon[][]): LatLon[][] {
-  const key = (p: LatLon) => `${p.lat},${p.lon}`;
-  const pool = ways.filter((w) => w.length >= 2).map((w) => w.slice());
-  const rings: LatLon[][] = [];
-  while (pool.length) {
-    const ring = pool.pop() as LatLon[];
-    let grew = true;
-    while (grew && key(ring[0] as LatLon) !== key(ring[ring.length - 1] as LatLon)) {
-      grew = false;
-      const head = key(ring[0] as LatLon), tail = key(ring[ring.length - 1] as LatLon);
-      const i = pool.findIndex((w) =>
-        [key(w[0] as LatLon), key(w[w.length - 1] as LatLon)].some((k) => k === head || k === tail));
-      if (i < 0) break;
-      const [w] = pool.splice(i, 1) as [LatLon[]];
-      if (key(w[0] as LatLon) === tail) ring.push(...w.slice(1));
-      else if (key(w[w.length - 1] as LatLon) === tail) ring.push(...w.slice(0, -1).reverse());
-      else if (key(w[w.length - 1] as LatLon) === head) ring.unshift(...w.slice(0, -1));
-      else ring.unshift(...w.slice(1).reverse());
-      grew = true;
-    }
-    if (ring.length >= 4) rings.push(ring);
-  }
-  return rings;
-}
 function latLonInRing(p: LatLon, ring: LatLon[]): boolean {
   let inside = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
@@ -822,9 +994,15 @@ function relationElements(
   id: number, tags: Record<string, string>,
   members: { role: string; pts: LatLon[] }[],
 ): RawElement[] {
+  // Buildings keep the ring guard; ground areas (water, parks) arrive
+  // clipped by the request box and are clipped to the tile core in the
+  // transform, so their open shorelines must survive (see guards.ts).
+  const isBuilding = !!(tags.building || tags["building:part"]);
   const outers = assembleRings(members
-    .filter((m) => ["outer", "outline", ""].includes(m.role)).map((m) => m.pts));
-  const inners = assembleRings(members.filter((m) => m.role === "inner").map((m) => m.pts));
+    .filter((m) => ["outer", "outline", ""].includes(m.role)).map((m) => m.pts),
+    METERS_PER_LAT, METERS_PER_LON, { allowOpen: !isBuilding });
+  const inners = assembleRings(members.filter((m) => m.role === "inner").map((m) => m.pts),
+    METERS_PER_LAT, METERS_PER_LON);
   return outers.map((pts, i) => ({
     id: outers.length > 1 ? id * 100 + i : id,
     kind: "way" as const, tags, pts,
@@ -833,6 +1011,21 @@ function relationElements(
 }
 const isRelationWorthKeeping = (t: Record<string, string>) =>
   !!(t.building || t["building:part"] || areaKind(t));
+/** A relation member is suppressed only when the relation actually
+ * replaces it. Building-relation walls are the building; but the
+ * American Museum of Natural History is mapped as the INNER ring of
+ * Theodore Roosevelt Park, and the same class waits at the Met in
+ * Central Park and every museum, zoo, campus and hospital building a
+ * park or grounds relation cuts out of itself. Suppressing every
+ * member deleted the whole complex and left Hayden Planetarium a
+ * freestanding shop shed in a grass void. A way with its own building,
+ * highway or aeroway tags survives an area relation; untagged park
+ * rings still draw once, as the park. */
+const relationMemberSuppressed = (
+  id: number, tags: Record<string, string>,
+  buildingMembers: Set<number>, areaMembers: Set<number>,
+) => buildingMembers.has(id) ||
+  (areaMembers.has(id) && !tags.building && !tags["building:part"] && !tags.highway && !tags.aeroway);
 
 async function fetchOverpass(
   bbox: Bbox,
@@ -904,17 +1097,19 @@ async function fetchOverpass(
   return {
     osmTimestamp: data.osm3s?.timestamp_osm_base ?? null,
     elements: (() => {
-      const relationMembers = new Set<number>();
+      const buildingMembers = new Set<number>();
+      const areaMembers = new Set<number>();
       const relations: RawElement[] = [];
       for (const e of data.elements ?? []) {
         if (e.type !== "relation" || !isRelationWorthKeeping(e.tags ?? {})) continue;
+        const membersOf = e.tags?.building || e.tags?.["building:part"] ? buildingMembers : areaMembers;
         const members = (e.members ?? [])
           .filter((m) => m.type === "way" && m.geometry && ["outer", "inner", "outline", ""].includes(m.role))
-          .map((m) => { relationMembers.add(m.ref); return { role: m.role, pts: m.geometry as LatLon[] }; });
+          .map((m) => { membersOf.add(m.ref); return { role: m.role, pts: m.geometry as LatLon[] }; });
         relations.push(...relationElements(e.id, e.tags ?? {}, members));
       }
       return [...relations, ...(data.elements ?? [])
-        .filter((e) => e.type !== "relation" && !relationMembers.has(e.id))
+        .filter((e) => e.type !== "relation" && !relationMemberSuppressed(e.id, e.tags ?? {}, buildingMembers, areaMembers))
         .map((e) => ({
           id: e.id,
           kind: e.type === "node" ? ("node" as const) : ("way" as const),
@@ -925,7 +1120,25 @@ async function fetchOverpass(
   };
 }
 
-async function fetchOsmApi(bbox: Bbox, signal: AbortSignal): Promise<RawElement[]> {
+type OsmApiElement = {
+  type: string;
+  id: number;
+  lat?: number;
+  lon?: number;
+  nodes?: number[];
+  members?: { type: string; ref: number; role: string }[];
+  tags?: Record<string, string>;
+};
+
+/** Raw /map elements for one box. A dense 520 m halo can pass the API's
+ * 50,000-node cap (400); splitting into quadrants and merging by
+ * type+id BEFORE relation assembly keeps multipolygon buildings and
+ * open shorelines whole, where converting each quadrant separately
+ * would duplicate or truncate rings at the quadrant seams. Quadrants
+ * run sequentially: the daily rotation already runs four tiles at
+ * once, and sixteen simultaneous /map calls would be rude to a free
+ * service and a memory spike on a small server. */
+async function fetchOsmApiRaw(bbox: Bbox, signal: AbortSignal, depth = 0): Promise<OsmApiElement[]> {
   const url =
     `https://api.openstreetmap.org/api/0.6/map.json?bbox=` +
     `${bbox.west},${bbox.south},${bbox.east},${bbox.north}`;
@@ -933,19 +1146,29 @@ async function fetchOsmApi(bbox: Bbox, signal: AbortSignal): Promise<RawElement[
     headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
     signal: withTimeout(signal, 32_000),
   });
-  if (!res.ok) throw new Error(`OpenStreetMap answered ${res.status}`);
-  const data = (await res.json()) as {
-    elements?: {
-      type: string;
-      id: number;
-      lat?: number;
-      lon?: number;
-      nodes?: number[];
-      members?: { type: string; ref: number; role: string }[];
-      tags?: Record<string, string>;
-    }[];
-  };
-  const elements = data.elements ?? [];
+  if (res.status === 400 && depth < 2) {
+    const midLat = (bbox.south + bbox.north) / 2;
+    const midLon = (bbox.west + bbox.east) / 2;
+    const merged = new Map<string, OsmApiElement>();
+    for (const quadrant of [
+      { south: bbox.south, west: bbox.west, north: midLat, east: midLon },
+      { south: bbox.south, west: midLon, north: midLat, east: bbox.east },
+      { south: midLat, west: bbox.west, north: bbox.north, east: midLon },
+      { south: midLat, west: midLon, north: bbox.north, east: bbox.east },
+    ]) {
+      for (const e of await fetchOsmApiRaw(quadrant, signal, depth + 1)) {
+        merged.set(`${e.type}:${e.id}`, e);
+      }
+    }
+    return [...merged.values()];
+  }
+  if (!res.ok) throw Object.assign(new Error(`OpenStreetMap answered ${res.status}`), { status: res.status });
+  const data = (await res.json()) as { elements?: OsmApiElement[] };
+  return data.elements ?? [];
+}
+
+async function fetchOsmApi(bbox: Bbox, signal: AbortSignal): Promise<RawElement[]> {
+  const elements = await fetchOsmApiRaw(bbox, signal);
   const nodes = new Map<number, LatLon>();
   for (const e of elements) {
     if (e.type === "node" && e.lat != null && e.lon != null) {
@@ -961,23 +1184,25 @@ async function fetchOsmApi(bbox: Bbox, signal: AbortSignal): Promise<RawElement[
     wayPts.set(e.id, (e.nodes ?? [])
       .map((id) => nodes.get(id)).filter((q): q is LatLon => q != null));
   }
-  const relationMembers = new Set<number>();
+  const buildingMembers = new Set<number>();
+  const areaMembers = new Set<number>();
   for (const e of elements) {
     const tags = e.tags ?? {};
     if (e.type !== "relation" || !isRelationWorthKeeping(tags)) continue;
+    const membersOf = tags.building || tags["building:part"] ? buildingMembers : areaMembers;
     const members = (e.members ?? [])
       .filter((m) => m.type === "way" && ["outer", "inner", "outline", ""].includes(m.role))
       .flatMap((m) => {
         const pts = wayPts.get(m.ref);
         if (!pts || pts.length < 2) return [];
-        relationMembers.add(m.ref);
+        membersOf.add(m.ref);
         return [{ role: m.role, pts }];
       });
     out.push(...relationElements(e.id, tags, members));
   }
   for (const e of elements) {
     const tags = e.tags ?? {};
-    if (e.type === "way" && !relationMembers.has(e.id) && (tags.building || tags["building:part"] || tags.highway || tags.aeroway || areaKind(tags) || (tags.name && (tags.tourism || tags.historic || tags.man_made)))) {
+    if (e.type === "way" && !relationMemberSuppressed(e.id, tags, buildingMembers, areaMembers) && (tags.building || tags["building:part"] || tags.highway || tags.aeroway || areaKind(tags) || (tags.name && (tags.tourism || tags.historic || tags.man_made)))) {
       const pts = (e.nodes ?? [])
         .map((id) => nodes.get(id))
         .filter((p): p is LatLon => p != null);
@@ -1029,7 +1254,7 @@ const POI_KEYS = ["amenity", "shop", "tourism", "leisure", "historic", "railway"
  * a dentist and a clinic. Dropping them made the client guess. */
 function poiSubtype(tags: Record<string, string>): string | null {
   const raw = tags.beauty ?? tags.cuisine ?? tags["healthcare:speciality"] ?? tags.sport ??
-    tags["shop:type"] ?? tags["amenity:type"] ?? tags.craft ?? tags.office;
+    tags.information ?? tags["shop:type"] ?? tags["amenity:type"] ?? tags.craft ?? tags.office;
   return raw?.trim().toLowerCase().slice(0, 48) || null;
 }
 function poiKind(tags: Record<string, string>): string | null {
@@ -1105,12 +1330,18 @@ function osmYear(value: string | undefined): number | null {
  * into one "park" is how Central Park became a flat green void: the client
  * had no way to know where the trees, open lawn or water belonged. */
 function areaKind(tags: Record<string, string>): string | null {
+  // A fountain basin is often tagged natural=water as well; the
+  // specific thing wins over the generic water, or the Unisphere's
+  // fountain arrives as harbor. The client repairs tiles stored
+  // before this ordering by name, so no recipe bump rides on it.
+  if (tags.amenity === "fountain" || tags.water === "fountain" ||
+      tags.water === "reflecting_pool") return "fountain";
+  if (tags.leisure === "swimming_pool" || tags.leisure === "water_park") return "pool";
   if (tags.natural === "water" || tags.natural === "wetland" ||
       tags.landuse === "reservoir" || tags.landuse === "basin") return "water";
   if (tags.natural === "beach" || tags.natural === "sand") return "sand";
   if (tags.leisure === "playground") return "playground";
   if (tags.leisure === "pitch") return "pitch";
-  if (tags.leisure === "swimming_pool" || tags.leisure === "water_park") return "pool";
   if (tags.leisure === "track") return "track";
   if (tags.leisure === "ice_rink") return "rink";
   if (tags.leisure === "dog_park") return "dog_park";
@@ -1123,7 +1354,6 @@ function areaKind(tags: Record<string, string>): string | null {
   if (tags.landuse === "grass" || tags.landuse === "meadow" ||
       tags.landuse === "village_green" || tags.natural === "grassland") return "lawn";
   if (["zoo","aquarium","theme_park"].includes(tags.tourism ?? "")) return tags.tourism ?? "park";
-  if (tags.amenity === "fountain") return "fountain";
   if (tags.amenity === "parking" && !["underground", "multi-storey", "rooftop", "covered"].includes(tags.parking ?? "")) return "parking";
   if (["park","recreation_ground","nature_reserve","beach_resort","sports_centre"].includes(tags.leisure ?? "") ||
       tags.landuse === "recreation_ground" || tags.landuse === "vineyard") return "park";
@@ -1316,7 +1546,7 @@ function enrichWithOverture(
   }
 }
 
-function transform(tx: number, tz: number, elements: RawElement[]) {
+function transform(tx: number, tz: number, rawElements: RawElement[]) {
   const core = tileBounds(tx, tz);
   const wide: Bounds = {
     minX: core.minX - TILE_MARGIN,
@@ -1329,12 +1559,36 @@ function transform(tx: number, tz: number, elements: RawElement[]) {
     Math.round((p.lon - ORIGIN.lon) * METERS_PER_LON * 10) / 10,
     Math.round(-(p.lat - ORIGIN.lat) * METERS_PER_LAT * 10) / 10,
   ];
+  // One malformed record costs that record, never the tile: non-finite
+  // or out-of-range vertices drop their element whole (see guards.ts).
+  // The fetch halo is wider than the tile (see TILE_FETCH_HALO), so
+  // everything whose bounds miss core+margin is dropped here: a long
+  // bridge segment crossing the tile keeps its place because its
+  // bounds span the tile, while far buildings, places and areas the
+  // halo merely glanced at never reach ownership, hosts or drawing.
+  const elements = sanitizeElements(rawElements).filter((e) => {
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const pt of e.pts) {
+      const [x, z] = project(pt);
+      minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+      minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z);
+    }
+    return maxX >= wide.minX && minX <= wide.maxX && maxZ >= wide.minZ && minZ <= wide.maxZ;
+  });
   const flat = (pts: Pt[]) =>
     pts.flatMap((p) => [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10]);
   const centroid = (pts: Pt[]): Pt => [
     pts.reduce((sum, p) => sum + p[0], 0) / Math.max(1, pts.length),
     pts.reduce((sum, p) => sum + p[1], 0) / Math.max(1, pts.length),
   ];
+  const polygonArea = (pts: Pt[]) => {
+    let twice = 0;
+    pts.forEach(([x, z], i) => {
+      const [nx, nz] = pts[(i + 1) % pts.length] ?? [x, z];
+      twice += x * nz - nx * z;
+    });
+    return Math.abs(twice) / 2;
+  };
 
   type TileBuilding = {
     id: number;
@@ -1357,6 +1611,13 @@ function transform(tx: number, tz: number, elements: RawElement[]) {
     part: boolean;
     architecture: string | null;
     address: string | null;
+    /** NYC PLUTO building class of the matched tax lot (C6 walkup, D4
+     * elevator apartments, O4 office...), filled after the transform. */
+    cls: string | null;
+    /** The lot sits in a historic district or is a designated landmark. */
+    hist: boolean;
+    wiki?: WikiTags;
+    commons?: CommonsEvidence;
     pts: number[];
     holes: number[][];
   };
@@ -1468,12 +1729,21 @@ function transform(tx: number, tz: number, elements: RawElement[]) {
         twiceArea += x * nz - nx * z;
       });
       const area = Math.abs(twiceArea) / 2;
+      // A sliver or a collapsed (self-cancelling) outline has no walls
+      // worth extruding; its normals are NaN and it flickers as a
+      // zero-width wall.
+      if (!(area >= 1)) continue;
       // OSM occasionally carries the same footprint twice (outline plus
       // part/import). Two coplanar facades are a flicker machine.
       const buildingKey = `${Math.round(cx * 2)},${Math.round(cz * 2)}:${Math.round(area)}:${projected.length}:${osmMinHeight(t)}:${t.height ?? t["building:levels"] ?? ""}`;
       if (buildingKeys.has(buildingKey)) continue;
       buildingKeys.add(buildingKey);
       const { height, estimated } = buildingHeight(t, area);
+      // min_height at or above the roof (common with building:part roofs
+      // mapped min_height=40 height=5) inverts the extrusion. Keep at
+      // least a metre of mass.
+      const rawMin = osmMinHeight(t);
+      const minHeight = rawMin >= height - 0.5 ? Math.max(0, height - 1) : rawMin;
       const building: TileBuilding = {
         id: e.id,
         name: t.name ?? null,
@@ -1484,19 +1754,20 @@ function transform(tx: number, tz: number, elements: RawElement[]) {
         material: t["building:material"]?.trim().toLowerCase().slice(0, 24) || null,
         roofColour: osmColour(t["roof:colour"]),
         year: osmYear(t.start_date),
-        levels: Number.isFinite(Number.parseFloat(t["building:levels"] ?? ""))
-          ? Number.parseFloat(t["building:levels"] ?? "")
-          : null,
+        levels: osmLevels(t["building:levels"]),
         roofShape: t["roof:shape"]?.trim().toLowerCase().slice(0, 20) || null,
         // The TKTS booth is building=yes, one level and glass, with
         // shop=ticket on the way. Dropping that use left the client to
         // guess from height alone — and it guessed a suburban ranch.
         use: (t["building:use"] ?? t.shop ?? t.amenity ?? t.tourism ?? t.office ?? t.leisure)
           ?.trim().toLowerCase().slice(0, 32) || null,
-        minHeight: osmMinHeight(t),
+        minHeight,
         part: !!t["building:part"] && !t.building,
         architecture: (t["building:architecture"] ?? t.architecture ?? t["roof:material"])?.trim().toLowerCase().slice(0,40) || null,
         address: osmAddress(t),
+        cls: null,
+        hist: false,
+        wiki: parseWikiTags(t),
         pts: flat(projected),
         holes: [],
       };
@@ -1525,8 +1796,8 @@ function transform(tx: number, tz: number, elements: RawElement[]) {
       }
     } else if (e.kind === "way" && areaKind(t) && e.pts.length >= 4) {
       const clipped = clipPolygon(e.pts.map(project), core);
-      if (clipped.length >= 3) {
-        areas.push({ kind: areaKind(t) ?? "park", name: t.name ?? null, sub: (t.sport ?? t.leisure ?? t.landuse ?? t.natural ?? t.tourism ?? t.amenity ?? null)?.slice(0, 40) ?? null, pts: flat(clipped) });
+      if (clipped.length >= 3 && polygonArea(clipped) >= 1) {
+        areas.push({ kind: areaKind(t) ?? "park", name: t.name ?? null, sub: (t.water ?? t.sport ?? t.leisure ?? t.landuse ?? t.natural ?? t.tourism ?? t.amenity ?? null)?.slice(0, 40) ?? null, pts: flat(clipped) });
       }
     } else if (
       e.kind === "way" &&
@@ -1582,7 +1853,7 @@ function transform(tx: number, tz: number, elements: RawElement[]) {
       };
       if (isArea) {
         const [cx, cz] = centroid(projected);
-        if (inBounds(cx, cz, core)) roads.push({ ...base, pts: flat(projected) });
+        if (inBounds(cx, cz, core) && polygonArea(projected) >= 1) roads.push({ ...base, pts: flat(projected) });
       } else {
         // Streets run a margin past the border so sidewalks, routes and
         // street detection never see the seam; the client draws the core.
@@ -1745,17 +2016,17 @@ function buildingHeight(
       // Feet typed as meters and stale tower heights on low buildings:
       // when the mapped level count flatly contradicts the height, the
       // levels are the surveyed fact and win.
-      const lv = Number.parseFloat(tags["building:levels"] ?? "");
-      if (Number.isFinite(lv) && lv > 0 && value > lv * 3.15 * 1.9 + 12) {
+      const lv = osmLevels(tags["building:levels"]);
+      if (lv != null && value > lv * 3.15 * 1.9 + 12) {
         return { height: Math.round(Math.min(390, lv * 3.15 + 1.2) * 10) / 10, estimated: false };
       }
       return { height: Math.round(Math.min(390, Math.max(2.6, value)) * 10) / 10, estimated: false };
     }
   }
-  const levels = Number.parseFloat(tags["building:levels"] ?? "");
-  if (Number.isFinite(levels) && levels > 0) {
+  const levels = osmLevels(tags["building:levels"]);
+  if (levels != null) {
     const roofLevels = Number.parseFloat(tags["roof:levels"] ?? "");
-    const extra = Number.isFinite(roofLevels) && roofLevels > 0 ? roofLevels * 2.4 : 0;
+    const extra = Number.isFinite(roofLevels) && roofLevels > 0 && roofLevels <= 20 ? roofLevels * 2.4 : 0;
     return {
       height: Math.round(Math.min(390, levels * 3.15 + 1.2 + extra) * 10) / 10,
       estimated: false,
@@ -1804,7 +2075,7 @@ interface GeocodeHit {
  * Square, so a hit anywhere on Earth already has coordinates here — when
  * coverage grows past the five boroughs, teleport needs no new plumbing,
  * only more tile rows. */
-async function nominatim(query: string, bounded: boolean): Promise<GeocodeHit[]> {
+async function nominatimRaw(query: string, bounded: boolean): Promise<GeocodeHit[]> {
   const params = new URLSearchParams({
     q: query,
     format: "jsonv2",
@@ -1856,6 +2127,18 @@ async function nominatim(query: string, bounded: boolean): Promise<GeocodeHit[]>
     if (hits.length >= 5) break;
   }
   return hits;
+}
+
+/** Nominatim's usage policy is one request per second for the whole app.
+ * Serialized at 1.1 s spacing, cached ten minutes, and shed past eight
+ * pending — the caller falls back to curated known places when this
+ * throws, which beats getting the server's IP banned for everybody. */
+const nominatimGate = createSerialCache<GeocodeHit[]>({
+  spacingMs: 1100, ttlMs: 10 * 60_000, maxPending: 8, maxEntries: 300,
+});
+function nominatim(query: string, bounded: boolean): Promise<GeocodeHit[]> {
+  return nominatimGate(`${bounded ? 1 : 0}|${query.trim().toLowerCase()}`,
+    () => nominatimRaw(query, bounded));
 }
 
 /** A curated known place as a lookup result. Every one sits inside the

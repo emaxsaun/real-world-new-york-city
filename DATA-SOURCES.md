@@ -68,8 +68,15 @@ simulated as live.
   building class, DOB permit issuance, and ACRIS recorded documents
   (dates and amounts only; no party or owner names are ever queried).
   No MLS, no broker feeds, no listing photos. A freely licensed
-  Wikimedia Commons exterior photograph is shown only on a strict
-  title match for that building.
+  Wikimedia Commons exterior photograph is shown in a building record
+  only on a strict title match for that building.
+- **Wikimedia Commons facade cross-reference** (`server/src/commons.ts`) —
+  strict matches only (OSM wiki tags, Wikidata, Commons categories and
+  geosearch). The reference dresses the building from its recorded
+  material, style and colour ahead of PLUTO and is credited and linked
+  in About; unaligned street photographs are never mapped onto facades.
+  Curated theatre/landmark fronts are the only photographs
+  on walls. Unmatched buildings fall back to PLUTO and context.
 - **ESPN public scoreboard** — New York teams' games today and upcoming.
   Unofficial and key-free; remove it from `server/src/live.ts` if you would
   rather not depend on it.
@@ -99,52 +106,52 @@ conversation.
 
 ## Landmark photographs
 
-Freely licensed photographs of the actual buildings, perspective-rectified
-into facade textures and pinned to the mapped street wall. Show posters are
-as they were when each photograph was taken. The files in
-`client/src/assets/` are those rectified derivatives; CC BY-SA derivatives
-keep their license.
+Thirty-nine freely licensed photographs of the actual buildings, pinned
+to the mapped street wall at each file's own aspect ratio and proved on
+the GPU before any texture swap. St. James alone keeps a procedural
+marquee; New Amsterdam wears an Aladdin photograph and the Minskoff
+The Lion King. Other show posters are as they were when each photograph
+was taken. CC BY-SA derivatives keep their license.
 
 - Richard Rodgers Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Rodgers_Theater_-_Hamilton_(48193460677).jpg
+- Minskoff Theatre, One Astor Place — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:The_Lion_King_at_the_Minskoff_Theatre_(48105883758).jpg
+- Broadhurst Theatre — Epicgenius, 2025, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:W_44_St_Jun_2025_12.jpg
+- Winter Garden Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Winter_Garden_-_Beetlejuice_the_Musical_(48193414951).jpg
+- Helen Hayes Theatre — Ajay Suresh, 2021, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Hayes_Theater_(51495253685).jpg
+- Lena Horne Theatre — Epicgenius, 2022, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:W_47_St_Nov_2022_08.jpg
+- Samuel J. Friedman Theatre — Epicgenius, 2021, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:W_47_St_Dec_2021_19.jpg
+- Lyric Theatre — Americasroof, 2008, CC BY-SA 3.0 — https://commons.wikimedia.org/wiki/File:Ny-lyric-theatre.jpg
+- New Victory Theater — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:New_Victory_Theater_(48296064687).jpg
+- Trinity Church, Broadway tower — Gryffindor, 2010, CC BY-SA 3.0 — https://commons.wikimedia.org/wiki/File:Trinity_Church_NYC_003.JPG
+- Music Box Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Music_Box_Theater_-_Dear_Evan_Hansen_(48193412871).jpg
+- Eugene O'Neill Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Eugene_O%27Neill_Theatre_-_Book_of_Mormon_(48295951286).jpg
+- Longacre Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:The_Longacre_Theatre_-_The_Prom_(48193461707).jpg
+- Todd Haimes Theatre — Ajay Suresh, 2026, CC BY 4.0 — https://commons.wikimedia.org/wiki/File:Todd_Haimes_Theatre_(55283572766).jpg
+- Apollo Theater, Harlem — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Harlem_-_Apollo_Theater_(48555309512).jpg
+- New York Stock Exchange colonnade — Arild Vågen, 2017, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:New_York_Stock_Exchange_August_2017_01.jpg
+- Hudson Theatre — Epicgenius, 2021, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:W_44_St_Oct_2021_183.jpg
+- Church of Saint Mary the Virgin — Americasroof, 2008, CC BY-SA 3.0 — https://commons.wikimedia.org/wiki/File:Church_of_St._Mary_the_Virgin_139_West_46th_Street.jpg
 - Lyceum Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Lyceum_Theatre_(48295950156).jpg
 - Lunt-Fontanne Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Lunt-Fontanne_Theatre_-_Dave_Chappelle_(48296060697).jpg
 - Shubert Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Shubert_Theatre_(48295953896).jpg
-- Music Box Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Music_Box_Theater_-_Dear_Evan_Hansen_(48193412871).jpg
 - Walter Kerr Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Walter_Kerr_Theatre_-_Hadestown_(48295952136).jpg
-- Hudson Theatre — Epicgenius, 2021, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:W_44_St_Oct_2021_183.jpg
-- Church of Saint Mary the Virgin — Americasroof, 2008, CC BY-SA 3.0 — https://commons.wikimedia.org/wiki/File:Church_of_St._Mary_the_Virgin_139_West_46th_Street.jpg
-- Minskoff Theatre, One Astor Place — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:The_Lion_King_at_the_Minskoff_Theatre_(48105883758).jpg
 - Majestic Theatre — Epicgenius, 2021, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:W_44_St_Oct_2021_260.jpg
 - Imperial Theatre — Epicgenius, 2021, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:W_45_St_Oct_2021_100.jpg
-- Broadhurst Theatre — Epicgenius, 2025, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:W_44_St_Jun_2025_12.jpg
-- New Amsterdam Theatre — Andreas Praefcke, 2007, CC BY 3.0 — https://commons.wikimedia.org/wiki/File:New_Amsterdam_Theatre_Mary_Poppins_2007_NYC.jpg
-- Winter Garden Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Winter_Garden_-_Beetlejuice_the_Musical_(48193414951).jpg
-- Eugene O'Neill Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Eugene_O%27Neill_Theatre_-_Book_of_Mormon_(48295951286).jpg
+- New Amsterdam Theatre, Aladdin — BroadwaySpain, 2020, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:Aladdin_at_New_Amsterdam_Theatre_in_Broadway.jpg
 - Al Hirschfeld Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Al_Hirschfeld_Theatre_-_Moulin_Rouge_(48296061427).jpg
-- Helen Hayes Theatre — Ajay Suresh, 2021, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Hayes_Theater_(51495253685).jpg
-- Longacre Theatre — Epicgenius, 2021, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:W_48_St_Dec_2021_21.jpg
-- Lena Horne Theatre — Epicgenius, 2022, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:W_47_St_Nov_2022_08.jpg
 - Gerald Schoenfeld Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Schoenfeld_Theater_-_Come_From_Away_(48193460457).jpg
 - Bernard B. Jacobs Theatre — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:Jacobs_Theater_-_The_Ferryman_(48193412316).jpg
 - John Golden Theatre — Ajay Suresh, 2026, CC BY 4.0 — https://commons.wikimedia.org/wiki/File:John_Golden_Theatre_-_Operation_Mincemeat_(55282653092).jpg
 - Belasco Theatre — Jazz Guy, 2008, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:A_great_day_in_Manhattan,_NYC._(2954271497).jpg
-- Samuel J. Friedman Theatre — Epicgenius, 2021, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:W_47_St_Dec_2021_19.jpg
-- Todd Haimes Theatre — Ajay Suresh, 2026, CC BY 4.0 — https://commons.wikimedia.org/wiki/File:Todd_Haimes_Theatre_(55283572766).jpg
-- Lyric Theatre — Americasroof, 2008, CC BY-SA 3.0 — https://commons.wikimedia.org/wiki/File:Ny-lyric-theatre.jpg
-- New Victory Theater — Ajay Suresh, 2019, CC BY 2.0 — https://commons.wikimedia.org/wiki/File:New_Victory_Theater_(48296064687).jpg
 - Saint Malachy's Church — Jim Henderson, 2008, Public domain — https://commons.wikimedia.org/wiki/File:Saint_Malachy%27s_Roman_Catholic_Church_239_W_49_St_jeh.jpg
 - Booth Theatre — Epicgenius, 2022, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:W_45_St_Nov_2022_13.jpg
 - The Algonquin Hotel — Epicgenius, 2021, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:W_44_St_Sep_2021_14.jpg
-- New York Marriott Marquis, Marquis Theatre front — Epicgenius, 2021, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:Times_Sq_Nov_2021_09.jpg
+- New York Marriott Marquis — Epicgenius, 2021, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:Times_Sq_Nov_2021_09.jpg
 - Ambassador Theatre — OptimumPx, 2010, Public domain — https://commons.wikimedia.org/wiki/File:Ambassador_Theatre_May_2010.jpg
-- St. James Theatre — Andreas Praefcke, 2007, CC BY 3.0 — https://commons.wikimedia.org/wiki/File:St_James_Theatre_NYC_2007.jpg
 - Ethel Barrymore Theatre — Andreas Praefcke, 2007, CC BY 3.0 — https://commons.wikimedia.org/wiki/File:Ethel_Barrymore_Theatre_NYC.jpg
 - Nederlander Theatre — BallofyaRn, 2023, CC0 — https://commons.wikimedia.org/wiki/File:Shucked_Marquee.jpg
-- American Airlines Theatre, New 42nd Street Building — Beyond My Ken, 2010, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:New_42nd_Street_Building.jpg
-- Apollo Theater, Harlem — Witchblue, 2006, CC BY 3.0 — https://commons.wikimedia.org/wiki/File:Apollo_Theater,_Harlem_(November_2006).jpg
+- New 42nd Street Building above the Todd Haimes Theatre — Beyond My Ken, 2010, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:New_42nd_Street_Building.jpg
 - Grand Central Terminal, 42nd Street front — Fcb981, 2008, CC BY-SA 3.0 — https://commons.wikimedia.org/wiki/File:Grand_central_Station_Outside_Night.jpg
-- Trinity Church, Broadway tower — Gryffindor, 2010, CC BY-SA 3.0 — https://commons.wikimedia.org/wiki/File:Trinity_Church_NYC_003.JPG
-- New York Stock Exchange, Broad Street colonnade — Arild Vågen, 2017, CC BY-SA 4.0 — https://commons.wikimedia.org/wiki/File:New_York_Stock_Exchange_August_2017_01.jpg
 
 ## Software
 

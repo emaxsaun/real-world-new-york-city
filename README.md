@@ -76,9 +76,14 @@ respawn somewhere else in the city with everything reset.
   schools, hotels, garages, warehouses, construction sites and the full
   run of shops and restaurants. Elevators, escalators and upper floors
   where the building calls for them.
-- **40 landmark photo fronts** — freely licensed photographs of the
+- **39 landmark photo fronts** — freely licensed photographs of the
   actual buildings (Broadway theatres, Apollo, Grand Central, Trinity
   Church, NYSE), perspective-rectified onto the mapped street wall.
+  Current-show identity is preserved (Aladdin at the New Amsterdam, The
+  Lion King at the Minskoff); the St. James stays procedural where its
+  photograph proved broken. Wikimedia Commons images elsewhere are
+  facade trait evidence for the procedural building, not raw photo
+  skins.
 - **Enterable landmarks** — Grand Central concourse, Penn Station,
   Madison Square Garden, Yankee Stadium, Citi Field, the Vessel, Statue
   of Liberty, Coney Island (rideable Cyclone and Wonder Wheel),
@@ -179,6 +184,17 @@ server/   Bun HTTP server, action API, OSM tile pipeline, live feeds
   Landmark photographs stream at half size — about 22% of the original
   bytes — and only the nearest fronts upgrade to full size when you are
   close enough to see the difference.
+- **Hardening pass.** Code audits were
+  reviewed finding by finding; the real issues were ported into the
+  current code rather than applied as a stale patch, then regression-
+  tested citywide. That pass covered save-state validation, geometry and
+  tile-eviction safety, single-flight tile loading, teleport generation
+  guards, atomic world resets, weather/audio/traffic edge cases, bridge
+  and arrival handling, storefront placement across tile seams, and
+  camera stability on phone and trackpad. Fixes are verified by
+  deterministic suites against live tiles plus in-game playtesting;
+  hardening that would create new gameplay regressions does not ship on
+  technical superiority alone.
 
 Stack: Bun, TypeScript, React, three.js, TanStack Query, Drizzle ORM,
 Zod, Tailwind CSS, SQLite.
@@ -241,7 +257,10 @@ Next, eventually:
 
 - Flying planes.
 - Multiplayer — hundreds of people in one instance of New York causing
-  havoc.
+  havoc. The hardening pass and the single-instance Render shape
+  (persistent disk, health check, one SQLite writer) are groundwork for
+  that, not multiplayer itself: shared state, accounts and presence are
+  still to come, and the free tier remains a proof of concept.
 - Expanding beyond NYC to anywhere with a valid address.
 
 ## Credits

@@ -133,4 +133,6 @@ export const LANDMARK_ANCHORS: LandmarkAnchor[] = [
   { id: "unisphere", x: 11841, z: 1293 },
   { id: "union-square", x: -407, z: 2445 },
   { id: "alamo", x: -465, z: 3130 },
+  // OSM node 4778356621, Hayden Planetarium in the Rose Center.
+  { id: "amnh", x: 1027, z: -2605 },
 ];

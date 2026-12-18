@@ -1306,15 +1306,31 @@ export function billboardTexture(name: string, sub: string, seed: number): THREE
   return toTexture(c, false);
 }
 
+const MARQUEE_PALETTES: [string, string][] = [
+  ["#2a0a12", "#ffd9a0"], ["#0d1b33", "#ffe9b8"], ["#1c0f2e", "#f5c86e"],
+  ["#0f2a22", "#ffe2ae"], ["#330f0a", "#ffdf9e"],
+];
+
+function marqueePalette(seed: number): [string, string] {
+  const rand = rng(seed);
+  return MARQUEE_PALETTES[Math.floor(rand() * MARQUEE_PALETTES.length)] ??
+    (MARQUEE_PALETTES[0] as [string, string]);
+}
+
+/** The cabinet behind a marquee face wears the face's own colour, a
+ * shade up so cheeks and cornice read at dusk instead of going black
+ * against the wall — the old dark board was half of why the St. James
+ * and Majestic names looked unattached. */
+export function marqueeCabinetColor(seed: number): number {
+  const n = parseInt(marqueePalette(seed)[0].slice(1), 16);
+  const lift = (v: number) => Math.min(255, Math.round(v * 1.9 + 18));
+  return (lift(n >> 16) << 16) | (lift((n >> 8) & 255) << 8) | lift(n & 255);
+}
+
 /** A Broadway marquee face: bulbs, and the theatre's own name. */
 export function marqueeTexture(name: string, seed: number): THREE.CanvasTexture {
-  const rand = rng(seed);
   const [c, g] = canvas(1024, 200);
-  const palettes: [string, string][] = [
-    ["#2a0a12", "#ffd9a0"], ["#0d1b33", "#ffe9b8"], ["#1c0f2e", "#f5c86e"],
-    ["#0f2a22", "#ffe2ae"], ["#330f0a", "#ffdf9e"],
-  ];
-  const [bg, ink] = palettes[Math.floor(rand() * palettes.length)] ?? (palettes[0] as [string, string]);
+  const [bg, ink] = marqueePalette(seed);
   g.fillStyle = bg;
   g.fillRect(0, 0, 1024, 200);
   g.strokeStyle = "#c9a45c";
@@ -2179,7 +2195,10 @@ export function* storefrontAtlas(
       const descent = m.actualBoundingBoxDescent || 0;
       g.textBaseline = "alphabetic";
       g.save(); g.translate(ox + CW / 2, centerY + (ascent - descent) / 2); g.scale(stretch, 1);
-      g.fillText(text, 0, 0); g.restore();
+      // The shrink loops stop at a readable floor; maxWidth is the hard
+      // guarantee that even a very long name on a solver-narrowed front
+      // ends inside its own fascia instead of under the next shop.
+      g.fillText(text, 0, 0, safeText); g.restore();
     };
     if (local) {
       let ls = 22;
@@ -2409,8 +2428,11 @@ export function* storefrontAtlas(
     g.fillStyle = "#101114";
     g.fillRect(ox, oy + CH - 10, CW, 10);
   }
-  const tex = toTexture(c, false);
-  return tex;
+  // Mipmaps stay, phones included: without them distant shopfronts
+  // shimmer and pixelate, and the third-again atlas cost (~4 MB on a dense
+  // tile) is already paid for by the smaller phone tile budget and the
+  // exclusive teleport/interior peaks. Smooth is not where the memory was.
+  return toTexture(c, false);
 }
 
 

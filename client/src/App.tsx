@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { OneScreen, RefreshStatusLine } from "./ui";
-import { api } from "./api";
+import { api, saveProgressKeepalive } from "./api";
+import { createSaveQueue, retryDelayMs } from "./guards";
 import {
 REGION_BOUNDS,
 REGION_ROWS,
@@ -26,6 +27,7 @@ import { KNOWN_PLACES } from "../../server/src/places";
 import { COMPACT_DEVICE } from "./textures";
 import { CITY_LAND, CITY_PARKS, CITY_ROADS } from "./citymap";
 import { SUBWAY_LINES, SUBWAY_STATIONS } from "./transit";
+import { newWheelZoomState, wheelZoomPixels } from "./cameraStability";
 
 // The address field carries the server schema's own limits
 // (geocode query: 2-160 characters), so page and server agree.
@@ -38,6 +40,8 @@ const FIELDS = { geocode: { query: { type: "text", required: true, minLength: 2,
 const QUICK_JUMPS = KNOWN_PLACES;
 const plate =
   "bg-[#0b0e1a]/82 backdrop-blur-md border border-white/12 text-[#eef1ff] shadow-[0_8px_30px_rgba(0,0,0,0.45)]";
+const hudAction =
+  "pointer-events-auto flex h-9 items-center gap-1.5 rounded-full border border-white/16 bg-white/8 px-2.5 text-[11px] font-bold tracking-wide whitespace-nowrap text-[#eef1ff] transition active:scale-95 sm:px-3 sm:text-[12px]";
 const chipButton =
   "pointer-events-auto flex h-10 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-bold tracking-wide text-[#eef1ff] bg-[#0b0e1a]/82 backdrop-blur-md border border-white/14 active:scale-95 transition";
 
@@ -236,12 +240,59 @@ function GameScreen({
   const [panel, setPanel] = useState<"none" | "landmarks" | "info" | "go">("none");
   const [target, setTarget] = useState<Landmark | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  // A long notice (a building record, with its photograph credit) is
+  // reading matter, not a pill: rounded-full on ten lines spilled the
+  // text past its own corners and the raw Wikimedia URL wrapped mid-
+  // filename, unclickable, gone in nine seconds. It becomes a bounded
+  // card the player dismisses, URL as a real source link.
+  const [longNotice, setLongNotice] = useState<string | null>(null);
+  const [dismissedLongNotice, setDismissedLongNotice] = useState<string | null>(null);
+  const noticeText = hud?.notice ?? null;
+  // Classify during render, not in an effect. The old copy-into-state
+  // path let a building record paint once as the raw pill, and because
+  // the game's nine-second timer still owned the same text, pressing ×
+  // on the structured card revealed that raw pill again until the timer
+  // expired. A long notice is now never eligible for the pill at all;
+  // promotion transfers ownership to the card and clears the matching
+  // game notice immediately.
+  const isLongNotice = (text: string | null | undefined): text is string =>
+    !!text && (text.length > 150 || text.includes("http"));
+  const incomingLongNotice = isLongNotice(noticeText) && noticeText !== dismissedLongNotice
+    ? noticeText : null;
+  const visibleLongNotice = incomingLongNotice ?? longNotice;
+  const dismissLongNotice = (text: string | null = visibleLongNotice) => {
+    if (text) {
+      setDismissedLongNotice(text);
+      gameRef.current?.dismissNotice(text);
+    }
+    setLongNotice(null);
+  };
+  useEffect(() => {
+    if (dismissedLongNotice && noticeText !== dismissedLongNotice) setDismissedLongNotice(null);
+  }, [dismissedLongNotice, noticeText]);
+  useEffect(() => {
+    if (!incomingLongNotice) return;
+    setLongNotice(incomingLongNotice);
+    gameRef.current?.dismissNotice(incomingLongNotice);
+  }, [incomingLongNotice]);
+  useEffect(() => {
+    // A setback owns the screen; an old building record must not be
+    // waiting underneath it when the overlay lifts.
+    if (hud?.setback && visibleLongNotice) dismissLongNotice(visibleLongNotice);
+    // dismissLongNotice is intentionally read from this render: it must
+    // clear the exact card that is visible when the setback lands.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hud?.setback, visibleLongNotice]);
   const [gameError, setGameError] = useState<string | null>(null);
   const marking = useRef(new Set<string>());
   const [tilesData, setTilesData] = useState<WorldData[]>([world]);
   const tilesDataRef = useRef<WorldData[]>([world]);
   const tileFetches = useRef(new Map<string, Promise<WorldData | null>>());
-  const tileFetchFailedAt = useRef(new Map<string, number>());
+  /** When the minimap may ask for a failed tile again, and how many
+   * fetches in a row failed (exponential backoff). Explicit calls — a
+   * teleport, a re-pull — always go through. */
+  const tileFetchRetryAt = useRef(new Map<string, number>());
+  const tileFetchStrikes = useRef(new Map<string, number>());
   const [gameNonce, setGameNonce] = useState(0);
   const startedRef = useRef(false);
   const modeRef = useRef<TimeMode>("dusk");
@@ -261,6 +312,10 @@ function GameScreen({
   // and a card the player collapsed stays collapsed while they stand there.
   const [cardState, setCardState] = useState<{ key: string; mode: "chip" | "compact" | "open" } | null>(null);
   const travelAbort = useRef<AbortController | null>(null);
+  const travelingRef = useRef(false);
+  const uiHoldRef = useRef(false);
+  const placeSavedAt = useRef(0);
+  const travelSeq = useRef(0);
   // Notifications sit below the HUD that is actually on screen, not at a
   // guessed pixel row. Streaming, heat and earn rows change the phone
   // stack's height; the old fixed pill covered the address button and the
@@ -278,19 +333,43 @@ function GameScreen({
     return () => observer.disconnect();
   }, []);
   const noticeTop = topHud.width > 0 && topHud.width < 720 ? topHud.bottom + 8 : 136;
+  // One compact HUD for every phone (either orientation) and any narrow
+  // pane: the old stack — location, Landmarks, Go, streaming, stats, Earn
+  // — stood ~300px tall and covered a third of a 15 Pro Max, worse on
+  // smaller phones. Same controls, one cluster, slimmer rows.
+  const compactHud = COMPACT_DEVICE || (topHud.width > 0 && topHud.width < 640);
 
   const mark = useMutation({
     mutationFn: (landmark: string) => api.markDiscovery({ landmark }),
     onError: () => undefined,
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["world"] }),
   });
-  const progressQuery = useQuery({ queryKey: ["progress"], queryFn: () => api.getProgress({}) });
+  // Retried harder than the default: if this never lands the game runs on
+  // a blank save, and without the hydration gate below its first autosave
+  // would overwrite the player's real progress on the server.
+  const progressQuery = useQuery({ queryKey: ["progress"], queryFn: () => api.getProgress({}), retry: 4 });
   const progressRef = useRef<PlayerProgress | null>(null);
-  const saveTimer = useRef<number | null>(null);
-  const saveProgress = useMutation({
-    mutationFn: (progress: PlayerProgress) => api.saveProgress({ progress }),
-    onError: () => undefined,
-  });
+  const hydrated = useRef(false);
+  // One ordered queue for every save: serialized, requeued on failure,
+  // keepalive on tab hide without jumping the line, and cancellable by
+  // a reset (see guards.ts).
+  const saveQueue = useRef(createSaveQueue<PlayerProgress>(async (progress, keepalive) => {
+    if (keepalive) {
+      const sent = saveProgressKeepalive(progress);
+      if (sent) { await sent; return; }
+    }
+    await api.saveProgress({ progress });
+  }));
+  useEffect(() => {
+    const onHide = () => { if (document.visibilityState === "hidden") saveQueue.current.flush(true); };
+    const onPageHide = () => saveQueue.current.flush(true);
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  }, []);
   const [liveAt, setLiveAt] = useState({ x: world.spawn.x, z: world.spawn.z });
   const liveQuery = useQuery({
     queryKey: ["live-city", Math.round(liveAt.x / 600), Math.round(liveAt.z / 600)],
@@ -309,17 +388,30 @@ function GameScreen({
     if (liveQuery.data) gameRef.current?.setLiveCity(liveQuery.data);
   }, [liveQuery.data]);
   useEffect(() => {
-    if (progressQuery.data && !progressRef.current) {
+    // The server copy wins exactly once, whenever it lands — progress
+    // the game emitted before it arrived must neither block it (the old
+    // progressRef check did) nor be saved over it.
+    if (progressQuery.data && !hydrated.current) {
+      hydrated.current = true;
       progressRef.current = progressQuery.data.progress;
       gameRef.current?.setProgress(progressQuery.data.progress);
     }
   }, [progressQuery.data]);
   const reset = useMutation({
-    mutationFn: () => api.resetGame({}),
+    mutationFn: async () => {
+      // A save still waiting on its timer (or in flight, or emitted by
+      // the still-running game mid-reset) used to land AFTER the reset
+      // and quietly resurrect the old game.
+      return saveQueue.current.reset(() => api.resetGame({}));
+    },
     onError: () => undefined,
     onSuccess: (result) => {
+      hydrated.current = true;
       marking.current.clear();
+      try { sessionStorage.removeItem("rwnyc-place"); } catch { /* best-effort */ }
       progressRef.current = result.progress;
+      setLongNotice(null);
+      setDismissedLongNotice(null);
       gameRef.current?.clearTransientEvents();
       gameRef.current?.setProgress(result.progress);
       void queryClient.invalidateQueries({ queryKey: ["world"] });
@@ -342,9 +434,12 @@ function GameScreen({
     const request = (async (): Promise<WorldData | null> => {
       try {
         const { tile } = await api.getTile({ tx, tz });
-        if (!tile) { tileFetchFailedAt.current.set(key, Date.now()); return null; }
+        // Null is outside the mapped region only; a failed pull throws
+        // below, so callers can tell geography from a transient.
+        if (!tile) { tileFetchRetryAt.current.set(key, Date.now() + 300_000); return null; }
         const parsed = JSON.parse(tile.payload) as WorldData;
-        tileFetchFailedAt.current.delete(key);
+        tileFetchRetryAt.current.delete(key);
+        tileFetchStrikes.current.delete(key);
         // Retention by distance to the player, with every tile the
         // minimap can currently show pinned, plus the tile that just
         // arrived (a teleport destination is far from where the player
@@ -365,14 +460,16 @@ function GameScreen({
              t.bounds.maxZ >= pz - half && t.bounds.minZ <= pz + half))
             .sort((a, b) => Number(b === parsed) - Number(a === parsed) || dist(a) - dist(b));
           const rest = all.filter((t) => !pinned.includes(t)).sort((a, b) => dist(a) - dist(b));
-          const next = [...pinned, ...rest].slice(0, COMPACT_DEVICE ? 5 : 12);
+          const next = [...pinned, ...rest].slice(0, COMPACT_DEVICE ? 4 : 12);
           tilesDataRef.current = next;
           return next;
         });
         return parsed;
-      } catch {
-        tileFetchFailedAt.current.set(key, Date.now());
-        return null;
+      } catch (error) {
+        const strikes = (tileFetchStrikes.current.get(key) ?? 0) + 1;
+        tileFetchStrikes.current.set(key, strikes);
+        tileFetchRetryAt.current.set(key, Date.now() + retryDelayMs(strikes, 6000));
+        throw error;
       } finally {
         tileFetches.current.delete(key);
       }
@@ -394,6 +491,10 @@ function GameScreen({
       // already fetching, the map waits for the next check instead of
       // competing for the thread and memory in Times Square.
       if (COMPACT_DEVICE && tileFetches.current.size > 0) return;
+      // Never behind walls, under a panel/keyboard, or during a teleport:
+      // the minimap used to keep fetching and parsing dense tiles indoors
+      // while the 3D streamer was deliberately paused for memory.
+      if (COMPACT_DEVICE && (at.enclosed || uiHoldRef.current || travelingRef.current)) return;
       const half = (COMPACT_DEVICE ? 560 : 780) / 2;
       const tx0 = Math.floor((at.x - half - TILE_OFFSET) / TILE_SIZE);
       const tx1 = Math.floor((at.x + half - TILE_OFFSET) / TILE_SIZE);
@@ -407,13 +508,13 @@ function GameScreen({
           if (!row[1].some(([a, b]) => tx >= a && tx <= b)) continue;
           if (tilesDataRef.current.some((t) => t.tx === tx && t.tz === tz)) continue;
           if (tileFetches.current.has(`${tx},${tz}`)) continue;
-          if (Date.now() - (tileFetchFailedAt.current.get(`${tx},${tz}`) ?? 0) < 6000) continue;
+          if (Date.now() < (tileFetchRetryAt.current.get(`${tx},${tz}`) ?? 0)) continue;
           missing.push({ tx, tz, d: Math.hypot(TILE_OFFSET + (tx + 0.5) * TILE_SIZE - at.x,
             TILE_OFFSET + (tz + 0.5) * TILE_SIZE - at.z) });
         }
       }
       missing.sort((a, b) => a.d - b.d);
-      for (const m of missing.slice(0, COMPACT_DEVICE ? 1 : 2)) void fetchTileRef.current(m.tx, m.tz);
+      for (const m of missing.slice(0, COMPACT_DEVICE ? 1 : 2)) void fetchTileRef.current(m.tx, m.tz).catch(() => null);
     };
     ensure();
     const t = window.setInterval(ensure, 1800);
@@ -430,16 +531,27 @@ function GameScreen({
       game = createGame(containerRef.current, world, (next) => {
           hudRef.current = next;
           setHud(next);
+          // Where you are, in case the WebView reloads under memory
+          // pressure: progress is already durable on the server, and a
+          // reload should hand back the same sidewalk, not Times Square.
+          if (startedRef.current && next.restorable && Date.now() - placeSavedAt.current > 2000) {
+            placeSavedAt.current = Date.now();
+            try { sessionStorage.setItem("rwnyc-place", JSON.stringify({ x: next.x, z: next.z, y: next.y, at: Date.now() })); } catch { /* storage is best-effort */ }
+          }
         }, {
         fetchTile: (tx, tz, fresh) => fetchTileRef.current(tx, tz, fresh),
         fetchBuilding: async (x, z, hint) =>
           (await api.getBuilding({ x, z, name: hint?.name ?? null, address: hint?.address ?? null, height: hint?.height ?? null })).building,
         onProgress: (progress) => {
+          // Never persist a default save over one the server has not
+          // delivered yet, and never queue the old game during a reset.
+          if (!hydrated.current) return; // the queue itself holds callbacks during a reset
           progressRef.current = progress;
-          if (saveTimer.current) window.clearTimeout(saveTimer.current);
-          saveTimer.current = window.setTimeout(() => saveProgress.mutate(progress), 700);
+          saveQueue.current.queue(progress);
         },
         onSquareOne: () => {
+          setLongNotice(null);
+          setDismissedLongNotice(null);
           marking.current.clear();
           void api.resetDiscoveries({}).then(() => queryClient.invalidateQueries({ queryKey: ["world"] }));
         },
@@ -456,6 +568,17 @@ function GameScreen({
     if (progressRef.current) game.setProgress(progressRef.current);
     if (targetRef.current) game.setBeacon({ x: targetRef.current.x, z: targetRef.current.z });
     if (startedRef.current) game.start();
+    else {
+      try {
+        const saved = JSON.parse(sessionStorage.getItem("rwnyc-place") ?? "null") as { x: number; z: number; y?: number; at: number } | null;
+        if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.z) && Date.now() - saved.at < 2 * 3600_000 &&
+            Math.hypot(saved.x - world.spawn.x, saved.z - world.spawn.z) > 80) {
+          startedRef.current = true; setStarted(true); game.start();
+          travelingRef.current = true;
+          void game.restorePlace(saved.x, saved.z, Number.isFinite(saved.y) ? saved.y : undefined).finally(() => { travelingRef.current = false; });
+        }
+      } catch { /* a bad saved place never blocks the city */ }
+    }
     setLandmarks(pickLandmarks([world], game.streetPoint));
     (window as unknown as { __realWorld?: GameHandle }).__realWorld = game;
     return () => {
@@ -547,6 +670,11 @@ function GameScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hud, started, landmarks, discoveries]);
 
+  useEffect(() => {
+    const held = panel !== "none" || mapOpen;
+    uiHoldRef.current = held;
+    gameRef.current?.setUiHold(held);
+  }, [panel, mapOpen]);
   const start = () => {
     startedRef.current = true;
     setStarted(true);
@@ -585,6 +713,17 @@ function GameScreen({
   };
   const showPanel = (next: "none" | "landmarks" | "info" | "go") => {
     resetControls();
+    // One surface at a time, however fast the taps land: inside 214
+    // Sullivan the building card, its long record notice and Go stacked
+    // up and the pane refreshed twice. Opening a panel closes the map,
+    // slims the interaction card back down, and drops the keyboard;
+    // notices and toasts wait until no panel is open.
+    if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
+    if (next !== "none") {
+      setMapOpen(false);
+      dismissLongNotice();
+      setCardState((prev) => (prev?.mode === "open" ? { key: prev.key, mode: "compact" } : prev));
+    }
     setPanel(next);
     if (next === "none") window.setTimeout(() => gameRef.current?.focusGame(), 0);
   };
@@ -617,22 +756,31 @@ function GameScreen({
   };
 
   const travelTo = async (hit: { label: string; detail?: string; x: number; z: number; inCoverage: boolean }) => {
-    if (!hit.inCoverage || traveling) return;
+    if (!hit.inCoverage) return;
     if ((hudRef.current?.progress.wanted ?? 0) >= 1) {
       setGoNote("Wanted — quick travel is disabled. Escape in the city: break contact, duck into the subway, ride away.");
       return;
     }
-    setTraveling(hit.label);
+    // Newest address wins: the old trip is aborted and its late
+    // completion is ignored by sequence, in step with the game's own
+    // teleport generation.
+    const seq = ++travelSeq.current;
+    travelAbort.current?.abort();
+    setTraveling(hit.label); travelingRef.current = true;
     setGoNote(null);
     const controller = new AbortController();
     travelAbort.current = controller;
     // Bounded, always: a tile that will not come says so and hands the
     // controls back, instead of a loading card with no exit.
     const timer = window.setTimeout(() => controller.abort(), 90_000);
-    const ok = (await gameRef.current?.teleport(hit.x, hit.z, controller.signal, `${hit.label} ${hit.detail ?? ""}`)) ?? false;
+    // Label and detail travel separately: arrival judges decks by
+    // the label alone, so a bridge park is never its bridge and a
+    // bridge whose detail mentions a park is still its promenade.
+    const ok = (await gameRef.current?.teleport(hit.x, hit.z, controller.signal, { label: hit.label, detail: hit.detail })) ?? false;
     window.clearTimeout(timer);
+    if (seq !== travelSeq.current) return; // a newer trip owns the card
     travelAbort.current = null;
-    setTraveling(null);
+    setTraveling(null); travelingRef.current = false;
     if (!ok && controller.signal.aborted) {
       setGoNote(
         `The streets around ${hit.label} took too long to load, so nothing moved. Tap it again to retry, or pick another address.`,
@@ -689,6 +837,9 @@ function GameScreen({
   const cardKey = hud?.transit ? `${hud.transit.title}|${hud.transit.actions.map((a) => a.id).join("|")}` : "";
   const cardMode = cardState?.key === cardKey ? cardState.mode : "compact";
   const cardAction = hud?.transit?.actions[Math.min(hud.transit.selected ?? 0, Math.max(0, hud.transit.actions.length - 1))];
+  // Just clear of the thumbs that are actually on screen, not a fixed
+  // 210px: JUMP ends at 92, PUNCH/KICK at 144, a held item's row at 196.
+  const cardBottom = !hud?.controls.fight ? 100 : hud.progress.heldItem ? 204 : 152;
   const mapDate = new Date(osmTimestamp ?? fetchedAt).toLocaleDateString(undefined, {
     month: "short",
     day: "numeric",
@@ -716,7 +867,7 @@ function GameScreen({
         <div ref={containerRef} className="absolute inset-0 select-none" aria-label="3D New York City" />
 
         {gameError && (
-          <div className="absolute inset-x-4 top-4 z-30 rounded-2xl bg-[#3a1020]/95 p-4 text-sm text-[#ffd7e4]">
+          <div className="hud-inset-top absolute inset-x-4 z-30 rounded-2xl bg-[#3a1020]/95 p-4 text-sm text-[#ffd7e4]">
             <p>The 3D city could not start: {gameError}</p>
             <button
               type="button"
@@ -728,14 +879,25 @@ function GameScreen({
           </div>
         )}
 
-        {/* Top band: where you are, and the tools */}
-        <div ref={topHudRef} className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 p-3 pt-safe">
-          <div className="flex max-w-[62%] flex-col items-start gap-2">
-          <div className={`${plate} max-w-full rounded-2xl px-3.5 py-2.5`}>
-            <div className="font-display truncate text-[17px] leading-tight font-extrabold tracking-tight">
-              {hud?.street ?? "New York City"}
+        {/* Top band: where you are, and the tools — one compact cluster.
+            Location, Landmarks and Go share a plate, streaming is a dot
+            while tiles build, vitals are one slim bar, and the minimap
+            shrinks on phones (tap it for the whole city, as before). */}
+        <div ref={topHudRef} className="hud-frame pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2">
+          <div className="flex min-w-0 max-w-[330px] flex-1 flex-col items-start gap-1.5">
+          <div className={`${plate} max-w-full rounded-2xl px-3 py-2`}>
+            <div className="flex items-center gap-2">
+              <div className={`font-display min-w-0 truncate leading-tight font-extrabold tracking-tight ${compactHud ? "text-[15px]" : "text-[17px]"}`}>
+                {hud?.street ?? "New York City"}
+              </div>
+              {hud && hud.streaming > 0 && (
+                <span role="status" aria-label={`Streaming New York, ${hud.loadedTiles} areas built`} className="flex shrink-0 items-center gap-1.5 text-[10px] font-bold whitespace-nowrap text-[#aab4d4]">
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-[#22d3ee]" />
+                  {!compactHud && `Streaming… ${hud.loadedTiles} ${hud.loadedTiles === 1 ? "area" : "areas"}`}
+                </span>
+              )}
             </div>
-            <div className="truncate text-xs text-[#aab4d4]">
+            <div className="truncate text-[11px] text-[#aab4d4]">
               {target && targetDist != null ? (
                 <span className="font-bold text-[#22d3ee]">
                   → {target.name} · {fmtDist(targetDist)}
@@ -754,63 +916,54 @@ function GameScreen({
                 Edge of the mapped city — for now.
               </div>
             )}
-          </div>
-          <button
-            type="button"
-            className={chipButton}
-            onClick={() => showPanel(panel === "landmarks" ? "none" : "landmarks")}
-          >
-            Landmarks
-            <span className="rounded-full bg-[#ff2e88] px-1.5 text-[11px] font-extrabold text-white">
-              {foundCount}/{landmarks.length}
-            </span>
-          </button>
-          <button
-            type="button"
-            className={chipButton}
-            onClick={() => showPanel(panel === "go" ? "none" : "go")}
-          >
-            Go to an address
-          </button>
-          {hud && hud.streaming > 0 && (
-            <div className="pointer-events-none rounded-full border border-white/12 bg-[#0b0e1a]/78 px-3 py-1.5 text-[11px] font-bold text-[#aab4d4] backdrop-blur-md">
-              Streaming New York… {hud.loadedTiles} areas built
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                className={hudAction}
+                onClick={() => showPanel(panel === "landmarks" ? "none" : "landmarks")}
+              >
+                Landmarks
+                <span className="rounded-full bg-[#ff2e88] px-1.5 text-[11px] font-extrabold text-white">
+                  {foundCount}/{landmarks.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                className={hudAction}
+                aria-label="Go to an address"
+                onClick={() => showPanel(panel === "go" ? "none" : "go")}
+              >
+                {compactHud ? "Go to…" : "Go to an address"}
+              </button>
             </div>
-          )}
+          </div>
           {started && hud && (
             <button
               type="button"
               onClick={() => showPanel("info")}
-              aria-label={`Health ${Math.round(hud.progress.health)}, score ${hud.progress.score}, cash ${hud.progress.cash} dollars. Open your city progress`}
-              className={`${plate} pointer-events-auto rounded-2xl px-3 py-2 text-left text-[11px] font-extrabold transition active:scale-[0.98]`}
+              aria-label={`Health ${Math.round(hud.progress.health)}, energy ${Math.round(hud.swimEnergy)} percent, score ${hud.progress.score}, cash ${hud.progress.cash} dollars. Open your city progress`}
+              className={`${plate} pointer-events-auto max-w-full rounded-full px-3 py-1.5 text-left text-[11px] font-extrabold transition active:scale-[0.98]`}
             >
-              <div className="flex items-end gap-3">
-                <span className="flex flex-col gap-1">
-                  <span className="text-[8px] font-extrabold tracking-[0.14em] text-[#aab4d4]">HEALTH {Math.round(hud.progress.health)}</span>
-                  <span className="h-2 w-16 overflow-hidden rounded-full bg-white/15">
-                    <span className={`block h-full ${hud.progress.health < 30 ? "bg-[#ff5d5d]" : "bg-[#2ee06e]"}`} style={{ width: `${Math.max(0, Math.min(100, hud.progress.health))}%` }} />
-                  </span>
+              <div className="flex items-center gap-1.5 whitespace-nowrap">
+                {!compactHud && <span className="text-[8px] font-extrabold tracking-[0.14em] text-[#aab4d4]">HEALTH</span>}
+                <span className={`h-2 overflow-hidden rounded-full bg-white/15 ${compactHud ? "w-8" : "w-16"}`}>
+                  <span className={`block h-full ${hud.progress.health < 30 ? "bg-[#ff5d5d]" : "bg-[#2ee06e]"}`} style={{ width: `${Math.max(0, Math.min(100, hud.progress.health))}%` }} />
                 </span>
-                <span className="flex flex-col gap-1">
-                  <span className="text-[8px] font-extrabold tracking-[0.14em] text-[#aab4d4]">ENERGY</span>
-                  <span className="h-2 w-10 overflow-hidden rounded-full bg-white/15">
-                    <span className="block h-full bg-[#22d3ee]" style={{ width: `${Math.max(0, Math.min(100, hud.swimEnergy))}%` }} />
-                  </span>
+                <span className="tabular-nums">{Math.round(hud.progress.health)}</span>
+                {!compactHud && <span className="text-[8px] font-extrabold tracking-[0.14em] text-[#aab4d4]">ENERGY</span>}
+                <span className={`h-2 overflow-hidden rounded-full bg-white/15 ${compactHud ? "w-5" : "w-10"}`}>
+                  <span className="block h-full bg-[#22d3ee]" style={{ width: `${Math.max(0, Math.min(100, hud.swimEnergy))}%` }} />
                 </span>
-                <span className="flex flex-col gap-0.5">
-                  <span className="text-[8px] font-extrabold tracking-[0.14em] text-[#aab4d4]">SCORE</span>
-                  <span className="leading-none tabular-nums">{hud.progress.score.toLocaleString()}</span>
-                </span>
-                <span className="flex flex-col gap-0.5">
-                  <span className="text-[8px] font-extrabold tracking-[0.14em] text-[#aab4d4]">CASH</span>
-                  <span className="leading-none text-[#2ee06e] tabular-nums">${hud.progress.cash}</span>
-                </span>
+                {!compactHud && <span className="text-[8px] font-extrabold tracking-[0.14em] text-[#aab4d4]">SCORE</span>}
+                <span className="tabular-nums">{hud.progress.score.toLocaleString()}</span>
+                <span className="text-[#2ee06e] tabular-nums">${hud.progress.cash}</span>
               </div>
-              {(hud.progress.wanted > 0.02 || hud.progress.heldItem || hud.swimming) && (
-                <div className="mt-1 flex gap-2">
+              {(hud.progress.wanted > 0.02 || hud.progress.heldItem || hud.swimming || hud.sickSeconds > 0) && (
+                <div className="mt-0.5 flex gap-2 truncate">
                   {hud.progress.wanted >= 1 ? <span className="text-[#ffd166]" aria-label={`Wanted level ${Math.floor(hud.progress.wanted)}`}>{"★".repeat(Math.min(5, Math.floor(hud.progress.wanted)))}</span> : hud.progress.wanted > 0.02 ? <span className="text-[#ffb86b]" aria-label="Police heat building, no star yet">Heat {"▰".repeat(Math.max(1, Math.round(hud.progress.wanted * 5)))}{"▱".repeat(Math.max(0, 5 - Math.round(hud.progress.wanted * 5)))}</span> : null}
-                  {hud.progress.heldItem && <span className="text-[#aab4d4]">Holding {hud.progress.heldItem.replace(/-/g, " ")}</span>}
+                  {hud.progress.heldItem && <span className="truncate text-[#aab4d4]">Holding {hud.progress.heldItem.replace(/-/g, " ")}</span>}
                   {hud.swimming && <span className="text-[#22d3ee]">Swim {Math.round(hud.swimEnergy)}%</span>}
+                  {hud.sickSeconds > 0 && <span className="text-[#a3e635]" aria-label={`Sick from street food, ${hud.sickSeconds} seconds left`}>Sick · {hud.sickSeconds}s</span>}
                 </div>
               )}
             </button>
@@ -820,26 +973,30 @@ function GameScreen({
               type="button"
               onClick={() => { gameRef.current?.transitAction(hud.opportunity?.action ?? "earn:busk"); gameRef.current?.focusGame(); }}
               aria-label={`Earn money: ${hud.opportunity.label}${hud.opportunity.dist > 4 ? `, ${Math.round(hud.opportunity.dist)} meters` : ""}`}
-              className="pointer-events-auto max-w-[240px] truncate rounded-full border border-[#2ee06e]/50 bg-[#0b0e1a]/85 px-3 py-1.5 text-left text-[11px] font-extrabold text-[#d8ffe4] backdrop-blur-md transition active:scale-95"
+              className="pointer-events-auto max-w-full truncate rounded-full border border-[#2ee06e]/50 bg-[#0b0e1a]/85 px-3 py-1 text-left text-[11px] font-extrabold text-[#d8ffe4] backdrop-blur-md transition active:scale-95"
             >
-              <span className="text-[#2ee06e]">$ Earn</span> · {hud.opportunity.label}
-              {hud.opportunity.dist > 4 ? ` · ${Math.round(hud.opportunity.dist)} m` : ""} ›
+              <span className="text-[#2ee06e]">$ Earn</span>
+              {compactHud
+                ? hud.opportunity.dist > 4 ? ` · ${Math.round(hud.opportunity.dist)} m` : " here"
+                : ` · ${hud.opportunity.label}${hud.opportunity.dist > 4 ? ` · ${Math.round(hud.opportunity.dist)} m` : ""}`} ›
             </button>
           )}
           </div>
-          <div className="flex flex-col items-end gap-2">
-            <div className="flex gap-2">
+          <div className="flex shrink-0 flex-col items-end gap-1.5">
+            <div className="flex gap-1.5">
               <button
                 type="button"
-                className={chipButton}
+                className="pointer-events-auto flex h-9 items-center gap-1.5 rounded-full border border-white/14 bg-[#0b0e1a]/82 px-2.5 text-[12px] font-bold tracking-wide whitespace-nowrap text-[#eef1ff] backdrop-blur-md transition active:scale-95"
                 onClick={toggleMode}
                 aria-label={`Time mode: ${mode}. Switch to ${mode === "day" ? "dusk" : mode === "dusk" ? "live New York time" : "daylight"}`}
               >
-                {mode === "live" ? `Live · ${hud?.clock ?? ""}` : mode === "day" ? "Day" : "Dusk"}
+                {mode === "live" ? (
+                  <><span className="h-2 w-2 rounded-full bg-[#ff5d5d]" />{compactHud ? hud?.clock ?? "Live" : `Live · ${hud?.clock ?? ""}`}</>
+                ) : mode === "day" ? "Day" : "Dusk"}
               </button>
               <button
                 type="button"
-                className={chipButton}
+                className="pointer-events-auto flex h-9 w-9 items-center justify-center rounded-full border border-white/14 bg-[#0b0e1a]/82 text-[12px] font-bold text-[#eef1ff] backdrop-blur-md transition active:scale-95"
                 onClick={() => showPanel(panel === "info" ? "none" : "info")}
                 aria-label="About this city and controls"
               >
@@ -852,17 +1009,48 @@ function GameScreen({
               className="pointer-events-auto rounded-2xl transition active:scale-95"
               onClick={() => {
                 resetControls();
+                if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
+                setPanel("none");
+                dismissLongNotice();
+                setCardState((prev) => (prev?.mode === "open" ? { key: prev.key, mode: "compact" } : prev));
                 setMapOpen(true);
               }}
             >
-              <Minimap tiles={tilesData} hud={hud} landmarks={landmarks} discoveries={discoveries} target={target} />
+              <Minimap tiles={tilesData} hud={hud} landmarks={landmarks} discoveries={discoveries} target={target} compact={compactHud} />
             </button>
+            {started && (
+              // Top cluster, clear of steering and pedals, and pointer-down
+              // like the horn: a held driving finger can never swallow the
+              // click a zoom tap was waiting for.
+              <div className="flex gap-1.5" role="group" aria-label="Camera zoom">
+                <button
+                  type="button"
+                  aria-label="Zoom camera out"
+                  className="pointer-events-auto flex h-9 w-9 touch-none items-center justify-center rounded-full border border-white/14 bg-[#0b0e1a]/82 text-base font-bold text-[#eef1ff] backdrop-blur-md transition select-none active:scale-95"
+                  onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); gameRef.current?.zoomCamera(1); }}
+                  onClick={(e) => { if (e.detail === 0) gameRef.current?.zoomCamera(1); gameRef.current?.focusGame(); }}
+                  onContextMenu={(e) => e.preventDefault()}
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  aria-label="Zoom camera in"
+                  className="pointer-events-auto flex h-9 w-9 touch-none items-center justify-center rounded-full border border-white/14 bg-[#0b0e1a]/82 text-base font-bold text-[#eef1ff] backdrop-blur-md transition select-none active:scale-95"
+                  onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); gameRef.current?.zoomCamera(-1); }}
+                  onClick={(e) => { if (e.detail === 0) gameRef.current?.zoomCamera(-1); gameRef.current?.focusGame(); }}
+                  onContextMenu={(e) => e.preventDefault()}
+                >
+                  +
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
         {/* Panels */}
         {panel === "landmarks" && (
-          <div className={`${plate} absolute top-16 right-3 z-30 max-h-[calc(100%-90px)] w-[min(320px,calc(100%-24px))] overflow-y-auto rounded-3xl p-4`}>
+          <div className={`${plate} hud-panel absolute right-3 z-30 w-[min(320px,calc(100%-24px))] overflow-y-auto rounded-3xl p-4`}>
             <div className="flex items-baseline justify-between">
               <h2 className="font-display text-lg font-extrabold tracking-tight">Walk New York</h2>
               <button type="button" aria-label="Close landmarks" onClick={() => showPanel("none")} className="px-2 text-lg text-[#aab4d4]">
@@ -916,7 +1104,7 @@ function GameScreen({
         )}
 
         {panel === "info" && (
-          <div className={`${plate} absolute top-16 right-3 z-30 max-h-[calc(100%-90px)] w-[min(330px,calc(100%-24px))] overflow-y-auto rounded-3xl p-4 text-sm`}>
+          <div className={`${plate} hud-panel absolute right-3 z-30 w-[min(330px,calc(100%-24px))] overflow-y-auto rounded-3xl p-4 text-sm`}>
             <div className="flex items-baseline justify-between">
               <h2 className="font-display text-lg font-extrabold tracking-tight">This city is the real one</h2>
               <button type="button" aria-label="Close info" onClick={() => showPanel("none")} className="px-2 text-lg text-[#aab4d4]">
@@ -939,7 +1127,7 @@ function GameScreen({
               out of the way of cars, yours included, while traffic brakes and steers around people in
               the road. Cars push back now: shoved taxis, folded poles, hydrant spray, scraped
               paint and damage that stays until you take a fresh car. {PHOTO_FACADES.length} fronts wear real photographs — freely licensed pictures of the actual
-              theatres, churches, hotels, the Apollo, Grand Central and the Stock Exchange, squared up and pinned to their mapped walls, no tile API and
+              theatres, churches and landmarks, pinned to their mapped walls at each file's own aspect, no tile API and
               no melted candles. Chains dress in their own colours at their real addresses, the delis and
               pubs and pizzerias carry their real names over lit windows, and everywhere else a building's
               mapped colour, material and year built pick its era. Bridge decks and highways ride
@@ -1178,7 +1366,7 @@ function GameScreen({
             <h3 className="font-display mt-5 text-sm font-extrabold tracking-wide">CONTROLS</h3>
             <ul className="mt-1.5 space-y-1 text-[13px] leading-relaxed text-[#c3cbe6]">
               <li>Left stick or WASD / arrows — walk</li>
-              <li>Drag the city — look around · Q / E turn · scroll zooms</li>
+              <li>Drag the city — look around · Q / E turn · scroll, pinch or − / + zooms, and the distance is remembered</li>
               <li>RUN or Shift — run · JUMP or Space — jump</li>
               <li>Walk up to any car or taxi, parked or in traffic — traffic brakes to a stop and hands it over (F on a keyboard)</li>
               <li>Driving: hold GAS and steer together · bikes say PEDAL, scooters and motorcycles THROTTLE · BRAKE slows</li>
@@ -1197,8 +1385,12 @@ function GameScreen({
             </ul>
             <h3 className="font-display mt-5 text-sm font-extrabold tracking-wide">REAL FACADES</h3>
             <p className="mt-1.5 text-xs leading-relaxed text-[#aab4d4]">
-              Photographs from Wikimedia Commons, perspective-corrected for the game. Show posters are as
-              they were the day each photo was taken.
+              Photographs from Wikimedia Commons for thirty-nine curated theatre and landmark
+              fronts, fitted inside their mapped walls at each file's own aspect rather than stretched.
+              St. James keeps its procedural marquee. Show posters are as they were the day each photo was taken. Other buildings with a
+              strict-matched Commons reference are dressed from its recorded material, style and colour
+              ahead of the city lot record — the photograph is credited and linked here, never pasted
+              across the facade.
             </p>
             <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-[#aab4d4]">
               {PHOTO_FACADES.map((facade) => (
@@ -1207,6 +1399,12 @@ function GameScreen({
                     {facade.label}
                   </a>{" "}
                   — {facade.author}, {facade.year}, {facade.license}
+                </li>
+              ))}
+              {[...new Map(tilesData.flatMap((t) => t.buildings).flatMap((b) => b.commons ? [[b.commons.file, b.commons] as const] : [])).values()].map((cm) => (
+                <li key={cm.file}>
+                  <a className="font-bold text-[#c3cbe6] underline underline-offset-2" href={cm.pageUrl} target="_blank" rel="noreferrer">{cm.title}</a>
+                  {cm.artist ? ` — ${cm.artist}` : ""}{cm.license ? `, ${cm.license}` : ""}
                 </li>
               ))}
             </ul>
@@ -1222,7 +1420,7 @@ function GameScreen({
 
         {/* Go: any city address, corner or place */}
         {panel === "go" && (
-          <div className={`${plate} absolute top-16 right-3 z-30 max-h-[calc(100%-90px)] w-[min(340px,calc(100%-24px))] overflow-y-auto rounded-3xl p-4`}>
+          <div className={`${plate} hud-panel absolute right-3 z-30 w-[min(340px,calc(100%-24px))] overflow-y-auto rounded-3xl p-4`}>
             <div className="flex items-baseline justify-between">
               <h2 className="font-display text-lg font-extrabold tracking-tight">Go anywhere in the city</h2>
               <button type="button" aria-label="Close address search" onClick={() => showPanel("none")} className="px-2 text-lg text-[#aab4d4]">
@@ -1248,11 +1446,11 @@ function GameScreen({
                 aria-label="New York City address, corner, or place"
                 autoComplete="street-address"
                 enterKeyHint="search"
-                className="min-w-0 flex-1 rounded-full border border-white/18 bg-white/8 px-4 py-2.5 text-sm font-bold text-white placeholder:text-[#aab4d4] focus:border-[#22d3ee] focus:outline-none"
+                className="min-w-0 flex-1 rounded-full border border-white/18 bg-white/8 px-4 py-2.5 text-base font-bold text-white placeholder:text-[#aab4d4] focus:border-[#22d3ee] focus:outline-none"
               />
               <button
                 type="submit"
-                disabled={search.isPending || !!traveling}
+                disabled={search.isPending}
                 className="shrink-0 rounded-full bg-[#ff2e88] px-5 py-2.5 text-sm font-extrabold text-white transition active:scale-95 disabled:opacity-50"
               >
                 {search.isPending ? "Looking…" : "Go"}
@@ -1288,7 +1486,7 @@ function GameScreen({
                   <li key={`${hit.label}-${hit.x}-${hit.z}`}>
                     <button
                       type="button"
-                      disabled={!hit.inCoverage || !!traveling}
+                      disabled={!hit.inCoverage}
                       onClick={() => void travelTo(hit)}
                       className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition ${hit.inCoverage ? "hover:bg-white/6 active:scale-[0.98]" : "opacity-45"}`}
                     >
@@ -1317,7 +1515,6 @@ function GameScreen({
                 <button
                   key={place.name}
                   type="button"
-                  disabled={!!traveling}
                   onClick={() => {
                     setAddressError(null);
                     setGoNote(null);
@@ -1384,10 +1581,31 @@ function GameScreen({
         )}
 
         {/* Toast */}
-        {toast && (
+        {toast && panel === "none" && !mapOpen && (
           <div className="pointer-events-none absolute inset-x-0 z-50 flex justify-center px-4" style={{ top: noticeTop + (hud?.fare ? 72 : 0) }}>
-            <div className="rounded-full border border-[#ff2e88]/60 bg-[#0b0e1a]/90 px-5 py-2.5 text-sm font-extrabold tracking-wide text-white shadow-[0_0_36px_rgba(255,46,136,0.45)]">
+            <div className="max-w-[min(420px,100%)] rounded-[20px] border border-[#ff2e88]/60 bg-[#0b0e1a]/90 px-5 py-2.5 text-center text-sm break-words [overflow-wrap:anywhere] font-extrabold tracking-wide text-white shadow-[0_0_36px_rgba(255,46,136,0.45)]">
               {toast}
+            </div>
+          </div>
+        )}
+
+        {/* A save that could not load is never overwritten: play goes on,
+            autosave stays off, and the player can ask again. */}
+        {progressQuery.isError && panel === "none" && (
+          <div className="absolute inset-x-0 z-30 flex justify-center px-4" style={{ top: noticeTop }}>
+            <div className={`${plate} w-[min(420px,100%)] rounded-3xl p-4`}>
+              <p className="text-sm leading-relaxed font-bold text-[#ffd7e4]">
+                Your saved game couldn't load, so nothing is being saved over it. You can keep playing, or try loading it again.
+              </p>
+              <div className="mt-3">
+                <button
+                  type="button"
+                  onClick={() => void progressQuery.refetch()}
+                  className="rounded-full bg-[#ff2e88] px-4 py-2 text-[13px] font-extrabold text-white transition active:scale-95"
+                >
+                  Load my save
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -1396,7 +1614,7 @@ function GameScreen({
         {refreshError && !refresh.isPending && panel === "none" && (
           <div className="absolute inset-x-0 z-30 flex justify-center px-4" style={{ top: noticeTop }}>
             <div className={`${plate} w-[min(420px,100%)] rounded-3xl p-4`}>
-              <p className="text-sm leading-relaxed font-bold text-[#ffd7e4]">{refreshError}</p>
+              <p className="text-sm leading-relaxed font-bold break-words text-[#ffd7e4] [overflow-wrap:anywhere]">{refreshError}</p>
               <div className="mt-3 flex gap-2">
                 <button
                   type="button"
@@ -1417,30 +1635,35 @@ function GameScreen({
           </div>
         )}
 
-        {started && hud?.fare && (
+        {started && hud?.fare && panel === "none" && !mapOpen && (
           <div className="pointer-events-none absolute inset-x-0 z-20 flex justify-center px-4" style={{ top: noticeTop - 4 }}>
-            <div className="rounded-2xl border border-[#ffd166]/80 bg-[#181205]/92 px-4 py-2 text-center text-[#fff3d6] backdrop-blur-md">
+            <div className="max-w-[min(440px,100%)] rounded-2xl border border-[#ffd166]/80 bg-[#181205]/92 px-4 py-2 text-center break-words [overflow-wrap:anywhere] text-[#fff3d6] backdrop-blur-md">
               <span className="text-[10px] font-extrabold tracking-[0.22em] text-[#ffd166]">{hud.fare.phase === "pickup" ? "FARE WAITING" : hud.fare.phase === "delivery" ? "DELIVERY" : "CRAZY TAXI"}</span>
               <div className="text-sm font-extrabold">{hud.fare.label} · {fmtDist(hud.fare.dist)} · {Math.ceil(hud.fare.seconds)}s</div>
             </div>
           </div>
         )}
-        {started && hud?.notice && !hud.setback && (
+        {started && hud?.notice && !isLongNotice(hud.notice) && !visibleLongNotice && !hud.setback && panel === "none" && !mapOpen && (
           <div className="pointer-events-none absolute inset-x-0 z-50 flex justify-center px-4" style={{ top: noticeTop + (hud.fare ? 72 : 0) + (toast ? 50 : 0) }}>
-            <div className="max-w-[min(420px,100%)] rounded-full border border-white/16 bg-[#0b0e1a]/92 px-4 py-2 text-center text-[13px] font-bold text-[#eef1ff] shadow-[0_8px_30px_rgba(0,0,0,0.45)] backdrop-blur-md">{hud.notice}</div>
+            <div className="max-w-[min(420px,100%)] rounded-[20px] border border-white/16 bg-[#0b0e1a]/92 px-4 py-2 text-center text-[13px] leading-snug font-bold break-words text-[#eef1ff] shadow-[0_8px_30px_rgba(0,0,0,0.45)] backdrop-blur-md [overflow-wrap:anywhere]">{hud.notice}</div>
+          </div>
+        )}
+        {started && visibleLongNotice && !hud?.setback && panel === "none" && !mapOpen && (
+          <div className="absolute inset-x-0 z-50 flex justify-center px-4" style={{ top: noticeTop + (hud?.fare ? 72 : 0) + (toast ? 50 : 0) }}>
+            <NoticeCard text={visibleLongNotice} onClose={() => dismissLongNotice(visibleLongNotice)} />
           </div>
         )}
         {started && hud?.setback && (
-          <div className="pointer-events-none absolute inset-0 z-[60] flex items-center justify-center bg-[#12060d]/55 px-6">
+          <div className="pointer-events-none absolute inset-0 z-[60] flex items-center justify-center bg-[#12060d]/35 px-6">
             <div className="text-center">
               <div className="text-[11px] font-extrabold tracking-[0.4em] text-[#ff9dbd]">BACK TO SQUARE ONE</div>
               <div className="font-display mt-2 text-3xl font-extrabold tracking-tight text-white">{hud.setback}</div>
-              <div className="mt-2 text-sm font-bold text-[#c3cbe6]">Score, cash, items, achievements and landmarks are gone. The city remains.</div>
+              <div className="mt-2 text-sm font-bold text-[#c3cbe6]">{hud.setbackDetail ?? "Score, cash, items, achievements and landmarks are gone. The city remains."}</div>
             </div>
           </div>
         )}
         {started && driving && hud?.radio && (
-          <div className="pointer-events-none absolute bottom-[118px] left-1/2 z-10 -translate-x-1/2 rounded-full bg-[#0b0e1a]/78 px-3 py-1 text-[11px] font-extrabold tracking-wide text-[#22d3ee]">{hud.radio}</div>
+          <div className="pointer-events-none absolute bottom-[118px] left-1/2 z-10 max-w-[86%] -translate-x-1/2 truncate rounded-full bg-[#0b0e1a]/78 px-3 py-1 text-[11px] font-extrabold tracking-wide text-[#22d3ee]">{hud.radio}</div>
         )}
 
         {/* Touch controls */}
@@ -1531,7 +1754,7 @@ function GameScreen({
             Enter would take, and a count. Tap the count for the full list,
             x to collapse it to a chip. Tab still cycles the bar's action. */}
         {started && hud?.transit && panel === "none" && !mapOpen && (
-          <div className={`pointer-events-none absolute inset-x-0 z-20 flex justify-center px-3 ${driving ? "bottom-[122px]" : "bottom-3 max-[600px]:bottom-[210px]"}`}>
+          <div className={`pointer-events-none absolute inset-x-0 z-20 flex justify-center px-3 ${driving ? "bottom-[122px]" : compactHud ? "" : "bottom-3"}`} style={!driving && compactHud ? { bottom: cardBottom } : undefined}>
             {cardMode === "chip" ? (
               <button
                 type="button"
@@ -1557,7 +1780,7 @@ function GameScreen({
                       <button
                         key={action.id}
                         type="button"
-                        onClick={() => { gameRef.current?.transitAction(action.id); gameRef.current?.focusGame(); }}
+                        onClick={() => { setCardState({ key: cardKey, mode: "compact" }); gameRef.current?.transitAction(action.id); gameRef.current?.focusGame(); }}
                         className={`min-h-10 cursor-pointer truncate rounded-full border px-4 py-2 text-left text-[12px] font-extrabold transition active:scale-[0.98] ${(hud.transit?.actions.length ?? 0) > 1 && (hud.transit?.selected ?? 0) === actionIndex ? "border-[#ffd166] bg-[#ffd166]/25 text-[#ffd166]" : "border-white/20"}`}
                         style={action.color ? { backgroundColor: action.color, color: action.textColor ?? "#fff", borderColor: "rgba(255,255,255,0.35)" } : undefined}
                       >
@@ -1577,25 +1800,25 @@ function GameScreen({
                     type="button"
                     onClick={() => setCardState({ key: cardKey, mode: "open" })}
                     aria-label={`${hud.transit.title}. ${hud.transit.detail}. Show everything here`}
-                    className="min-w-0 max-w-[230px] bg-transparent text-left"
+                    className="min-w-0 max-w-[150px] shrink bg-transparent text-left sm:max-w-[210px]"
                   >
                     {hud.transit.title.trim() && <span className="block truncate text-[12px] leading-tight font-extrabold tracking-tight">{hud.transit.title}</span>}
-                    {hud.transit.detail.trim() && <span className="block truncate text-[10px] leading-tight font-bold text-[#aab4d4]">{hud.transit.detail}</span>}
+                    {!compactHud && hud.transit.detail.trim() && <span className="block truncate text-[10px] leading-tight font-bold text-[#aab4d4]">{hud.transit.detail}</span>}
                   </button>
                 )}
                 {cardAction && (
                   <button
                     type="button"
                     onClick={() => { gameRef.current?.transitAction(cardAction.id); gameRef.current?.focusGame(); }}
-                    className="min-h-9 max-w-[46%] shrink-0 cursor-pointer truncate rounded-full border border-[#ffd166] bg-[#ffd166]/25 px-3.5 py-1.5 text-[12px] font-extrabold text-[#ffd166] transition active:scale-95"
+                    className="min-h-9 min-w-0 max-w-[190px] shrink sm:max-w-[230px] cursor-pointer truncate rounded-full border border-[#ffd166] bg-[#ffd166]/25 px-3.5 py-1.5 text-[12px] font-extrabold text-[#ffd166] transition active:scale-95"
                     style={cardAction.color ? { backgroundColor: cardAction.color, color: cardAction.textColor ?? "#fff", borderColor: "rgba(255,255,255,0.35)" } : undefined}
                   >
                     {cardAction.label}
                   </button>
                 )}
-                {hud.transit.actions.length > 1 && (
-                  <button type="button" aria-label={`Show all ${hud.transit.actions.length} things here`} onClick={() => setCardState({ key: cardKey, mode: "open" })} className="shrink-0 rounded-full border border-white/18 px-2.5 py-1.5 text-[11px] font-extrabold text-[#c3cbe6] transition active:scale-95">
-                    +{hud.transit.actions.length - 1} ▴
+                {(hud.transit.actions.length > 1 || hud.transit.detail.trim()) && (
+                  <button type="button" aria-label={hud.transit.actions.length > 1 ? `Show all ${hud.transit.actions.length} things here` : "Show details"} onClick={() => setCardState({ key: cardKey, mode: "open" })} className="shrink-0 rounded-full border border-white/18 px-2.5 py-1.5 text-[11px] font-extrabold text-[#c3cbe6] transition active:scale-95">
+                    {hud.transit.actions.length > 1 ? `+${hud.transit.actions.length - 1} ▴` : "▴"}
                   </button>
                 )}
                 <button type="button" aria-label="Dismiss this card" onClick={() => setCardState({ key: cardKey, mode: "chip" })} className="shrink-0 rounded-full px-2 py-1.5 text-[13px] font-extrabold text-[#aab4d4] transition active:scale-95">×</button>
@@ -1606,7 +1829,7 @@ function GameScreen({
 
         {/* A car within reach */}
         {started && !driving && hud?.nearCar && !hud.transit?.actions.some((a) => a.id === "vehicle" || a.id === "citibike") && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center px-4 max-[600px]:bottom-[210px]">
+          <div className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center px-4 ${compactHud ? "" : "bottom-3"}`} style={compactHud ? { bottom: cardBottom } : undefined}>
             <button
               type="button"
               onPointerDown={(e) => {
@@ -1989,18 +2212,48 @@ function drawCityGeography(g: CanvasRenderingContext2D, px:(x:number)=>number, p
   }
 }
 
+/** The long-notice card: bounded, scrollable, raw URLs lifted out of
+ * the prose into proper source links. */
+function NoticeCard({ text, onClose }: { text: string; onClose: () => void }) {
+  const urls = [...text.matchAll(/https?:\/\/[^\s]+/g)].map((m) => m[0].replace(/[.,)]+$/, ""));
+  const prose = text.replace(/\s*[—–-]?\s*https?:\/\/[^\s]+/g, "").trim();
+  const split = prose.indexOf(" — ");
+  const title = split > 0 && split <= 70 ? prose.slice(0, split) : null;
+  const body = title ? prose.slice(split + 3) : prose;
+  return (
+    <div className={`${plate} pointer-events-auto max-h-[42vh] w-[min(440px,100%)] overflow-y-auto rounded-3xl p-4`}>
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1">
+          {title && <div className="font-display text-[15px] leading-tight font-extrabold tracking-tight break-words">{title}</div>}
+          <p className={`text-[13px] leading-relaxed font-bold break-words text-[#c3cbe6] [overflow-wrap:anywhere] ${title ? "mt-1.5" : ""}`}>{body}</p>
+          {urls.map((url) => (
+            <a key={url} href={url} target="_blank" rel="noreferrer"
+              className="mt-2.5 inline-block rounded-full border border-[#22d3ee]/50 px-3 py-1.5 text-[12px] font-extrabold text-[#22d3ee] transition active:scale-95">
+              Source: {url.includes("wikimedia.org") ? "Wikimedia Commons" : url.replace(/^https?:\/\//, "").split("/")[0]} ↗
+            </a>
+          ))}
+        </div>
+        <button type="button" aria-label="Close this note" onClick={onClose}
+          className="shrink-0 rounded-full border border-white/18 px-2.5 py-1 text-[13px] font-extrabold text-[#aab4d4] transition active:scale-95">×</button>
+      </div>
+    </div>
+  );
+}
+
 function Minimap({
   tiles,
   hud,
   landmarks,
   discoveries,
   target,
+  compact,
 }: {
   tiles: WorldData[];
   hud: HudUpdate | null;
   landmarks: Landmark[];
   discoveries: string[];
   target: Landmark | null;
+  compact: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const tileCanvases = useRef(new Map<string, { tile: WorldData; canvas: HTMLCanvasElement }>());
@@ -2085,7 +2338,7 @@ function Minimap({
           }
         }
         tileCanvases.current.set(key, { tile, canvas: base });
-        while (tileCanvases.current.size > (COMPACT_DEVICE ? 8 : 16)) {
+        while (tileCanvases.current.size > (COMPACT_DEVICE ? 4 : 16)) {
           const oldest = tileCanvases.current.keys().next().value;
           if (!oldest || oldest === key) break;
           tileCanvases.current.delete(oldest);
@@ -2147,7 +2400,7 @@ function Minimap({
         width={SIZE}
         height={SIZE}
         aria-label="Map of New York City around you"
-        className="pointer-events-none block h-[104px] w-[104px] rounded-2xl border border-white/16 shadow-[0_8px_30px_rgba(0,0,0,0.45)] sm:h-[132px] sm:w-[132px]"
+        className={`pointer-events-none block rounded-2xl border border-white/16 shadow-[0_8px_30px_rgba(0,0,0,0.45)] ${compact ? "h-[84px] w-[84px]" : "h-[132px] w-[132px]"}`}
       />
     </span>
   );
@@ -2235,6 +2488,7 @@ function CityMap({
   const [selection, setSelection] = useState<MapSelection | null>(null);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const gesture = useRef({ moved: 0, pinch: 0 });
+  const wheelZoom = useRef(newWheelZoomState());
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -2468,7 +2722,13 @@ function CityMap({
         aria-label="Map of the five boroughs. Drag to pan, pinch or scroll to zoom, tap a place to travel."
         className="block h-full w-full touch-none"
         onPointerDown={(e) => {
-          (e.target as HTMLElement).setPointerCapture(e.pointerId);
+          // Same ghost-finger rule as the game canvas: a primary touch
+          // means nothing else is on the glass, so a map touch iOS
+          // interrupted without an up can never turn every later
+          // one-finger pan into a pinch.
+          if (e.isPrimary) pointers.current.clear();
+          if (pointers.current.size >= 2) return;
+          try { (e.target as HTMLElement).setPointerCapture(e.pointerId); } catch { /* id check guards */ }
           pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
           if (pointers.current.size === 1) gesture.current = { moved: 0, pinch: 0 };
           if (pointers.current.size === 2) {
@@ -2480,6 +2740,7 @@ function CityMap({
         onPointerMove={(e) => {
           const prev = pointers.current.get(e.pointerId);
           if (!prev) return;
+          if (e.buttons === 0) { pointers.current.delete(e.pointerId); return; }
           pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
           if (pointers.current.size === 2) {
             const [a, b] = [...pointers.current.values()];
@@ -2508,10 +2769,18 @@ function CityMap({
           }
         }}
         onPointerCancel={(e) => pointers.current.delete(e.pointerId)}
+        onLostPointerCapture={(e) => pointers.current.delete(e.pointerId)}
         onWheel={(e) => {
           const rect = (e.target as HTMLElement).getBoundingClientRect();
           const [wx, wz] = toWorld(e.clientX - rect.left, e.clientY - rect.top);
-          const factor = e.deltaY > 0 ? 1.22 : 0.82;
+          // The camera's own wheel filter: proportional to the delta,
+          // with a trackpad's momentum tail latched and ignored. The
+          // sign alone used to zoom 22% per shrinking tail event, so a
+          // released flick flew the map to its endpoint. A mouse notch
+          // still lands on that same 22%.
+          const pixels = wheelZoomPixels(wheelZoom.current, e, performance.now());
+          if (!pixels) return;
+          const factor = Math.exp(pixels * 0.002);
           setView((v) => {
             const next = clampView({ ...v, span: v.span * factor });
             const ratio = next.span / v.span;
@@ -2523,7 +2792,7 @@ function CityMap({
           });
         }}
       />
-      <div className="pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between gap-2 p-3 pt-safe">
+      <div className="hud-frame pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between gap-2">
         <div className={`${plate} rounded-2xl px-3.5 py-2.5`}>
           <div className="font-display text-[17px] leading-tight font-extrabold tracking-tight">New York City</div>
           <div className="text-xs text-[#aab4d4]">
@@ -2563,7 +2832,7 @@ function CityMap({
         </button>
       </div>
       {selection && (
-        <div className="absolute inset-x-0 bottom-0 flex justify-center p-3 pb-safe">
+        <div className="hud-bottom-frame absolute inset-x-0 bottom-0 flex justify-center p-3">
           <div className={`${plate} flex w-[min(440px,100%)] items-center gap-3 rounded-3xl p-4`}>
             <div className="min-w-0 flex-1">
               <div className="truncate text-sm font-extrabold">{selection.label}</div>

@@ -28,13 +28,109 @@
 // does not move — answers with a thud, a shake and a bent front end.
 
 import * as THREE from "three";
-import { PHOTO_BUILDINGS, PHOTO_FACADES } from "./landmarks";
+import { PHOTO_BUILDINGS, PHOTO_FACADES, PHOTO_HOST_BUILDINGS } from "./landmarks";
+import { fitPhotoFront, furnitureCoversPhotoFront, photoPixelsLookReal, screenCoversPhotoFront, shutterForKind, squareTextureCrop } from "./fronts";
+import {
+  isVehicleBody,
+  sameLevel,
+  segmentSupportsBody,
+  surfaceMargin,
+  surfaceReachable,
+  vehicleExitOffsets,
+  type SurfaceBody,
+} from "./surfaces";
 import { ISLAND_RING } from "./island";
 import { CITI_DOCKS } from "./citibike";
 import { BRIDGE_STRUCTURES, LANDMARK_ANCHORS, namedDeckHeight } from "./structures";
 import { SUBWAY_LINES, SUBWAY_STATIONS, type TransitDirection, type TransitRoute, type TransitStop } from "./transit";
 import { BUS_ROUTES } from "./buses";
 import { KNOWN_PLACES } from "../../server/src/places";
+import {
+  addressNumber as frontageAddressNumber,
+  BACKING_FACE_IN,
+  FRONTAGE_PLANE_OUT,
+  solveStorefronts,
+  storefrontBacking,
+  streetKey as frontageStreetKey,
+  type FrontageCandidate,
+  type FrontageRequest,
+} from "./storefronts";
+import {
+  advanceClimbDist,
+  bestFireEscapeOffer,
+  buildClimbPath,
+  climbActionId,
+  climbFinished,
+  climbPose,
+  fireEscapeChance,
+  fireEscapeOffer,
+  parseClimbAction,
+  type ClimbKind,
+  type FireEscape,
+  type FireEscapeOffer,
+} from "./climb";
+import {
+  advanceZoomDistance,
+  CAMERA_DEFAULT_DISTANCE,
+  clampCameraDistance,
+  climbFramingDistance,
+  newWheelZoomState,
+  pinchCameraDistance,
+  rayBlockerDistance,
+  stepCameraDistance,
+  stableExteriorDistance,
+  vehicleCameraDistance,
+  stableRoomCamera,
+  wheelCameraDistance,
+  type ExteriorCameraState,
+} from "./cameraStability";
+import {
+  informationForm,
+  informationLabel,
+  isInformationBoard,
+  placeInformationBoard,
+} from "./information";
+import {
+  advanceMelee,
+  meleePose,
+  newMeleeState,
+  projectileHitsBody,
+  streetFoodOdds,
+  type MeleeState,
+} from "./combat";
+import {
+  CROSSWALK_HALF_LENGTH,
+  LANE_PAINT_LIFT,
+  crosswalkPlaneY,
+  paintRectsOverlap,
+  segmentHitsPaintRect,
+  type PaintRect,
+} from "./groundPaint";
+import { groundCovered, rollWheelSpin, TWO_WHEELER_WHEEL_RADIUS } from "./wheels";
+import {
+  constructionTrafficConeSpawns,
+  isTheatreBuilding,
+  planMarquee,
+  reconcileTrafficCones,
+  stepTrafficCone,
+  TRAFFIC_CONE,
+  TRAFFIC_CONE_ITEM_Y,
+  trafficConeBand,
+  trafficConeInReach,
+  trafficConeSpawnId,
+  trafficConeTiltLift,
+  type TrafficConeState,
+} from "./streetFurniture";
+import {
+  cameraPointerDown,
+  cameraPointerEnd,
+  cameraPointerMove,
+  cameraPrimaryDown,
+  cameraWatchdog,
+  newCameraTouch,
+  resetCameraTouch,
+} from "./touchCamera";
+import { advanceBuild, deckDestinationMatches, gradeDestination, pairs, retryDelayMs, sanitizeTileData, shallowWaterArea, undergroundStationOutline, wallHeight, type TravelDestination } from "./guards";
 import {
 ATLAS_CAPACITY,
 ATLAS_COLS,
@@ -60,6 +156,7 @@ grassTexture,
   courtTexture,
   landTexture,
 liveSkyTexture,
+marqueeCabinetColor,
 marqueeTexture,
 matchBrand,
 materialCacheSizes,
@@ -126,6 +223,18 @@ export interface Building {
   part?: boolean;
   architecture?: string | null;
   address?: string | null;
+  /** NYC PLUTO building class of the matched tax lot, when the tile's
+   * lot record answered (C6 walkup, D4 elevator, O4 office...). */
+  cls?: string | null;
+  /** Historic district or designated landmark lot, per PLUTO. */
+  hist?: boolean;
+  wiki?: { q?: string; c?: string; i?: string };
+  commons?: {
+    method: string; file: string; title: string; pageUrl: string;
+    artist: string | null; license: string | null; width: number; height: number;
+    wikidata?: string; category?: string; distance?: number;
+    material?: string; style?: string; colour?: string;
+  };
   pts: number[];
   /** Courtyard rings of a multipolygon building. */
   holes?: number[][];
@@ -282,9 +391,13 @@ export interface HudUpdate {
   notice: string | null;
   /** The game's own busted / down / drowned presentation, briefly. */
   setback: string | null;
+  setbackDetail: string | null;
   fare: { phase: "pickup" | "dropoff" | "delivery"; label: string; seconds: number; dist: number; x: number; z: number } | null;
   swimming: boolean;
   swimEnergy: number;
+  /** Seconds of street-food sickness left; 0 when well. On the HUD the
+   * whole time — a state you can only infer from slow feet is invisible. */
+  sickSeconds: number;
   /** Exactly which on-screen controls can act in the current place. The
    * UI draws from this, so a button is never advertised where its verb
    * is taken away (the Cyclone, the tram cabin, open water). */
@@ -295,6 +408,12 @@ export interface HudUpdate {
   /** The nearest way to make money right now, always present on the
    * street so $0 is never a soft-lock. */
   opportunity: { label: string; dist: number; action: string } | null;
+  /** Indoors/underground: the shell must not fetch map tiles behind walls. */
+  enclosed: boolean;
+  /** Outdoor ground a refreshed session may restore exactly, height
+   * included. Interiors, transit, rides, climbs and swimming never
+   * overwrite the last sidewalk or deck. */
+  restorable: boolean;
 }
 
 export type SeasonMode = "auto" | "spring" | "summer" | "autumn" | "winter" | "holiday";
@@ -322,12 +441,6 @@ interface Poly {
   name?: string | null;
   /** Suppressed in the draw (parts/duplicates/clear lots): no collider either. */
   hidden?: boolean;
-}
-
-function pairs(flat: number[]): [number, number][] {
-  const out: [number, number][] = [];
-  for (let i = 0; i + 1 < flat.length; i += 2) out.push([flat[i] ?? 0, flat[i + 1] ?? 0]);
-  return out;
 }
 
 function toPoly(b: Building, index: number): Poly {
@@ -372,7 +485,7 @@ function modeledBallparkGround(x: number, z: number): boolean {
  * and the low modeled discs/lawns that used to swallow feet because the
  * generic street solver knew nothing about them. Null means the mapped
  * city owns the surface. Pedestrian platforms stay pedestrian-only. */
-function modeledSurfaceY(x: number, z: number, vehicle = false): number | null {
+function modeledSurfaceY(x: number, z: number, vehicle: SurfaceBody = false): number | null {
   for (const q of BALLPARK_GROUNDS) {
     const dx = x - q.x, dz = z - q.z;
     if (dx < -132 || dx > 82 || dz < -72 || dz > 134) continue;
@@ -402,8 +515,9 @@ function modeledSurfaceY(x: number, z: number, vehicle = false): number | null {
       return 0.35; // grass
     }
   }
-  if (!vehicle) {
-    // Deno's boarding platform and its west stairs. The platform top was
+  if (vehicle !== true) {
+    // Deno's boarding platform and stairs also carry a bicycle or
+    // scooter physically rolled onto them; a car body does not fit. The platform top was
     // drawn at 1.18 m but movement dropped the rider to the street as
     // soon as they took a step after the ride.
     if (x >= 530 && x <= 542 && z >= 20480.5 && z <= 20485.9) return 1.18;
@@ -432,6 +546,10 @@ function modeledClearZone(x: number, z: number, pad = 0): boolean {
   const doors: [number, number, number][] = [
     [700, 676, 17], [612, 635, 15], [768, 635, 15],
     [-616, 911, 20], [-560, 868, 18], [-738, 868, 18], [-676, 912, 20],
+    // Empire State's Fifth Avenue portal (OSM way 34633854's east wall),
+    // the museum's Central Park West front and the Rose Center door:
+    // generic tenants and furniture may not cover a signed entrance.
+    [43, 1096, 15], [1085, -2572, 16], [1027, -2690, 15],
   ];
   if (doors.some(([dx, dz, r]) => Math.hypot(x - dx, z - dz) <= r + pad)) return true;
   const cyclone = ((x - 657) / (53 + pad)) ** 2 + ((z - 20424) / (40 + pad)) ** 2 <= 1;
@@ -925,6 +1043,12 @@ const ROAD_PRIORITY: Record<string, number> = {
 const roadSurfaceY = (cls: string) => 0.15 + (ROAD_PRIORITY[cls] ?? 0.03) * 0.25;
 const sidewalkSurfaceY = (_cls: string) => 0.06;
 const PED_SURFACE_Y = 0.232;
+/** Half-width of an elevated walkway as drawn. The ribbon, its
+ * railings and the surface solver all read this one number: the
+ * ribbon used to draw a fixed 1.9 m half while the solver honored
+ * the mapped width, so a narrow cycleway had a drawn edge with no
+ * floor under it. */
+const elevatedPedHalf = (width: number) => Math.max(1.9, width / 2);
 const HIGHWAY_CLASSES = new Set([
   "motorway", "motorway_link", "trunk", "trunk_link",
   "primary_link", "secondary_link", "tertiary_link", "runway", "taxiway",
@@ -1133,7 +1257,15 @@ function elevateRoads(
     if (!node || -neg > node.ground + 0.001) continue;
     // Game-scale grades: a bridge approach climbs briskly, but it climbs
     // the whole way instead of ending in a cliff at the last intersection.
-    const cap = node.ped ? 0.14 : 0.12;
+    // The pedestrian cap has to clear a real approach inside one tile's
+    // solve: at 0.14 the Williamsburg walkway needed 336 m of graph to
+    // earn its 47 m, so the tile that could see the Brooklyn landing
+    // dipped the main span to 43.5 m while its neighbor, which could
+    // not, held it flat — a seam step down toward the roadway, and a
+    // walkway that disagreed with itself about where it was. At 0.18
+    // the span is flat in every tile that holds it and the descent
+    // lives on the approach, where it belongs.
+    const cap = node.ped ? 0.18 : 0.12;
     for (const edge of node.edges) {
       const next = node.ground + edge.len * cap;
       const target = nodes[edge.to];
@@ -1571,6 +1703,14 @@ class CityAudio {
     } catch {
       // Silence is a valid city too.
     }
+  }
+  close() {
+    const ctx = this.ctx;
+    this.ctx = null;
+    this.master = null;
+    this.noiseBuf = null;
+    this.ambient = null;
+    if (ctx) void ctx.close().catch(() => undefined);
   }
   private noise(dur: number, freq: number, gain: number, type: BiquadFilterType = "lowpass", q = 0.7, delay = 0) {
     if (!this.ctx || !this.master || !this.noiseBuf) return;
@@ -2199,6 +2339,185 @@ interface BuildingContext {
   commercial: boolean;
 }
 
+/** Facade identity, in evidence order.
+ *
+ * A literal photo sweep of every building is not a safe stability-release
+ * feature: Commons coverage is sparse, ordinary buildings usually have no
+ * strict-match exterior, and an oblique photograph does not reliably tell
+ * code which pixels are brick, shadow, sky or the building next door. The
+ * bounded layer therefore audits every building at tile build against the
+ * evidence that can be trusted without network work on a phone:
+ *
+ * 1. a manually verified, strict-match Commons identity;
+ * 2. mapped architecture, material, colour, year, levels and roof;
+ * 3. only then the existing kind/neighbourhood context.
+ *
+ * The strict Commons photograph fetched for a building record remains a
+ * photograph with credit; it is never turned into guessed traits. Listing
+ * photographs are not used. Results are cached by the building's mapped
+ * identity fields, so streaming a tile again does not re-decide its walls. */
+interface FacadeIdentity {
+  styleId: string;
+  colour?: string;
+  baseTint?: [number, number, number];
+  stringColour?: string;
+  corniceColour?: string;
+  roofColour?: string;
+  bayW?: number;
+  source: "verified-commons" | "commons" | "mapped" | "context";
+  sourceUrl?: string;
+}
+
+const facadeIdentityCache = new Map<string, FacadeIdentity>();
+
+function verifiedFacadeIdentity(b: Building): FacadeIdentity | null {
+  const name = (b.name ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  // Exact mapped name only. The photograph is the same strict match the
+  // building record already opens: red brick, small punched windows with
+  // window AC units, a pale stone base/string course and a dark cornice.
+  // "apartment" is the existing small-bay, high-AC brick texture; the
+  // verified colour and trim stop it reading as the old generic tan.
+  if (name === "astor court" || name === "astor court apartments") {
+    return {
+      styleId: "apartment",
+      colour: "#7c4034",
+      baseTint: [1.22, 1.13, 0.98],
+      stringColour: "#cbbda6",
+      corniceColour: "#332b28",
+      bayW: 1.85,
+      source: "verified-commons",
+      sourceUrl: "https://commons.wikimedia.org/wiki/File:Astor_Court_Building_2021_jeh.jpg",
+    };
+  }
+  // Curated photo hosts wear the masonry their own photograph shows,
+  // so the wall around the picture is the same building, not a dark
+  // seeded slab: the Lyric's 21 m limestone front sits in a 67 m
+  // footprint and the brick-brown flanks read as black boxes at dusk,
+  // and the Booth/Majestic/Imperial pictures ended against near-black
+  // brick (2026-12-17 screenshots).
+  const photoHost: Record<string, [string, string, string]> = {
+    "lyric theatre": ["limestone", "#c9bda6", "https://commons.wikimedia.org/wiki/File:Ny-lyric-theatre.jpg"],
+    "imperial theatre": ["limestone", "#c4bba8", "https://commons.wikimedia.org/wiki/File:W_45_St_Oct_2021_100.jpg"],
+    "booth theatre": ["brick-buff", "#a98a6e", "https://commons.wikimedia.org/wiki/File:W_45_St_Nov_2022_13.jpg"],
+    "majestic theatre": ["brick-buff", "#9c7d63", "https://commons.wikimedia.org/wiki/File:W_44_St_Oct_2021_260.jpg"],
+  };
+  const host = photoHost[name];
+  if (host) return { styleId: host[0], colour: host[1], source: "verified-commons", sourceUrl: host[2] };
+  return null;
+}
+
+function mappedMaterialFacade(b: Building, r: number): string | null {
+  const material = (b.material ?? "").toLowerCase().replace(/[\s-]+/g, "_");
+  if (!material) return null;
+  if (/glass|curtain/.test(material)) {
+    return b.year && b.year < 1980 ? "glass-bronze"
+      : pick(["glass-dark", "glass-teal", "glass-bronze", "glass-silver"], r);
+  }
+  if (/brownstone/.test(material)) return "brownstone";
+  if (/terracotta|terra_cotta/.test(material)) return "terracotta";
+  if (/limestone|marble|stone|sandstone/.test(material)) return r < 0.68 ? "limestone" : "deco";
+  if (/granite/.test(material)) return "granite";
+  if (/concrete/.test(material)) return r < 0.68 ? "concrete" : "panel";
+  if (/metal|steel|cast iron|aluminium|aluminum/.test(material)) return r < 0.58 ? "panel" : "granite";
+  if (/wood|timber|siding|vinyl/.test(material)) return "house-siding";
+  if (/brick/.test(material)) {
+    if (["detached", "house", "farm", "bungalow", "cabin"].includes(b.kind)) return "house-brick";
+    if (["apartments", "residential"].includes(b.kind) && b.height > 12) return "apartment";
+    return pick(["brick-red", "brick-brown", "brick-buff", "brick-ironspot"], r);
+  }
+  return null;
+}
+
+function eraFacade(b: Building, r: number): string | null {
+  if (b.year == null) return null;
+  if (b.year < 1920) return pick(["brick-red", "brick-brown", "limestone", "brick-ironspot", "terracotta"], r);
+  if (b.year < 1946) return b.height > 55
+    ? pick(["deco", "limestone", "deco"], r)
+    : pick(["brick-buff", "deco", "brick-red", "hotel", "terracotta"], r);
+  if (b.year < 1970) return pick(["panel", "concrete", "glass-bronze", "brick-buff"], r);
+  if (b.year < 1996) return pick(["glass-dark", "glass-bronze", "concrete", "panel", "granite"], r);
+  return b.height <= 18
+    ? pick(["panel", "brick-buff", "glass-teal", "concrete"], r)
+    : pick(["glass-teal", "glass-dark", "glass-silver", "glass-teal"], r);
+}
+
+/** The city's own class and year, dressed as the stock that class and
+ * year actually built in New York. This is the layer that makes facade
+ * identity citywide instead of anecdotal: OSM tags a year on about one
+ * building in seventy on the Upper West Side and a material on almost
+ * none anywhere, while the PLUTO lot matched at tile pull carries class
+ * and year for 86-100% of footprints in every borough sampled
+ * (2026-12-17). A 1909 D4 on West End Avenue, a 1962 D1 in Astoria, a
+ * 2010 RM on Fifth and a 1931 W2 school in Park Slope no longer share a
+ * seeded coin flip, and a postwar brick apartment tower is never dressed
+ * as a glass office because height alone said so. The class is a fact;
+ * which brick of its era it wears is still the building's own seed, and
+ * no photograph is claimed where none was matched. */
+function plutoFacade(
+  b: Building, ctx: BuildingContext, r: number,
+  brownstoneCountry: boolean, sidingCountry: boolean,
+): string | null {
+  const head = (b.cls ?? "")[0];
+  if (!head) return null;
+  const year = b.year ?? 0;
+  const old = year > 0 && year < 1946;
+  // One- and two-family: the rowhouse and brownstone streets keep their
+  // masonry, the siding boroughs their siding, by recorded age.
+  if (head === "A" || head === "B") {
+    if (b.hist || (brownstoneCountry && old)) return r < 0.62 ? "brownstone" : "rowhouse";
+    if (ctx.urban && !ctx.house && b.height <= 16) return r < 0.58 ? "rowhouse" : "brick-brown";
+    if (!ctx.house && old) return r < 0.55 ? "rowhouse" : "house-brick";
+    return r < (sidingCountry ? 0.22 : 0.46) ? "house-brick" : "house-siding";
+  }
+  // Walkups and mixed low-rise: tenement brick, small punched windows and
+  // window AC units, darker the older and the more protected the block.
+  if (head === "C" || head === "S") {
+    if (year >= 1996) return pick(["panel", "brick-buff", "apartment"], r);
+    if (year >= 1946) return pick(["apartment", "brick-buff", "brick-red"], r);
+    return b.hist
+      ? pick(["brick-brown", "brownstone", "brick-red", "rowhouse"], r)
+      : pick(["apartment", "brick-brown", "brick-red", "brick-ironspot"], r);
+  }
+  // Elevator apartments and condominiums by the era that built them:
+  // limestone-and-brick avenue houses, deco, postwar brick towers with
+  // through-wall AC, then panel and glass. Never one tan office slab.
+  if (head === "D" || head === "R") {
+    if (year >= 1996) return b.height > 24
+      ? pick(["glass-teal", "glass-dark", "glass-silver", "panel"], r)
+      : pick(["panel", "brick-buff", "glass-teal"], r);
+    if (year >= 1970) return pick(["panel", "concrete", "brick-buff", "apartment"], r);
+    if (year >= 1946) return pick(["brick-buff", "apartment", "brick-red", "panel"], r);
+    if (year >= 1925) return pick(["deco", "brick-buff", "limestone", "hotel"], r);
+    if (year > 0) return pick(["limestone", "brick-buff", "apartment", "brick-red", "hotel"], r);
+    return pick(["apartment", "brick-buff", "limestone"], r);
+  }
+  if (head === "H") return year >= 1996 ? pick(["glass-dark", "glass-teal", "panel"], r)
+    : year >= 1946 ? pick(["panel", "hotel", "glass-bronze"], r)
+    : pick(["hotel", "deco", "limestone", "brick-buff"], r);
+  if (head === "O") {
+    if (year >= 1996) return pick(["glass-teal", "glass-dark", "glass-silver"], r);
+    if (year >= 1970) return pick(["glass-dark", "granite", "glass-bronze", "concrete"], r);
+    if (year >= 1946) return pick(["glass-bronze", "panel", "concrete", "glass-dark"], r);
+    if (year >= 1920) return pick(["deco", "limestone", "deco", "terracotta"], r);
+    if (year > 0) return pick(["limestone", "terracotta", "brick-ironspot", "deco"], r);
+    return null; // no year on the lot: height and context still decide
+  }
+  if (head === "L") return pick(["industrial", "brick-red", "brick-ironspot", "terracotta"], r);
+  if (head === "E" || head === "F") return year >= 1970 ? pick(["concrete", "panel", "industrial"], r) : "industrial";
+  if (head === "G") return pick(["concrete", "industrial", "panel"], r);
+  if (head === "K") return year >= 1970 ? pick(["panel", "concrete", "brick-buff"], r)
+    : pick(["brick-brown", "brick-red", "terracotta", "limestone"], r);
+  if (head === "W") return "schoolhouse";
+  if (head === "M") return r < 0.58 ? "limestone" : "brick-brown";
+  if (head === "I" || head === "N") return year >= 1970 ? pick(["panel", "concrete", "glass-teal"], r)
+    : pick(["brick-buff", "limestone", "apartment"], r);
+  if (head === "J") return "theatre";
+  if ("PQTUYZ".includes(head)) return year >= 1970 ? pick(["concrete", "panel", "granite"], r)
+    : old || b.hist ? pick(["limestone", "brick-brown", "terracotta"], r)
+    : pick(["limestone", "concrete", "brick-buff"], r);
+  return null;
+}
+
 function pickFacade(b: Building, ctx: BuildingContext): string {
   const r = seeded(b.id);
   const r2 = seeded(b.id * 3 + 11);
@@ -2224,6 +2543,11 @@ function pickFacade(b: Building, ctx: BuildingContext): string {
       ["castle","fort","church","chapel","museum"].includes(b.kind)) return r < 0.72 ? "limestone" : "brick-brown";
   if (b.kind === "church") return r < 0.6 ? "limestone" : "brick-brown";
   if (b.kind === "construction") return "concrete";
+  // A mapped material is a fact. It used to be checked only after house,
+  // residential and low-apartment branches, so a mapped glass or stone
+  // apartment block could still be dressed from a seeded generic table.
+  const mappedMaterial = mappedMaterialFacade(b, r);
+  if (mappedMaterial) return mappedMaterial;
   // Context first. Height alone once dressed the glass TKTS booth in
   // Duffy Square as a red-roofed ranch with garage doors: detached-house
   // styles now require a house-sized footprint in a neighborhood that
@@ -2235,6 +2559,11 @@ function pickFacade(b: Building, ctx: BuildingContext): string {
   // brick Queens, siding Staten Island and the north Bronx.
   const brownstoneCountry = (bx > -2500 && bx < 6500 && bz > 6500 && bz < 14500) || (bx > 1500 && bz < -4500 && bz > -9500);
   const sidingCountry = bx < -6500 || bz < -12000 || (bx > 15000 && bz > 5000);
+  // The tax lot's class and year outrank every kind/height guess below:
+  // OSM kind is "yes" for most of the city, and "yes" at 40 m was the
+  // generic tan office the player kept meeting.
+  const pluto = plutoFacade(b, ctx, r, brownstoneCountry, sidingCountry);
+  if (pluto) return pluto;
   if (["detached", "house", "farm", "bungalow", "cabin"].includes(b.kind)) {
     if (!ctx.house) return b.material === "glass" ? "glass-dark" : r < 0.55 ? "rowhouse" : "brick-brown";
     return b.material === "brick" || r < (sidingCountry ? 0.18 : 0.42) ? "house-brick" : "house-siding";
@@ -2244,32 +2573,31 @@ function pickFacade(b: Building, ctx: BuildingContext): string {
   }
   if (["industrial", "warehouse", "hangar", "manufacture", "storage_tank"].includes(b.kind)) return "industrial";
   if (["school", "college", "university", "kindergarten"].includes(b.kind)) return "schoolhouse";
+  // A mapped year likewise outranks the generic apartment table. Low
+  // houses, schools and industrial buildings above keep their real form;
+  // a 1910 apartment block and a 2010 one no longer share a coin flip.
+  if (b.year != null && (["apartments", "office", "hotel"].includes(b.kind) ||
+      (b.kind === "residential" && b.height > 14) ||
+      (b.kind === "yes" && b.height > 15))) {
+    const era = eraFacade(b, r);
+    if (era) return era;
+  }
   if (b.kind === "residential" && levels <= 4 && b.height <= 14) {
     if (ctx.urban || !ctx.house) return r < 0.52 ? "rowhouse" : r < 0.82 ? "brownstone" : "brick-brown";
     return r < 0.36 ? "rowhouse" : r < 0.62 ? "brownstone" : r < 0.84 ? "house-brick" : "house-siding";
   }
   if (b.kind === "apartments" && b.height <= 30) return r < 0.72 ? "apartment" : "brick-buff";
-  // A mapped material is a fact; the low-building fallback is a guess.
-  if (b.material === "glass") return pick(["glass-dark", "glass-teal", "glass-bronze", "glass-silver"], r);
   if (ctx.house && b.height <= 10.5 && ["yes", "residential"].includes(b.kind)) {
     return r < 0.38 ? "house-siding" : r < 0.68 ? "house-brick" : "rowhouse";
   }
   if (ctx.urban && b.height <= 15 && (ctx.commercial || b.kind === "yes")) {
     return b.material === "concrete" ? "concrete" : pick(["brick-brown", "brick-red", "limestone", "panel", "brick-ironspot"], r2);
   }
-  if (b.material === "brick") return pick(["brick-red", "brick-brown", "brick-buff", "brick-ironspot"], r);
-  if (b.material === "stone" || b.material === "limestone" || b.material === "marble") return r < 0.6 ? "limestone" : "deco";
-  if (b.material === "concrete") return r < 0.6 ? "concrete" : "panel";
   if (b.kind === "hotel" && (b.year == null || b.year < 1970)) return r < 0.72 ? "hotel" : "brick-buff";
   // The year it went up is mapped for a quarter of the neighborhood, and it
   // is the single best predictor of what a Midtown facade looks like.
-  if (b.year != null) {
-    if (b.year < 1920) return pick(["brick-red", "brick-brown", "limestone", "brick-ironspot", "terracotta"], r);
-    if (b.year < 1946) return b.height > 55 ? pick(["deco", "limestone", "deco"], r) : pick(["brick-buff", "deco", "brick-red", "hotel", "terracotta"], r);
-    if (b.year < 1970) return pick(["panel", "concrete", "glass-bronze", "brick-buff"], r);
-    if (b.year < 1996) return pick(["glass-dark", "glass-bronze", "concrete", "panel", "granite"], r);
-    return b.height <= 18 ? pick(["panel", "brick-buff", "glass-teal", "concrete"], r) : pick(["glass-teal", "glass-dark", "glass-silver", "glass-teal"], r);
-  }
+  const era = eraFacade(b, r);
+  if (era) return era;
   if (b.kind === "hotel") return r < 0.5 ? "hotel" : "glass-dark";
   if (b.kind === "apartments") return pick(["brick-buff", "brick-red", "hotel", "panel"], r);
   if (b.height > 115) return pick(["glass-dark", "glass-teal", "deco", "glass-bronze", "glass-silver"], r2);
@@ -2279,13 +2607,61 @@ function pickFacade(b: Building, ctx: BuildingContext): string {
   return pick(["brick-brown", "brick-red", "brick-buff", "limestone", "brick-ironspot"], r2);
 }
 
+function facadeIdentity(b: Building, ctx: BuildingContext): FacadeIdentity {
+  const key = [b.id, b.name ?? "", b.kind, b.material ?? "", b.colour ?? "",
+    b.year ?? "", b.levels ?? "", b.architecture ?? "", b.roofColour ?? "",
+    b.cls ?? "", b.hist ? 1 : 0, b.commons?.file ?? "", b.commons?.material ?? "", b.commons?.style ?? "",
+    ctx.urban ? 1 : 0, ctx.house ? 1 : 0, ctx.commercial ? 1 : 0].join("|");
+  const cached = facadeIdentityCache.get(key);
+  if (cached) return cached;
+  const verified = verifiedFacadeIdentity(b);
+  const mapped = !!(b.architecture || b.material || b.colour || b.year != null ||
+    b.levels != null || b.roofColour || b.roofShape || b.cls);
+  // Commons first: structured material/style/colour from the
+  // strict-matched Wikidata/Commons record outranks OSM and PLUTO;
+  // PLUTO/context only fill what the record does not state, and the
+  // chosen style carries its window, cornice and base drawing. The
+  // photograph itself is never a texture: pasting unaligned street
+  // scenes across footprints put people, cars, signs and the building
+  // next door on the facade and flickered against the trim
+  // (2026-12-17, reverted by the player). Only the audited straight
+  // curated fronts in landmarks.ts are photographs on walls.
+  const cm = b.commons;
+  const commonsStyle = cm ? (() => {
+    const arch = (cm.style ?? "").toLowerCase();
+    if (/art deco/.test(arch)) return "deco";
+    if (/gothic|neoclass|classical|beaux|renaissance|romanesque|colonial revival|greek revival/.test(arch)) return "limestone";
+    if (/italianate|queen anne|federal/.test(arch) && !cm.material) return "brick-brown";
+    if (/brutalist/.test(arch)) return "concrete";
+    if (/international|modern/.test(arch) && !cm.material && b.height > 24) return "glass-dark";
+    return cm.material ? mappedMaterialFacade({ ...b, material: cm.material }, seeded(b.id)) : null;
+  })() : null;
+  const identity: FacadeIdentity = verified ?? (cm ? {
+    styleId: commonsStyle ?? pickFacade(b, ctx),
+    colour: cm.colour,
+    roofColour: b.roofColour ?? undefined,
+    source: "commons" as const,
+    sourceUrl: cm.pageUrl,
+  } : {
+    styleId: pickFacade(b, ctx),
+    roofColour: b.roofColour ?? undefined,
+    source: mapped ? "mapped" as const : "context" as const,
+  });
+  // A session can stream a great deal of New York; the cache is a budget,
+  // not another unbounded phone allocation.
+  if (facadeIdentityCache.size >= 4000) facadeIdentityCache.clear();
+  facadeIdentityCache.set(key, identity);
+  return identity;
+}
+
 /** Per-building tint: the mapped colour when OSM records one, otherwise a
  * seeded shift in brightness and warmth so no two neighbors match. */
-function buildingTint(b: Building, styleId: string): THREE.Color {
+function buildingTint(b: Building, styleId: string, verifiedColour?: string): THREE.Color {
   const def = facadeDef(styleId);
-  if (b.colour) {
+  const colour = verifiedColour ?? b.colour;
+  if (colour) {
     try {
-      const target = new THREE.Color(b.colour);
+      const target = new THREE.Color(colour);
       const base = new THREE.Color(def.base);
       const ratio = new THREE.Color(
         THREE.MathUtils.clamp(target.r / Math.max(0.02, base.r), 0.3, 2.1),
@@ -2316,6 +2692,20 @@ function pickStorefront(b: Building, kinds: string[], ctx: BuildingContext): str
   const has = (...names: string[]) => kinds.some((k) => names.includes(k));
   // A house with no mapped business in it gets a front door, not a deli.
   // Real places still win: the corner store in a rowhouse stays a store.
+  if (kinds.length === 0) {
+    // The lot record says what the ground floor is: a recorded house,
+    // walkup or office with no mapped business in it gets its door or
+    // lobby, never a seeded deli; a recorded store building keeps its
+    // retail front even where OSM named no tenant.
+    const head = (b.cls ?? "")[0];
+    if (head === "A" || head === "B") return ctx.house && !b.hist ? "house-base" : "stoop";
+    if (head === "C" || head === "S") return head === "S" && ctx.commercial ? "retail" : "apartment-base";
+    if (head === "D" || head === "R") return b.height > 34 ? "lobby" : "apartment-base";
+    if (head === "O" || head === "H") return "lobby";
+    if (head === "K") return "retail";
+    if (head === "E" || head === "F" || head === "G" || head === "L") return "industrial-base";
+    if (head === "W" || head === "M" || head === "I" || head === "Y" || head === "P") return "plain";
+  }
   if (kinds.length === 0 && !ctx.commercial) {
     if (["detached", "house", "farm", "bungalow", "cabin"].includes(b.kind)) return ctx.house ? "house-base" : "stoop";
     if (["semidetached_house", "terrace", "townhouse"].includes(b.kind)) return "stoop";
@@ -3024,7 +3414,7 @@ export interface LiveCityData {
   tide: { feet: number; observedAt: string; station: string } | null;
   citibike: { name: string; bikes: number; ebikes: number; docks: number; renting: boolean; returning: boolean }[];
   citibikeAsOf: string | null;
-  construction: { street: string; from: string | null; to: string | null; purpose: string | null; starts: string | null; ends: string | null; points: [number, number][] }[];
+  construction: { street: string; from: string | null; to: string | null; purpose: string | null; starts: string | null; ends: string | null; lines: [number, number][][] }[];
   events: { name: string; type: string; location: string; starts: string; ends: string; closure: string | null }[];
   filmShoots: { category: string; location: string; starts: string; ends: string }[];
   sports: { title: string; summary: string; status: string | null; startsAt: string | null }[];
@@ -3172,6 +3562,8 @@ export interface GameHandle {
   setLiveCity: (data: LiveCityData) => void;
   setProgress: (progress: PlayerProgress) => void;
   clearTransientEvents: () => void;
+  /** Clear one notice and its timer, only if it is still the current one. */
+  dismissNotice: (text: string) => void;
   attack: (kind: "punch" | "kick") => void;
   useItem: () => void;
   throwItem: () => void;
@@ -3193,6 +3585,8 @@ export interface GameHandle {
   focusGame: () => void;
   /** Held driving controls: steer -1..1, pedals as held-or-not. */
   setSteer: (steer: number) => void;
+  /** One +/- zoom step: -1 closer, 1 wider. Persisted like scroll/pinch. */
+  zoomCamera: (direction: 1 | -1) => void;
   setPedals: (gas: boolean, brake: boolean) => void;
   setBeacon: (target: { x: number; z: number } | null) => void;
   streetPoint: (x: number, z: number) => { x: number; z: number };
@@ -3203,10 +3597,14 @@ export interface GameHandle {
   /** Go to an address: fetch and build that tile (chunked, so the page
    * stays alive), drop the old neighborhood, and stand on that sidewalk.
    * False when the spot is past the mapped region or its tile won't load. */
-  teleport: (x: number, z: number, signal?: AbortSignal, destination?: string) => Promise<boolean>;
+  teleport: (x: number, z: number, signal?: AbortSignal, destination?: string | TravelDestination) => Promise<boolean>;
   /** Swap freshly re-pulled tiles in one at a time, in the same small
    * slices as streaming — never a whole-game rebuild for one area. */
   replaceTiles: (list: { tx: number; tz: number }[]) => void;
+  /** A phone panel/keyboard is up: streaming waits instead of peaking under it. */
+  setUiHold: (held: boolean) => void;
+  /** Put the player back where a WebView reload took them from. */
+  restorePlace: (x: number, z: number, y?: number) => Promise<boolean>;
   /** Automated playtest hooks: state and placement, no gameplay of their own. */
   debug: {
     state: () => Record<string, unknown>;
@@ -3229,6 +3627,10 @@ export interface GameOptions {
   onProgress?: (progress: PlayerProgress) => void;
   onSquareOne?: () => void;
 }
+
+/** A retracted drop ladder ends above the tallest drawn storefront
+ * cornice (about 4.97 m) and above its own building's string course. */
+const retractedLadderBottom = (y0: number) => Math.max(5.08, y0 - 0.12);
 
 interface Edge {
   a: [number, number];
@@ -3421,6 +3823,8 @@ type PhotoTier = "half" | "full";
  * while the player was standing against it. */
 interface PhotoFrontRuntime {
   building: string;
+  /** The mapped place whose door this photograph is. */
+  place: string;
   image: string;
   imageHalf: string;
   mat: THREE.MeshBasicMaterial;
@@ -3431,6 +3835,7 @@ interface PhotoFrontRuntime {
   dx: number;
   dz: number;
   halfWidth: number;
+  y0: number;
   height: number;
   tier: "fallback" | PhotoTier;
   loading: PhotoTier | null;
@@ -3460,6 +3865,7 @@ interface TileRuntime {
   screenMats: THREE.MeshBasicMaterial[];
   photoMats: THREE.MeshBasicMaterial[];
   photoFronts: PhotoFrontRuntime[];
+  fronts: { name: string; address: string | null; x: number; z: number; nx: number; nz: number; width: number; start: number; end: number; compressed: boolean; edge: string }[];
   ownedMats: THREE.Material[];
   lampGlow: THREE.Points | null;
   lampPools: THREE.InstancedMesh | null;
@@ -3479,10 +3885,14 @@ interface TileRuntime {
   plazas: { pts: [number, number][]; y: number }[];
   benches: { x: number; z: number; dx: number; dz: number; nx: number; nz: number }[];
   courts: { x: number; z: number; hoops: { x: number; z: number }[] }[];
+  /** Open water only: rivers, harbor, lakes and ponds a person swims in. */
   waterPolys: [number, number][][];
+  /** Fountain basins, pools and reflecting pools: drawn water, waded
+   * in at ankle depth, never swum or drowned in. */
+  shallowPolys: [number, number][][];
   stairs: { x: number; z: number; dx: number; dz: number; nx: number; nz: number; half: number; top: number; bottom: number; topOut: number; bottomOut: number }[];
   foliage: { x: number; z: number; r: number; kind: "shrub" | "flowers"; cool: number }[];
-  fireEscapes: { id:number;x:number;z:number;dx:number;dz:number;nx:number;nz:number;width:number;y0:number;levels:number;height:number;cx:number;cz:number;name:string|null }[];
+  fireEscapes: FireEscape[];
   /** Runtime spatial buckets built once with the tile. The phone used to
    * rescan every footprint, street segment, collider and parked car in
    * several tiles for pedestrians, camera collision and physics each
@@ -3494,6 +3904,29 @@ interface TileRuntime {
   parkedGrid: Map<string, ParkedCar[]>;
   railingGrid: Map<string, TileRuntime["railings"][number][]>;
   signalGrid: Map<string, TrafficSignal[]>;
+}
+
+/** The one traffic cone (see streetFurniture.ts), origin at the
+ * underside of its base, vertex-coloured for the shared solid
+ * material. Construction lines, steam vents, permit events, interior
+ * sites and the cone in the player's hand all draw this geometry, so
+ * picking one up never turns a plain spike into a striped cone. */
+let trafficConeGeo: THREE.BufferGeometry | null = null;
+function trafficConeGeometry(): THREE.BufferGeometry {
+  if (trafficConeGeo) return trafficConeGeo;
+  const c = TRAFFIC_CONE;
+  const band = trafficConeBand();
+  const batch = new GeoBatch();
+  batch.box(0, c.baseHeight / 2, 0, c.baseWidth, c.baseHeight, c.baseWidth, C(c.baseOrange));
+  // A moulded foot where body meets base, so the two read as one casting
+  batch.cyl(0, c.baseHeight + 0.025, 0, c.radiusBottom + 0.035, 0.05, C(c.orange), 16, c.radiusBottom + 0.008);
+  batch.cyl(0, (c.bodyBottom + c.bodyTop) / 2, 0, c.radiusBottom,
+    c.bodyTop - c.bodyBottom, C(c.orange), 16, c.radiusTop);
+  batch.cyl(0, band.y, 0, band.radiusBottom, band.height, C(c.collar), 16, band.radiusTop);
+  batch.cyl(0, c.height - c.rimHeight / 2, 0, c.rimRadius, c.rimHeight, C(c.orange), 12);
+  trafficConeGeo = batch.geometry();
+  trafficConeGeo.userData.shared = true;
+  return trafficConeGeo;
 }
 
 /** Local-space geometry for every knockable kind, built once and instanced
@@ -3535,8 +3968,11 @@ function propGeometries() {
   hydrant.cyl(0, 0.05, 0, 0.2, 0.1, C(0x3d4149), 10);
 
   const tree = new GeoBatch();
-  // A flush soil bed, not a planter box: feet used to sink 28 cm into it.
-  tree.box(0, 0.002, 0, 1.7, 0.004, 1.7, C(0x4a4238));
+  // No soil in the knockable geometry. A 4 mm bed at y=0 sat under every
+  // drawn sidewalk, asphalt and plaza band, so only a dark triangle
+  // showed where the lower surface won; the pit is tile geometry now,
+  // sampled against the ground actually drawn under that trunk, and it
+  // stays on the street when the tree topples.
   tree.cyl(0, 1.6, 0, 0.13, 3.2, C(0x4a3a2e), 8, 0.09);
   tree.rod([0, 2.6, 0], [0.8, 3.8, 0.3], 0.06, C(0x4a3a2e));
   tree.rod([0, 2.8, 0], [-0.7, 4.0, -0.4], 0.055, C(0x4a3a2e));
@@ -3588,10 +4024,7 @@ function propGeometries() {
   sign.box(0.22, 2.35, 0, 0.42, 0.58, 0.03, C(0xe8e4da));
   signGlow.box(0.22, 2.5, 0.02, 0.3, 0.12, 0.015, C(0xc22e2e));
 
-  const cone = new GeoBatch();
-  cone.cyl(0, 0.55, 0, 0.34, 1.1, C(0xd96a1e), 12, 0.26);
-  cone.cyl(0, 0.88, 0, 0.3, 0.22, C(0xe8e4da), 12, 0.28);
-  cone.box(0, 0.04, 0, 0.8, 0.08, 0.8, C(0x8a4416));
+  // The shared traffic cone, not a steam-vent barrel of its own
 
   // Park vegetation at park scale and park counts: a broadleaf canopy, an
   // evergreen and a shrub, each a few hundred triangles so a whole tile of
@@ -3637,7 +4070,7 @@ function propGeometries() {
     busStop: { solid: busStop.geometry(), glow: busGlow.geometry() },
     trash: { solid: trash.geometry() },
     sign: { solid: sign.geometry(), glow: signGlow.geometry() },
-    cone: { solid: cone.geometry() },
+    cone: { solid: trafficConeGeometry() },
   };
   // Shared by every tile: unloading a tile must never dispose these.
   for (const entry of Object.values(geos)) {
@@ -3653,6 +4086,13 @@ export function createGame(
   options: GameOptions = {},
 ): GameHandle {
   // --- renderer / scene -----------------------------------------------------
+  // MSAA stays on, phones included. The memory pass briefly cut it and the
+  // player immediately saw jagged character and building edges: at the
+  // phone pixel ratio of 1.0 on a DPR-3 screen, MSAA is the only thing
+  // smoothing an edge. It is also cheap at that size — a ~430x720 backing
+  // store is about 10 MB of 4x samples even counted naively, less on a
+  // tile-based iPhone GPU, against 12-17 MB for one dense tile's shopfront
+  // atlas. Tiles and peaks are the memory bill; edges are not.
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
   const gl = renderer.getContext();
   const debugInfo = gl.getExtension("WEBGL_debug_renderer_info");
@@ -3683,7 +4123,20 @@ export function createGame(
     perf.worstBuildStepMs = Math.max(perf.worstBuildStepMs, performance.now() - t);
     return step;
   };
-  let pixelRatio = lowPower ? 0.7 : Math.min(window.devicePixelRatio || 1, phone ? 1.0 : coarse ? 1.4 : 1.5);
+  // Desktop pixels are budgeted by area, not a flat cap: a flat 1.5 on a
+  // DPR-2 MacBook left the smaller Muse pane visibly jaggier than the
+  // browser, though the pane has far fewer pixels to fill. About 4.2 M
+  // backing pixels is the ceiling either way, so a pane can run native
+  // 2.0 while a full-screen window stays near where it was; the governor
+  // still degrades and recovers from there.
+  const startArea = (container.clientWidth || 0) * (container.clientHeight || 0);
+  const desktopRatio = startArea > 0
+    ? Math.min(2, Math.max(1.25, Math.sqrt(4_200_000 / startArea)))
+    : 1.5;
+  let pixelRatio = lowPower ? 0.7 : Math.min(window.devicePixelRatio || 1, phone ? 1.0 : coarse ? 1.4 : desktopRatio);
+  /** Where the quality governor climbs back to when frames recover. A
+   * context loss lowers it for good; ordinary slowness must not. */
+  let pixelRatioHome = pixelRatio;
   renderer.setPixelRatio(pixelRatio);
   renderer.shadowMap.enabled = !lowPower;
   renderer.shadowMap.type = phone || lowPower ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
@@ -3700,6 +4153,7 @@ export function createGame(
     MAX_TILES = Math.max(4, MAX_TILES - 2);
     LOAD_RADIUS = Math.max(300, LOAD_RADIUS - 80);
     pixelRatio = Math.max(0.8, pixelRatio - 0.25);
+    pixelRatioHome = pixelRatio; // a lost context is not climbed back from
   });
   renderer.domElement.addEventListener("gesturestart", (e) => e.preventDefault());
   container.appendChild(renderer.domElement);
@@ -3707,7 +4161,7 @@ export function createGame(
   const scene = new THREE.Scene();
   /** How much city is kept built around the player. The fog ends just past
    * it, so the edge of the built world is never the thing you see. */
-  let LOAD_RADIUS = lowPower ? 315 : phone ? 330 : coarse ? 460 : 540;
+  let LOAD_RADIUS = lowPower ? 275 : phone ? 275 : coarse ? 460 : 540; // phone: a tile 300 m away is scenery, not ground
   scene.fog = new THREE.Fog(0x353c60, 150, LOAD_RADIUS + 190);
   // Near plane is a depth-precision budget: at 0.25 m, centimetre ground
   // stacks 150 m away fell inside one depth step and flickered as the
@@ -3824,7 +4278,11 @@ export function createGame(
     sand: new THREE.MeshStandardMaterial({ map: sandTexture(), vertexColors: true, roughness: 0.99, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 3 }),
     court: new THREE.MeshStandardMaterial({ map: courtTexture(), vertexColors: true, roughness: 0.94, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 8 }),
     water: new THREE.MeshStandardMaterial({ map: waterTexture(), vertexColors: true, roughness: 0.22, metalness: 0, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 6 }),
-    paint: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -7 }),
+    paint: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -12 }),
+    // Zebras get their own decal offset, stronger than lane paint: the
+    // planes themselves sit only centimetres over the asphalt bodies
+    // stand on (see groundPaint.ts), so depth, not height, keeps order.
+    crosswalk: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -20 }),
     roof: new THREE.MeshStandardMaterial({ map: roofTexture(), vertexColors: true, roughness: 0.97, side: THREE.DoubleSide }),
     fireEscape: new THREE.MeshStandardMaterial({
       map: fireEscapeTexture(), alphaTest: 0.32, side: THREE.DoubleSide, roughness: 0.7, metalness: 0.35,
@@ -3840,6 +4298,14 @@ export function createGame(
       map: softCircleTexture(), transparent: true, opacity: 0.42, color: 0x8a6a3e,
       depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
     }),
+  };
+  /** One traffic cone as a mesh, ground origin, shared geometry and
+   * material so disposal sweeps leave both alone. */
+  const makeTrafficCone = () => {
+    const mesh = new THREE.Mesh(trafficConeGeometry(), shared.solid);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    return mesh;
   };
   const brandMats = new Map<string, THREE.MeshBasicMaterial>();
   const brandMaterial = (brand: BrandDef) => {
@@ -3864,80 +4330,189 @@ export function createGame(
   /** Parked cars that left their spot; their tile never respawns them. */
   const extractedCars = new Set<string>();
   const dynamicCars: DynamicCar[] = [];
+  /** LinkNYC kiosks, market tables and live sign posts. Declared with the
+   * world state, not beside their renderer: parked placement, traffic
+   * spawn and recovery all have to ask about them, and some of those run
+   * before the live-prop code is reached during setup. */
+  let liveSolids: { x: number; z: number; rot: number; hw: number; hd: number }[] = [];
+  let vehicleFurnitureDirty = false;
   const spawn = { x: world.spawn.x, z: world.spawn.z };
   const pos = { x: spawn.x, z: spawn.z, y: 0 };
 
-  // Photographed fronts stream at half size. A Times Square spawn builds
-  // tiles holding dozens of theatre photographs, and fetching every one at
-  // full size made the pictures most of the first load — for fronts blocks
-  // away, behind other buildings, or a few hundred pixels tall on screen.
-  // The half-size set is about a fifth of the bytes and a quarter of the
-  // GPU texture memory. The original is not thrown away, though: standing
-  // across West 46th from the Rodgers is exactly where 512 px goes soft, so
-  // the nearest few fronts upgrade in place and downgrade again on leaving.
-  const photoLoader = new THREE.TextureLoader();
+  // Photographed fronts stream at half size, then earn their original
+  // at close range — but a tier may only touch a wall after it has been
+  // proved to sample as a picture on this GPU. The 2026-12-17 playtest
+  // saw most theatre fronts appear, look good, and then turn into a
+  // pure-black box: the Minskoff screenshot is exactly (0,0,0) across
+  // the plane, which is what WebGL returns for an incomplete texture,
+  // not a dark material or a missing file (both JPEGs are valid, and a
+  // failed load already kept the old tier). The unproved step was the
+  // swap itself: a TextureLoader HTMLImageElement was bound straight
+  // over a working picture, downgraded again on leaving, and swept by
+  // tile unloads that could not see a front still being built. Now
+  // every tier is decoded to a canvas (the texture family the whole
+  // procedural city already samples reliably), checked from its source
+  // pixels, uploaded, rendered through its mip chain to a 32x32 probe
+  // and checked again before the swap. A tier that fails any step never
+  // reaches the wall: the picture already there stays, or the named
+  // procedural front does. Once an original is proved it is never
+  // downgraded while its tile lives, so pacing a sidewalk cannot churn
+  // textures; phones and software rendering keep the proved half-size
+  // front, which is also their memory budget.
+  const activePhotoFronts = new Set<PhotoFrontRuntime>();
+  const photoTextureLoads = new Map<string, Promise<THREE.Texture | null>>();
   let photoTimer = 0;
   let photoFullLoading = 0;
   const releasePhotoTexture = (url: string) => {
     const texture = photoTextures.get(url);
     if (!texture) return;
-    const inUse = [...tiles.values()].some((tile) =>
-      tile.photoFronts.some((front) => front.alive && front.mat.map === texture));
+    const inUse = [...activePhotoFronts].some((front) => front.alive && front.mat.map === texture);
     if (!inUse) {
       photoTextures.delete(url);
       texture.dispose();
     }
   };
+  // One tiny probe, reused: rendering the candidate through its mip
+  // chain is the only honest test that this GPU will sample it as a
+  // picture rather than incomplete-texture black.
+  const photoProbeTarget = new THREE.WebGLRenderTarget(32, 32, { depthBuffer: false, stencilBuffer: false });
+  const photoProbeScene = new THREE.Scene();
+  const photoProbeCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 2);
+  photoProbeCamera.position.z = 1;
+  const photoProbeMaterial = new THREE.MeshBasicMaterial({ toneMapped: false });
+  photoProbeScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), photoProbeMaterial));
+  const gpuPhotoLooksReal = (texture: THREE.Texture): boolean => {
+    const oldTarget = renderer.getRenderTarget();
+    const oldViewport = renderer.getViewport(new THREE.Vector4());
+    const oldScissor = renderer.getScissor(new THREE.Vector4());
+    const oldScissorTest = renderer.getScissorTest();
+    const oldClear = renderer.getClearColor(new THREE.Color());
+    const oldAlpha = renderer.getClearAlpha();
+    const oldShadowUpdate = renderer.shadowMap.needsUpdate;
+    try {
+      photoProbeMaterial.map = texture;
+      photoProbeMaterial.needsUpdate = true;
+      renderer.setRenderTarget(photoProbeTarget);
+      renderer.setScissorTest(false);
+      renderer.setClearColor(0xff00ff, 1);
+      renderer.clear();
+      renderer.render(photoProbeScene, photoProbeCamera);
+      const pixels = new Uint8Array(32 * 32 * 4);
+      renderer.readRenderTargetPixels(photoProbeTarget, 0, 0, 32, 32, pixels);
+      return photoPixelsLookReal(pixels);
+    } catch {
+      return false;
+    } finally {
+      photoProbeMaterial.map = null;
+      photoProbeMaterial.needsUpdate = true;
+      renderer.setRenderTarget(oldTarget);
+      renderer.setViewport(oldViewport);
+      renderer.setScissor(oldScissor);
+      renderer.setScissorTest(oldScissorTest);
+      renderer.setClearColor(oldClear, oldAlpha);
+      renderer.shadowMap.needsUpdate = oldShadowUpdate;
+    }
+  };
+  const decodePhotoTexture = async (url: string): Promise<THREE.Texture | null> => {
+    const image = new Image();
+    image.decoding = "async";
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve();
+      image.onerror = () => reject(new Error("photograph did not load"));
+      image.src = url;
+    });
+    try { await image.decode(); } catch { /* onload already proved the bytes; the canvas checks decide */ }
+    const width = image.naturalWidth;
+    const height = image.naturalHeight;
+    if (width < 32 || height < 32) return null;
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (!context) return null;
+    context.drawImage(image, 0, 0);
+    // Source check on a thumbnail: a blank, transparent or flat-black
+    // decode is rejected before it ever reaches the GPU.
+    const thumb = document.createElement("canvas");
+    thumb.width = 32;
+    thumb.height = 32;
+    const thumbContext = thumb.getContext("2d", { willReadFrequently: true });
+    if (!thumbContext) return null;
+    thumbContext.drawImage(canvas, 0, 0, 32, 32);
+    if (!photoPixelsLookReal(thumbContext.getImageData(0, 0, 32, 32).data)) return null;
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = phone ? 4 : 8;
+    texture.needsUpdate = true;
+    if (!gpuPhotoLooksReal(texture)) {
+      texture.dispose();
+      return null;
+    }
+    return texture;
+  };
   const applyPhotoTier = (front: PhotoFrontRuntime, tier: PhotoTier, texture: THREE.Texture) => {
     if (!front.alive) return false;
-    // A load can finish after the player has crossed the threshold in the
-    // other direction. The current wish wins, except that a half-size
-    // picture always replaces the procedural fallback while the original
-    // is still on its way.
-    const shouldUse = tier === "full"
-      ? front.wantFull
-      : !front.wantFull || front.tier === "fallback";
-    if (!shouldUse) return false;
-    const wasFull = front.tier === "full";
+    // Never downgrade a proved original while the tile lives. A load
+    // that finishes after the player walks away still lands: it was
+    // earned at close range, it is proved, and stability beats
+    // reclaiming one theatre's texture mid-session.
+    if (tier === "half" && front.tier === "full") return false;
     const old = front.mat.map;
     front.mat.map = texture;
+    front.mat.opacity = 1;
+    front.mat.transparent = false;
     front.mat.needsUpdate = true;
     front.tier = tier;
     if (old === front.fallback) front.fallback.dispose();
-    if (tier === "half" && wasFull) releasePhotoTexture(front.image);
+    if (tier === "full") releasePhotoTexture(front.imageHalf);
     return true;
   };
   const loadPhotoTier = (front: PhotoFrontRuntime, tier: PhotoTier) => {
     if (!front.alive || front.loading) return;
+    if (tier === "half" && front.tier === "full") return;
     const url = tier === "full" ? front.image : front.imageHalf;
     const cached = photoTextures.get(url);
     if (cached) {
       applyPhotoTier(front, tier, cached);
       return;
     }
-    // A missing or interrupted picture keeps the honest named fallback (or
-    // the tier already on the wall) and tries again later, never in a loop.
-    if (performance.now() - front.failedAt[tier] < 15000) return;
+    // A missing, interrupted or unprovable picture keeps the honest
+    // named fallback (or the tier already on the wall) and tries again
+    // later, never in a loop. An original this GPU refused once is not
+    // re-proved every few seconds.
+    if (performance.now() - front.failedAt[tier] < (tier === "full" ? 60000 : 15000)) return;
     front.loading = tier;
     if (tier === "full") photoFullLoading++;
     const finish = () => {
       if (front.loading === tier) front.loading = null;
       if (tier === "full") photoFullLoading = Math.max(0, photoFullLoading - 1);
     };
-    photoLoader.load(url, (texture) => {
+    // A replacement tile can ask for the same front while the old tile's
+    // request is still in flight; one proved texture serves both.
+    let pending = photoTextureLoads.get(url);
+    if (!pending) {
+      pending = decodePhotoTexture(url)
+        .then((texture) => {
+          if (!texture) return null;
+          const existing = photoTextures.get(url);
+          if (existing) {
+            texture.dispose();
+            return existing;
+          }
+          photoTextures.set(url, texture);
+          return texture;
+        })
+        .catch(() => null)
+        .finally(() => photoTextureLoads.delete(url));
+      photoTextureLoads.set(url, pending);
+    }
+    void pending.then((texture) => {
       finish();
-      texture.colorSpace = THREE.SRGBColorSpace;
-      texture.anisotropy = phone ? 4 : 8;
-      // A replacement tile can ask for the same front while the old tile's
-      // request is still in flight; one decoded texture serves both.
-      const existing = photoTextures.get(url);
-      const use = existing ?? texture;
-      if (existing) texture.dispose();
-      else photoTextures.set(url, texture);
-      if (!applyPhotoTier(front, tier, use) && tier === "full") releasePhotoTexture(url);
-    }, undefined, () => {
-      finish();
-      front.failedAt[tier] = performance.now();
+      if (!texture) {
+        front.failedAt[tier] = performance.now();
+        return;
+      }
+      if (!applyPhotoTier(front, tier, texture)) releasePhotoTexture(url);
     });
   };
   const photoDistance = (front: PhotoFrontRuntime) => {
@@ -3957,36 +4532,34 @@ export function createGame(
     photoTimer = 0;
     const fronts = [...tiles.values()].flatMap((tile) => tile.photoFronts).filter((front) => front.alive);
     if (!fronts.length) return;
-    // Detail is a screen-size question, so a tall front earns its original
-    // from farther away than a marquee-height one, and a phone — fewer
-    // pixels, harder memory budget — asks later and holds fewer. Software
-    // rendering holds only the one front being stood in front of.
+    // Detail is a screen-size question, so a tall front earns its
+    // original from farther away than a marquee-height one. Phones and
+    // software rendering keep the proved half-size front: fewer pixels,
+    // a harder memory budget, and no mid-session texture swap at all.
     const compact = phone || lowPower;
-    const cap = lowPower ? 1 : phone ? 3 : coarse ? 4 : 6;
-    const scale = compact ? 2.2 : coarse ? 2.8 : 3.2;
+    const scale = coarse ? 2.8 : 3.2;
     const measured = fronts.map((front) => {
       const dist = photoDistance(front);
-      const fullAt = THREE.MathUtils.clamp(front.height * scale, compact ? 42 : 55, compact ? 95 : 140);
+      const fullAt = THREE.MathUtils.clamp(front.height * scale, 55, 140);
       return { front, dist, fullAt, score: dist / fullAt };
     }).sort((a, b) => a.score - b.score);
-    // Hysteresis on the way out: pacing one sidewalk must not fetch and
-    // free the same theatre every few seconds. The cap still wins, so a
-    // dense block keeps the fronts actually in front of the player.
-    const desired = new Set(
-      measured
-        .filter(({ front, dist, fullAt }) => dist <= fullAt * (front.tier === "full" ? 1.35 : 1))
-        .slice(0, cap)
-        .map(({ front }) => front),
-    );
-    for (const { front } of measured) {
-      front.wantFull = desired.has(front);
+    for (const { front, dist, fullAt } of measured) {
+      front.wantFull = !compact && dist <= fullAt;
       if (front.loading) continue;
-      if (front.wantFull) {
-        // Originals arrive one or two at a time, nearest first, so an
-        // upgrade never competes with the tile the player is walking into.
-        if (front.tier !== "full" && photoFullLoading < (compact ? 1 : 2)) loadPhotoTier(front, "full");
-      } else if (front.tier === "full" || front.tier === "fallback") {
-        loadPhotoTier(front, "half");
+      if (front.tier === "fallback") {
+        // The half-size picture first; if it is in failure backoff and
+        // the player is standing in front of the theatre, the original
+        // gets its chance rather than leaving the procedural front up.
+        const halfBackoff = performance.now() - front.failedAt.half < 15000;
+        if (front.wantFull && halfBackoff) {
+          if (photoFullLoading < 2) loadPhotoTier(front, "full");
+        } else {
+          loadPhotoTier(front, "half");
+        }
+      } else if (front.tier === "half" && front.wantFull && photoFullLoading < 2) {
+        // Originals arrive two at a time, nearest first, so an upgrade
+        // never competes with the tile the player is walking into.
+        loadPhotoTier(front, "full");
       }
     }
   };
@@ -3994,6 +4567,10 @@ export function createGame(
   /** Elevation of the deck or ground under the player; pos.y stays the
    * jump above it. */
   let groundY = 0;
+  /** The last finite groundY: dozens of systems assign groundY directly
+   * (decks, trains, ferries, rides), and one NaN there would take the
+   * camera with it permanently. The frame loop falls back to this. */
+  let groundYFallback = 0;
   let vy = 0;
   let facing = Math.PI;
   let camYaw = 0;
@@ -4016,8 +4593,24 @@ export function createGame(
     rideFrameAngle = angle;
   };
   let camPitch = 0.21;
-  let camDist = 9.5;
-  let camDistNow = 9.5;
+  // The player's own zoom, remembered across sessions: scroll on desktop,
+  // pinch or the +/- controls on a phone. A blocked or absent storage
+  // just means the default framing, never a crash.
+  const CAMERA_STORAGE_KEY = "rwnyc:camera-distance";
+  let camDist = CAMERA_DEFAULT_DISTANCE;
+  try {
+    const saved = Number(localStorage.getItem(CAMERA_STORAGE_KEY));
+    if (saved > 0) camDist = clampCameraDistance(saved);
+  } catch { /* private mode: default framing */ }
+  const setCameraDistance = (distance: number) => {
+    camDist = clampCameraDistance(distance);
+    try { localStorage.setItem(CAMERA_STORAGE_KEY, String(Math.round(camDist * 100) / 100)); }
+    catch { /* the zoom still applies for this session */ }
+  };
+  // camDist is the target every input sets; the shown distance eases
+  // toward it each frame, so buttons, pinch and wheel animate alike.
+  let camDistShown = camDist;
+  const exteriorCamera: ExteriorCameraState = { distance: camDist, clearFor: 0 };
   let started = false;
   let walkPhase = 0;
   let pedalPhase = 0;
@@ -4047,18 +4640,36 @@ export function createGame(
   };
   const liveConstruction = new THREE.Group();
   scene.add(liveConstruction);
-  let constructionCones: {x:number;z:number;y:number;vx:number;vz:number;tilt:number;tiltV:number;dirX:number;dirZ:number;spin:number;taken?:boolean}[] = [];
+  let constructionCones: TrafficConeState[] = [];
   let constructionConeMesh: THREE.InstancedMesh | null = null;
+  // Live feeds refresh every few minutes. These memories are what stop
+  // a cone in the player's hand, or one thrown down the block, from
+  // quietly standing back up at its permit spawn on the next answer.
+  const constructionConeMemory = new Map<string, TrafficConeState>();
+  const eventConeMemory = new Map<string, TrafficConeState>();
+  let eventCones: { cone: TrafficConeState; mesh: THREE.Mesh }[] = [];
+  const trafficConeQuaternion = (c: TrafficConeState) => {
+    const axis = new THREE.Vector3(c.dirZ, 0, -c.dirX).normalize();
+    return new THREE.Quaternion().setFromAxisAngle(axis, c.tilt)
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), c.spin));
+  };
   const poseConstructionCones = () => {
-    if(!constructionConeMesh)return;
-    const m=new THREE.Matrix4();
-    constructionCones.forEach((c,i)=>{
-      const axis=new THREE.Vector3(c.dirZ,0,-c.dirX).normalize();
-      const q=new THREE.Quaternion().setFromAxisAngle(axis,c.tilt).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),c.spin));
-      m.compose(new THREE.Vector3(c.x,c.y+0.4-Math.sin(Math.min(1.45,c.tilt))*0.12,c.z),q,c.taken?new THREE.Vector3(0,0,0):new THREE.Vector3(1,1,1));
-      constructionConeMesh?.setMatrixAt(i,m);
+    if (!constructionConeMesh) return;
+    const m = new THREE.Matrix4();
+    constructionCones.forEach((c, i) => {
+      // Ground origin: the shared cone stands on its base and topples
+      // about it, lifting one body radius as it goes over.
+      m.compose(new THREE.Vector3(c.x, c.y + trafficConeTiltLift(c.tilt), c.z),
+        trafficConeQuaternion(c), c.taken ? new THREE.Vector3(0, 0, 0) : new THREE.Vector3(1, 1, 1));
+      constructionConeMesh?.setMatrixAt(i, m);
     });
-    constructionConeMesh.instanceMatrix.needsUpdate=true;
+    constructionConeMesh.instanceMatrix.needsUpdate = true;
+  };
+  const poseEventCone = (entry: { cone: TrafficConeState; mesh: THREE.Mesh }) => {
+    const c = entry.cone;
+    entry.mesh.visible = !c.taken;
+    entry.mesh.position.set(c.x, c.y + trafficConeTiltLift(c.tilt), c.z);
+    entry.mesh.quaternion.copy(trafficConeQuaternion(c));
   };
   const precipitation = (() => {
     const pts = new Float32Array(650 * 3);
@@ -4256,6 +4867,10 @@ export function createGame(
     // mapped ribbons are handled by validSurface; this is the polygon
     // half of the same rule, so logic matches the paving on screen.
     if (tile.plazas.some((plaza) => pointInPoly(x, z, plaza.pts))) return true;
+    // A fountain basin is ground with water on it, not the harbor: the
+    // Fountain of the Continents annulus past the Unisphere rim used
+    // to drown the player in a fountain the grass drew over.
+    if (tile.shallowPolys.some((pts) => pointInPoly(x, z, pts))) return true;
     // Mapped water wins over the park/island polygon around it: the
     // Reservoir is water even though Central Park and Manhattan are dry.
     // (A mapped pier/deck segment still carries you in validSurface.)
@@ -4285,22 +4900,135 @@ export function createGame(
     return false;
   };
 
+  /** Ankle-deep mapped water at a point: a fountain basin, pool or
+   * reflecting pool. Wading slows the feet and splashes; it never
+   * starts the swim clock. */
+  const shallowWaterAt = (x: number, z: number): boolean =>
+    tilesNear(x, z, 45).some((tile) => tile.shallowPolys.some((pts) => pointInPoly(x, z, pts)));
+
+  /** What a vehicle's whole body is inside, if anything. Center-point
+   * checks were the cab in the TKTS booth: its nose was through the
+   * doors and its center was legally in the plaza, so spawn, route
+   * continuation and stuck recovery all looked the other way. Every
+   * bodywork circle is judged against the footprint itself (respecting
+   * height and min_height, so a deck under a tower's setback or a road
+   * under a building on columns stays legal), and at grade against
+   * the pedestrian plaza polygons. */
+  type VehicleBodyLike = {
+    x: number; z: number; rot: number; suv: boolean;
+    vehicleType?: string; bus?: boolean;
+  };
+  /** The drawn body as an oriented box. Three fat circles are right for
+   * impulse physics, but they overstate a car's width enough to reject
+   * a legal parked car beside a sidewalk kiosk; placement and furniture
+   * gates need the bodywork that is actually on screen. */
+  const vehicleBox = (car: VehicleBodyLike, pad = 0.04) => ({
+    x: car.x, z: car.z, rot: car.rot,
+    hw: (car.bus ? 1.38 : car.vehicleType ? 0.38 : car.suv ? 1.02 : 0.96) + pad,
+    hd: (car.bus ? 6.2 : car.vehicleType ? 1.05 : car.suv ? 2.55 : 2.42) + pad,
+  });
+  const boxHitsCircle = (
+    box: { x: number; z: number; rot: number; hw: number; hd: number },
+    cx: number, cz: number, r: number,
+  ) => {
+    const dx = cx - box.x, dz = cz - box.z;
+    if (Math.abs(dx) > box.hw + box.hd + r || Math.abs(dz) > box.hw + box.hd + r) return false;
+    const c = Math.cos(box.rot), sn = Math.sin(box.rot);
+    const lx = dx * c - dz * sn, lz = dx * sn + dz * c;
+    const px = THREE.MathUtils.clamp(lx, -box.hw, box.hw);
+    const pz = THREE.MathUtils.clamp(lz, -box.hd, box.hd);
+    return Math.hypot(lx - px, lz - pz) < r;
+  };
+  const boxHitsBox = (
+    a: { x: number; z: number; rot: number; hw: number; hd: number },
+    b: { x: number; z: number; rot: number; hw: number; hd: number },
+  ) => {
+    if (Math.hypot(a.x - b.x, a.z - b.z) > a.hw + a.hd + b.hw + b.hd) return false;
+    const axes = [a, b].flatMap((q) => [
+      { x: Math.cos(q.rot), z: -Math.sin(q.rot) },
+      { x: Math.sin(q.rot), z: Math.cos(q.rot) },
+    ]);
+    const radius = (q: typeof a, ax: { x: number; z: number }) =>
+      Math.abs((Math.cos(q.rot) * ax.x - Math.sin(q.rot) * ax.z) * q.hw) +
+      Math.abs((Math.sin(q.rot) * ax.x + Math.cos(q.rot) * ax.z) * q.hd);
+    return axes.every((ax) =>
+      Math.abs((a.x - b.x) * ax.x + (a.z - b.z) * ax.z) < radius(a, ax) + radius(b, ax));
+  };
+  /** Whole body against the furniture that exists at tile/live-data level:
+   * LinkNYC and market solids, tile colliders (railings, benches, bases)
+   * and upright knockables (trees, poles, hydrants, shelters). Local
+   * grids only; this is asked by traffic every frame on a phone. */
+  const vehicleFurnitureHit = (car: VehicleBodyLike, y: number): boolean => {
+    if (y >= 4) return false;
+    const box = vehicleBox(car);
+    if (liveSolids.some((q) => boxHitsBox(box, q))) return true;
+    for (const tile of tilesNear(car.x, car.z, 30)) {
+      for (const col of collidersNear(tile, car.x, car.z)) {
+        if (y < (col.y ?? 0) - 2 || y > (col.y ?? 0) + (col.h ?? 4)) continue;
+        if (boxHitsCircle(box, col.x, col.z, col.r)) return true;
+      }
+      for (const prop of knockablesNear(tile, car.x, car.z)) {
+        if (prop.state !== "up") continue;
+        if (prop.colliders.some((col) => boxHitsCircle(box, col.x, col.z, col.r))) return true;
+      }
+    }
+    return false;
+  };
+
+  const vehicleSolidHit = (
+    car: { x: number; z: number; rot: number; suv: boolean; vehicleType?: string; bus?: boolean },
+    y: number,
+  ): "building" | "plaza" | "furniture" | null => {
+    for (const circle of carCircles(car)) {
+      for (const tile of tilesNear(circle.x, circle.z, SEAM_REACH)) {
+        for (const p of polysNear(tile, circle.x, circle.z)) {
+          if (p.hidden || y > p.height - 0.6 || (p.minHeight ?? 0) > y + 3) continue;
+          if (circle.x < p.minX - circle.r || circle.x > p.maxX + circle.r ||
+              circle.z < p.minZ - circle.r || circle.z > p.maxZ + circle.r) continue;
+          if (pointInBuilding(circle.x, circle.z, p) ||
+              closestOnBuilding(circle.x, circle.z, p).dist < circle.r - 0.04) return "building";
+        }
+      }
+      if (y < 4) {
+        for (const tile of tilesNear(circle.x, circle.z, 45)) {
+          for (const plaza of tile.plazas) {
+            if (pointInPoly(circle.x, circle.z, plaza.pts) ||
+                closestOnPoly(circle.x, circle.z, plaza.pts).dist < circle.r - 0.04) return "plaza";
+          }
+        }
+      }
+    }
+    // Buildings and plazas were not the whole street: a LinkNYC kiosk
+    // through a green car's roof was legal to every spawn, route and
+    // recovery check that asked only about footprints.
+    if (vehicleFurnitureHit(car, y)) return "furniture";
+    return null;
+  };
+
   /** The surface under a point, chosen by the level you are already on:
    * the Brooklyn Bridge over DUMBO and the street under it are both real,
    * and which one you are standing on depends on how you got there. Null
    * means thin air beside a deck — railings and barriers say no. */
   const surfaceAt = (
-    x: number, z: number, currentY: number, vehicle = false, anyLevel = false,
+    x: number, z: number, currentY: number, vehicle: SurfaceBody = false, anyLevel = false,
   ): { y: number; seg: Segment | null; dist: number } | null => {
     let best: { y: number; seg: Segment; dist: number; score: number; core: boolean } | null = null;
     let ramp: { y: number; seg: Segment; dist: number; score: number; core: boolean } | null = null;
     let gradeRoad: { y: number; seg: Segment; dist: number; score: number; core: boolean } | null = null;
     // A roof reached by fire escape is ground, but only from roof height:
     // street walkers never get lifted by a footprint overhead.
-    if (!vehicle && currentY > 4) {
+    let vehicleRoofY: number | null = null;
+    if (!anyLevel && currentY > 4) {
       for (const tile of tilesNear(x,z,SEAM_REACH)) for (const q of polysNear(tile,x,z)) {
         if (q.hidden || (q.minHeight??0)>3.5 || Math.abs(q.height-currentY)>3.2) continue;
-        if (pointInBuilding(x,z,q)) return {y:q.height,seg:null,dist:0};
+        if (!pointInBuilding(x,z,q)) continue;
+        // Feet keep the old immediate roof. A vehicle first asks the
+        // mapped decks, so an elevated roadway passing a similar-height
+        // footprint is not stolen by the roof; with no deck, a bike or
+        // car physically on that roof still has a floor.
+        if (!isVehicleBody(vehicle)) return {y:q.height,seg:null,dist:0};
+        vehicleRoofY = q.height;
+        break;
       }
     }
     for (const tile of tilesNear(x, z, 45)) {
@@ -4314,33 +5042,50 @@ export function createGame(
       const core = x >= b.minX && x < b.maxX && z >= b.minZ && z < b.maxZ;
       for (const seg of segmentsNear(tile, x, z)) {
         if (seg.cls === "runway" || seg.cls === "taxiway") {
-          if (vehicle) continue;
+          if (isVehicleBody(vehicle)) continue;
         }
         // A deck is exactly as wide as it is drawn: a car center stops a
         // body half-width short of the barrier, and a walker gets the
-        // walkway, not a half meter of air beside it.
-        const margin = Math.max(seg.ay, seg.by) > 3 ? (vehicle ? -0.8 : 0.15) : vehicle ? 1.2 : 4.2;
-        if (x < Math.min(seg.ax, seg.bx) - seg.width / 2 - margin ||
-            x > Math.max(seg.ax, seg.bx) + seg.width / 2 + margin ||
-            z < Math.min(seg.az, seg.bz) - seg.width / 2 - margin ||
-            z > Math.max(seg.az, seg.bz) + seg.width / 2 + margin) continue;
+        // walkway, not a half meter of air beside it — and not a drawn
+        // edge with no floor, either: an elevated walkway's surface is
+        // the same half-width its ribbon and railings were built from.
+        const elevated = Math.max(seg.ay, seg.by) > 3;
+        const half = elevated && PED_CLASSES.has(seg.cls) ? elevatedPedHalf(seg.width) : seg.width / 2;
+        const margin = surfaceMargin(elevated, vehicle);
+        if (x < Math.min(seg.ax, seg.bx) - half - margin ||
+            x > Math.max(seg.ax, seg.bx) + half + margin ||
+            z < Math.min(seg.az, seg.bz) - half - margin ||
+            z > Math.max(seg.az, seg.bz) + half + margin) continue;
         const c = closestOnSegment(x, z, seg.ax, seg.az, seg.bx, seg.bz);
-        if (c.dist > seg.width / 2 + margin) continue;
-        // A bike on a plaza or park path rests on that drawn paving; only
-        // elevated footways stay pedestrian-only, so no deck overhead can
-        // lift a vehicle underneath it.
-        if (vehicle && PED_CLASSES.has(seg.cls) &&
-            (Math.max(seg.ay, seg.by) > 2.5 || c.dist > seg.width / 2 + 0.2)) continue;
+        if (c.dist > half + margin) continue;
+        // Legality is not physics. An elevated walkway used to be
+        // deleted for every vehicle, so a cyclist's bike had a floor
+        // until the player mounted it on the Williamsburg Bridge, then
+        // fell to the roadway. Continuity below still stops a deck
+        // overhead lifting traffic underneath, and level-blind spawns
+        // still may not choose a walkway; a body already at deck level
+        // is supported by the deck it is drawn on.
+        if (!segmentSupportsBody({
+          pedestrian: PED_CLASSES.has(seg.cls),
+          elevated: Math.max(seg.ay, seg.by) > 2.5,
+          dist: c.dist, half, body: vehicle, anyLevel,
+        })) continue;
         const y = seg.ay + (seg.by - seg.ay) * c.t +
           (PED_CLASSES.has(seg.cls)
             ? seg.surfaces?.ped ?? PED_SURFACE_Y
             : c.dist <= seg.width / 2 + 0.3
               ? seg.surfaces?.asphalt ?? roadSurfaceY(seg.cls)
               : seg.surfaces?.sidewalk ?? sidewalkSurfaceY(seg.cls));
-        if (!anyLevel && (y - currentY > 2.6 || currentY - y > 4.5)) continue;
+        if (!anyLevel && !surfaceReachable(currentY, y)) continue;
         const score = (anyLevel ? c.dist - y * 0.02 : Math.abs(y - currentY) * 3 + c.dist * 0.16) + (core ? 0 : 1000);
         if (!best || score < best.score) best = { y, seg, dist: c.dist, score, core };
-        if (!PED_CLASSES.has(seg.cls) && y < 3.2 && c.dist <= seg.width / 2 + 0.3 && (!gradeRoad || score < gradeRoad.score)) gradeRoad = { y, seg, dist: c.dist, score, core };
+        // Overlapping at-grade ribbons: the highest asphalt is the one
+        // drawn, so it is the one feet stand on. Nearest-level scoring
+        // could keep a body on the lower street of an intersection,
+        // sunk centimetres into the visible road and its paint.
+        if (!PED_CLASSES.has(seg.cls) && y < 3.2 && c.dist <= seg.width / 2 + 0.3 &&
+            (!gradeRoad || (core && !gradeRoad.core) || (core === gradeRoad.core && y > gradeRoad.y)))
+          gradeRoad = { y, seg, dist: c.dist, score, core };
         // A ramp over the street it leaves was unclimbable: nearest-level
         // scoring always chose the flat road underneath, so cars and
         // walkers clipped through the incline. A reachable inclined
@@ -4348,7 +5093,7 @@ export function createGame(
         // window is deliberately tight, so a high deck overhead and a
         // ramp far below an elevated deck never steal the ground.
         const inclined = Math.abs(seg.by - seg.ay) > 0.3 && Math.max(seg.ay, seg.by) > 1.2;
-        const onRibbon = c.dist <= seg.width / 2 + (vehicle ? -0.35 : 0.15);
+        const onRibbon = c.dist <= half + (vehicle === "two-wheeler" ? -0.32 : vehicle === true ? -0.35 : 0.15);
         if (!anyLevel && inclined && onRibbon && y >= currentY - 1.05 && y <= currentY + 1.75) {
           const rampScore = c.dist * 1.5 + Math.abs(y - currentY) * 0.2 - y * 0.12 + (core ? 0 : 1000);
           if (!ramp || rampScore < ramp.score) ramp = { y, seg, dist: c.dist, score: rampScore, core };
@@ -4357,7 +5102,7 @@ export function createGame(
     }
     // The Cyclone station platform and its stairs: modeled ground the
     // player walks off on, never a pop to the street.
-    if (!vehicle && x > 650 && x < 700 && z > 20444 && z < 20458) {
+    if (!anyLevel && (vehicle !== true || currentY > 3) && x > 650 && x < 700 && z > 20444 && z < 20458) {
       let y: number | null = null;
       if (x >= 655 && x <= 678 && z >= 20448.5 && z <= 20453.5) y = 6.1;
       else if (x > 678 && x <= 694 && z >= 20448.5 && z <= 20453.5) y = 6.1 * (694 - x) / 16;
@@ -4366,7 +5111,7 @@ export function createGame(
     // Roosevelt Island Tram terminals: the modeled stairs and platform
     // are real ground. You walk up, board the cabin at the platform, and
     // walk back down; the HUD is only an accessibility aid.
-    if (!vehicle) {
+    if (!anyLevel && (vehicle !== true || currentY > 3)) {
       const rot = Math.atan2(833, 423);
       const dx = Math.sin(rot), dz = Math.cos(rot), nx = dz, nz = -dx;
       for (const [tx, tz, h, dir] of [[1802.6, -353.4, 24, -1], [2636, 70, 20, 1]] as [number, number, number, number][]) {
@@ -4388,9 +5133,10 @@ export function createGame(
       }
     }
     // Modeled entrance stairs are ground: a smooth ramp over the drawn
-    // treads, pedestrians only, with a continuity window so stepping in
-    // from the side never teleports you to the landing.
-    if (!vehicle && currentY < 3.2) {
+    // treads for feet and two-wheelers (a car body does not fit the
+    // stoop), with a continuity window so stepping in from the side
+    // never teleports you to the landing.
+    if (vehicle !== true && currentY < 3.2) {
       let stairY: number | null = null;
       for (const tile of tilesNear(x, z, 25)) for (const st of tile.stairs) {
         const along = (x - st.x) * st.dx + (z - st.z) * st.dz;
@@ -4414,6 +5160,7 @@ export function createGame(
     // A mapped crossing footway over asphalt is paint and curb cuts,
     // not a raised plaza: feet follow the roadway they are crossing.
     if (best && PED_CLASSES.has(best.seg.cls) && best.y < 3.2 && gradeRoad) best = gradeRoad;
+    else if (best && gradeRoad && best.y < 3.2 && currentY < 3.2) best = gradeRoad;
     const mapped = ramp?.core ? ramp
       : plazaY != null ? { y: plazaY, seg: null, dist: 0 }
         : best?.core ? best : ramp ?? best;
@@ -4429,44 +5176,99 @@ export function createGame(
       return { y: Math.max(modeledY, mappedDrawn ?? modeledY), seg: null, dist: 0 };
     }
     if (mapped) return mapped;
+    if (vehicleRoofY != null) return { y: vehicleRoofY, seg: null, dist: 0 };
     return currentY < 3.2 || anyLevel ? { y: 0, seg: null, dist: Infinity } : null;
   };
 
   /** A surface a body may actually occupy: a deck at its own level, or
    * dry drawn ground at grade. Water is not a floor with blue paint. */
-  const validSurface = (x: number, z: number, currentY: number, vehicle = false) => {
+  const validSurface = (x: number, z: number, currentY: number, vehicle: SurfaceBody = false) => {
     const surface = surfaceAt(x, z, currentY, vehicle);
     if (!surface) return null;
     // The mapped road/walkway itself is solid even where a low approach
     // or pier crosses water; the generous at-grade margin beside it is not.
-    if (surface.seg && surface.dist <= surface.seg.width / 2 + (vehicle ? 0.35 : 0.25)) return surface;
+    if (surface.seg) {
+      const elevated = Math.max(surface.seg.ay, surface.seg.by) > 3;
+      const half = elevated && PED_CLASSES.has(surface.seg.cls)
+        ? elevatedPedHalf(surface.seg.width) : surface.seg.width / 2;
+      // On a deck, validity may not be more generous than physical
+      // support: the old vehicle +0.35 put a centre beyond the railing
+      // and called the air beside a walkway solid.
+      const allowance = elevated ? surfaceMargin(true, vehicle) + 0.01
+        : isVehicleBody(vehicle) ? 0.35 : 0.25;
+      if (surface.dist <= half + allowance) return surface;
+    }
     if (surface.y <= 3.2 && !isDry(x, z)) return null;
     return surface;
+  };
+
+  /** A valid surface at essentially this level. Continuity alone allows
+   * ground 4.5 m below, which is right for a ramp and wrong for stepping
+   * off a bike, tumbling from one, or restoring a refreshed session:
+   * the roadway under a walkway must not answer for the walkway. */
+  const sameLevelSurface = (
+    x: number, z: number, y: number, body: SurfaceBody = false, tolerance = 1.2,
+  ) => {
+    const surface = validSurface(x, z, y, body);
+    return surface && sameLevel(surface.y, y, tolerance) ? surface : null;
+  };
+
+  /** An offset that stays on real ground at this level, shrunk toward
+   * its base until it does. Collision nudges and route transfers used
+   * to keep their full offset and route height even when that put a
+   * cyclist beside a bridge deck. */
+  const supportedOffset = (
+    baseX: number, baseZ: number, offX: number, offZ: number,
+    y: number, body: SurfaceBody = false,
+  ) => {
+    for (const scale of [1, 0.6, 0.3, 0]) {
+      const x = baseX + offX * scale, z = baseZ + offZ * scale;
+      const surface = sameLevelSurface(x, z, y, body, 1.6);
+      if (surface) return { x, z, y: surface.y };
+    }
+    return { x: baseX, z: baseZ, y };
   };
 
   /** Highest real surface under a falling car: a mapped deck or street,
    * else dry ground. Colliders are never support — a pier top is not a
    * parking spot, which is exactly how a car once balanced on a column. */
-  const supportBelow = (x: number, z: number, currentY: number) => {
+  const supportBelow = (x: number, z: number, currentY: number, body: SurfaceBody = true) => {
     let best: { y: number; seg: Segment | null } | null = null;
+    const offer = (y: number, seg: Segment | null) => {
+      if (y <= currentY + 0.05 && (!best || y > best.y)) best = { y, seg };
+    };
     for (const tile of tilesNear(x, z, 45)) {
       for (const seg of segmentsNear(tile, x, z)) {
         if (seg.cls === "runway" || seg.cls === "taxiway") continue;
-        if (PED_CLASSES.has(seg.cls) && Math.max(seg.ay, seg.by) > 2.5) continue;
+        const elevated = Math.max(seg.ay, seg.by) > 3;
+        const half = elevated && PED_CLASSES.has(seg.cls) ? elevatedPedHalf(seg.width) : seg.width / 2;
         const c = closestOnSegment(x, z, seg.ax, seg.az, seg.bx, seg.bz);
-        if (c.dist > seg.width / 2 + 0.2) continue;
+        // A falling bike lands on the walkway it was knocked across,
+        // not through it: elevated pedestrian decks are support here
+        // for the same reason they are ground in surfaceAt.
+        if (!segmentSupportsBody({
+          pedestrian: PED_CLASSES.has(seg.cls),
+          elevated: Math.max(seg.ay, seg.by) > 2.5,
+          dist: c.dist, half, body, anyLevel: false,
+        })) continue;
+        if (c.dist > half + (elevated ? 0.1 : 0.2)) continue;
         const y = seg.ay + (seg.by - seg.ay) * c.t +
           (PED_CLASSES.has(seg.cls) ? seg.surfaces?.ped ?? PED_SURFACE_Y : seg.surfaces?.asphalt ?? roadSurfaceY(seg.cls));
-        if (y <= currentY + 0.3 && (!best || y > best.y)) best = { y, seg };
+        offer(y, seg);
       }
-      for (const plaza of tile.plazas) {
-        if (plaza.y <= currentY + 0.3 && pointInPoly(x, z, plaza.pts) && (!best || plaza.y > best.y))
-          best = { y: plaza.y, seg: null };
+      for (const plaza of tile.plazas)
+        if (pointInPoly(x, z, plaza.pts)) offer(plaza.y, null);
+      // Roofs are landing surfaces too. Without them a vehicle that
+      // left a higher deck fell through the building it should have
+      // hit and arrived in the street inside its footprint.
+      for (const q of polysNear(tile, x, z)) {
+        if (q.hidden || (q.minHeight ?? 0) > 3.5 || q.height < 3) continue;
+        if (pointInBuilding(x, z, q)) offer(q.height, null);
       }
     }
-    const modeledY = modeledSurfaceY(x, z, true);
-    if (modeledY != null && modeledY <= currentY + 0.3 && (!best || modeledY > best.y))
-      best = { y: modeledY, seg: null };
+    if (x >= 655 && x <= 678 && z >= 20448.5 && z <= 20453.5) offer(6.1, null);
+    const modeledY = modeledSurfaceY(x, z, body);
+    if (modeledY != null) offer(modeledY, null);
     if (best) return best;
     return isDry(x, z) && !buildingAt(x, z) ? { y: 0, seg: null } : null;
   };
@@ -4544,6 +5346,14 @@ export function createGame(
   // milliseconds at a time between frames. The spawn tile is simply run to
   // completion; every neighbor arrives without a hitch anyone can feel.
   function* buildTile(data: WorldData): Generator<void, TileRuntime, void> {
+    // Safe whatever recipe stored the tile: degenerate footprints out,
+    // absurd levels nulled, min_height below the roof (see guards.ts).
+    data = sanitizeTileData(data);
+    // OSM's 46 m for AMNH is its towers, not a 46 m slab over the whole
+    // 33,473 m2 complex. The mapped footprint stands at museum height;
+    // the icon pass adds the towers and the Rose Center cube and sphere.
+    data = { ...data, buildings: data.buildings.map((b) =>
+      /american museum of natural history/i.test(b.name ?? "") ? { ...b, height: Math.min(b.height, 26) } : b) };
     for (const place of data.places) place.kind = normalizedPlaceKind(place);
     const tx = data.tx ?? tileAt((data.bounds.minX + data.bounds.maxX) / 2, (data.bounds.minZ + data.bounds.maxZ) / 2).tx;
     const tz = data.tz ?? tileAt((data.bounds.minX + data.bounds.maxX) / 2, (data.bounds.minZ + data.bounds.maxZ) / 2).tz;
@@ -4554,7 +5364,8 @@ export function createGame(
      * count, 2026-12-15), so on a phone its garnish — stoops, fire
      * escapes, atlas shops, parked cars — is budgeted down before the
      * buildings themselves ever are. Every real building still stands. */
-    const dense = (phone || lowPower) && data.buildings.length > 550;
+    const dense = (phone || lowPower) && (data.buildings.length > 480 || data.places.length > 220 ||
+      (data.props?.length ?? 0) > 420 || (data.areas?.length ?? 0) > 40); // Washington Square is dense by props/areas, not just buildings
     const group = new THREE.Group();
     const roadLines: RoadLine[] = data.roads
       .filter((r) => !r.area)
@@ -4690,6 +5501,24 @@ export function createGame(
         return cap < b.height ? { ...b, height: Math.max(7, cap) } : b;
       }) };
     }
+    // An underground station is not a building. OpenStreetMap maps the
+    // Times Square / Port Authority subway complex as one
+    // building=train_station outline under West 40th through 44th,
+    // Broadway, Seventh and Eighth. The first rule here also demanded
+    // an estimated height — and a PLUTO lot for a 48-floor tower inside
+    // the buried outline had already dressed it as 152.4 m and
+    // not-estimated, so its wall stood a metre in front of the
+    // Nederlander photograph and every arrival candidate read as
+    // "inside a building" (2026-12-17, three screenshots of the gap
+    // beside the Hampton). undergroundStationOutline in guards.ts owns
+    // the verdict: public at-grade streets only, so Grand Central
+    // under Park Avenue's viaduct and Penn between its streets stand,
+    // while a complex eight streets run through for 1,350 m is below
+    // them whatever height a tax lot lent it. Client-side, so cached
+    // tiles heal without a recipe bump.
+    data = { ...data, buildings: data.buildings.filter((b, i) =>
+      b.kind !== "train_station" ||
+      !undergroundStationOutline(b.estimated, toPoly(b, i).pts, roadLines)) };
     const polys = data.buildings.map(toPoly);
     yield;
     const props = data.props ?? [];
@@ -4985,8 +5814,28 @@ export function createGame(
     yield;
 
     const landCells = new Set<string>();
-    const dryPolys = (data.areas ?? []).filter((a) => a.kind !== "water").map((a) => pairs(a.pts)).filter((pts) => pts.length >= 3);
-    const waterPolys = (data.areas ?? []).filter((a) => a.kind === "water").map((a) => pairs(a.pts)).filter((pts) => pts.length >= 3);
+    // Open water and shallow water are different ground. A fountain
+    // basin the map calls plain water (the Unisphere's, Bethesda's,
+    // the memorial pools) is classified by kind, tag, name and size
+    // in guards.ts, so stored tiles are repaired in place: it draws
+    // as visible water over the lawn, claims its land, and is waded
+    // in — the swim clock belongs to rivers, lakes and the harbor.
+    const areaM2 = (pts: [number, number][]) =>
+      Math.abs(pts.reduce((n, a, i) => { const b = pts[(i + 1) % pts.length] ?? a; return n + a[0] * b[1] - b[0] * a[1]; }, 0)) / 2;
+    const shallowArea = (a: GroundArea, pts: [number, number][]) => shallowWaterArea(
+      a, areaM2(pts),
+      pts.some(([x, z]) => x <= core.minX + 0.6 || x >= core.maxX - 0.6 || z <= core.minZ + 0.6 || z >= core.maxZ - 0.6),
+    );
+    const dryPolys: [number, number][][] = [];
+    const waterPolys: [number, number][][] = [];
+    const shallowPolys: [number, number][][] = [];
+    for (const a of data.areas ?? []) {
+      const pts = pairs(a.pts);
+      if (pts.length < 3) continue;
+      if (shallowArea(a, pts)) { shallowPolys.push(pts); dryPolys.push(pts); }
+      else if (a.kind === "water") waterPolys.push(pts);
+      else dryPolys.push(pts);
+    }
     // Land itself, tile by tile: a 20 m cell becomes ground when a mapped
     // building, a street at grade, a place or a prop claims it. Bridge
     // decks claim nothing, so the Narrows stays water under the Verrazzano
@@ -5029,7 +5878,9 @@ export function createGame(
           }
         }
       }
-      for (const place of data.places) claim(land, place.x, place.z);
+      // A bridge place sits mid-span: claiming its cell paved a dry
+      // slab in the river under the Williamsburg deck.
+      for (const place of data.places) if (place.kind !== "bridge") claim(land, place.x, place.z);
       for (const prop of props) claim(land, prop.x, prop.z);
       // Mapped dry areas claim the ground they draw (a stadium plaza or
       // parking field is not harbor just because no street crosses it),
@@ -5123,7 +5974,7 @@ export function createGame(
     // Every ground layer in one separation system: areas, roads, plazas
     // and paint. Midtown's fix only covered ways, so a Roosevelt Island
     // plaza still flickered against the ribbons under it.
-    const areaLevels: { minX: number; maxX: number; minZ: number; maxZ: number; y: number }[] = [];
+    const areaLevels: { minX: number; maxX: number; minZ: number; maxZ: number; y: number; pts: [number, number][]; kind: string }[] = [];
     const courtSpots: TileRuntime["courts"] = [];
     // Parks, lawns, beaches and water at their mapped shapes: Bryant Park's
     // lawn, Prospect Park, the Rockaway sand, the Hudson at the crosstowns.
@@ -5174,7 +6025,11 @@ export function createGame(
         // straight over the Reservoir and every other mapped lake, and a
         // high tide covered the rest. Levels top out at -0.135, still
         // clear of the cells, and built cells (piers) stay above it.
-        const baseY = area.kind === "water" ? -0.19 : -0.04;
+        // Shallow water is the exception: a fountain basin sits in its
+        // lawn or plaza, so it draws just above the area band and well
+        // under the paths — visible water you can see yourself wade
+        // in, never grass that secretly drowns you.
+        const baseY = shallowArea(area, pts) ? 0.0265 : area.kind === "water" ? -0.19 : -0.04;
         const abox = {
           minX: Math.min(...pts.map((q) => q[0])), maxX: Math.max(...pts.map((q) => q[0])),
           minZ: Math.min(...pts.map((q) => q[1])), maxZ: Math.max(...pts.map((q) => q[1])),
@@ -5228,7 +6083,7 @@ export function createGame(
             }
           }
         }
-        areaLevels.push({ ...abox, y });
+        areaLevels.push({ ...abox, y, pts, kind: area.kind });
         try {
           const contour = pts.map(([x, z]) => new THREE.Vector2(x, z));
           for (const tri of THREE.ShapeUtils.triangulateShape(contour, [])) {
@@ -5398,9 +6253,9 @@ export function createGame(
     // high-jitter sidewalk could cover another street's asphalt and the
     // zebra paint, and 5 mm is under a 16-bit depth buffer's resolution
     // at street distance. Now aprons < areas < sidewalks < asphalt <
-    // paths/plazas < lane paint < crosswalks, always, with overlapping
+    // paths/plazas, always, with overlapping
     // surfaces in the same band at least 12 mm apart.
-    interface RoadSurfaces { apron: number; sidewalk: number; asphalt: number; ped: number; paint: number }
+    interface RoadSurfaces { apron: number; sidewalk: number; asphalt: number; ped: number }
     const roadLevel = new Map<RoadLine, RoadSurfaces>();
     {
       const segSeg = (a: [number, number], b: [number, number], c: [number, number], e: [number, number]) => {
@@ -5456,7 +6311,6 @@ export function createGame(
         sidewalk: { base: 0.005, count: 7 },
         asphalt: { base: 0.095, count: 8 },
         ped: { base: 0.195, count: 7 },
-        paint: { base: 0.285, count: 8 },
       };
       for (const i of order) {
         const road = roadLines[i] as RoadLine;
@@ -5485,12 +6339,82 @@ export function createGame(
       if (drawn) seg.surfaces = { sidewalk: drawn.sidewalk, asphalt: drawn.asphalt, ped: drawn.ped };
     });
 
+    /** Highest drawn ground surface under a point, at one level of the
+     * city. Road paint reads this instead of a global band: a zebra over
+     * the lower street of an intersection must clear the higher street's
+     * asphalt, a median mall and a plaza polygon, and nothing else — the
+     * old fixed 0.39 m plane stood up to 27 cm over the asphalt feet
+     * followed and sliced through shoes. */
+    const localGroundY = (x: number, z: number, refY: number): number => {
+      let best = -Infinity;
+      const seen = new Set<Segment>();
+      const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL);
+      for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gz = cz - 1; gz <= cz + 1; gz++) {
+        for (const seg of segGrid.get(`${gx},${gz}`) ?? []) {
+          if (seen.has(seg)) continue;
+          seen.add(seg);
+          const reach = seg.width / 2 + 4;
+          if (x < Math.min(seg.ax, seg.bx) - reach || x > Math.max(seg.ax, seg.bx) + reach ||
+              z < Math.min(seg.az, seg.bz) - reach || z > Math.max(seg.az, seg.bz) + reach) continue;
+          const c = closestOnSegment(x, z, seg.ax, seg.az, seg.bx, seg.bz);
+          const base = seg.ay + (seg.by - seg.ay) * c.t;
+          if (Math.abs(base - refY) > 1.4) continue;
+          const surfaces = seg.surfaces;
+          if (!surfaces) continue;
+          if (PED_CLASSES.has(seg.cls)) {
+            if (c.dist <= seg.width / 2 + (seg.cls === "pedestrian" ? 1.5 : 0.2))
+              best = Math.max(best, base + surfaces.ped);
+          } else if (c.dist <= seg.width / 2) {
+            best = Math.max(best, base + surfaces.asphalt);
+          } else if (seg.cls !== "service" && !HIGHWAY_CLASSES.has(seg.cls) &&
+              base < 2.5 && c.dist <= seg.width / 2 + 3.8) {
+            best = Math.max(best, base + surfaces.sidewalk);
+          }
+        }
+      }
+      if (refY < 2.5) {
+        for (const a of areaLevels) {
+          if (x >= a.minX && x <= a.maxX && z >= a.minZ && z <= a.maxZ && pointInPoly(x, z, a.pts))
+            best = Math.max(best, a.y);
+        }
+        for (const plaza of plazas) {
+          if (pointInPoly(x, z, plaza.pts)) best = Math.max(best, plaza.y);
+        }
+      }
+      return best;
+    };
+
+    // Mapped crossings are known geometry before any paint is drawn, so
+    // lane dashes can stop at the zebra instead of running through it.
+    // The stripes themselves are drawn after the plazas, when every
+    // surface under them has its final height.
+    const crossingSpots: { id: number; x: number; z: number; y: number; cx: number; cz: number; dx: number; dz: number; width: number }[] = [];
+    {
+      let crossingN = 0;
+      for (const prop of props.filter((q) => q.kind === "crossing")) {
+        if (++crossingN % 20 === 0) yield;
+        if (crossingSpots.some((q) => Math.hypot(q.x - prop.x, q.z - prop.z) < 6)) continue;
+        const hit = nearestSegment(prop.x, prop.z, (q) => !PED_CLASSES.has(q.cls) && q.cls !== "service" && !HIGHWAY_CLASSES.has(q.cls) && q.ay < 2.5 && q.by < 2.5);
+        if (!hit || hit.dist > hit.seg.width / 2 + 3) continue;
+        const { seg } = hit;
+        const len = Math.hypot(seg.bx - seg.ax, seg.bz - seg.az) || 1;
+        crossingSpots.push({
+          id: prop.id, x: prop.x, z: prop.z, y: 0, cx: hit.x, cz: hit.z,
+          dx: (seg.bx - seg.ax) / len, dz: (seg.bz - seg.az) / len, width: seg.width,
+        });
+      }
+    }
+    const crossingRect = (spot: (typeof crossingSpots)[number]): PaintRect => ({
+      cx: spot.cx, cz: spot.cz, dx: spot.dx, dz: spot.dz,
+      halfLength: CROSSWALK_HALF_LENGTH, halfWidth: spot.width / 2,
+    });
+
     /** Deck fascia, barriers, railings and piers for one elevated run.
      * Named crossings keep their span clear — their towers arrive with the
      * bridge structures — while every BQE-style viaduct stands on columns. */
     const deckStructure = (road: RoadLine, line: [number, number][], ys: number[]) => {
       const ped = PED_CLASSES.has(road.cls);
-      const half = road.width / 2 + (ped ? 0.25 : 0.45);
+      const half = (ped ? elevatedPedHalf(road.width) : road.width / 2) + (ped ? 0.25 : 0.45);
       const named = namedDeckHeight(road.name, road.cls, road.layer ?? 0) != null;
       for (let i = 0; i + 1 < line.length; i++) {
         const a = line[i] ?? [0, 0];
@@ -5506,16 +6430,28 @@ export function createGame(
         for (const side of [-1, 1]) {
           const ax = a[0] + nx * half * side, az = a[1] + nz * half * side;
           const bx = b[0] + nx * half * side, bz = b[1] + nz * half * side;
-          // Parallel bridge decks overlap in OSM widths: a rail whose
-          // midpoint lies inside another elevated roadway at this level
-          // would impale its traffic, so that shared edge draws no barrier.
-          const mx = (ax + bx) / 2, mz = (az + bz) / 2, my = (ya + yb) / 2;
-          if (segments.some((seg) => {
-            if (PED_CLASSES.has(seg.cls)) return false;
-            const c = closestOnSegment(mx, mz, seg.ax, seg.az, seg.bx, seg.bz);
-            const sy = seg.ay + (seg.by - seg.ay) * c.t;
-            return Math.abs(sy - my) < 2.2 && c.dist < seg.width / 2 - 0.25;
-          })) continue;
+          // Parallel bridge decks overlap in OSM widths, and connectors
+          // meet walkways at grade with each other: a rail that runs
+          // through another elevated ribbon at this level — roadway or
+          // walkway — would impale its traffic or wall off its walkers,
+          // so that shared edge draws no barrier. Sampled along the
+          // piece, not just at its midpoint: a short connector's rail
+          // crossed the Williamsburg footway near its end, where a
+          // midpoint test never looked. The road's own ribbon cannot
+          // trigger this; its rail stands outside it by construction.
+          const crossesRibbon = [0, 0.25, 0.5, 0.75, 1].some((u) => {
+            const mx = ax + (bx - ax) * u, mz = az + (bz - az) * u, my = ya + (yb - ya) * u;
+            return segments.some((seg) => {
+              if (Math.max(seg.ay, seg.by) < 2.2) return false;
+              const segHalf = PED_CLASSES.has(seg.cls) ? elevatedPedHalf(seg.width) : seg.width / 2;
+              if (mx < Math.min(seg.ax, seg.bx) - segHalf || mx > Math.max(seg.ax, seg.bx) + segHalf ||
+                  mz < Math.min(seg.az, seg.bz) - segHalf || mz > Math.max(seg.az, seg.bz) + segHalf) return false;
+              const c = closestOnSegment(mx, mz, seg.ax, seg.az, seg.bx, seg.bz);
+              const sy = seg.ay + (seg.by - seg.ay) * c.t;
+              return Math.abs(sy - my) < 2.2 && c.dist < segHalf - 0.25;
+            });
+          });
+          if (crossesRibbon) continue;
           railings.push({ ax, az, bx, bz, ay: ya, by: yb, top: ped ? 1.18 : 1.08 });
           // Fascia under the deck edge, deep enough to read as structure
           trim.quad(
@@ -5619,14 +6555,14 @@ export function createGame(
       if (ri % 6 === 5) yield;
       const road = roadLines[ri] as RoadLine;
       const seed = road.id ?? ri * 100003 + 7;
-      const surfaces = roadLevel.get(road) ?? { apron: -0.075, sidewalk: 0.005, asphalt: 0.095, ped: 0.195, paint: 0.285 };
+      const surfaces = roadLevel.get(road) ?? { apron: -0.075, sidewalk: 0.005, asphalt: 0.095, ped: 0.195 };
       const yOff = surfaces.asphalt;
       for (const { line, ys } of clipLineElevated(road.line, road.ys, core)) {
         if (PED_CLASSES.has(road.cls)) {
           // A bridge walkway is a walkway, not a 12 m tiled deck swallowing
           // the roadway beside it (Queensboro): elevated ped ways keep
           // their real width, modes stay separated.
-          ribbon(plazaRoadBatch, line, ys, Math.max(...ys) > 2.2 ? 1.9 : road.width / 2 + (road.cls === "pedestrian" ? 1.5 : 0.2), surfaces.ped, 7.6, WHITE);
+          ribbon(plazaRoadBatch, line, ys, Math.max(...ys) > 2.2 ? elevatedPedHalf(road.width) : road.width / 2 + (road.cls === "pedestrian" ? 1.5 : 0.2), surfaces.ped, 7.6, WHITE);
           deckStructure(road, line, ys);
           continue;
         }
@@ -5686,52 +6622,30 @@ export function createGame(
             const x0 = p.x + nx * lane.off, z0 = p.z + nz * lane.off;
             const x1 = q.x + nx * lane.off, z1 = q.z + nz * lane.off;
             const w = road.cls === "runway" ? 0.45 : 0.09;
+            const y0 = elevationAt(line, ys, d);
+            const y1 = elevationAt(line, ys, end);
+            // A dash that would enter a mapped zebra is not drawn: real
+            // lane paint stops at the crosswalk, and two white planes
+            // arguing over the same asphalt was half the clipping report.
+            if (Math.max(y0, y1) < 2.5 && crossingSpots.some((spot) =>
+                Math.abs(spot.cx - (x0 + x1) / 2) < 30 && Math.abs(spot.cz - (z0 + z1) / 2) < 30 &&
+                segmentHitsPaintRect(x0, z0, x1, z1, crossingRect(spot), 0.35))) continue;
+            // Centimetres over the highest ground under this dash, never
+            // the old global paint band a quarter-metre over the road.
+            const paintY = (x: number, z: number, base: number) =>
+              Math.max(base + surfaces.asphalt, localGroundY(x, z, base)) + LANE_PAINT_LIFT;
+            const midY = paintY((x0 + x1) / 2, (z0 + z1) / 2, (y0 + y1) / 2);
+            const startY = Math.max(paintY(x0, z0, y0), Math.abs(y1 - y0) < 0.05 ? midY : -Infinity);
+            const endY = Math.max(paintY(x1, z1, y1), Math.abs(y1 - y0) < 0.05 ? midY : -Infinity);
             paintBatch.quad(
-              [x0 - nx * w, elevationAt(line, ys, d) + surfaces.paint, z0 - nz * w],
-              [x0 + nx * w, elevationAt(line, ys, d) + surfaces.paint, z0 + nz * w],
-              [x1 + nx * w, elevationAt(line, ys, end) + surfaces.paint, z1 + nz * w],
-              [x1 - nx * w, elevationAt(line, ys, end) + surfaces.paint, z1 - nz * w],
+              [x0 - nx * w, startY, z0 - nz * w],
+              [x0 + nx * w, startY, z0 + nz * w],
+              [x1 + nx * w, endY, z1 + nz * w],
+              [x1 - nx * w, endY, z1 - nz * w],
               0, 0, 1, 1, lane.color,
             );
           }
         }
-      }
-    }
-
-    // Zebra crossings at the real mapped crossing nodes
-    const crossingSpots: { x: number; z: number; y: number }[] = [];
-    let crossingN = 0;
-    for (const prop of props.filter((p) => p.kind === "crossing")) {
-      if (++crossingN % 20 === 0) yield;
-      if (crossingSpots.some((s) => Math.hypot(s.x - prop.x, s.z - prop.z) < 6)) continue;
-      const hit = nearestSegment(prop.x, prop.z, (s) => !PED_CLASSES.has(s.cls) && s.cls !== "service" && !HIGHWAY_CLASSES.has(s.cls) && s.ay < 2.5 && s.by < 2.5);
-      if (!hit || hit.dist > hit.seg.width / 2 + 3) continue;
-      let crossingY = 0.39;
-      for (let k = 0; k < 6; k++) {
-        const cand = 0.39 + k * 0.0125;
-        if (crossingSpots.every((q) => Math.hypot(q.x - prop.x, q.z - prop.z) > 38 || Math.abs(q.y - cand) >= 0.0115)) { crossingY = cand; break; }
-        crossingY = cand;
-      }
-      crossingSpots.push({ x: prop.x, z: prop.z, y: crossingY });
-      const { seg } = hit;
-      const len = Math.hypot(seg.bx - seg.ax, seg.bz - seg.az) || 1;
-      const dx = (seg.bx - seg.ax) / len;
-      const dz = (seg.bz - seg.az) / len;
-      const nx = -dz, nz = dx;
-      const worn = 0.78 + seeded(prop.id) * 0.22;
-      const color = new THREE.Color(worn, worn, worn * 0.98);
-      for (let off = -seg.width / 2 + 0.7; off < seg.width / 2 - 0.4; off += 1.15) {
-        const cx = hit.x + nx * off;
-        const cz = hit.z + nz * off;
-        paintBatch.flat(
-          [
-            [cx - dx * 1.7 - nx * 0.28, cz - dz * 1.7 - nz * 0.28],
-            [cx - dx * 1.7 + nx * 0.28, cz - dz * 1.7 + nz * 0.28],
-            [cx + dx * 1.7 + nx * 0.28, cz + dz * 1.7 + nz * 0.28],
-            [cx + dx * 1.7 - nx * 0.28, cz + dz * 1.7 - nz * 0.28],
-          ],
-          crossingY, [[0, 0], [1, 0], [1, 1], [0, 1]], color,
-        );
       }
     }
 
@@ -5788,10 +6702,56 @@ export function createGame(
       }
       if (!batch.empty) group.add(batch.build(shared.plaza));
     }
+
+    // Zebra crossings at the real mapped crossing nodes, drawn last of
+    // the ground so the plane can read every surface under it. The
+    // stripes sit 18 mm over the highest asphalt, mall or plaza they
+    // cross — paint a body stands on, not a plane through its ankles —
+    // with a stronger decal offset than lane paint and a guaranteed
+    // separation from any zebra overlapping the same intersection.
+    {
+      const batch = new QuadBatch();
+      const placed: { rect: PaintRect; y: number }[] = [];
+      let zebraN = 0;
+      for (const spot of crossingSpots) {
+        if (++zebraN % 16 === 0) yield;
+        const rect = crossingRect(spot);
+        const nx = -spot.dz, nz = spot.dx;
+        let ground = -Infinity;
+        for (const along of [-CROSSWALK_HALF_LENGTH, 0, CROSSWALK_HALF_LENGTH]) {
+          for (let off = -spot.width / 2; off <= spot.width / 2 + 0.01; off += 2) {
+            ground = Math.max(ground, localGroundY(
+              spot.cx + spot.dx * along + nx * off,
+              spot.cz + spot.dz * along + nz * off, 0));
+          }
+        }
+        if (!Number.isFinite(ground)) ground = 0.12;
+        spot.y = crosswalkPlaneY(ground,
+          placed.filter((q) => paintRectsOverlap(q.rect, rect)).map((q) => q.y));
+        placed.push({ rect, y: spot.y });
+        const worn = 0.78 + seeded(spot.id) * 0.22;
+        const color = new THREE.Color(worn, worn, worn * 0.98);
+        for (let off = -spot.width / 2 + 0.7; off < spot.width / 2 - 0.4; off += 1.15) {
+          const cx = spot.cx + nx * off;
+          const cz = spot.cz + nz * off;
+          batch.flat(
+            [
+              [cx - spot.dx * CROSSWALK_HALF_LENGTH - nx * 0.28, cz - spot.dz * CROSSWALK_HALF_LENGTH - nz * 0.28],
+              [cx - spot.dx * CROSSWALK_HALF_LENGTH + nx * 0.28, cz - spot.dz * CROSSWALK_HALF_LENGTH + nz * 0.28],
+              [cx + spot.dx * CROSSWALK_HALF_LENGTH + nx * 0.28, cz + spot.dz * CROSSWALK_HALF_LENGTH + nz * 0.28],
+              [cx + spot.dx * CROSSWALK_HALF_LENGTH - nx * 0.28, cz + spot.dz * CROSSWALK_HALF_LENGTH - nz * 0.28],
+            ],
+            spot.y, [[0, 0], [1, 0], [1, 1], [0, 1]], color,
+          );
+        }
+      }
+      if (!batch.empty) group.add(batch.build(shared.crosswalk, false, true));
+    }
     yield;
 
     // --- buildings --------------------------------------------------------------
     const fireEscapeBatch = new QuadBatch();
+    const fireEscapeSpecs: { b: Building; poly: Poly; edge: Edge; width: number; y0: number; levels: number }[] = [];
     {
       const facadeBatches = new Map<string, QuadBatch>();
       const shopBatches = new Map<string, QuadBatch>();
@@ -5959,12 +6919,15 @@ export function createGame(
         // collider and skip the generic extrusion.
         if (["Empire State Building", "Chrysler Building", "One World Trade Center", "Yankee Stadium", "Citi Field"].includes(b.name ?? "")) continue;
         const buildingContext = buildingContexts[bi] ?? { area: poly.area, span: 0, shortSpan: 0, urban: true, house: false, commercial: false };
-        const styleId = pickFacade(b, buildingContext);
+        const identity = facadeIdentity(b, buildingContext);
+        const styleId = identity.styleId;
         const def = facadeDef(styleId);
-        const tint = buildingTint(b, styleId);
+        const tint = buildingTint(b, styleId, identity.colour);
         const shopId = pickStorefront(b, kindsByBuilding.get(bi) ?? [], buildingContext);
         const shopTone = 0.9 + seeded(b.id * 19 + 1) * 0.18;
-        const shopTint = new THREE.Color(shopTone, shopTone, shopTone);
+        const shopTint = identity.baseTint
+          ? new THREE.Color(...identity.baseTint)
+          : new THREE.Color(shopTone, shopTone, shopTone);
         const lobbyTall = shopId === "lobby" && b.height > 26;
         // A mapped roof shape, or a house low enough to wear one: the walls
         // stop at the eaves and the rest of the real height is roof.
@@ -5978,7 +6941,7 @@ export function createGame(
           (b.kind === "church" && ["gabled", "hipped", "pyramidal", "gambrel", "half-hipped"].includes(b.roofShape ?? "")) ||
           b.roofShape === "mansard");
         const roofRise = pitched ? Math.min(3.4, Math.max(1.5, b.height * 0.26)) : 0;
-        const wallH = Math.max(3, b.height - roofRise) + (b.part ? 0.06 : 0);
+        const wallH = wallHeight(b.height, roofRise, !!b.part);
         const minH = Math.max(0, Math.min(wallH - 1, b.minHeight ?? 0));
         const base = minH > 0 ? minH : Math.min(
           lobbyTall ? 7 : shopId === "theatre-base" ? 5.4 : shopId === "house-base" ? 3.7 : shopId === "stoop" ? 4.4 : 4.7,
@@ -5990,6 +6953,8 @@ export function createGame(
         const floors = b.levels && b.levels > 1 ? Math.max(1, Math.round(b.levels - (minH > 0 ? minH / 3.15 : 1))) : Math.max(1, Math.round(facadeH / def.floorH));
         const floorOffset = Math.floor(seeded(b.id * 29 + 8) * def.floors);
         const trimColor = new THREE.Color(def.base).multiply(tint).multiplyScalar(def.masonry ? 1.32 : 0.8);
+        const stringColor = identity.stringColour ? C(identity.stringColour) : trimColor;
+        const corniceColor = identity.corniceColour ? C(identity.corniceColour) : trimColor;
 
         edges.forEach((rawEdge, ei) => {
           if (hiddenWalls.has(`${bi}:${ei}`)) return; // drawn once, by the wall that covers it
@@ -6007,7 +6972,7 @@ export function createGame(
             shopOffset / STOREFRONT_UNITS, 0, (shopOffset + units) / STOREFRONT_UNITS, 1, shopTint,
           );
           if (facadeH > 1.2) {
-            const bays = Math.max(1, Math.round(edge.len / def.bayW));
+            const bays = Math.max(1, Math.round(edge.len / (identity.bayW ?? def.bayW)));
             const bayOffset = Math.floor(seeded(b.id * 3 + ei * 57) * def.bays);
             batchFor(facadeBatches, styleId).wall(
               edge.a, edge.b, base, wallH,
@@ -6023,10 +6988,10 @@ export function createGame(
           ];
           if (def.masonry && facadeH > 3) {
             const [sa, sb] = out(0.16);
-            trim.wall(sa, sb, base - 0.04, base + 0.34, 0, 0, 1, 1, trimColor);
+            trim.wall(sa, sb, base - 0.04, base + 0.34, 0, 0, 1, 1, stringColor);
             trim.quad(
               [edge.a[0], base + 0.34, edge.a[1]], [edge.b[0], base + 0.34, edge.b[1]],
-              [sb[0], base + 0.34, sb[1]], [sa[0], base + 0.34, sa[1]], 0, 0, 1, 1, trimColor,
+              [sb[0], base + 0.34, sb[1]], [sa[0], base + 0.34, sa[1]], 0, 0, 1, 1, stringColor,
             );
           }
           if (pitched) {
@@ -6040,14 +7005,14 @@ export function createGame(
             const depth = def.masonry ? 0.34 : 0.14;
             const band = def.masonry ? 0.95 : 0.65;
             const [ca, cb] = out(depth);
-            trim.wall(ca, cb, wallH - band, wallH - 0.06, 0, 0, 1, 1, trimColor);
+            trim.wall(ca, cb, wallH - band, wallH - 0.06, 0, 0, 1, 1, corniceColor);
             trim.quad(
               [edge.a[0], wallH - 0.06, edge.a[1]], [edge.b[0], wallH - 0.06, edge.b[1]],
-              [cb[0], wallH - 0.06, cb[1]], [ca[0], wallH - 0.06, ca[1]], 0, 0, 1, 1, trimColor,
+              [cb[0], wallH - 0.06, cb[1]], [ca[0], wallH - 0.06, ca[1]], 0, 0, 1, 1, corniceColor,
             );
             if (def.masonry) {
               const [da, db] = out(0.2);
-              trim.wall(da, db, wallH - band - 0.32, wallH - band, 0, 0, 1, 1, trimColor.clone().multiplyScalar(0.78));
+              trim.wall(da, db, wallH - band - 0.32, wallH - band, 0, 0, 1, 1, corniceColor.clone().multiplyScalar(0.78));
             }
           }
         });
@@ -6058,9 +7023,9 @@ export function createGame(
         let roofColor = pitched
           ? pick([C(0x4a423e), C(0x5a4a42), C(0x3e444a), C(0x6b5546), C(0x51473f)], seeded(b.id * 37))
           : pick([C(0x8a857e), C(0x6e6a66), C(0x7d7268), C(0x5c5a5e), C(0x948a7c)], seeded(b.id * 37));
-        if (b.roofColour) {
+        if (identity.roofColour) {
           try {
-            roofColor = new THREE.Color(b.roofColour);
+            roofColor = new THREE.Color(identity.roofColour);
           } catch {
             // Unknown colour word: keep the shingles.
           }
@@ -6104,6 +7069,7 @@ export function createGame(
             }
             if (seeded(b.id * 73) < 0.55) {
               solid.box(poly.cx + ax * ridgeHalf * 0.4, b.height + 0.45, poly.cz + az * ridgeHalf * 0.4, 0.62, 1.15, 0.62, C(0x74504a), Math.atan2(ax, az));
+              colliders.push({ x: poly.cx + ax * ridgeHalf * 0.4, z: poly.cz + az * ridgeHalf * 0.4, r: 0.42, y: b.height - 0.4, h: 1.6 });
             }
           }
         } else {
@@ -6236,27 +7202,20 @@ export function createGame(
 
         // Fire escape on the street wall of older masonry, the way Midtown wears it
         const escapeStyles = ["brick-red", "brick-brown", "brick-buff", "hotel", "theatre", "rowhouse", "brownstone", "apartment"];
-        if (!PHOTO_BUILDINGS.has(b.name ?? "") && escapeStyles.includes(styleId) && b.height > 13 && b.height < 54 && seeded(b.id * 41 + 3) < (dense ? 0.3 : 0.62)) {
-          const edge = edges.filter((e) => e.street && e.len >= 9).sort((x, y) => y.len - x.len)[0];
+        // Iron belongs to the recorded stock that wears it: pre-1966
+        // walkups, elevator houses, mixed and loft buildings. A PLUTO
+        // office, school or postwar tower no longer grows a fire escape
+        // because its brick texture happened to be on the list.
+        const escapeChance = fireEscapeChance(b.cls, b.year, b.height, styleId, dense);
+        if (escapeChance > 0 && !PHOTO_HOST_BUILDINGS.has(b.name ?? "") && seeded(b.id * 41 + 3) < escapeChance) {
+          const edge = edges.filter((e) => e.street && e.len >= 7).sort((x, y) => y.len - x.len)[0];
           if (edge) {
             const width = Math.min(8.4, edge.len * 0.6);
-            const y0 = base + 0.5;
+            // The first balcony clears a real storefront even on a low
+            // stoop or house base; the ordinary 4.7 m base is unchanged.
+            const y0 = Math.max(base + 0.5, 5.15);
             const levels = Math.floor((b.height - 2.4 - y0) / 3.1);
-            if (levels >= 2) {
-              const cx = edge.mx + edge.dx * (seeded(b.id * 43) - 0.5) * Math.max(0, edge.len - width - 2);
-              const cz = edge.mz + edge.dz * (seeded(b.id * 43) - 0.5) * Math.max(0, edge.len - width - 2);
-              const a: [number, number] = [cx - edge.dx * width / 2 + edge.nx * 0.98, cz - edge.dz * width / 2 + edge.nz * 0.98];
-              const c2: [number, number] = [cx + edge.dx * width / 2 + edge.nx * 0.98, cz + edge.dz * width / 2 + edge.nz * 0.98];
-              fireEscapeBatch.wall(a, c2, y0, y0 + levels * 3.1, 0, 0, 1, levels, WHITE);
-              fireEscapes.push({id:b.id,x:cx+edge.nx*0.98,z:cz+edge.nz*0.98,dx:edge.dx,dz:edge.dz,nx:edge.nx,nz:edge.nz,width,y0,levels,height:b.height,cx:poly.cx,cz:poly.cz,name:b.name});
-              for (let l = 0; l <= levels; l++) {
-                const y = y0 + l * 3.1 + 0.12;
-                trim.quad(
-                  [a[0] - edge.nx * 0.9, y, a[1] - edge.nz * 0.9], [c2[0] - edge.nx * 0.9, y, c2[1] - edge.nz * 0.9],
-                  [c2[0], y, c2[1]], [a[0], y, a[1]], 0, 0, 1, 1, C(0x26282e),
-                );
-              }
-            }
+            if (levels >= 1) fireEscapeSpecs.push({ b, poly, edge, width, y0, levels });
           }
         }
 
@@ -6275,6 +7234,15 @@ export function createGame(
           if (bulk && b.height > 12) {
             solid.box(bulk[0], b.height + 1.35, bulk[1], 4.4, 2.7, 3.4, new THREE.Color(def.base).multiply(tint).multiplyScalar(0.82), seeded(b.id) * 0.4);
             solid.box(bulk[0], b.height + 2.85, bulk[1], 4.7, 0.3, 3.7, C(0x3c3e42), seeded(b.id) * 0.4);
+            // Solid at roof height, like everything else drawn: the kit
+            // had no colliders at all, so the player walked through AC
+            // units and water towers (2026-12-17). Circles along the
+            // rotated footprint, span starting at the roof itself.
+            const br = seeded(b.id) * 0.4;
+            for (const along of [-1.45, 0, 1.45]) {
+              colliders.push({ x: bulk[0] + Math.cos(br) * along, z: bulk[1] - Math.sin(br) * along,
+                r: 1.72, y: b.height, h: 3.05 });
+            }
           }
           const hvacCount = poly.area > 1400 ? 4 : poly.area > 600 ? 2 : 1;
           for (let i = 0; i < hvacCount; i++) {
@@ -6282,6 +7250,11 @@ export function createGame(
             if (!p) continue;
             solid.box(p[0], b.height + 0.75, p[1], 2.6, 1.5, 1.8, C(0x8b9096), seeded(b.id + i) * 1.2);
             solid.cyl(p[0], b.height + 1.58, p[1], 0.62, 0.18, C(0x4a4e54), 14);
+            const hr = seeded(b.id + i) * 1.2;
+            for (const along of [-0.62, 0.62]) {
+              colliders.push({ x: p[0] + Math.cos(hr) * along, z: p[1] - Math.sin(hr) * along,
+                r: 0.92, y: b.height, h: 1.68 });
+            }
           }
           const oldStock = (b.year != null && b.year < 1960) || escapeStyles.includes(styleId);
           if (oldStock && b.height > 14 && b.height < 62 && poly.area > 380 && seeded(b.id * 59 + 7) < 0.42) {
@@ -6300,6 +7273,12 @@ export function createGame(
                 solid.cyl(x, y, z, 1.9, 0.09, C(0x2e2a26), 16);
               }
               solid.cone(x, deck + 4.15, z, 2.05, 1.5, C(0x4a3a30), 16);
+              // The leg square and its bracing are the obstacle at roof
+              // level; the tank hangs 2.6 m up, so no invisible cylinder
+              // wider than the legs that carry it.
+              for (const [ox, oz] of [[-1.7, -1.7], [1.7, -1.7], [-1.7, 1.7], [1.7, 1.7], [0, 0]] as [number, number][]) {
+                colliders.push({ x: x + ox, z: z + oz, r: ox === 0 ? 1.35 : 0.55, y: b.height, h: 2.7 });
+              }
             }
           }
         }
@@ -6319,9 +7298,6 @@ export function createGame(
         yield;
       }
       if (!roofBatch.empty) group.add(roofBatch.build(shared.roof, false, true));
-      if (!fireEscapeBatch.empty) {
-        group.add(fireEscapeBatch.build(shared.fireEscape, false, false));
-      }
     }
     yield;
 
@@ -6463,8 +7439,8 @@ export function createGame(
               solid.box(x, bridge.towerTop + 4.5, z, 2.2, 7, 2.2, stone, rot);
               solid.cone(x, bridge.towerTop + 9.4, z, 1.7, 3.4, stoneDark, 8);
             }
-            colliders.push({ x: at(t, -1)[0], z: at(t, -1)[1], r: 4.4, y: 0, h: bridge.towerTop });
-            colliders.push({ x: at(t, 1)[0], z: at(t, 1)[1], r: 4.4, y: 0, h: bridge.towerTop });
+            colliders.push({ x: at(t, -1)[0], z: at(t, -1)[1], r: 3.9, y: 0, h: bridge.towerTop });
+            colliders.push({ x: at(t, 1)[0], z: at(t, 1)[1], r: 3.9, y: 0, h: bridge.towerTop });
           } else {
             const legR = bridge.towerTop > 150 ? 1.7 : 1.15;
             for (const side of [-1, 1]) {
@@ -6475,7 +7451,14 @@ export function createGame(
                 const lz = z + dz * along;
                 solid.rod([lx, 0, lz], [x + dx * along * 0.45, bridge.towerTop, z + dz * along * 0.45], legR, steel);
               }
-              colliders.push({ x, z, r: 3.2, y: 0, h: bridge.towerTop });
+              // Colliders where the steel is: the base box at grade, and
+              // one circle per drawn leg rod above it. One r 3.2 circle
+              // for the pair bulged two meters sideways past the rods at
+              // walkway height — an invisible wall beside every tower
+              // whose walkway runs close to its legs.
+              colliders.push({ x, z, r: 3.4, y: 0, h: 7 });
+              for (const along of [-2.0, 2.0])
+                colliders.push({ x: x + dx * along, z: z + dz * along, r: legR + 0.3, y: 0, h: bridge.towerTop });
             }
             const levels = bridge.towerTop > 150 ? 6 : 4;
             for (let i = 1; i <= levels; i++) {
@@ -6531,18 +7514,14 @@ export function createGame(
         return scaled;
       };
       const buildingNear = (x: number, z: number, name: string) => {
+        // Named, or nothing. The fallback used to hand back the nearest
+        // footprint within 130 m, so an icon whose building had not
+        // streamed (or whose name the tile spelled differently) extruded
+        // a neighbour into the Empire State or hung museum towers on an
+        // apartment house — modeled geometry in streets it never owned.
+        void x; void z;
         const bi = data.buildings.findIndex((b) => (b.name ?? "").toLowerCase().includes(name));
-        if (bi >= 0) return { b: data.buildings[bi] as Building, poly: polys[bi] as Poly };
-        let best: { b: Building; poly: Poly } | null = null;
-        let bestD = 130;
-        polys.forEach((poly, i) => {
-          const d = Math.hypot(poly.cx - x, poly.cz - z);
-          if (d < bestD && data.buildings[i]) {
-            bestD = d;
-            best = { b: data.buildings[i] as Building, poly };
-          }
-        });
-        return best;
+        return bi >= 0 ? { b: data.buildings[bi] as Building, poly: polys[bi] as Poly } : null;
       };
 
       /** A ballpark that reads as one: wall that collides, tiered seating
@@ -6653,8 +7632,15 @@ export function createGame(
             colliders.push({ x: x + sx * 11, z: z + 106, r: 0.2, y: 0, h: 12 });
           }
           solid.box(x, 9.6, z + 95.4, 17, 1.1, 2.1, C(o.trim));
+          solid.box(x, 12.6, z + 96.82, 25.4, 3.65, 0.34, C(0x20262e));
+          for (const sx of [-1, 1]) {
+            solid.rod([x + sx * 7.6, 10.7, z + 95.4], [x + sx * 7.6, 14.25, z + 96.7], 0.13, C(0x39424a));
+            solid.rod([x + sx * 7.6, 10.7, z + 95.4], [x + sx * 11.8, 12.4, z + 96.7], 0.09, C(0x39424a));
+            solid.rod([x + sx * 4.8, 9.05, z + 96.2], [x + sx * 4.8, 8.35, z + 96.55], 0.06, C(0x22262e));
+          }
           const gateSign = textSign([o.name], 25, 3.4, o.signBg, o.signFg);
           gateSign.position.set(x, 12.6, z + 97.2); group.add(gateSign);
+          solid.box(x, 8.35, z + 96.5, 13.8, 1.68, 0.22, C(0x20262e));
           const gateSub = textSign([o.gate], 13.5, 1.5, "#101820", "#ffffff");
           gateSub.position.set(x, 8.35, z + 96.8); group.add(gateSub);
           for (let tx2 = -5; tx2 <= 5; tx2 += 2.5) {
@@ -6665,8 +7651,13 @@ export function createGame(
           for (let tz2 = 62; tz2 <= 92; tz2 += 6) glowSolid.box(x, 4.85, z + tz2, 3.2, 0.12, 0.7, C(0xfff0d0));
           for (const sx of [-1, 1]) {
             if (o.name !== "CITI FIELD") {
-              const blade = textSign([o.name], 7.5, 1.15, o.signBg, o.signFg);
-              blade.position.set(x + sx * 10.5, 7.6, z + 101); blade.rotation.y = sx * Math.PI / 2; group.add(blade);
+              // Stadium scale, not street-spanning: 2.4 m of blade on
+              // brackets from the gate wall, name stacked to fit it.
+              const blade = textSign(o.name.split(" "), 2.4, 1.35, o.signBg, o.signFg, undefined, true);
+              blade.position.set(x + sx * 10.5, 7.6, z + 97.15); blade.rotation.y = sx * Math.PI / 2; group.add(blade);
+              solid.box(x + sx * 10.5, 7.6, z + 95.82, 0.22, 1.55, 0.14, C(0x22262e));
+              for (const y of [6.82, 8.38]) solid.rod([x + sx * 10.5, y, z + 95.8], [x + sx * 10.5, y, z + 98.22], 0.055, C(0x22262e));
+              solid.rod([x + sx * 10.5, 9.05, z + 95.8], [x + sx * 10.5, 8.38, z + 98.05], 0.045, C(0x22262e));
             }
             for (const [tz2, label] of [[70, sx < 0 ? "HOT DOGS" : "TEAM STORE"], [84, sx < 0 ? "PEANUTS · DRINKS" : "TICKETS"]] as [number, string][]) {
               solid.box(x + sx * 6.65, 2.1, z + tz2, 0.7, 4.2, 7.5, C(0x2c3038));
@@ -6677,6 +7668,8 @@ export function createGame(
               stand.position.set(x + sx * 6.05, 3.85, z + tz2); stand.rotation.y = sx < 0 ? Math.PI / 2 : -Math.PI / 2; group.add(stand);
             }
           }
+          solid.rod([x - 7.15, 5.25, z + 60], [x + 7.15, 5.25, z + 60], 0.07, C(0x39424a));
+          for (const sx of [-1, 1]) solid.rod([x + sx * 4.4, 5.25, z + 60], [x + sx * 4.4, 4.95, z + 60], 0.045, C(0x22262e));
           const insideSign = textSign([o.name, "Field this way · game presentation"], 10, 1.8, o.signBg, o.signFg);
           insideSign.position.set(x, 4.1, z + 60); insideSign.rotation.y = Math.PI; group.add(insideSign);
         }
@@ -6697,8 +7690,11 @@ export function createGame(
             solid.rod([x - 122, 0, z + sz * 11], [x - 122, 13, z + sz * 11], 0.09, C(0x9aa2aa));
             glowSolid.box(x - 122, 11.8, z + sz * 11 + 1.5, 0.08, 1.7, 3, C(o.accent));
             colliders.push({ x: x - 122, z: z + sz * 11, r: 0.2, y: 0, h: 12 });
-            const blade = textSign([o.name], 7.5, 1.15, o.signBg, o.signFg);
-            blade.position.set(x - 117, 7.6, z + sz * 10.5); group.add(blade);
+            const blade = textSign(o.name.split(" "), 2.4, 1.35, o.signBg, o.signFg, undefined, true);
+            blade.position.set(x - 113.55, 7.6, z + sz * 10.5); group.add(blade);
+            solid.box(x - 112.22, 7.6, z + sz * 10.5, 0.14, 1.55, 0.22, C(0x22262e));
+            for (const y of [6.82, 8.38]) solid.rod([x - 112.2, y, z + sz * 10.5], [x - 114.62, y, z + sz * 10.5], 0.055, C(0x22262e));
+            solid.rod([x - 112.2, 9.05, z + sz * 10.5], [x - 114.45, 8.38, z + sz * 10.5], 0.045, C(0x22262e));
             for (const [tx2, label] of [[-78, sz < 0 ? "HOT DOGS" : "TEAM STORE"], [-94, sz < 0 ? "DRINKS" : "TICKETS"]] as [number, string][]) {
               solid.box(x + tx2, 2.1, z + sz * 6.65, 7.5, 4.2, 0.7, C(0x2c3038));
               glowSolid.box(x + tx2, 1.9, z + sz * 6.25, 6.6, 2.7, 0.18, C(0x8a6a42));
@@ -6709,8 +7705,15 @@ export function createGame(
             }
           }
           solid.box(x - 111.8, 9.6, z, 2.1, 1.1, 17, C(o.trim));
+          solid.box(x - 113.82, 12.6, z, 0.34, 3.65, 25.4, C(0x20262e));
+          for (const sz of [-1, 1]) {
+            solid.rod([x - 111.8, 10.7, z + sz * 7.6], [x - 113.7, 14.25, z + sz * 7.6], 0.13, C(0x39424a));
+            solid.rod([x - 111.8, 10.7, z + sz * 7.6], [x - 113.7, 12.4, z + sz * 11.8], 0.09, C(0x39424a));
+            solid.rod([x - 112.6, 9.05, z + sz * 4.8], [x - 113.1, 8.35, z + sz * 4.8], 0.06, C(0x22262e));
+          }
           const gateSign = textSign([o.name], 25, 3.4, o.signBg, o.signFg);
           gateSign.position.set(x - 114.2, 12.6, z); gateSign.rotation.y = -Math.PI / 2; group.add(gateSign);
+          solid.box(x - 113.1, 8.35, z, 0.22, 1.68, 15.3, C(0x20262e));
           const gateSub = textSign([westName], 15, 1.5, "#101820", "#ffffff");
           gateSub.position.set(x - 113.4, 8.35, z); gateSub.rotation.y = -Math.PI / 2; group.add(gateSub);
           for (let tz2 = -5; tz2 <= 5; tz2 += 2.5) {
@@ -6719,6 +7722,8 @@ export function createGame(
             colliders.push({ x: x - 107, z: z + tz2, r: 0.38, y: 0, h: 1.2 });
           }
           for (let tx2 = -104; tx2 <= -68; tx2 += 6) glowSolid.box(x + tx2, 4.85, z, 0.7, 0.12, 3.2, C(0xfff0d0));
+          solid.rod([x - 66, 5.25, z - 7.15], [x - 66, 5.25, z + 7.15], 0.07, C(0x39424a));
+          for (const sz of [-1, 1]) solid.rod([x - 66, 5.25, z + sz * 4.4], [x - 66, 4.95, z + sz * 4.4], 0.045, C(0x22262e));
           const inside = textSign([o.name, "Field this way · game presentation"], 10, 1.8, o.signBg, o.signFg);
           inside.position.set(x - 66, 4.1, z); inside.rotation.y = -Math.PI / 2; group.add(inside);
         }
@@ -6855,12 +7860,18 @@ export function createGame(
         const { x, z } = anchor;
         if (anchor.id === "vessel") {
           // The Vessel: a copper honeycomb of stairs, widening as it rises,
-          // walkable around and under its edge.
+          // walkable around and under its edge. Under means under: the
+          // first ring used to hang at 2.2 m with platforms at head
+          // height and colliders on only every fourth segment, so the
+          // player clipped straight through legs, ring and platforms.
+          // The honeycomb now starts with real clearance (ring underside
+          // past a raised hand) and every drawn leg is solid, so walking
+          // in to the base disc passes between legs, never through one.
           const copper = C(0x9a5a3c);
           const copperDark = C(0x6e3f2a);
           const levels = 8;
           for (let level = 0; level < levels; level++) {
-            const y = 2.2 + level * 5.4;
+            const y = 3.6 + level * 5.2;
             const r = 13.5 + level * 1.55;
             const segs = 16;
             for (let i = 0; i < segs; i++) {
@@ -6877,12 +7888,12 @@ export function createGame(
               }
               if (level + 1 < levels && i % 2 === level % 2) {
                 const [nx2, nz2] = p(a2, r + 1.55);
-                solid.rod([x0, y, z0], [nx2, y + 5.4, nz2], 0.42, copper);
-                solid.rod([x0, y + 1.1, z0], [nx2, y + 6.5, nz2], 0.1, copperDark);
+                solid.rod([x0, y, z0], [nx2, y + 5.2, nz2], 0.42, copper);
+                solid.rod([x0, y + 1.1, z0], [nx2, y + 6.3, nz2], 0.1, copperDark);
               }
               if (level === 0 && i % 2 === 0) {
                 solid.rod([x0, 0, z0], [x0, y, z0], 0.5, copperDark);
-                if (i % 4 === 0) colliders.push({ x: x0, z: z0, r: 1.1, y: 0, h: 8 });
+                colliders.push({ x: x0, z: z0, r: 0.62, y: 0, h: y });
               }
             }
           }
@@ -7105,8 +8116,11 @@ export function createGame(
             solid.rod([x + sx * 10.8, 15.7, z + 103], [x + sx * 10.8, 21.5, z + 103], 0.08, C(0x9aa2aa));
             glowSolid.box(x + sx * 10.8 + 1.7, 20.4, z + 103, 3.4, 1.9, 0.1, C(sx < 0 ? 0x2b6cb0 : 0xd96a1e));
             colliders.push({ x: x + sx * 10.8, z: z + 103, r: 1.7, y: 0, h: 15 });
-            const blade = textSign(["ENTRANCE"], 8.5, 1.5, "#d96a1e", "#ffffff");
-            blade.position.set(x + sx * 10.8, 8.6, z + 108.9); blade.rotation.y = Math.PI / 2; group.add(blade);
+            const blade = textSign(["ENTRANCE"], 2.6, 0.92, "#d96a1e", "#ffffff");
+            blade.position.set(x + sx * 10.8, 8.6, z + 105.75); blade.rotation.y = Math.PI / 2; group.add(blade);
+            solid.box(x + sx * 10.8, 8.6, z + 104.32, 0.24, 1.2, 0.14, C(0x22262e));
+            for (const y of [8.05, 9.15]) solid.rod([x + sx * 10.8, y, z + 104.3], [x + sx * 10.8, y, z + 106.92], 0.055, C(0x22262e));
+            solid.rod([x + sx * 10.8, 9.85, z + 104.3], [x + sx * 10.8, 9.15, z + 106.75], 0.045, C(0x22262e));
           }
           solid.box(x, 15.9, z + 103, 24.5, 0.55, 0.7, C(0x2c4a62));
           solid.box(x, 10.9, z + 103, 24.5, 0.4, 0.55, C(0x2c4a62));
@@ -7161,6 +8175,8 @@ export function createGame(
                 [q[0] + nx * side * 0.62, q[1] - 0.3, q[2] + nz * side * 0.62], 0.1, woodDark);
               solid.rod([pt[0] + nx * side * 0.62, pt[1] - 0.3, pt[2] + nz * side * 0.62],
                 [q[0] + nx * side, 0, q[2] + nz * side], 0.1, wood);
+              // Every bent post is solid where it meets the ground.
+              colliders.push({ x: pt[0] + nx * side, z: pt[2] + nz * side, r: 0.3, y: 0, h: 3.2 });
             }
             for (const f of [0.3, 0.62, 0.9]) {
               solid.rod([pt[0] - nx * 1.5, pt[1] * f, pt[2] - nz * 1.5],
@@ -7169,7 +8185,7 @@ export function createGame(
           });
           // Station: platform at train height, roof, stairs down east
           solid.box(666.5, 5.85, 20451, 24, 0.5, 5.4, timber);
-          for (let sx = 656; sx <= 678; sx += 4) solid.rod([sx, 0, 20453], [sx, 5.7, 20453], 0.18, woodDark);
+          for (let sx = 656; sx <= 678; sx += 4) { solid.rod([sx, 0, 20453], [sx, 5.7, 20453], 0.18, woodDark); colliders.push({ x: sx, z: 20453, r: 0.3, y: 0, h: 5.7 }); }
           for (let k = 0; k < 14; k++) {
             solid.box(678.6 + k * 1.12, 6.1 - (k + 0.5) * (6.1 / 14), 20451, 1.15, 0.28, 5, timber);
           }
@@ -7275,15 +8291,19 @@ export function createGame(
           wsign.position.set(x, 6.4, z + 8.4); group.add(wsign);
           const tsign = textSign(["TICKETS","Walk to the platform to ride"], 3.4, 0.95, "#c43a32", "#ffffff");
           tsign.position.set(x + 10.5, 4.9, z + 8.6); group.add(tsign);
+          for (const px of [9.1, 11.9]) solid.rod([x + px, 4.05, z + 8.45], [x + px, 4.55, z + 8.45], 0.055, steelDark);
           for (const px of [-4.4, 4.4]) solid.rod([x+px,0,z+8.4],[x+px,6.2,z+8.4],0.09,steelDark);
-          colliders.push({ x: x - 13, z: z - 3.4, r: 1.6, y: 0, h: 20 }, { x: x + 13, z: z - 3.4, r: 1.6, y: 0, h: 20 },
-            { x: x + 10.5, z: z + 7, r: 2.4, y: 0, h: 5 });
+          // All four legs, not the back pair only, plus the booth.
+          for (const sx of [-13, 13]) for (const zo of [-3.4, 3.4])
+            colliders.push({ x: x + sx, z: z + zo, r: 1.25, y: 0, h: 12 });
+          colliders.push({ x: x + 10.5, z: z + 7, r: 2.4, y: 0, h: 5 });
         } else if (anchor.id === "parachute") {
           const red = C(0xb03a30);
           const redDark = C(0x7e2a24);
           for (let i = 0; i < 4; i++) {
             const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
             solid.rod([x + Math.cos(a) * 9, 0, z + Math.sin(a) * 9], [x + Math.cos(a) * 2.2, 72, z + Math.sin(a) * 2.2], 0.55, red);
+            colliders.push({ x: x + Math.cos(a) * 9, z: z + Math.sin(a) * 9, r: 0.72, y: 0, h: 14 });
           }
           for (let level = 1; level <= 6; level++) {
             const y = level * 12;
@@ -7305,7 +8325,8 @@ export function createGame(
           }
           solid.cyl(x, 78, z, 3.2, 7, red, 14);
           glowSolid.sphere(x, 84, z, 1.3, C(0xff5a4e));
-          colliders.push({ x, z, r: 6, y: 0, h: 76 });
+          // No center circle: the legs are the structure at grade, and
+          // a six-meter invisible cylinder was a wall around nothing.
         } else if (anchor.id === "union-square") {
           // Union Square Park over its mapped lawns and paths: the oval
           // fence, Washington on his horse at the south end, Lincoln and
@@ -7389,6 +8410,95 @@ export function createGame(
           solid.add(cube, C(0x17181c), matrix);
           solid.cyl(x, 0.45, z, 0.55, 0.7, C(0x2c2e33), 14);
           colliders.push({ x, z, r: 1.7, y: 0, h: 4.5 });
+        } else if (anchor.id === "amnh") {
+          // The Rose Center at the mapped Hayden node: a glass cube with
+          // the planetarium sphere inside it, over the real complex
+          // footprint the tile now carries again. Bounded merged rods and
+          // one transparent box; no new textures, no phone peak.
+          //
+          // Everything here is footprint-framed and containment-checked.
+          // The towers used to stand at axis-aligned bounding-box
+          // coordinates (maxX - 13, cz +/- 58) on a rotated, irregular
+          // 224-point complex, which put a 40 m stone tower in the middle
+          // of Central Park West at 81st (2026-12-17 screenshot). A
+          // bounding box is not a building: candidates are sampled
+          // inside the footprint with real clearance from every wall,
+          // boxes turn to the footprint's own grid, and a piece that
+          // cannot be verified inside is omitted, never parked in a road.
+          const found = buildingNear(x, z, "american museum of natural history");
+          let gx = 1, gz = 0; // footprint grid direction (its longest wall)
+          if (found) {
+            let longest = 0;
+            const pts = found.poly.pts;
+            for (let i = 0; i < pts.length; i++) {
+              const q = pts[i] as [number, number], r = pts[(i + 1) % pts.length] as [number, number];
+              const len = Math.hypot(r[0] - q[0], r[1] - q[1]);
+              if (len > longest) { longest = len; gx = (r[0] - q[0]) / len; gz = (r[1] - q[1]) / len; }
+            }
+          }
+          const rot = Math.atan2(-gz, gx);
+          const local = (u: number, v: number): [number, number] =>
+            [x + gx * u - gz * v, z + gz * u + gx * v];
+          const glass = new THREE.Mesh(new THREE.BoxGeometry(36, 38, 36),
+            new THREE.MeshStandardMaterial({ color: 0x9fc4d8, transparent: true, opacity: 0.16,
+              roughness: 0.12, metalness: 0.1, side: THREE.DoubleSide, depthWrite: false }));
+          glass.position.set(x, 19, z); glass.rotation.y = rot;
+          group.add(glass); ownedMats.push(glass.material as THREE.Material);
+          const steel = C(0x8b959c);
+          for (let o = -18; o <= 18; o += 6) {
+            for (const v of [-18, 18]) { const [px, pz] = local(o, v); solid.rod([px, 0, pz], [px, 38, pz], Math.abs(o) === 18 ? 0.22 : 0.1, steel); }
+            for (const u of [-18, 18]) { const [px, pz] = local(u, o); solid.rod([px, 0, pz], [px, 38, pz], Math.abs(o) === 18 ? 0.22 : 0.1, steel); }
+          }
+          for (let y = 0; y <= 38; y += 6.33) {
+            const c = [local(-18, -18), local(18, -18), local(18, 18), local(-18, 18)];
+            for (let i = 0; i < 4; i++) {
+              const q = c[i] as [number, number], r = c[(i + 1) % 4] as [number, number];
+              solid.rod([q[0], y, q[1]], [r[0], y, r[1]], 0.12, steel);
+            }
+          }
+          solid.sphere(x, 21, z, 13.2, C(0xd8dee6));
+          solid.sphere(x, 21, z, 13.35, C(0x31556b), 0.08); // equator band
+          for (const [ou, ov] of [[-9, -9], [9, -9], [-9, 9], [9, 9]] as [number, number][]) {
+            const [px, pz] = local(ou, ov), [qx, qz] = local(ou * 0.45, ov * 0.45);
+            solid.rod([px, 0, pz], [qx, 11, qz], 0.4, C(0x6d767e));
+          }
+          solid.cyl(x, 0.4, z, 15, 0.8, C(0x8d867c), 24);
+          if (found) {
+            const poly = found.poly;
+            // Sampled ground the museum actually owns, with clearance.
+            const owned = (clearance: number) => {
+              const out: [number, number][] = [];
+              for (let px = poly.minX + 2; px <= poly.maxX; px += 4)
+                for (let pz = poly.minZ + 2; pz <= poly.maxZ; pz += 4)
+                  if (pointInBuilding(px, pz, poly) && closestOnBuilding(px, pz, poly).dist >= clearance)
+                    out.push([px, pz]);
+              return out;
+            };
+            const cornersIn = (cx2: number, cz2: number, hu: number, hv: number) =>
+              ([[-hu, -hv], [hu, -hv], [hu, hv], [-hu, hv]] as [number, number][]).every(([u, v]) =>
+                pointInBuilding(cx2 + gx * u - gz * v, cz2 + gz * u + gx * v, poly));
+            // Stone towers on the Central Park West (east) front, to
+            // OSM's 46 m: the easternmost owned ground in the north and
+            // south reaches, whole 15 m square verified inside.
+            const towerGround = owned(8.5).filter(([px, pz]) => cornersIn(px, pz, 7.5, 7.5));
+            for (const reach of [-1, 1]) {
+              const cands = towerGround
+                .filter(([, pz]) => reach < 0 ? pz < poly.cz - 24 : pz > poly.cz + 24)
+                .sort((q, r) => r[0] - q[0]);
+              const spot = cands[0];
+              if (!spot) continue;
+              solid.box(spot[0], 20, spot[1], 15, 40, 15, C(0xb8a888), rot);
+              solid.cone(spot[0], 43.5, spot[1], 10.5, 7, C(0x4a4038), 4);
+            }
+            // Central pavilion roof only where the complex can carry it.
+            const pav = owned(13)
+              .filter(([px, pz]) => cornersIn(px, pz, 20, 13))
+              .sort((q, r) => Math.hypot(q[0] - poly.cx, q[1] - poly.cz) - Math.hypot(r[0] - poly.cx, r[1] - poly.cz))[0];
+            if (pav) {
+              solid.box(pav[0], 29, pav[1], 40, 6, 26, C(0xa89880), rot);
+              solid.cone(pav[0], 35.5, pav[1], 15, 7, C(0x5a4a3c), 4);
+            }
+          }
         } else if (anchor.id === "unisphere") {
           const steel = C(0xaeb8c0);
           const steelDark = C(0x77828c);
@@ -7466,12 +8576,24 @@ export function createGame(
     };
 
     // --- real landmark facades ---------------------------------------------------
-    // Freely licensed photographs of the actual fronts (see landmarks.ts),
-    // perspective-rectified and pinned to the wall OpenStreetMap maps. A
+    // Thirty-eight curated photographs (see landmarks.ts; St. James and
+    // the Marquis keep procedural fronts), pinned to the wall OpenStreetMap
+    // maps at their files' own aspect. A
     // theatre front is often three collinear footprint edges, so the street
     // edges facing the named road are merged into one front first.
     const streetFront = (bi: number, road: string) => {
       let edges = (buildingEdges[bi] ?? []).filter((e) => e.street && e.roadName === road);
+      // The named road out of the wall, even when the wall failed the
+      // street test: the Apollo's West 125th front sits 15.3 m from
+      // the centerline against a 15.1 m threshold, so the only
+      // "street" edge left was its West 126th back wall and the
+      // photograph mounted behind the building (2026-12-17, "apollo
+      // does not have an image"). Same addressed-wall rule the
+      // storefront solver learned at 526 Amsterdam: the road must lie
+      // straight out of the wall, within a wide avenue's reach. A
+      // side wall, whose nearest road is sideways, never qualifies.
+      if (!edges.length) edges = (buildingEdges[bi] ?? []).filter((e) =>
+        e.roadName === road && e.roadOut > 2 && e.roadDist <= 30);
       if (!edges.length) edges = (buildingEdges[bi] ?? []).filter((e) => e.street);
       if (!edges.length) return null;
       const main = [...edges].sort((a, b) => b.len - a.len)[0];
@@ -7501,11 +8623,28 @@ export function createGame(
         const bi = data.buildings.findIndex((b) => b.name === facade.building);
         if (bi < 0) continue; // the map changed; no building, no photograph
         const front = streetFront(bi, facade.road);
-        if (!front || front.span < 6) continue;
-        const width = facade.width ?? front.span;
-        const along = facade.along ?? 0;
-        const x = front.cx + front.rx * along + front.nx * 0.24;
-        const z = front.cz + front.rz * along + front.nz * 0.24;
+        if (!front || front.span < 4.5) continue;
+        const host = data.buildings[bi];
+        if (!host) continue;
+        // Desired registry size is a ceiling, never a shape. The old
+        // plane was exactly registry width x height, so a 1.17-aspect
+        // Grand Central street scene could be stretched to 2.67 and a
+        // portrait theatre squeezed just as badly. Fit inside the
+        // measured wall and roof, preserve the file aspect, and mount
+        // nothing if the mapped host cannot carry a readable front.
+        const fit = fitPhotoFront({
+          aspect: facade.aspect,
+          width: facade.width,
+          height: facade.height,
+          y0: facade.y0,
+          along: facade.along,
+          span: front.span,
+          buildingHeight: host.height,
+          overhang: facade.overhang,
+        });
+        if (!fit) continue;
+        const x = front.cx + front.rx * fit.along + front.nx * 0.24;
+        const z = front.cz + front.rz * fit.along + front.nz * 0.24;
         // Never bind a plane to a texture that has not decoded: that is
         // exactly how the Apollo became a black monolith. Every landmark
         // starts as a detailed named procedural front and only swaps to
@@ -7513,9 +8652,15 @@ export function createGame(
         // tile asks for the half-size photograph only — updatePhotoFronts
         // earns the original back when the player is close enough to see it.
         const fallback = landmarkFallbackTexture(facade.building);
+        const crop = squareTextureCrop(fit.width / fit.height);
+        fallback.wrapS = fallback.wrapT = THREE.ClampToEdgeWrapping;
+        fallback.repeat.set(crop.repeatX, crop.repeatY);
+        fallback.offset.set(crop.offsetX, crop.offsetY);
+        fallback.needsUpdate = true;
         const mat = new THREE.MeshBasicMaterial({ map: fallback });
         const photoFront: PhotoFrontRuntime = {
           building: facade.building,
+          place: facade.place ?? facade.building,
           image: facade.image,
           imageHalf: facade.imageHalf,
           mat,
@@ -7524,8 +8669,9 @@ export function createGame(
           z,
           dx: front.rx,
           dz: front.rz,
-          halfWidth: width / 2,
-          height: facade.height,
+          halfWidth: fit.width / 2,
+          y0: fit.y0,
+          height: fit.height,
           tier: "fallback",
           loading: null,
           wantFull: false,
@@ -7535,23 +8681,42 @@ export function createGame(
           failedAt: { half: -Infinity, full: -Infinity },
         };
         photoFronts.push(photoFront);
+        // Registered before the tile installs, so a cache sweep from a
+        // neighbouring unload can never free the picture this front is
+        // already wearing while its tile is still being built.
+        activePhotoFronts.add(photoFront);
         loadPhotoTier(photoFront, "half");
         mat.color.set(mode === "dusk" ? 0xc6cde0 : 0xffffff);
         photoMats.push(mat);
         ownedMats.push(mat);
-        const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, facade.height), mat);
-        mesh.position.set(x, (facade.y0 ?? 0) + facade.height / 2, z);
+        const mesh = new THREE.Mesh(new THREE.PlaneGeometry(fit.width, fit.height), mat);
+        mesh.position.set(x, fit.y0 + fit.height / 2, z);
         mesh.rotation.y = Math.atan2(front.nx, front.nz);
         group.add(mesh);
       }
     }
+
+    // No automatic Commons photo fronts. The strict-matched record
+    // already dressed the building above (material/style/colour ahead
+    // of PLUTO, credit and link in About); the street-scene photograph
+    // itself sat 0.16 m proud of the wall — exactly the string-course
+    // plane, behind 0.22 m building parts and 0.34 m cornices — so it
+    // z-fought the trim while stretching people, cars and neighbours
+    // across the facade. The thirty-eight curated fronts above are
+    // the only photographs on walls, at 0.24 m, behind the
+    // 0.27 m storefront planes.
 
     yield;
 
     // Exact allocated front/entrance centers, shared with the label pass.
     // A pill computed independently can float over blank wall or asphalt
     // even when the shop itself was built somewhere else.
+    const builtFronts: TileRuntime["fronts"] = [];
     const frontAnchors = new Map<number, { x: number; z: number; nx: number; nz: number; width: number }>();
+    /** Upper-floor office tenants: no drawn front, no place anchor. */
+    const unfrontedTenants = new Set<number>();
+    /** Standing information kiosks/boards, placed after the fronts. */
+    const informationAnchors = new Map<number, { x: number; z: number; nx: number; nz: number; width: number }>();
 
     // --- brand-true storefronts ----------------------------------------------------
     // Every chain the map puts on these blocks, in its own colors and
@@ -7565,12 +8730,17 @@ export function createGame(
         // Interior tenants belong to their host however deep inside it
         // they sit. A 72 m cutoff sent Grand Central's Oyster Bar to a
         // synthetic street point instead of the terminal wall.
-        if (hostIndex != null && hit && hit.edge.len >= 4.2) return hit;
+        // A small host is still the host. JCDecaux's own mapped kiosk
+        // wall is 3.1 m; rejecting it as too short invented a synthetic
+        // 10 m front standing off the kiosk in the sidewalk, open at
+        // the back (2026-12-17). The solver compresses a front to a
+        // short wall honestly, so anything it can use stays home.
+        if (hostIndex != null && hit && hit.edge.len >= 2.4) return { ...hit, synthetic: false };
         if ((!hit || hit.edge.len < 4.2 || hit.dist > 72) && hostIndex != null) {
           const any = nearestEdge(place.x, place.z);
           if (any && any.edge.len >= 4.2 && any.dist <= 72) hit = any;
         }
-        if (hit && hit.edge.len >= 4.2 && hit.dist <= 72) return hit;
+        if (hit && hit.edge.len >= 4.2 && hit.dist <= 72) return { ...hit, synthetic: false };
         const at = tileStreetPoint(place.x, place.z);
         const road = nearestSegment(at.x, at.z, (q) => !PED_CLASSES.has(q.cls) && q.ay < 3 && q.by < 3);
         let nx = road ? road.x - at.x : 0, nz = road ? road.z - at.z : 1;
@@ -7581,33 +8751,92 @@ export function createGame(
           len: 10, dx: nz, dz: -nx, nx, nz, mx: at.x, mz: at.z,
           street: true, roadName: road?.seg.name ?? null, roadDist: 0, roadOut: 1,
         };
-        return { edge, building: hostIndex ?? 0, x: at.x, z: at.z, dist: 0 };
+        return { edge, building: hostIndex ?? 0, x: at.x, z: at.z, dist: 0, synthetic: true };
       };
       const batches = new Map<string, { batch: QuadBatch; brand: BrandDef }>();
-      const placed: { x: number; z: number; w: number; nx: number; nz: number; back: number }[] = [];
       const modeledLandmarkPlace = (name: string) =>
-        /^(madison square garden|penn station|pennsylvania station|new york penn station|grand central( terminal| station)?|yankee stadium|citi field)$/i.test(name.trim());
-      // Non-overlapping frontage, allocated: a front that hides another
-      // shop's name is a dropped shop with extra steps (Aerie read "aer"
-      // behind American Eagle). Try the street wall, then the host's other
-      // walls, narrowing before ever moving far; two fronts on like-facing
-      // walls must clear each other's full widths.
-      const allocateFront = (place: { x: number; z: number; address?: string | null }, hostIndex: number | undefined, preferred: number) => {
-        const hit = storefrontHit(place, hostIndex);
-        const streetKey = (v?: string | null) => (v ?? "").toLowerCase()
-          .replace(/^\d+[a-z]?(?:-\d+)?\s+/, "").replace(/\b(st|street)\b/g, "street")
-          .replace(/\b(ave|av|avenue)\b/g, "avenue").replace(/\b(blvd|boulevard)\b/g, "boulevard")
-          .replace(/\b(pl|place)\b/g, "place").replace(/\b(rd|road)\b/g, "road")
-          .replace(/[^a-z0-9]+/g, " ").trim();
-        const wantedStreet = streetKey(place.address);
+        /^(madison square garden|penn station|pennsylvania station|new york penn station|grand central( terminal| station)?|yankee stadium|citi field|empire state building|american museum of natural history|hayden planetarium)$/i.test(name.trim());
+      // Candidate walls for the frontage solver in storefronts.ts. The
+      // solver owns assignment, order, widths and intervals; this tile
+      // code owns only local truth: which walls are honest, which street
+      // the address names, which way its numbers run, and which metres a
+      // modeled entrance has already claimed.
+      const blockedFrontageCache = new Map<Edge, [number, number][]>();
+      const blockedFrontage = (edge: Edge): [number, number][] => {
+        const cached = blockedFrontageCache.get(edge);
+        if (cached) return cached;
+        const intervals: [number, number][] = [];
+        let start: number | null = null;
+        const step = 0.2;
+        for (let s = 0; s <= edge.len + step / 2; s += step) {
+          const at = Math.min(edge.len, s);
+          const blocked = modeledClearZone(
+            edge.a[0] + edge.dx * at + edge.nx * 0.27,
+            edge.a[1] + edge.dz * at + edge.nz * 0.27,
+            0.5,
+          );
+          if (blocked && start == null) start = Math.max(0, at - step / 2);
+          if ((!blocked || at >= edge.len) && start != null) {
+            intervals.push([start, Math.min(edge.len, at + (blocked ? 0 : step / 2))]);
+            start = null;
+          }
+        }
+        blockedFrontageCache.set(edge, intervals);
+        return intervals;
+      };
+      const addressDirectionCache = new Map<string, number>();
+      const tileAddressDirection = (edge: Edge, wantedStreet: string): number => {
+        if (!wantedStreet) return 0;
+        const key = `${wantedStreet}|${edge.a[0].toFixed(1)},${edge.a[1].toFixed(1)}|${edge.b[0].toFixed(1)},${edge.b[1].toFixed(1)}`;
+        const cached = addressDirectionCache.get(key);
+        if (cached != null) return cached;
+        // Prove the direction from the tile's own addressed places on
+        // this street, not from a borough-wide guess. Manhattan avenues,
+        // cross streets either side of Fifth, Queens hyphenated numbers
+        // and Brooklyn diagonals all answer the same regression.
+        const samples: { s: number; n: number }[] = [];
+        for (const place of data.places) {
+          if (frontageStreetKey(place.address) !== wantedStreet) continue;
+          const n = frontageAddressNumber(place.address);
+          if (n == null || Math.hypot(place.x - edge.mx, place.z - edge.mz) > 430) continue;
+          const s = (place.x - edge.a[0]) * edge.dx + (place.z - edge.a[1]) * edge.dz;
+          const off = Math.abs((place.x - edge.a[0]) * edge.nx + (place.z - edge.a[1]) * edge.nz);
+          if (s < -280 || s > edge.len + 280 || off > 58) continue;
+          samples.push({ s, n });
+        }
+        let direction = 0;
+        if (samples.length >= 3 && new Set(samples.map((q) => q.n)).size >= 3) {
+          const meanS = samples.reduce((t, q) => t + q.s, 0) / samples.length;
+          const meanN = samples.reduce((t, q) => t + q.n, 0) / samples.length;
+          let covariance = 0, varS = 0, varN = 0;
+          for (const q of samples) {
+            covariance += (q.s - meanS) * (q.n - meanN);
+            varS += (q.s - meanS) ** 2;
+            varN += (q.n - meanN) ** 2;
+          }
+          const correlation = varS > 0 && varN > 0 ? covariance / Math.sqrt(varS * varN) : 0;
+          if (Math.abs(correlation) >= 0.32) direction = Math.sign(correlation);
+        }
+        addressDirectionCache.set(key, direction);
+        return direction;
+      };
+      const frontageCandidates = (
+        place: Place,
+        hostIndex: number | undefined,
+        hit: ReturnType<typeof storefrontHit>,
+      ): FrontageCandidate[] => {
+        const wantedStreet = frontageStreetKey(place.address);
         const addressPenalty = (e: Edge) => !wantedStreet || !e.roadName ? 0
-          : streetKey(e.roadName) === wantedStreet || wantedStreet.includes(streetKey(e.roadName)) ? -90 : 42;
-        const candidates: { edge: Edge; penalty: number }[] = [{ edge: hit.edge, penalty: addressPenalty(hit.edge) }];
-        const hostEdges = [...(hostIndex != null ? buildingEdges[hostIndex] ?? [] : [])]
-          .sort((a, b) => addressPenalty(a) - addressPenalty(b) || Number(b.street) - Number(a.street) || b.len - a.len).slice(0, 10);
+          : frontageStreetKey(e.roadName) === wantedStreet || wantedStreet.includes(frontageStreetKey(e.roadName)) ? -90 : 42;
+        const raw: { edge: Edge; penalty: number }[] = [{ edge: hit.edge, penalty: addressPenalty(hit.edge) }];
+        const effectiveHost = hostIndex ?? (hit.synthetic ? undefined : hit.building);
+        const hostEdges = [...(effectiveHost != null ? buildingEdges[effectiveHost] ?? [] : [])]
+          .sort((a, b) => addressPenalty(a) - addressPenalty(b) || Number(b.street) - Number(a.street) || b.len - a.len)
+          .slice(0, 14);
         for (const e of hostEdges) {
-          if (Math.hypot(e.mx - hit.edge.mx, e.mz - hit.edge.mz) < 0.5) continue;
-          candidates.push({ edge: e, penalty: (e.street ? 16 : 90) + addressPenalty(e) });
+          if (raw.some((c) => Math.hypot(c.edge.mx - e.mx, c.edge.mz - e.mz) < 0.5 &&
+              c.edge.nx * e.nx + c.edge.nz * e.nz > 0.99)) continue;
+          raw.push({ edge: e, penalty: (e.street ? 16 : 90) + addressPenalty(e) + 6 });
         }
         // A shopfront belongs on a street wall of its own building.
         // Side and rear walls made Metropolitan Bar stand sideways
@@ -7623,95 +8852,42 @@ export function createGame(
         // road is sideways, does not.
         const addressedFrontage = (e: Edge) =>
           addressPenalty(e) < 0 && e.roadDist <= 30 && e.roadOut > 2;
-        if (candidates.some((c) => c.edge.street || addressedFrontage(c.edge))) {
-          for (let i = candidates.length - 1; i >= 0; i--) {
-            const edge = candidates[i]?.edge;
-            if (!edge?.street && !(edge && addressedFrontage(edge))) candidates.splice(i, 1);
-          }
-        }
-        // Oriented footprints, not center distance. The old 2.6 m rule
-        // for differently angled fronts let an unbacked corner shop
-        // volume cross Mimi's Pizza and eat its sign. A backed front is
-        // only its painted plane and entry; an unbacked one carries the
-        // full depth of the volume that will actually be drawn.
-        type FrontFootprint = { x: number; z: number; w: number; nx: number; nz: number; back: number };
-        const footprint = (x: number, z: number, w: number, nx: number, nz: number): FrontFootprint => {
-          const rx = nz, rz = -nx;
-          const backedAt = (along: number, out: number) => {
-            const host = insideBuilding(x + rx * along + nx * out, z + rz * along + nz * out);
-            return !!host && host.name !== "Yankee Stadium" && host.name !== "Citi Field";
-          };
-          const backed = [-w / 2 + 0.5, 0, w / 2 - 0.5].every((a) => backedAt(a, -0.7) && backedAt(a, -2.2));
-          return { x, z, w, nx, nz, back: backed ? 0.25 : 6.6 };
+        const honest = raw.some((c) => c.edge.street || addressedFrontage(c.edge))
+          ? raw.filter((c) => c.edge.street || addressedFrontage(c.edge))
+          : raw;
+        return honest
+          .filter((c) => c.edge.len >= 2.4)
+          .map(({ edge, penalty }) => {
+            const addressed = addressPenalty(edge) < 0;
+            const dist = closestOnSegment(place.x, place.z, edge.a[0], edge.a[1], edge.b[0], edge.b[1]).dist;
+            return {
+              edge,
+              cost: penalty + Math.min(28, dist * 0.22),
+              blocked: blockedFrontage(edge),
+              addressed,
+              addressDirection: addressed ? tileAddressDirection(edge, wantedStreet) : 0,
+            };
+          });
+      };
+      const frontageSize = (place: Place, probeLen: number) => {
+        // Kind, never chain status. A Dunkin' and a deli ask for the
+        // same restaurant frontage; the wall then shares what it has.
+        const large = new Set([
+          "supermarket", "department_store", "mall", "hotel", "theatre", "cinema",
+          "fitness_centre", "sports_centre", "hospital", "car_repair", "fuel",
+          "warehouse", "doityourself", "furniture", "car", "marketplace",
+        ]);
+        const medium = new Set([
+          "restaurant", "cafe", "bar", "pub", "fast_food", "clothes", "shoes",
+          "bank", "pharmacy", "library", "museum", "place_of_worship", "books",
+          "electronics", "sports", "bicycle", "garden_centre", "community_centre",
+          "public_building", "townhall", "courthouse", "post_office", "clinic",
+        ]);
+        const kindWidth = large.has(place.kind) ? 11.5 : medium.has(place.kind) ? 8.4 : 7.0;
+        return {
+          preferred: Math.min(kindWidth, Math.max(4.4, probeLen * 0.8)),
+          minimum: large.has(place.kind) ? 3.2 : 2.8,
         };
-        const rectOf = (q: FrontFootprint) => {
-          const front = 2.1; // blade signs and awnings are part of the footprint
-          const offset = (front - q.back) / 2;
-          return { cx: q.x + q.nx * offset, cz: q.z + q.nz * offset,
-            rx: q.nz, rz: -q.nx, nx: q.nx, nz: q.nz,
-            hw: q.w / 2 + 0.28, hd: (front + q.back) / 2 };
-        };
-        const frontsOverlap = (a: FrontFootprint, b: FrontFootprint) => {
-          const A = rectOf(a), B = rectOf(b);
-          const dx = B.cx - A.cx, dz = B.cz - A.cz;
-          for (const [ax, az] of [[A.rx, A.rz], [A.nx, A.nz], [B.rx, B.rz], [B.nx, B.nz]] as [number, number][]) {
-            const ra = A.hw * Math.abs(A.rx * ax + A.rz * az) + A.hd * Math.abs(A.nx * ax + A.nz * az);
-            const rb = B.hw * Math.abs(B.rx * ax + B.rz * az) + B.hd * Math.abs(B.nx * ax + B.nz * az);
-            if (Math.abs(dx * ax + dz * az) >= ra + rb - 0.02) return false;
-          }
-          return true;
-        };
-        const free = (q: FrontFootprint) => {
-          const rx = q.nz, rz = -q.nx;
-          if ([-q.w / 2, 0, q.w / 2].some((a) => modeledClearZone(q.x + rx * a, q.z + rz * a, 0.5))) return false;
-          if (hostIndex != null && q.back > 1) return false; // never freestanding when a host stands
-          return placed.every((other) => Math.hypot(other.x - q.x, other.z - q.z) > 24 || !frontsOverlap(q, other));
-        };
-        const widths = [preferred, 6.4, 5.2, 4.2, 3.4, 2.8].filter((w, i, a) => w <= preferred + 0.01 && a.indexOf(w) === i);
-        for (const w of widths) {
-          let best: { x: number; z: number; edge: Edge; score: number; fp: FrontFootprint } | null = null;
-          for (const { edge, penalty } of candidates) {
-            if (edge.len < 2.6 || w > edge.len + 0.01) continue;
-            const rx = edge.nz, rz = -edge.nx;
-            const room = Math.max(0, edge.len / 2 - w / 2); // no corner overhang into the next sign
-            const want = THREE.MathUtils.clamp((place.x - edge.mx) * rx + (place.z - edge.mz) * rz, -room, room);
-            for (let along = -room; along <= room + 0.01; along += 0.8) {
-              const x = edge.mx + rx * along + edge.nx * 0.27;
-              const z = edge.mz + rz * along + edge.nz * 0.27;
-              const fp = footprint(x, z, w, edge.nx, edge.nz);
-              if (!free(fp)) continue;
-              const score = penalty + Math.abs(along - want) + Math.hypot(place.x - x, place.z - z) * 0.25;
-              if (!best || score < best.score) best = { x, z, edge, score, fp };
-            }
-          }
-          if (best) {
-            placed.push(best.fp);
-            return { center: { x: best.x, z: best.z }, width: w, edge: best.edge };
-          }
-        }
-        // Crowded block: a narrow real doorway on its own street wall,
-        // least overlap first — never a volume walked 150 m down the
-        // building line into the intersection (89 Convenience Mart).
-        const w = 2.8;
-        let best: { x: number; z: number; edge: Edge; score: number; fp: FrontFootprint } | null = null;
-        for (const { edge, penalty } of candidates) {
-          const rx = edge.nz, rz = -edge.nx;
-          const room = Math.max(0, edge.len / 2 - w / 2);
-          for (let along = -room; along <= room + 0.01; along += 0.6) {
-            const x = edge.mx + rx * along + edge.nx * 0.34;
-            const z = edge.mz + rz * along + edge.nz * 0.34;
-            if ([-w / 2, 0, w / 2].some((a) => modeledClearZone(x + rx * a, z + rz * a, 0.5))) continue;
-            const fp = footprint(x, z, w, edge.nx, edge.nz);
-            if (hostIndex != null && fp.back > 1) continue;
-            const overlaps = placed.filter((o) => Math.hypot(o.x - x, o.z - z) <= 24 && frontsOverlap(fp, o)).length;
-            const score = overlaps * 100 + penalty + Math.hypot(place.x - x, place.z - z);
-            if (!best || score < best.score) best = { x, z, edge, score, fp };
-          }
-        }
-        const edge = best?.edge ?? hit.edge;
-        const x = best?.x ?? edge.mx + edge.nx * 0.34, z = best?.z ?? edge.mz + edge.nz * 0.34;
-        placed.push(best?.fp ?? footprint(x, z, w, edge.nx, edge.nz));
-        return { center: { x, z }, width: w, edge };
       };
       /** Real depth around the painted front: piers, cornice, bulkhead,
        * mullions and a recessed entry with cheeks, soffit, glass door and
@@ -7724,50 +8900,62 @@ export function createGame(
         const box=(along:number,y:number,out:number,sx:number,sy:number,sz:number,color:number,batch=solid)=>{
           const q=at(along,out); batch.box(q.x,y,q.z,sx,sy,sz,C(color),rot);
         };
-        // Width-aware backing, not one lucky center probe: an angled,
-        // notched or setback host — or a tenant of a modeled ballpark,
-        // whose mapped footprint is not the drawn wall (Mikkeller's void
-        // behind the entrance) — gets a real volume whose front sits
-        // flush behind the painted shopfront.
+        // One sealed volume behind every front (storefronts.ts). The old
+        // rule — side returns and a header whenever any probe found a
+        // building, a box only when none did — left a front standing
+        // metres off its wall open at the back, sidewalk visible behind
+        // the sign from either side (JCDecaux, Broadway at West 89th,
+        // 2026-12-17). Samples across the width measure the inward gap
+        // to the first real footprint; the median sizes a closed box
+        // that lines its own wall, bridges back into a setback host as
+        // an annex, or stands as the small shop itself. A modeled
+        // ballpark footprint is not the drawn wall, so its tenants keep
+        // their own volume (Mikkeller's void behind the entrance).
         const backedAt = (along:number,out:number) => {
           const q = at(along,out); const host = insideBuilding(q.x,q.z);
           return !!host && host.name !== "Yankee Stadium" && host.name !== "Citi Field";
         };
-        const probes = [-width/2+0.5,-width/4,0,width/4,width/2-0.5];
-        const anyBacked = probes.some((a) => backedAt(a,-0.7) || backedAt(a,-2.2));
-        // A partly backed tenant (notched/setback host, big supermarket
-        // behind a plaza) is still IN its building: returns and piers
-        // close the sides. The old all-probes rule dropped a freestanding
-        // dark box in front of Food Emporium. Only a front with no
-        // building anywhere behind it gets its own small shop volume.
-        if (!anyBacked) {
-          box(0,2.42,-3.4,width+0.2,4.85,6.4,0xa08a70);
-          for (const a of [-width/4,width/4]) box(a,3.6,-0.16,1.4,1.1,0.1,0xbfd4de,glowSolid); // lit upper windows, a building not a box
-          // The volume is solid, not scenery: a row of colliders through
-          // its footprint so cars and people stop at the facade.
-          for (let a=-width/2+0.6;a<=width/2-0.4;a+=1.5) for (const o of [-1.2,-3.4,-5.4]) {
-            const q=at(a,o); colliders.push({x:q.x,z:q.z,r:1.05,y:0,h:5.4});
-          }
+        const samples = [-width/2+0.45,-width/4,0,width/4,width/2-0.45];
+        const gaps = samples.map((along) => {
+          for (let d = 0; d <= 8.01; d += 0.35) if (backedAt(along, -d)) return d;
+          return null;
+        });
+        const backing = storefrontBacking(gaps);
+        const backOut = -(BACKING_FACE_IN + backing.depth / 2);
+        const backTop = backing.freestanding ? 4.85 : top + 0.18;
+        box(0, backTop / 2, backOut, width, backTop, backing.depth,
+          backing.freestanding ? 0xa08a70 : 0x6e6050);
+        if (backing.freestanding) {
+          for (const a of [-width/4,width/4]) box(a,4.6,-0.02,1.4,0.42,0.1,0xbfd4de,glowSolid); // lit upper windows, a building not a box
           // Roof front stays behind the painted plane: a slab proud of
           // the fascia hides its top strip from the raised camera.
-          box(0,5.05,-3.55,width+0.7,0.42,6.3,0x3c3e42);
+          box(0,5.05,-3.55,width,0.42,6.3,0x3c3e42);
           box(0,5.55,-4.5,2.2,0.7,1.6,0x6b7078);
+        } else if (backing.annex) {
+          // An annex wears a roof where it crosses the setback, so the
+          // bridge back to the host reads as building from above too.
+          box(0, top + 0.3, backOut, width, 0.24, backing.depth, 0x3c3e42);
         }
-        // Side and header returns always run back from the shopfront, so
-        // even a partly backed front reads as a doorway in a wall, never
-        // a slab with daylight behind it.
-        // Returns stay behind the painted plane; piers sit outside the
-        // sign and stop below it; the cornice starts above it. Dressing
-        // is height-aware because brand and independent fascias differ.
-        for (const a of [-width/2-0.05,width/2+0.05]) box(a,top/2,-1.35,0.18,top,2.5,0x6e6050);
-        box(0,top+0.12,-1.35,width,0.24,2.5,0x6e6050);
+        if (backing.freestanding || backing.annex) {
+          // The volume is solid, not scenery: colliders through the
+          // part a body could otherwise walk or drive into, so nobody
+          // stands inside the shop they can see.
+          const rows = [...new Set([-1.1, -backing.depth / 2, -backing.depth + 0.7]
+            .map((o) => Math.round(o * 10) / 10))];
+          for (let a=-width/2+0.6;a<=width/2-0.4;a+=1.5) for (const o of rows) {
+            const q=at(a,o); colliders.push({x:q.x,z:q.z,r:1.05,y:0,h:5.4});
+          }
+        }
+        // Piers sit outside the sign and stop below it; the cornice
+        // starts above it. Dressing is height-aware because brand and
+        // independent fascias differ.
         const bodyShop = kind === "car_repair" || /auto body|body shop|collision|auto repair|automotive/i.test(name);
         const pier = bodyShop ? 0x5a5148 : 0x39424a;
-        for (const a of [-width/2-0.08,width/2+0.08]) box(a,(fascia-0.08)/2,0.22,0.36,fascia-0.08,0.55,pier);
+        for (const a of [-width/2+0.18,width/2-0.18]) box(a,(fascia-0.08)/2,0.13,0.34,fascia-0.08,0.34,pier);
         // Cornice nearly flush and lifted: "above the sign" was not
         // enough when it stood 0.65 m proud — from the third-person
         // camera looking down, its perspective ate the tops of TKTS.
-        box(0,top+0.24,0.06,width+0.35,0.22,0.34,pier);
+        box(0,top+0.24,0.06,width,0.22,0.34,pier);
         box(0,0.22,0.18,width,0.44,0.42,0x2c3038); // bulkhead
         if (bodyShop) {
           const bay=Math.min(width-1.2,5.6);
@@ -7783,67 +8971,21 @@ export function createGame(
         // Recessed entry: cheeks out from the glass line, soffit, door set
         // back against the wall, lit transom, threshold. The anchor is the
         // center, so walking in goes through this doorway.
-        for (const a of [-1.05,1.05]) box(a,(fascia-0.2)/2,0.55,0.18,fascia-0.2,1.15,pier);
-        box(0,fascia-0.14,0.55,2.3,0.12,1.25,pier); // soffit clears every letter
-        box(0,Math.min(2.76,fascia-0.25)/2,0.08,1.75,Math.min(2.76,fascia-0.25),0.1,0x1b2838,glowSolid);
+        const entryHalf = Math.min(1.05, Math.max(0.56, width / 2 - 0.24));
+        const doorW = Math.min(1.75, Math.max(0.82, entryHalf * 2 - 0.18));
+        // Cheeks are reveals, not fins: the old 1.15 m cheeks stood
+        // about 1.4 m off the wall and filled the West 44th screenshot
+        // as a smooth grey slab under the Broadhurst sign.
+        for (const a of [-entryHalf,entryHalf]) box(a,(fascia-0.2)/2,0.26,0.16,fascia-0.2,0.56,pier);
+        box(0,fascia-0.14,0.26,entryHalf*2+0.2,0.12,0.62,pier); // soffit clears every letter
+        box(0,Math.min(2.76,fascia-0.25)/2,0.08,doorW,Math.min(2.76,fascia-0.25),0.1,0x1b2838,glowSolid);
         box(0,Math.min(2.76,fascia-0.25)/2,0.16,0.09,Math.min(2.76,fascia-0.25),0.08,0xc7ccd3);
         for(const a of [-0.22,0.22]) box(a,1.45,0.24,0.06,1.0,0.06,0xc7ccd3);
-        box(0,fascia-0.36,0.14,1.75,0.18,0.08,0xffe2b0,glowSolid);
-        box(0,0.07,0.75,2.2,0.12,1.5,0x8d867c);
+        box(0,fascia-0.36,0.14,doorW,0.18,0.08,0xffe2b0,glowSolid);
+        box(0,0.07,0.42,Math.min(2.2,width-0.15),0.12,0.9,0x8d867c);
         // Display ledges inside the glass line read as interior depth
         for(const a of [-width/4-0.4,width/4+0.4]) if(Math.abs(a)<width/2-0.7) box(a,0.72,0.28,Math.min(2.2,width/3),0.12,0.45,0x5a4634);
       };
-      let brandN = 0;
-      for (const place of data.places) {
-        if (++brandN % 20 === 0) yield;
-        if (modeledLandmarkPlace(place.name)) continue; // the modeled entrance is the front
-        const brand = (matchBrand(place.brand ?? "") ?? matchBrand(place.name));
-        if (!brand) continue;
-        const host = insideBuilding(place.x, place.z);
-        const hostName = host ? (data.buildings[host.index]?.name ?? "") : "";
-        // A photographed theatre front keeps its photograph; One Astor's
-        // photo is the glass above, so its storefronts still dress the base.
-        void hostName; // even a photographed base carries its real shops, a step proud
-        const probe = storefrontHit(place, host?.index);
-        const alloc = allocateFront(place, host?.index, THREE.MathUtils.clamp(probe.edge.len * 0.72, 6, 11.5));
-        const { edge, center, width } = alloc;
-        frontAnchors.set(place.id, { x: center.x + edge.nx * 0.5, z: center.z + edge.nz * 0.5, nx: edge.nx, nz: edge.nz, width });
-        const rx = edge.nz;
-        const rz = -edge.nx;
-        let entry = batches.get(brand.id);
-        if (!entry) {
-          entry = { batch: new QuadBatch(), brand };
-          batches.set(brand.id, entry);
-        }
-        const left: [number, number] = [center.x - rx * width / 2, center.z - rz * width / 2];
-        const right: [number, number] = [center.x + rx * width / 2, center.z + rz * width / 2];
-        // Fascia and glass solve aspect separately: a narrow chain front
-        // gets a shorter sign band and cropped side glass, never a
-        // wordmark squeezed sideways.
-        const fasciaH=THREE.MathUtils.clamp(width*154/1024,0.82,1.52);
-        const fasciaV=1-154/672;
-        const crop=THREE.MathUtils.clamp(width/9.24,0.52,1), u0=(1-crop)/2;
-        entry.batch.wall(left,right,0.02,4.62-fasciaH,u0,BRAND_UV.shopV0,1-u0,fasciaV,WHITE);
-        entry.batch.wall(left,right,4.62-fasciaH,4.62,0,fasciaV,1,1,WHITE);
-        // Blade sign out over the sidewalk, the fascia reused by UV — how you
-        // spot the place from half a block away.
-        const bladeBase: [number, number] = [left[0] + rx * Math.min(1.4,width*0.22), left[1] + rz * Math.min(1.4,width*0.22)];
-        const bladeTip: [number, number] = [
-          bladeBase[0] + edge.nx * 1.25,
-          bladeBase[1] + edge.nz * 1.25,
-        ];
-        entry.batch.signWall(bladeBase, bladeTip, 3.38, 4.09, BRAND_UV.blade.u0, BRAND_UV.blade.v0, BRAND_UV.blade.u1, BRAND_UV.blade.v1, WHITE);
-        dressFront(center, edge, width, place.kind, place.name, 4.62, 3.24);
-      }
-      for (const { batch, brand } of batches.values()) {
-        group.add(batch.build(brandMaterial(brand), false, false));
-        yield; // a chain seen for the first time paints its shopfront here
-      }
-
-      // The independents get the same respect: their real name over lit
-      // windows at their real address, one atlas and one merged mesh for
-      // the whole tile. Nearest the middle first, so the atlas spends
-      // itself where the player actually walks.
       // A blacklist, not a whitelist: dry cleaners, nail spas, building
       // supply and every other shop the map names were missing because
       // nobody had listed their kind, and their pills floated over blank
@@ -7852,7 +8994,7 @@ export function createGame(
         "station", "subway_entrance", "school", "college", "university",
         "kindergarten", "park",
         "playground", "pitch", "stadium", "memorial", "monument", "artwork",
-        "cemetery", 
+        "cemetery",
         "nursing_home", "ruins", "archaeological_site", "shrine", "tomb",
         "wreck", "viewpoint", "fountain", "bench", "parking", "bus_station",
         "ferry_terminal", "pier", "bridge", "neighbourhood", "suburb",
@@ -7862,29 +9004,159 @@ export function createGame(
         "bicycle_rental", "car_sharing", "car_rental", "boat_rental", "scooter_rental",
         "motorcycle_rental", "taxi", "bus_stop", "tram_stop", "parking_entrance",
         "vending_machine", "atm", "clock", "shelter", "elevator", "loading_dock", "zoo", "aquarium", "theme_park", "golf_course",
+        "district", "public_bookcase", "apartment", "house", "residential", "detached", "terrace",
       ]);
-      const independents = data.places
-        .filter((place) => !!place.name && !modeledLandmarkPlace(place.name) && !noFront.has(place.kind) && !(matchBrand(place.brand ?? "") ?? matchBrand(place.name)) && !/citi ?bike/i.test(place.name))
-        .sort((a, b) =>
-          Math.hypot(a.x - (core.minX + core.maxX) / 2, a.z - (core.minZ + core.maxZ) / 2) -
-          Math.hypot(b.x - (core.minX + core.maxX) / 2, b.z - (core.minZ + core.maxZ) / 2));
-      const chosen: { place: (typeof independents)[number]; left: [number, number]; right: [number, number]; width: number }[] = [];
-      let indieN = 0;
-      for (const place of independents) {
-        if (++indieN % 14 === 0) yield;
+      // An upper-floor tenant is not a store. Morgan & Morgan's mapped
+      // office nodes sit inside the Empire State footprint, and the
+      // blacklist handed the law firm a painted front and a freestanding
+      // brown shop box at 350 Fifth — the floating box the player spawned
+      // at, walked into, and came out of with the camera wigging out
+      // (2026-12-17). Professional offices in a tall host keep the
+      // building's lobby and get no front, no box and no invisible
+      // threshold of their own; the same office in a low building is a
+      // real ground-floor front and stays.
+      const officeKinds = new Set([
+        "lawyer", "company", "insurance", "financial", "accountant", "tax_advisor",
+        "notary", "architect", "consulting", "employment_agency", "it", "research",
+        "telecommunication", "newspaper", "ngo", "association", "government",
+        "educational_institution", "office", "coworking", "advertising_agency",
+        "engineering", "surveyor", "physician_office", "property_management",
+      ]);
+      const upperTenant = (place: Place) => {
+        if (!officeKinds.has(place.kind)) return false;
         const host = insideBuilding(place.x, place.z);
-        const probe = storefrontHit(place, host?.index);
-        const alloc = allocateFront(place, host?.index, THREE.MathUtils.clamp(probe.edge.len * 0.55, 4.4, 7.4));
-        const { edge, center, width } = alloc;
-        frontAnchors.set(place.id, { x: center.x + edge.nx * 0.5, z: center.z + edge.nz * 0.5, nx: edge.nx, nz: edge.nz, width });
+        const b = host ? data.buildings[host.index] : undefined;
+        return !!b && (b.height > 18 || (b.levels ?? 0) > 5);
+      };
+      // tourism=information is usually a Walk NYC map board or sign, not a
+      // store (American Eagle/Walk NYC, Times Square 2026-12-17). Only a
+      // mapped office/visitor centre earns a front. The rest are not
+      // suppressed either — that made Walk NYC vanish while address
+      // travel still found it. They stand as labeled kiosks/boards below,
+      // placed clear of every allocated front.
+      const informationFront = (place: Place) =>
+        place.kind !== "information" || informationForm(place) === "front";
+      for (const place of data.places) if (upperTenant(place)) unfrontedTenants.add(place.id);
+
+      // Every eligible tenant first, drawing afterwards. Chains used to
+      // claim the widest fronts before independents were even looked at,
+      // independents were ordered by distance to the tile centre, and a
+      // crowded wall ended in a least-overlap doorway painted proud of
+      // its neighbour. The solver sees the whole tile at once: addressed
+      // walls, mapped projections, address sequence, corner pins and
+      // frontage shares, with no overlapping interval to fall back to.
+      type FrontValue = { place: Place; brand: BrandDef | null };
+      const frontRequests: FrontageRequest<FrontValue>[] = [];
+      let requestN = 0;
+      for (const place of data.places) {
+        if (++requestN % 18 === 0) yield;
+        if (modeledLandmarkPlace(place.name)) continue; // the modeled entrance is the front
+        const brand = (matchBrand(place.brand ?? "") ?? matchBrand(place.name)) ?? null;
+        if (unfrontedTenants.has(place.id) || !informationFront(place)) continue;
+        if (!brand && (!place.name || noFront.has(place.kind) ||
+            /citi ?bike/i.test(place.name))) continue;
+        const host = insideBuilding(place.x, place.z);
+        const hit = storefrontHit(place, host?.index);
+        const candidates = frontageCandidates(place, host?.index, hit);
+        if (!candidates.length) continue;
+        const size = frontageSize(place, hit.edge.len);
+        frontRequests.push({
+          id: place.id, x: place.x, z: place.z, address: place.address,
+          preferred: size.preferred, minimum: size.minimum,
+          candidates, value: { place, brand },
+        });
+      }
+      yield;
+      const frontAllocations = solveStorefronts(frontRequests);
+      yield;
+
+      const chosen: { place: Place; left: [number, number]; right: [number, number]; width: number }[] = [];
+      let frontN = 0;
+      for (const request of frontRequests) {
+        if (++frontN % 16 === 0) yield;
+        const alloc = frontAllocations.get(request);
+        if (!alloc) continue;
+        const { place, brand } = request.value;
+        let { edge, center, width } = alloc;
+        // A photographed place's door is its photograph. The solver
+        // allocated the Lyric a procedural shopfront metres from its
+        // picture (split procedural-left/photo-right), drew generic
+        // doors through the Longacre and Ambassador pictures, and
+        // landed arrivals facing whatever the allocation chose
+        // (2026-12-17 audit). The request still reserves its interval
+        // in the solver, so neighbours keep their walls; the anchor,
+        // marquee and arrival then move to the photograph's centre,
+        // and a picture that reaches the sidewalk is never dressed
+        // over with a second, invented front. An upper partial (the
+        // Booth frieze, the Majestic blade, hotel walls above their
+        // doors) keeps its real doors and marquee, centred under it.
+        const photo = photoFronts.find((f) => f.place === place.name);
+        // A hotel wall photographed above its doors does not move the
+        // doors: recentring the Algonquin's sign under its picture
+        // broke the solver's separation and painted its fascia across
+        // the City Club Hotel next door (2026-12-17). Allocated hotel
+        // fronts stay exactly where the solver separated them.
+        if (photo && !(photo.y0 >= 1.5 && place.kind === "hotel")) {
+          const nx = -photo.dz, nz = photo.dx;
+          edge = { ...edge, nx, nz, dx: photo.dx, dz: photo.dz };
+          center = { x: photo.x + nx * 0.03, z: photo.z + nz * 0.03 };
+          width = Math.max(4.4, Math.min(14, photo.halfWidth * 2));
+        }
+        builtFronts.push({ name: place.name, address: place.address ?? null, x: center.x, z: center.z,
+          nx: edge.nx, nz: edge.nz, width, start: alloc.start, end: alloc.end, compressed: alloc.compressed,
+          edge: `${edge.a[0].toFixed(1)},${edge.a[1].toFixed(1)}-${edge.b[0].toFixed(1)},${edge.b[1].toFixed(1)}` });
+        frontAnchors.set(place.id, {
+          x: center.x + edge.nx * 0.5, z: center.z + edge.nz * 0.5,
+          nx: edge.nx, nz: edge.nz, width,
+        });
         const rx = edge.nz;
         const rz = -edge.nx;
-        chosen.push({
-          place,
-          left: [center.x - rx * width / 2, center.z - rz * width / 2],
-          right: [center.x + rx * width / 2, center.z + rz * width / 2], width,
-        });
-        dressFront(center, edge, width, place.kind, place.name);
+        const left: [number, number] = [center.x - rx * width / 2, center.z - rz * width / 2];
+        const right: [number, number] = [center.x + rx * width / 2, center.z + rz * width / 2];
+        if (photo && photo.y0 < 1.5) continue; // the photograph is the front
+        if (!brand) {
+          chosen.push({ place, left, right, width });
+          dressFront(center, edge, width, place.kind, place.name);
+          continue;
+        }
+        let entry = batches.get(brand.id);
+        if (!entry) {
+          entry = { batch: new QuadBatch(), brand };
+          batches.set(brand.id, entry);
+        }
+        // Fascia and glass solve aspect separately: a narrow chain front
+        // gets a shorter sign band and cropped side glass, never a
+        // wordmark squeezed sideways.
+        const fasciaH = THREE.MathUtils.clamp(width * 154 / 1024, 0.82, 1.52);
+        const fasciaV = 1 - 154 / 672;
+        const crop = THREE.MathUtils.clamp(width / 9.24, 0.52, 1), u0 = (1 - crop) / 2;
+        entry.batch.wall(left, right, 0.02, 4.62 - fasciaH, u0, BRAND_UV.shopV0, 1 - u0, fasciaV, WHITE);
+        entry.batch.wall(left, right, 4.62 - fasciaH, 4.62, 0, fasciaV, 1, 1, WHITE);
+        // Blade sign out over the sidewalk, the fascia reused by UV — how
+        // you spot the place from half a block away. It is inside the
+        // allocated interval and on real brackets: a wall plate, two
+        // horizontal irons and a diagonal brace, not a floating board.
+        const bladeInset = Math.min(1.4, Math.max(0.55, width * 0.22));
+        const bladeBase: [number, number] = [left[0] + rx * bladeInset, left[1] + rz * bladeInset];
+        const bladeTip: [number, number] = [
+          bladeBase[0] + edge.nx * 1.18,
+          bladeBase[1] + edge.nz * 1.18,
+        ];
+        entry.batch.signWall(bladeBase, bladeTip, 3.38, 4.09, BRAND_UV.blade.u0, BRAND_UV.blade.v0, BRAND_UV.blade.u1, BRAND_UV.blade.v1, WHITE);
+        const iron = C(0x22242a);
+        const wallX = bladeBase[0] - edge.nx * 0.24, wallZ = bladeBase[1] - edge.nz * 0.24;
+        solid.box(wallX, 3.74, wallZ, 0.18, 1.02, 0.09, iron, Math.atan2(edge.nx, edge.nz));
+        for (const y of [3.31, 4.16]) {
+          solid.rod([wallX, y, wallZ],
+            [bladeTip[0] - edge.nx * 0.07, y, bladeTip[1] - edge.nz * 0.07], 0.032, iron);
+        }
+        solid.rod([wallX, 4.58, wallZ],
+          [bladeTip[0] - edge.nx * 0.16, 4.16, bladeTip[1] - edge.nz * 0.16], 0.026, iron);
+        dressFront(center, edge, width, place.kind, place.name, 4.62, 3.24);
+      }
+      for (const { batch, brand } of batches.values()) {
+        group.add(batch.build(brandMaterial(brand), false, false));
+        yield; // a chain seen for the first time paints its shopfront here
       }
       // Overflow atlases, as many as the tile's real businesses need —
       // capacity is a canvas size, never a reason to drop a shop.
@@ -7924,30 +9196,343 @@ export function createGame(
     }
     yield;
 
-    // Broadway marquees, each carrying its own theatre's name
+    // Information kiosks and boards, after the storefront solver so the
+    // allocated fronts are known geometry to stay clear of. Walk NYC in
+    // Times Square is the acceptance case: a labeled map totem on the
+    // plaza, intersecting neither American Eagle nor any other front,
+    // with a real read-the-map action — not a fake shop, not anonymous
+    // geometry, not missing.
+    {
+      const standing: { x: number; z: number }[] = [];
+      let boardN = 0;
+      for (const place of data.places) {
+        if (++boardN % 12 === 0) yield;
+        const form = informationForm(place);
+        if (form !== "kiosk" && form !== "board") continue;
+        const at = placeInformationBoard(
+          { x: place.x, z: place.z },
+          [...frontAnchors.values()],
+          standing,
+          (x, z) => inCore(x, z, 30) && !insideBuilding(x, z) && laneClear(x, z, 0.55),
+        );
+        if (!at) continue; // no honest ground within 20 m: never a lane or a wall
+        standing.push(at);
+        const road = nearestRoadPoint(at.x, at.z);
+        let nx = road.x - at.x, nz = road.z - at.z;
+        const len = Math.hypot(nx, nz);
+        if (len < 0.5) { nx = 0; nz = 1; } else { nx /= len; nz /= len; }
+        const kiosk = form === "kiosk";
+        const w = kiosk ? 1.5 : 1.15;
+        informationAnchors.set(place.id, { x: at.x, z: at.z, nx, nz, width: w });
+        const rot = Math.atan2(nx, nz);
+        const frame = C(0x1d2129);
+        const rx = nz, rz = -nx;
+        // Feet, posts and a framed totem: street furniture with a job.
+        solid.box(at.x, 0.06, at.z, w + 0.24, 0.12, 0.52, C(0x2c3038), rot);
+        for (const side of [-1, 1]) {
+          solid.box(at.x + rx * side * (w / 2 - 0.09), 1.22, at.z + rz * side * (w / 2 - 0.09),
+            0.09, 2.44, 0.14, frame, rot);
+        }
+        solid.box(at.x, 1.62, at.z, w, 1.78, 0.09, frame, rot);
+        solid.box(at.x, 2.56, at.z, w + 0.1, 0.1, 0.2, frame, rot);
+        const label = informationLabel(place);
+        const header = textSign([label.title], w - 0.08, 0.42, "#123a5e", "#ffffff");
+        header.position.set(at.x, 2.28, at.z);
+        header.rotation.y = rot;
+        group.add(header);
+        const panel = textSign(
+          kiosk ? [label.detail, "●", "Streets · subway · landmarks"] : [label.detail, label.title],
+          w - 0.18, 1.18, "#eef0e8", "#1d2733",
+        );
+        panel.position.set(at.x, 1.42, at.z);
+        panel.rotation.y = rot;
+        group.add(panel);
+        // Solid across the whole board, centre included: a map totem is
+        // street furniture you walk around and read, never a doorway.
+        for (let a = -w / 2 + 0.15; a <= w / 2 - 0.1; a += 0.34) {
+          colliders.push({ x: at.x + rx * a, z: at.z + rz * a, r: 0.3, y: 0, h: 2.6 });
+        }
+      }
+    }
+    yield;
+
+    // Fire escapes, after the storefront solver. The balconies and
+    // switchbacks are the verified drawing; what changed is that the
+    // drop ladder now knows where the doors, signs and trees are, and
+    // it lives retracted above the store like real counterbalanced
+    // iron. One shared dynamic ladder lowers for the climb itself.
+    {
+      const settledTrees = props.filter((q) => q.kind === "tree")
+        .flatMap((q) => { const at = settleProp(q.x, q.z, 0.55); return at ? [at] : []; });
+      let escapeN = 0;
+      for (const spec of fireEscapeSpecs) {
+        if (++escapeN % 8 === 0) yield;
+        const { b, poly, edge, width, y0, levels } = spec;
+        const foot = (30 / 384 - 0.5) * width;
+        const range = Math.max(0, edge.len - width - 2);
+        const seededOffset = (seeded(b.id * 43) - 0.5) * range;
+        const fronts = [...frontAnchors.values()].flatMap((anchor) => {
+          if (anchor.nx * edge.nx + anchor.nz * edge.nz < 0.92) return [];
+          const s = (anchor.x - edge.a[0]) * edge.dx + (anchor.z - edge.a[1]) * edge.dz;
+          const off = (anchor.x - edge.a[0]) * edge.nx + (anchor.z - edge.a[1]) * edge.nz;
+          return off > -0.25 && off < 1.7 && s > -3 && s < edge.len + 3
+            ? [{ s, width: anchor.width }] : [];
+        });
+        let bestOffset = seededOffset;
+        let bestScore = Infinity;
+        const candidates = new Set<number>([seededOffset]);
+        for (let o = -range / 2; o <= range / 2 + 0.001; o += 0.35) candidates.add(o);
+        for (const offset of candidates) {
+          const ladderS = edge.len / 2 + offset + foot;
+          const lx = edge.a[0] + edge.dx * ladderS + edge.nx * 0.98;
+          const lz = edge.a[1] + edge.dz * ladderS + edge.nz * 0.98;
+          let score = Math.abs(offset - seededOffset) * 0.35;
+          for (const front of fronts) {
+            const doorDist = Math.abs(ladderS - front.s);
+            if (doorDist < 2.3) score += (2.3 - doorDist) * 55;
+            const lo = front.s - front.width / 2, hi = front.s + front.width / 2;
+            if (ladderS > lo && ladderS < hi) {
+              // A pier or a gap is honest iron; the middle of a sign is not.
+              score += 4 + Math.min(ladderS - lo, hi - ladderS) * 7;
+            }
+          }
+          for (const tree of settledTrees) {
+            const d = Math.hypot(tree.x - lx, tree.z - lz);
+            if (d < 2.1) score += (2.1 - d) * 38;
+          }
+          if (score < bestScore) { bestScore = score; bestOffset = offset; }
+        }
+        const cx = edge.mx + edge.dx * bestOffset;
+        const cz = edge.mz + edge.dz * bestOffset;
+        const a: [number, number] = [cx - edge.dx * width / 2 + edge.nx * 0.98, cz - edge.dz * width / 2 + edge.nz * 0.98];
+        const c2: [number, number] = [cx + edge.dx * width / 2 + edge.nx * 0.98, cz + edge.dz * width / 2 + edge.nz * 0.98];
+        // Real New York iron switchbacks: each stair lands at the end
+        // the next one leaves from. One repeated texture ran every stair
+        // the same way, so no climb could ever match the drawing — the
+        // player zigzagged opposite the stairs and floated through the
+        // rails (2026-12-17 playtest). Alternate levels mirror the
+        // canvas, and the climb path reads the same foot/head fractions
+        // the canvas paints (treads from u 30/384 to 300/384, mirrored
+        // when flipped).
+        for (let l = 0; l < levels; l++) {
+          const flip = l % 2 === 1;
+          fireEscapeBatch.wall(a, c2, y0 + l * 3.1, y0 + (l + 1) * 3.1,
+            flip ? 1 : 0, 0, flip ? 0 : 1, 1, WHITE);
+        }
+        {
+          const iron = C(0x22242a);
+          const rot = Math.atan2(edge.nx, edge.nz);
+          const ladder = (along: number, yA: number, yB: number, out = 0.98) => {
+            const lx = cx + edge.dx * along + edge.nx * out;
+            const lz = cz + edge.dz * along + edge.nz * out;
+            for (const side of [-0.29, 0.29]) {
+              solid.rod(
+                [lx + edge.dx * side, yA, lz + edge.dz * side],
+                [lx + edge.dx * side, yB + 0.85, lz + edge.dz * side], 0.035, iron);
+            }
+            for (let y = yA + 0.3; y < yB + 0.2; y += 0.36) {
+              solid.box(lx, y, lz, 0.58, 0.045, 0.045, iron, rot);
+            }
+          };
+          const lastFlip = (levels - 1) % 2 === 1;
+          const head = ((lastFlip ? 1 - 300 / 384 : 300 / 384) - 0.5) * width;
+          // Retracted drop ladder: bottom above the tallest storefront
+          // cornice and the string course, guides, wall brackets and a
+          // counterweight with its cable. It no longer runs through
+          // Pinky's sign and door to the sidewalk.
+          const platform = y0 + 0.12;
+          const bottom = retractedLadderBottom(y0);
+          ladder(foot, bottom, platform + 0.07);
+          const lx = cx + edge.dx * foot;
+          const lz = cz + edge.dz * foot;
+          for (const side of [-0.39, 0.39]) {
+            const gx = lx + edge.dx * side + edge.nx * 0.92;
+            const gz = lz + edge.dz * side + edge.nz * 0.92;
+            solid.rod([gx, bottom - 0.04, gz], [gx, platform + 1.18, gz], 0.042, iron);
+            for (const y of [bottom + 0.22, platform + 0.82]) {
+              solid.rod(
+                [lx + edge.dx * side + edge.nx * 0.06, y, lz + edge.dz * side + edge.nz * 0.06],
+                [gx, y, gz], 0.034, iron);
+            }
+          }
+          const weightX = lx + edge.dx * 0.62 + edge.nx * 0.78;
+          const weightZ = lz + edge.dz * 0.62 + edge.nz * 0.78;
+          solid.cyl(weightX, platform + 0.48, weightZ, 0.11, 0.92, C(0x30343c), 10);
+          solid.rod([weightX, platform + 0.94, weightZ],
+            [lx + edge.dx * 0.39 + edge.nx * 0.92, platform + 1.18, lz + edge.dz * 0.39 + edge.nz * 0.92],
+            0.018, iron);
+          solid.rod([lx + edge.dx * 0.39 + edge.nx * 0.92, platform + 1.18, lz + edge.dz * 0.39 + edge.nz * 0.92],
+            [lx + edge.dx * 0.29 + edge.nx * 0.98, platform + 0.82, lz + edge.dz * 0.29 + edge.nz * 0.98],
+            0.018, iron);
+          ladder(head, y0 + levels * 3.1 + 0.12, b.height);
+        }
+        fireEscapes.push({id:b.id,x:cx+edge.nx*0.98,z:cz+edge.nz*0.98,dx:edge.dx,dz:edge.dz,nx:edge.nx,nz:edge.nz,width,y0,levels,height:b.height,cx:poly.cx,cz:poly.cz,name:b.name});
+        for (let l = 0; l <= levels; l++) {
+          const y = y0 + l * 3.1 + 0.12;
+          trim.quad(
+            [a[0] - edge.nx * 0.9, y, a[1] - edge.nz * 0.9], [c2[0] - edge.nx * 0.9, y, c2[1] - edge.nz * 0.9],
+            [c2[0], y, c2[1]], [a[0], y, a[1]], 0, 0, 1, 1, C(0x26282e),
+          );
+        }
+      }
+      if (!fireEscapeBatch.empty) group.add(fireEscapeBatch.build(shared.fireEscape, false, false));
+    }
+    yield;
+
+    // Broadway marquees, each carrying its own theatre's name.
+    // A cabinet, not a plane on a slab (see streetFurniture.ts): the
+    // St. James and Majestic names floated because nothing connected
+    // the face at the canopy's front edge to the wall behind it.
     let marquees = 0;
+    const marqueeHosts = new Set<number>();
+    const theatrePlaceNames = new Set(data.places
+      .filter((p) => normalizedPlaceKind(p) === "theatre").map((p) => p.name));
+    // A renamed duplicate at a photographed address keeps the
+    // photograph as its identity: the American Airlines Theatre is
+    // the Todd Haimes at 227 West 42nd, and a second marquee there
+    // would dress the same doors twice.
+    const photoAddresses = new Set(data.buildings
+      .filter((q) => q.name && PHOTO_HOST_BUILDINGS.has(q.name) && q.address)
+      .map((q) => q.address as string));
+    // The upper-glass partial at 227 West 42nd is a photo host in its
+    // own right, so host membership alone would let it claim a second,
+    // stale-name cabinet over the Todd Haimes doors. A different
+    // whole-front photograph at the same address owns the identity.
+    const wholePhotoByAddress = new Map(data.buildings
+      .filter((q) => q.name && PHOTO_BUILDINGS.has(q.name) && q.address)
+      .map((q) => [q.address as string, q.name as string]));
     for (let bi = 0; bi < data.buildings.length; bi++) {
       const b = data.buildings[bi] as (typeof data.buildings)[number];
-      if (b.kind !== "theatre" || !b.name || PHOTO_BUILDINGS.has(b.name)) continue;
+      if (!b.name || PHOTO_BUILDINGS.has(b.name) ||
+          !isTheatreBuilding(b, theatrePlaceNames)) continue;
+      if (b.address && photoAddresses.has(b.address) &&
+          !PHOTO_HOST_BUILDINGS.has(b.name)) continue;
+      if (b.address && wholePhotoByAddress.has(b.address) &&
+          wholePhotoByAddress.get(b.address) !== b.name) continue;
       const edges = buildingEdges[bi] ?? [];
-      const edge = [...edges].sort((x, y) => Number(y.street) - Number(x.street) || y.len - x.len)[0];
-      if (!edge || edge.len < 6) continue;
-      const width = Math.min(11.5, Math.max(5.5, edge.len * 0.62));
+      // The marquee belongs over the entrance the storefront solver
+      // actually allocated, not over the longest wall. Removing the
+      // angled St. James/Majestic/Apollo-class photographs only restores
+      // identity if name, canopy and door agree; a longest-edge marquee
+      // could otherwise dress a side wall while the door stood elsewhere.
+      const theatrePlace = data.places.find((place) => {
+        if (!frontAnchors.has(place.id)) return false;
+        if (place.name === b.name) return true;
+        return normalizedPlaceKind(place) === "theatre" &&
+          insideBuilding(place.x, place.z)?.index === bi;
+      });
+      const allocated = theatrePlace ? frontAnchors.get(theatrePlace.id) : undefined;
+      // A solver-compressed doorway too narrow for a cabinet must not
+      // erase the theatre's identity; its mapped street wall is the
+      // honest fallback. An anchor also sits 0.5 m out from a painted
+      // plane already 0.27 m proud of the wall, so both offsets come
+      // off before the cabinet is embedded — otherwise the new box
+      // would still stop 9 cm short of the masonry above the front.
+      const anchor = allocated && allocated.width >= 3.1 ? allocated : undefined;
+      const fallbackEdge = [...edges].sort((x, y) => Number(y.street) - Number(x.street) || y.len - x.len)[0];
+      const edge = anchor
+        ? {
+            nx: anchor.nx, nz: anchor.nz, dx: anchor.nz, dz: -anchor.nx,
+            len: anchor.width,
+            mx: anchor.x - anchor.nx * (0.5 + FRONTAGE_PLANE_OUT),
+            mz: anchor.z - anchor.nz * (0.5 + FRONTAGE_PLANE_OUT),
+          }
+        : fallbackEdge;
+      if (!edge || edge.len < (anchor ? 3.1 : 6)) continue;
+      const plan = planMarquee(edge.len, b.height, !!anchor);
+      if (!plan) continue; // the mapped building cannot carry one
+      // A partial photograph's own theatre may dress its doors; no
+      // cabinet ever stands across a neighbour's picture.
+      if (photoFronts.some((front) => front.building !== b.name &&
+          screenCoversPhotoFront(front, edge.mx + edge.nx * plan.depth / 2,
+            edge.mz + edge.nz * plan.depth / 2, (plan.soffitY + plan.topY) / 2,
+            plan.width, plan.topY - plan.soffitY, 0))) continue;
+      marqueeHosts.add(bi);
       const rotY = Math.atan2(edge.nx, edge.nz);
-      const canopyY = 4.05;
-      solid.box(edge.mx + edge.nx * 1.25, canopyY, edge.mz + edge.nz * 1.25, width, 0.32, 2.5, C(0x33141c), rotY);
-      solid.box(edge.mx + edge.nx * 0.18, canopyY + 0.9, edge.mz + edge.nz * 0.18, width * 0.96, 1.9, 0.3, C(0x241016), rotY);
-      // Bulb-lit underside, the warm pool you walk through
-      glowSolid.box(edge.mx + edge.nx * 1.25, canopyY - 0.18, edge.mz + edge.nz * 1.25, width * 0.94, 0.06, 2.3, C(0xffd9a0), rotY);
-      const faceH = THREE.MathUtils.clamp(width * 0.22, 1.25, 2.1);
-      addScreen(
-        marqueeTexture(b.name, b.id), width, faceH,
-        edge.mx + edge.nx * 2.52, canopyY + 0.16 + faceH / 2, edge.mz + edge.nz * 2.52, edge.nx, edge.nz,
-      );
+      const at = (along: number, out: number): [number, number] => [
+        edge.mx + edge.dx * along + edge.nx * out,
+        edge.mz + edge.dz * along + edge.nz * out,
+      ];
+      const cabinet = C(marqueeCabinetColor(b.id));
+      const trimGold = C(0x9a7a44);
+      const iron = C(0x454b55);
+      const boxH = plan.topY - plan.soffitY;
+      const midY = (plan.topY + plan.soffitY) / 2;
+      const cabinetDepth = plan.depth - plan.back;
+      const centreOut = (plan.depth + plan.back) / 2;
+      // Ledger plate on the wall, a shade wider than the cabinet, then
+      // the cabinet itself running from inside the wall to its front
+      // face: cheeks, top and soffit in one box, so no angle along the
+      // street finds daylight between name and building.
+      {
+        const [x, z] = at(0, 0);
+        solid.box(x, midY, z, plan.width + 0.3, boxH + 0.3, 0.2, iron, rotY);
+      }
+      {
+        const [x, z] = at(0, centreOut);
+        solid.box(x, midY, z, plan.width, boxH, cabinetDepth, cabinet, rotY);
+        // Cornice and bottom trim, both proud of the cabinet all round.
+        // Neither may share the cabinet's horizontal plane: the old
+        // cornice top and cabinet top were both exactly topY (and the
+        // bottoms both soffitY), so zoomed out the depth buffer chose
+        // gold or cabinet red by pixel and the Belasco roof crawled.
+        // The cornice now caps the cabinet by 7 cm; the bottom trim
+        // starts 4 cm above the soffit, leaving the lit soffit below.
+        solid.box(x, plan.topY - 0.01, z, plan.width + 0.26, 0.16, cabinetDepth + 0.2, trimGold, rotY);
+        solid.box(x, plan.soffitY + 0.11, z, plan.width + 0.18, 0.14, cabinetDepth + 0.14, trimGold, rotY);
+      }
+      // Bulb-lit soffit, the warm pool you walk through, with its rows
+      {
+        const [x, z] = at(0, plan.depth / 2);
+        glowSolid.box(x, plan.soffitY - 0.02, z, plan.width - 0.44, 0.05, plan.depth - 0.36, C(0xf3d9ae), rotY);
+      }
+      for (let along = -plan.width / 2 + 0.45; along <= plan.width / 2 - 0.4; along += 0.55) {
+        for (const out of [0.42, plan.depth - 0.42]) {
+          const [x, z] = at(along, out);
+          glowSolid.box(x, plan.soffitY - 0.07, z, 0.1, 0.07, 0.1, C(0xffe2b0), rotY);
+        }
+      }
+      // The name on the front fascia, at its texture's own aspect
+      {
+        const [x, z] = at(0, plan.depth + 0.06);
+        addScreen(
+          marqueeTexture(b.name, b.id), plan.width - 0.1, plan.faceHeight,
+          x, plan.faceBottom + plan.faceHeight / 2, z, edge.nx, edge.nz,
+        );
+      }
+      // Reader boards on both cheeks, bulb strips over and under, and
+      // brass corner posts — the sides a player walking the block
+      // actually sees, finished like the front.
       for (const side of [-1, 1]) {
-        const px = edge.mx + edge.dx * side * (width / 2 - 0.2) + edge.nx * 2.3;
-        const pz = edge.mz + edge.dz * side * (width / 2 - 0.2) + edge.nz * 2.3;
-        solid.rod([px, canopyY + 0.1, pz], [edge.mx + edge.dx * side * (width / 2 - 0.2), canopyY + 3.4, edge.mz + edge.dz * side * (width / 2 - 0.2)], 0.035, C(0x22242a));
+        const cheek = side * (plan.width / 2 + 0.02);
+        {
+          const [x, z] = at(cheek, plan.depth / 2 - 0.04);
+          glowSolid.box(x, plan.faceBottom + plan.faceHeight / 2, z,
+            0.05, plan.faceHeight * 0.8, plan.depth - 0.52, C(0xf3e3c0), rotY);
+        }
+        for (const f of [0.28, 0.5, 0.72]) {
+          const [x, z] = at(side * (plan.width / 2 + 0.05), plan.depth / 2 - 0.04);
+          solid.box(x, plan.faceBottom + plan.faceHeight * f, z,
+            0.04, 0.075, plan.depth - 0.95, C(0x2c2620), rotY);
+        }
+        for (const y of [plan.faceBottom + 0.04, plan.faceBottom + plan.faceHeight - 0.04]) {
+          const [x, z] = at(cheek, plan.depth / 2 - 0.04);
+          glowSolid.box(x, y, z, 0.07, 0.08, plan.depth - 0.3, C(0xffca7a), rotY);
+        }
+        const [px, pz] = at(side * (plan.width / 2 - 0.03), plan.depth - 0.03);
+        solid.box(px, midY, pz, 0.13, boxH - 0.12, 0.13, trimGold, rotY);
+      }
+      // Tie rods from the cabinet's front top back and up to plates on
+      // the wall, thick and pale enough to read at dusk — the old
+      // 3.5 cm near-black rods might as well not have been drawn.
+      if (plan.rodWallY !== null) {
+        for (const along of plan.rodAlongs) {
+          const [fx, fz] = at(along, plan.depth - 0.14);
+          const [wx, wz] = at(along, 0.06);
+          solid.rod([fx, plan.topY + 0.08, fz], [wx, plan.rodWallY, wz], 0.045, iron);
+          solid.box(wx, plan.rodWallY, wz, 0.36, 0.52, 0.12, iron, rotY);
+          solid.box(fx, plan.topY + 0.02, fz, 0.16, 0.24, 0.16, iron, rotY);
+        }
       }
       if (++marquees % 1 === 0) yield;
     }
@@ -7969,7 +9554,7 @@ export function createGame(
         if (!hit || hit.dist > 42) continue;
         const building = data.buildings[hit.building];
         if (!building || building.height < 15 || hit.edge.len < 9) continue;
-        if (PHOTO_BUILDINGS.has(building.name ?? "")) continue; // the photograph is the facade
+        if (PHOTO_HOST_BUILDINGS.has(building.name ?? "")) continue; // no screen across any photograph
         const { edge } = hit;
         const w = THREE.MathUtils.clamp(edge.len * 0.66, 6.5, 16);
         const h = w * 0.64;
@@ -7989,12 +9574,19 @@ export function createGame(
           if (y + h / 2 > building.height + 2) continue;
           if (placed.some((p) => Math.hypot(p.x - cx, p.z - cz) < (p.w + w) * 0.42 && Math.abs(p.y - y) < h + 2)) continue;
         }
+        // Geometry has the final word over host names: an unnamed
+        // building part or a neighbour's wall on the same street plane
+        // must not stand a screen across a mounted photograph.
+        if (photoFronts.some((front) => screenCoversPhotoFront(front, cx, cz, y, w, h))) continue;
         usedNames.add(place.name);
         placed.push({ x: cx, z: cz, y, w });
-        solid.box(cx + edge.nx * 0.28, y, cz + edge.nz * 0.28, w + 0.35, h + 0.35, 0.4, C(0x14161c), Math.atan2(edge.nx, edge.nz));
+        // Cabinet run into the wall, face on the cabinet: the old box
+        // stopped 8 cm short of the masonry and the picture 4 cm in
+        // front of the box, a floating screen from any side angle.
+        solid.box(cx + edge.nx * 0.16, y, cz + edge.nz * 0.16, w + 0.35, h + 0.35, 0.64, C(0x14161c), Math.atan2(edge.nx, edge.nz));
         addScreen(
           billboardTexture(place.name, kindLabel(place.kind), place.id), w, h,
-          cx + edge.nx * 0.52, y, cz + edge.nz * 0.52, edge.nx, edge.nz,
+          cx + edge.nx * 0.56, y, cz + edge.nz * 0.56, edge.nx, edge.nz,
         );
         yield; // each screen paints a billboard
       }
@@ -8021,7 +9613,9 @@ export function createGame(
         const hit = anchor ? null : nearestEdge(place.x, place.z, host?.index);
         if (!anchor && (!hit || hit.dist > 66 || hit.edge.len < 5)) continue;
         const edge = anchor
-          ? { nx: anchor.nx, nz: anchor.nz, dx: anchor.nz, dz: -anchor.nx, len: anchor.width + 0.6, mx: anchor.x - anchor.nx * 0.5, mz: anchor.z - anchor.nz * 0.5 }
+          ? { nx: anchor.nx, nz: anchor.nz, dx: anchor.nz, dz: -anchor.nx, len: anchor.width + 0.6,
+              mx: anchor.x - anchor.nx * (0.5 + FRONTAGE_PLANE_OUT),
+              mz: anchor.z - anchor.nz * (0.5 + FRONTAGE_PLANE_OUT) }
           : (hit as NonNullable<typeof hit>).edge;
         const hx = anchor ? anchor.x : (hit as NonNullable<typeof hit>).x;
         const hz = anchor ? anchor.z : (hit as NonNullable<typeof hit>).z;
@@ -8039,8 +9633,18 @@ export function createGame(
         const corner = (side: number, outD: number, y: number): V3 => [
           cx + edge.dx * side * w / 2 + edge.nx * outD, y, cz + edge.dz * side * w / 2 + edge.nz * outD,
         ];
-        batch.quad(corner(-1, 1.75, 2.4), corner(1, 1.75, 2.4), corner(1, 0.06, 2.82), corner(-1, 0.06, 2.82), 0, 0, 1.6, 1, color); // below fascia
+        batch.quad(corner(-1, 1.75, 2.4), corner(1, 1.75, 2.4), corner(1, -0.04, 2.82), corner(-1, -0.04, 2.82), 0, 0, 1.6, 1, color); // below fascia, into the wall
         batch.quad(corner(-1, 1.75, 2.1), corner(1, 1.75, 2.1), corner(1, 1.75, 2.4), corner(-1, 1.75, 2.4), 0, 0.8, 1.6, 1, color.clone().multiplyScalar(0.85));
+        // Side cheeks, a wall bar and arms under the canvas: from along
+        // the block the old two quads were a floating sheet with
+        // daylight under both ends, the marquee bug at cafe scale.
+        for (const side of [-1, 1]) {
+          batch.quad(corner(side, -0.04, 2.82), corner(side, 1.75, 2.4),
+            corner(side, 1.75, 2.1), corner(side, -0.04, 2.82),
+            0, 0, 0.5, 1, color.clone().multiplyScalar(0.78));
+          solid.rod(corner(side, 0.02, 2.02), corner(side, 1.72, 2.36), 0.028, C(0x3d424b));
+        }
+        solid.box(cx + edge.nx * 0.03, 2.82, cz + edge.nz * 0.03, w, 0.09, 0.1, C(0x3d424b), Math.atan2(edge.nx, edge.nz));
       }
       if (!batch.empty) {
         group.add(batch.build(shared.awning, true, false));
@@ -8295,22 +9899,114 @@ export function createGame(
     }
 
     yield;
-    // Trees at their mapped trunks — street trees and the parks alike
-    addInstancedProps(
-      props
-        .filter((p) => p.kind === "tree")
-        .flatMap((p) => {
-          const at = settleProp(p.x, p.z, 0.55);
-          return at ? [{
-            id: `${key}:tree:${p.id}`, kind: "tree", x: at.x, z: at.z,
-            rot: seeded(p.id * 7) * Math.PI * 2,
-            colliders: [{ x: at.x, z: at.z, r: 0.36 }],
-            breakSpeed: 7.5, resistance: 3.6, height: 6.2, restAngle: 1.34,
-            scale: 0.85 + seeded(p.id * 13) * 0.55,
-          }] : [];
-        }),
-      [{ geo: propGeos.tree.solid, mat: shared.solid }],
-    );
+    // Trees at their mapped trunks — street trees and the parks alike.
+    // The pit asks what was actually drawn under its whole footprint:
+    // land, mapped areas (by polygon, not bounding box), plazas, each
+    // road's own sidewalk/asphalt/pedestrian band, and crosswalk stripes.
+    // One fixed y cannot work in a city whose ground is a separation
+    // system; that was the soil triangle under the sidewalk.
+    const drawnGroundY = (x: number, z: number) => {
+      let y = -0.12;
+      for (const a of areaLevels) {
+        if (x >= a.minX && x <= a.maxX && z >= a.minZ && z <= a.maxZ && pointInPoly(x, z, a.pts)) {
+          y = Math.max(y, a.y);
+        }
+      }
+      for (const plaza of plazas) if (pointInPoly(x, z, plaza.pts)) y = Math.max(y, plaza.y);
+      const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL);
+      for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gz = cz - 1; gz <= cz + 1; gz++) {
+        for (const seg of segGrid.get(`${gx},${gz}`) ?? []) {
+          const c = closestOnSegment(x, z, seg.ax, seg.az, seg.bx, seg.bz);
+          const elev = seg.ay + (seg.by - seg.ay) * c.t;
+          if (elev >= 2.5 || !seg.surfaces) continue; // a deck overhead is not the ground
+          if (PED_CLASSES.has(seg.cls)) {
+            if (c.dist <= seg.width / 2 + (seg.cls === "pedestrian" ? 1.5 : 0.2)) {
+              y = Math.max(y, elev + seg.surfaces.ped);
+            }
+          } else {
+            if (seg.cls !== "service" && !HIGHWAY_CLASSES.has(seg.cls) && c.dist <= seg.width / 2 + 3.8) {
+              y = Math.max(y, elev + seg.surfaces.sidewalk);
+            }
+            if (c.dist <= seg.width / 2) y = Math.max(y, elev + seg.surfaces.asphalt);
+          }
+        }
+      }
+      for (const q of crossingSpots) {
+        if (Math.hypot(x - q.cx, z - q.cz) > q.width / 2 + 3) continue;
+        const along = (x - q.cx) * q.dx + (z - q.cz) * q.dz;
+        const lateral = (x - q.cx) * -q.dz + (z - q.cz) * q.dx;
+        if (Math.abs(along) > 1.7) continue;
+        for (let off = -q.width / 2 + 0.7; off < q.width / 2 - 0.4; off += 1.15) {
+          if (Math.abs(lateral - off) <= 0.28) { y = Math.max(y, q.y); break; }
+        }
+      }
+      return y;
+    };
+    const treePit = (x: number, z: number, scale: number) => {
+      const road = nearestSegment(x, z, (q) => q.ay < 2.5 && q.by < 2.5 && q.cls !== "service");
+      const green = areaLevels.some((a) =>
+        ["park", "wood", "lawn", "garden", "cemetery", "golf", "scrub"].includes(a.kind) &&
+        x >= a.minX && x <= a.maxX && z >= a.minZ && z <= a.maxZ && pointInPoly(x, z, a.pts));
+      const soil = C(0x4a3d30);
+      if (green && (!road || road.dist > 10)) {
+        const r = THREE.MathUtils.clamp(0.78 * scale, 0.65, 1.0);
+        let ground = drawnGroundY(x, z);
+        for (let i = 0; i < 8; i++) {
+          const a = i / 8 * Math.PI * 2;
+          ground = Math.max(ground, drawnGroundY(x + Math.cos(a) * r, z + Math.sin(a) * r));
+        }
+        solid.cyl(x, ground + 0.004, z, r, 0.028, soil, 18);
+        return;
+      }
+      let dx = 1, dz = 0;
+      if (road) {
+        const len = Math.hypot(road.seg.bx - road.seg.ax, road.seg.bz - road.seg.az) || 1;
+        dx = (road.seg.bx - road.seg.ax) / len;
+        dz = (road.seg.bz - road.seg.az) / len;
+      }
+      const nx = dz, nz = -dx; // across the curb
+      const length = THREE.MathUtils.clamp(1.58 * scale, 1.38, 1.88);
+      const width = THREE.MathUtils.clamp(1.12 * scale, 1.0, 1.3);
+      let ground = -Infinity;
+      for (const along of [-length / 2, 0, length / 2]) {
+        for (const across of [-width / 2, 0, width / 2]) {
+          ground = Math.max(ground,
+            drawnGroundY(x + dx * along + nx * across, z + dz * along + nz * across));
+        }
+      }
+      const rot = Math.atan2(dx, dz);
+      // Soil 16 mm over the highest drawn surface under the footprint,
+      // a low curb 24 mm over that: visible at every seam, never the
+      // 28 cm planter feet used to sink into.
+      solid.box(x, ground + 0.001, z, width, 0.03, length, soil, rot);
+      const curb = C(0x55504a);
+      for (const across of [-width / 2 + 0.055, width / 2 - 0.055]) {
+        solid.box(x + nx * across, ground + 0.0075, z + nz * across, 0.11, 0.065, length, curb, rot);
+      }
+      for (const along of [-length / 2 + 0.055, length / 2 - 0.055]) {
+        solid.box(x + dx * along, ground + 0.0075, z + dz * along,
+          Math.max(0.2, width - 0.22), 0.065, 0.11, curb, rot);
+      }
+    };
+    {
+      const spots: PropSpot[] = [];
+      let treeN = 0;
+      for (const p of props.filter((q) => q.kind === "tree")) {
+        if (++treeN % 24 === 0) yield;
+        const at = settleProp(p.x, p.z, 0.55);
+        if (!at) continue;
+        const scale = 0.85 + seeded(p.id * 13) * 0.55;
+        treePit(at.x, at.z, scale);
+        spots.push({
+          id: `${key}:tree:${p.id}`, kind: "tree", x: at.x, z: at.z,
+          rot: seeded(p.id * 7) * Math.PI * 2,
+          colliders: [{ x: at.x, z: at.z, r: 0.36 }],
+          breakSpeed: 7.5, resistance: 3.6, height: 6.2, restAngle: 1.34,
+          scale,
+        });
+      }
+      addInstancedProps(spots, [{ geo: propGeos.tree.solid, mat: shared.solid }]);
+    }
 
     yield;
     // --- parks as the places they actually are -------------------------------
@@ -8703,6 +10399,9 @@ export function createGame(
           if(![-2.6,0,2.6].every(u=>laneClear(x+dx*u,z+dz*u,0.25)))continue;
           // Shelter at curb, never across a mapped doorway/storefront entry.
           if([...frontAnchors.values()].some(a=>Math.hypot(a.x-x,a.z-z)<7.2))continue;
+          // Nor across a photographed front: the shelter at the curb
+          // hid the Lyric and Music Box doors (fronts.ts).
+          if(photoFronts.some(f=>furnitureCoversPhotoFront(f,x,z,6.4)))continue;
           if(subwayEntrances.some(a=>Math.hypot(a.x-x,a.z-z)<8))continue;
           at={x,z};break;
         }
@@ -8800,7 +10499,12 @@ export function createGame(
       for (let bi = 0; bi < data.buildings.length && sheds < 6; bi++) {
         const b = data.buildings[bi] as Building;
         const chosen = b.kind === "construction" || (seeded(b.id * 71 + 9) < 0.05 && b.height > 18);
-        if (!chosen) continue;
+        // Never through a marquee cabinet: shed roof and fascia sit at
+        // exactly marquee height, and the two boxes would swallow each
+        // other over the theatre doors.
+        // Nor across a photograph: a seeded shed swallowed the
+        // Ambassador's Chicago marquee whole (2026-12-17).
+        if (!chosen || marqueeHosts.has(bi) || PHOTO_HOST_BUILDINGS.has(b.name ?? "")) continue;
         const edge = (buildingEdges[bi] ?? []).filter((e) => e.street && e.len >= 13).sort((x, y) => y.len - x.len)[0];
         if (!edge || Math.hypot(edge.mx - spawn.x, edge.mz - spawn.z) < 38) continue;
         sheds++;
@@ -8812,8 +10516,10 @@ export function createGame(
         const lights = new GeoBatch();
         body.box(0, 3.62, 1.4, len, 0.18, 2.9, greenDark);
         body.box(0, 4.25, 2.82, len, 1.35, 0.12, green);
-        body.box(-len / 2, 4.25, 1.4, 0.12, 1.35, 2.9, green);
-        body.box(len / 2, 4.25, 1.4, 0.12, 1.35, 2.9, green);
+        // Side cheeks stop 6 cm below the fascia top: equal tops
+        // z-fought in the corner overlap at distance.
+        body.box(-len / 2, 4.22, 1.4, 0.12, 1.29, 2.9, green);
+        body.box(len / 2, 4.22, 1.4, 0.12, 1.29, 2.9, green);
         lights.box(0, 3.5, 1.4, len * 0.96, 0.05, 0.5, C(0xffe2b0));
         const postColliders: Collider[] = [];
         for (let d = -len / 2 + 0.4; d <= len / 2; d += 3.1) {
@@ -8971,7 +10677,7 @@ export function createGame(
         for (const u of [-1.8, -0.4, 1.0]) {
           for (const v of [-1.12, 1.12]) {
             const p = at(u, v, 0);
-            colliders.push({ x: p[0], z: p[2], r: 0.3 });
+            colliders.push({ x: p[0], z: p[2], r: 0.3, y: 0, h: 1.05 });
           }
         }
       }
@@ -8994,6 +10700,55 @@ export function createGame(
           suv: !taxi && seeded(seed * 5 + 2) < 0.38,
           color: taxi ? C(0xf2b705) : C(pick(CAR_COLORS, seeded(seed * 7 + 3))),
         };
+      };
+      // A parked car is its whole body, not its center point. Center
+      // checks let noses rest inside booths and storefronts and whole
+      // rows sit in pedestrian plazas whose polygon a mapped road
+      // crossed. Every bodywork circle clears footprints and plaza
+      // polygons, and keeps the door threshold itself open — a small
+      // radius, so legitimate curbside rows in front of shops stay.
+      const doorAnchors = [...frontAnchors.values()];
+      // The tile is not installed yet, so its furniture needs a local
+      // grid: railings, benches, trees, poles and hydrants are not legal
+      // parking spots merely because the footprint check cannot see them.
+      const furnitureGrid = new Map<string, Collider[]>();
+      for (const col of [
+        ...colliders,
+        ...knockables.filter((q) => q.state === "up").flatMap((q) => q.colliders),
+      ]) {
+        const key = `${Math.floor(col.x / 20)},${Math.floor(col.z / 20)}`;
+        const list = furnitureGrid.get(key) ?? [];
+        list.push(col);
+        furnitureGrid.set(key, list);
+      }
+      const bodyClearLocal = (x: number, z: number, rot: number, suv: boolean, doors = true) => {
+        const box = vehicleBox({ x, z, rot, suv });
+        if (liveSolids.some((q) => boxHitsBox(box, q))) return false;
+        const gx = Math.floor(x / 20), gz = Math.floor(z / 20);
+        for (let cx = gx - 1; cx <= gx + 1; cx++) for (let cz = gz - 1; cz <= gz + 1; cz++) {
+          for (const col of furnitureGrid.get(`${cx},${cz}`) ?? []) {
+            if ((col.y ?? 0) > 4) continue;
+            if (boxHitsCircle(box, col.x, col.z, col.r)) return false;
+          }
+        }
+        for (const circle of carCircles({ x, z, rot, suv })) {
+          const cx = Math.floor(circle.x / CELL), cz = Math.floor(circle.z / CELL);
+          const seen = new Set<Poly>();
+          for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gz = cz - 1; gz <= cz + 1; gz++)
+            for (const q of polyGrid.get(`${gx},${gz}`) ?? []) seen.add(q);
+          for (const q of seen) {
+            if (q.hidden || (q.minHeight ?? 0) > 3) continue;
+            if (circle.x < q.minX - circle.r || circle.x > q.maxX + circle.r ||
+                circle.z < q.minZ - circle.r || circle.z > q.maxZ + circle.r) continue;
+            if (pointInBuilding(circle.x, circle.z, q) ||
+                closestOnBuilding(circle.x, circle.z, q).dist < circle.r - 0.04) return false;
+          }
+          for (const plaza of plazas)
+            if (pointInPoly(circle.x, circle.z, plaza.pts) ||
+                closestOnPoly(circle.x, circle.z, plaza.pts).dist < circle.r - 0.04) return false;
+          if (doors && doorAnchors.some((a) => Math.hypot(a.x - circle.x, a.z - circle.z) < circle.r + 1.15)) return false;
+        }
+        return true;
       };
 
       for (let ri = 0; ri < roadLines.length; ri++) {
@@ -9020,10 +10775,13 @@ export function createGame(
             const id = `${key}:car:${x.toFixed(1)},${z.toFixed(1)}`;
             if (extractedCars.has(id)) continue;
             const facing = side > 0 ? Math.atan2(-p.dx, -p.dz) : Math.atan2(p.dx, p.dz);
+            const rot = facing + (seeded(seed * 9) - 0.5) * 0.05;
+            const look = carLook(seed, 0.1);
+            if (!bodyClearLocal(x, z, rot, look.suv)) continue;
             parked.push({
               id, tileKey: key, slot: parked.length, extracted: false,
               x, z, y: elevationAt(road.line, road.ys, d) + roadSurfaceY(road.cls),
-              rot: facing + (seeded(seed * 9) - 0.5) * 0.05, ...carLook(seed, 0.1),
+              rot, ...look,
             });
           }
         }
@@ -9033,7 +10791,9 @@ export function createGame(
       if (inCore(spawn.x, spawn.z)) {
         const hit = nearestSegment(
           spawn.x, spawn.z,
-          (s) => !!s.name && s.cls !== "pedestrian" && s.cls !== "service" && s.width >= 10,
+          // A real street, never the Red Steps: every pedestrian class
+          // is out, not just the one named pedestrian.
+          (s) => !!s.name && !PED_CLASSES.has(s.cls) && s.cls !== "service" && s.cls !== "living_street" && s.width >= 10 && Math.max(s.ay, s.by) < 2.5,
         );
         if (hit && !extractedCars.has(`${key}:car:spawn-taxi`)) {
           const { seg } = hit;
@@ -9045,7 +10805,7 @@ export function createGame(
             const off = (seg.width / 2 - 1.3) * side;
             const x = hit.x + dx * shift - dz * off;
             const z = hit.z + dz * shift + dx * off;
-            if (insideBuilding(x, z)) continue;
+            if (!bodyClearLocal(x, z, side > 0 ? Math.atan2(-dx, -dz) : Math.atan2(dx, dz), false)) continue;
             if (parked.some((c) => Math.hypot(c.x - x, c.z - z) < 6.5)) continue;
             parked.unshift({
               id: `${key}:car:spawn-taxi`, tileKey: key, slot: 0, extracted: false,
@@ -9111,9 +10871,12 @@ export function createGame(
                 const id = `${key}:lotcar:${x.toFixed(1)},${z.toFixed(1)}`;
                 if (!extractedCars.has(id) && !parked.some((c) => Math.hypot(c.x - x, c.z - z) < 2.4)) {
                   const dir = rowI % 2 ? 1 : -1;
-                  parked.push({ id, tileKey: key, slot: parked.length, extracted: false, x, z, y: 0.02,
-                    rot: Math.atan2(vx * dir, vz * dir) + (seeded(seed * 3) - 0.5) * 0.04, ...carLook(seed, 0.04) });
-                  lotCars++;
+                  const rot = Math.atan2(vx * dir, vz * dir) + (seeded(seed * 3) - 0.5) * 0.04;
+                  const look = carLook(seed, 0.04);
+                  if (bodyClearLocal(x, z, rot, look.suv, false)) {
+                    parked.push({ id, tileKey: key, slot: parked.length, extracted: false, x, z, y: 0.02, rot, ...look });
+                    lotCars++;
+                  }
                 }
               } else if (seeded(seed * 5) < 0.5) {
                 const [wx, wz] = at(u, v + (rowI % 2 ? -2.25 : 2.25));
@@ -9406,7 +11169,7 @@ export function createGame(
         vents.map((v) => ({
           id: `${key}:cone:${v.x.toFixed(1)},${v.z.toFixed(1)}`, kind: "cone",
           x: v.x, z: v.z, rot: 0, colliders: [{ x: v.x, z: v.z, r: 0.42 }],
-          breakSpeed: 0.8, resistance: 0.2, height: 1.1,
+          breakSpeed: 0.8, resistance: 0.2, height: TRAFFIC_CONE.height,
         })),
         [{ geo: propGeos.cone.solid, mat: shared.solid }],
       );
@@ -9432,7 +11195,19 @@ export function createGame(
     for (let i = 0; i < data.places.length; i++) {
       if (i % 24 === 23) yield;
       const p = data.places[i] as Place;
-      let anchor = frontAnchors.get(p.id);
+      if (unfrontedTenants.has(p.id)) continue; // the lobby is their door
+      // A board with no honest standing spot gets no floating pill either.
+      if (isInformationBoard(p) && !informationAnchors.has(p.id)) continue;
+      let anchor = frontAnchors.get(p.id) ?? informationAnchors.get(p.id);
+      // A photographed place the solver could not allocate still has a
+      // door: its photograph. Without this the Nederlander fell back
+      // to the nearest footprint edge of its centroid and spawned the
+      // player down the block by the Hampton (2026-12-17, twice).
+      if (!anchor) {
+        const photo = photoFronts.find((f) => f.place === p.name);
+        if (photo) anchor = { x: photo.x - photo.dz * 0.5, z: photo.z + photo.dx * 0.5,
+          nx: -photo.dz, nz: photo.dx, width: Math.min(14, photo.halfWidth * 2) };
+      }
       if (!anchor) {
         const host = insideBuilding(p.x, p.z);
         const edge = host ? nearestEdge(p.x, p.z, host.index) : null;
@@ -9465,10 +11240,10 @@ export function createGame(
     return {
       key, tx, tz, data, group, polys, segments, roadLines, colliders,
       knockables, parked, parkedCars, pedRoutes, pedSamples, trafficRoutes,
-      places, facadeMeshes, shopMeshes, screenMats, photoMats, photoFronts, ownedMats,
+      places, facadeMeshes, shopMeshes, screenMats, photoMats, photoFronts, fronts: builtFronts, ownedMats,
       lampGlow, lampPools, steam, landCells, dryPolys, subwayEntrances,
       trafficSignals, signalLamps, railings, plazas, benches: benchSeats,
-      waterPolys, stairs: stairSurfaces, foliage, fireEscapes, courts: courtSpots,
+      waterPolys, shallowPolys, stairs: stairSurfaces, foliage, fireEscapes, courts: courtSpots,
       polyGrid, segGrid, colliderGrid, knockableGrid, parkedGrid, railingGrid, signalGrid,
     };
   }
@@ -9481,13 +11256,32 @@ export function createGame(
   let building: { key: string; gen: Generator<void, TileRuntime, void> } | null = null;
   /** Tiles being swapped for a freshly re-pulled copy of themselves. */
   const replacements = new Set<string>();
-  const failedAt = new Map<string, number>();
+  /** When a tile may be asked for again (performance.now), and how many
+   * fetches in a row failed: exponential backoff, not a flat retry
+   * against a struggling upstream forever. */
+  const retryAt = new Map<string, number>();
+  const fetchStrikes = new Map<string, number>();
+  /** Tiles whose build threw. After three strikes a tile is left as flat
+   * ground for the session instead of being rebuilt (and crashing)
+   * forever; an explicit teleport still tries it fresh. */
+  const badTiles = new Map<string, number>();
   let disposed = false;
   let streamTimer = 0;
   const playerVel = { x: 0, z: 0 };
+  /** Reused traffic candidate buffer: the wreck scan runs per car per
+   * frame and used to allocate a fresh spread of both car pools. */
+  const trafficCandidates: CarBody[] = [];
   let signsDirty = true;
-  /** True while a teleport destination builds: rendering pauses. */
-  let travelingBuild = false;
+  /** Teleport destinations building right now: rendering pauses while
+   * any does. A counter, not a boolean — a superseded trip finishing
+   * its slice must not unpause the trip that replaced it. */
+  let travelingBuilds = 0;
+  /** Newest trip wins. Each valid teleport takes the next generation
+   * and checks it after every wait, before installing and before
+   * arriving; a boolean could only refuse the second address, and a
+   * stale fetch landing late could still place the player. Dispose
+   * bumps it too, so nothing arrives in a torn-down city. */
+  let teleportGeneration = 0;
   /** Keys from the latest streaming calculation: eviction may only take
    * ground the player no longer needs, or genuinely farther ground. */
   let desiredKeys = new Set<string>();
@@ -9502,6 +11296,12 @@ export function createGame(
    * peak the moment a door closes behind the player. */
   let streamingHoldUntil = 0;
   let pendingInterior = 0;
+  /** A teleport fetch/build or a phone UI panel owns the memory budget:
+   * the ordinary streamer must not fetch or build a second neighborhood
+   * underneath either one (it used to, during every address load). */
+  let teleportInFlight = 0;
+  let uiHold = false;
+  let uiFrameAt = 0;
 
   const installTile = (tile: TileRuntime) => {
     const old = tiles.get(tile.key);
@@ -9517,11 +11317,86 @@ export function createGame(
     shadowDirty = true;
     signsDirty = true;
   };
+  /** Free shared photo, subway, brand and facade caches no loaded tile
+   * uses. Runs on unload, and after a failed or abandoned tile build,
+   * whose half-built canvases and cache entries otherwise stayed
+   * until the next unload happened to sweep them. */
+  const sweepSharedCaches = () => {
+    const inUse = new Set<THREE.Texture>();
+    for (const t of tiles.values()) {
+      for (const mat of t.ownedMats) {
+        const map = (mat as THREE.MeshBasicMaterial).map;
+        if (map) inUse.add(map);
+      }
+    }
+    // A front whose tile is still building is not in `tiles` yet, but
+    // its proved picture is already on its material.
+    for (const front of activePhotoFronts) {
+      if (front.alive && front.mat.map) inUse.add(front.mat.map);
+    }
+    for (const cache of [photoTextures, subwayTextures]) {
+      for (const [k, tex] of [...cache]) {
+        if (!inUse.has(tex)) {
+          tex.dispose();
+          cache.delete(k);
+        }
+      }
+    }
+    // Chain shopfronts too: a brand no loaded tile wears frees its canvas.
+    const liveMats = new Set<THREE.Material>();
+    for (const t of tiles.values()) {
+      t.group.traverse((o) => {
+        const m = (o as THREE.Mesh).material;
+        // Array materials count too: a brand worn only by a
+        // multi-material mesh used to look unused and be disposed
+        // while still on screen (texture thrash, not a crash).
+        for (const mat of Array.isArray(m) ? m : m ? [m] : []) liveMats.add(mat);
+      });
+    }
+    for (const [id, mat] of [...brandMats]) {
+      if (!liveMats.has(mat)) {
+        mat.dispose();
+        releaseBrandTexture(id);
+        brandMats.delete(id);
+      }
+    }
+    // Facade and storefront canvases likewise, on a phone: crossing into
+    // Brooklyn paints brownstone and siding Manhattan never needed, and
+    // the session used to keep every style ever seen, in both light
+    // modes. Skipped mid-build, whose tile is not in the scene yet.
+    if ((phone || lowPower) && !building) pruneMaterialCaches(liveMats);
+  };
+  /** A tile whose build threw: strike it, back off, forget the parsed
+   * copy (the server may have repaired it by the next try) and reclaim
+   * whatever its half-built streets cached. The render loop never sees
+   * the exception. */
+  const strikeBadTile = (key: string, error: unknown) => {
+    const strikes = (badTiles.get(key) ?? 0) + 1;
+    badTiles.set(key, strikes);
+    retryAt.set(key, performance.now() + retryDelayMs(strikes, 30_000));
+    tileCache.delete(key);
+    replacements.delete(key);
+    console.warn(`[stream] tile ${key} failed to build (strike ${strikes})`, error);
+    sweepSharedCaches();
+  };
+  /** Abandon a half-built streamer tile for real: close its generator and
+   * reclaim its caches. Dropping the reference alone left the old
+   * neighborhood's canvases alive, and a teleport that never cancelled it
+   * resumed building the place the player had just left. */
+  const cancelStreamerBuild = () => {
+    if (!building) return;
+    try { building.gen.return(undefined as never); } catch { /* already closed */ }
+    building = null;
+    sweepSharedCaches();
+  };
   const unloadTile = (tile: TileRuntime) => {
     tileUnloads++;
     // A photograph still in flight must not swap itself onto a material
     // this unload is about to dispose.
-    for (const front of tile.photoFronts) front.alive = false;
+    for (const front of tile.photoFronts) {
+      front.alive = false;
+      activePhotoFronts.delete(front);
+    }
     // What you knocked over stays knocked over, even while you are gone
     for (const p of tile.knockables) {
       if (p.state !== "up") {
@@ -9590,41 +11465,7 @@ export function createGame(
     // store still has it), and photo fronts and subway signs no loaded
     // tile uses are freed instead of accumulating across the island.
     if (phone && current === tile) tileCache.delete(tile.key);
-    const inUse = new Set<THREE.Texture>();
-    for (const t of tiles.values()) {
-      for (const mat of t.ownedMats) {
-        const map = (mat as THREE.MeshBasicMaterial).map;
-        if (map) inUse.add(map);
-      }
-    }
-    for (const cache of [photoTextures, subwayTextures]) {
-      for (const [k, tex] of [...cache]) {
-        if (!inUse.has(tex)) {
-          tex.dispose();
-          cache.delete(k);
-        }
-      }
-    }
-    // Chain shopfronts too: a brand no loaded tile wears frees its canvas.
-    const liveMats = new Set<THREE.Material>();
-    for (const t of tiles.values()) {
-      t.group.traverse((o) => {
-        const m = (o as THREE.Mesh).material;
-        if (m && !Array.isArray(m)) liveMats.add(m);
-      });
-    }
-    for (const [id, mat] of [...brandMats]) {
-      if (!liveMats.has(mat)) {
-        mat.dispose();
-        releaseBrandTexture(id);
-        brandMats.delete(id);
-      }
-    }
-    // Facade and storefront canvases likewise, on a phone: crossing into
-    // Brooklyn paints brownstone and siding Manhattan never needed, and
-    // the session used to keep every style ever seen, in both light
-    // modes. Skipped mid-build, whose tile is not in the scene yet.
-    if ((phone || lowPower) && !building) pruneMaterialCaches(liveMats);
+    sweepSharedCaches();
     signsDirty = true;
   };
 
@@ -9690,13 +11531,13 @@ export function createGame(
     // Areas generate trees, shrubs, stones and fences; places generate
     // atlas rows and dressed fronts. A park tile is not cheap just
     // because it has few buildings — that undercount chugged and crashed.
-    d.buildings.length + d.roads.length * 0.3 + d.places.length * 0.6 +
+    d.buildings.length + d.roads.length * 0.3 + d.places.length * 1.2 + // each place is atlas canvas, not a row
     (d.props?.length ?? 0) * 0.3 + (d.areas?.length ?? 0) * 7;
   const builtCost = () => [...tiles.values()].reduce((n, t) => n + tileCost(t.data), 0);
   /** Phone ceiling on built city. Manhattan's four tiles come to roughly
    * 1,700; dense Brooklyn reaches this in three, and the fourth waits
    * until the player is actually near it and something behind has gone. */
-  const PHONE_TILE_BUDGET = phone || lowPower ? 2600 : coarse ? 4800 : 6400;
+  const PHONE_TILE_BUDGET = phone || lowPower ? 2350 : coarse ? 4800 : 6400; // measured: Times Square ~1,150, Sullivan/Washington Sq ~2,940 alone
 
   /** Cars the player has touched used to live for the whole session —
    * every shoved parked car and every cab taken kept its own fresh
@@ -9741,7 +11582,8 @@ export function createGame(
         if (tiles.has(want.key) || fetching.has(want.key) || building?.key === want.key) continue;
         if (buildQueue.some((d) => tileKey(d.tx ?? 0, d.tz ?? 0) === want.key)) continue;
         if (fetchQueue.some((q) => q.key === want.key)) continue;
-        if (now - (failedAt.get(want.key) ?? 0) < 4500) continue;
+        if ((badTiles.get(want.key) ?? 0) >= 3) continue;
+        if (now < (retryAt.get(want.key) ?? 0)) continue;
         const cached = tileCache.get(want.key);
         if (cached) buildQueue.push(cached);
         else if (options.fetchTile) fetchQueue.push(want);
@@ -9754,10 +11596,15 @@ export function createGame(
         if (tile.tx === here.tx && tile.tz === here.tz) continue;
         if (rectDist(pos.x, pos.z, tile.data.bounds) > dropAt) unloadTile(tile);
       }
-      // And never over the cap, whatever the geometry of a corner says.
+      // And never over the cap, whatever the geometry of a corner says —
+      // but never by taking ground within 70 m: at a four-way corner on
+      // a phone that dropped a neighbor tile, and with it the bridge
+      // deck or sidewalk surface the player was standing on. If every
+      // held tile is that close, the cap waits a breath instead.
       while (tiles.size > MAX_TILES) {
         const far = [...tiles.values()]
-          .filter((t) => !(t.tx === here.tx && t.tz === here.tz))
+          .filter((t) => !(t.tx === here.tx && t.tz === here.tz) &&
+            rectDist(pos.x, pos.z, t.data.bounds) > 70)
           .sort((a, b) => rectDist(pos.x, pos.z, b.data.bounds) - rectDist(pos.x, pos.z, a.data.bounds))[0];
         if (!far) break;
         unloadTile(far);
@@ -9790,20 +11637,28 @@ export function createGame(
           fetching.delete(next.key);
           if (disposed) return;
           if (!data) {
-            failedAt.set(next.key, performance.now());
+            // Null is outside the mapped region, not a transient: the
+            // desired list only names region tiles, so this is a server
+            // disagreement — ask again in minutes, not seconds.
+            retryAt.set(next.key, performance.now() + 300_000);
             return;
           }
+          fetchStrikes.delete(next.key);
+          retryAt.delete(next.key);
           tileCache.set(next.key, data);
           while (tileCache.size > (phone ? MAX_TILES : 12)) {
             const old = [...tileCache.keys()].find((k) => !tiles.has(k) && k !== next.key);
             if (!old) break;
             tileCache.delete(old);
           }
-          if (!tiles.has(next.key) && !streamingPaused) buildQueue.push(data);
+          if (!tiles.has(next.key) && !streamingPaused && !teleportInFlight &&
+              rectDist(pos.x, pos.z, data.bounds) <= LOAD_RADIUS + 200) buildQueue.push(data);
         })
         .catch(() => {
           fetching.delete(next.key);
-          failedAt.set(next.key, performance.now());
+          const strikes = (fetchStrikes.get(next.key) ?? 0) + 1;
+          fetchStrikes.set(next.key, strikes);
+          retryAt.set(next.key, performance.now() + retryDelayMs(strikes));
         });
     }
     // Build a few milliseconds at a time; more when the tile is close
@@ -9827,7 +11682,13 @@ export function createGame(
         // could stall indefinitely while the player stood still.
         const newDist = rectDist(pos.x, pos.z, data.bounds);
         const evictable = [...tiles.values()]
-          .filter((t) => !(t.tx === here.tx && t.tz === here.tz) && t.key !== k)
+          // Never evict ground within 70 m for a lookahead tile (the
+          // density path below already protects it): the streamer looks
+          // seconds ahead, and at a phone corner that took the deck out
+          // from beside the player. A replacement may, because its own
+          // tile is the ground in question.
+          .filter((t) => !(t.tx === here.tx && t.tz === here.tz) && t.key !== k &&
+            (replacements.has(k) || rectDist(pos.x, pos.z, t.data.bounds) > 70))
           .sort((a, b) => {
             const aDesired = desiredKeys.has(a.key) ? 1 : 0;
             const bDesired = desiredKeys.has(b.key) ? 1 : 0;
@@ -9882,25 +11743,39 @@ export function createGame(
       const budget = phone || lowPower
         ? strained ? (urgent ? 3 : 1.5) : urgent ? 5 : 3.5
         : urgent ? 14 : 9;
-      const t0 = performance.now();
-      let step = stepGen(building.gen);
-      while (!step.done && performance.now() - t0 < budget) step = stepGen(building.gen);
-      if (step.done) {
-        installTile(step.value);
+      const current = building;
+      try {
+        const step = advanceBuild(current.gen, stepGen, budget);
+        if (step.done) {
+          installTile(step.value);
+          building = null;
+          badTiles.delete(current.key);
+        }
+      } catch (error) {
+        // One malformed record must not freeze the canvas: render() is
+        // after this call, and a thrown generator left in the slot
+        // threw again every frame for the rest of the session.
         building = null;
+        strikeBadTile(current.key, error);
       }
     }
   };
   const streamingCount = () =>
     fetching.size + fetchQueue.length + buildQueue.length + (building ? 1 : 0);
 
-  // The spawn tile, built whole before the first frame
+  // The spawn tile, built whole before the first frame. If its build
+  // throws, the game still opens on flat ground and the streamer retries
+  // the tile fresh after a backoff — a bad record in Times Square must
+  // not be a dead page.
   {
-    tileCache.set(tileKey(world.tx ?? 0, world.tz ?? 0), world);
-    const gen = buildTile(world);
-    let step = stepGen(gen);
-    while (!step.done) step = stepGen(gen);
-    installTile(step.value);
+    const spawnKey = tileKey(world.tx ?? 0, world.tz ?? 0);
+    tileCache.set(spawnKey, world);
+    try {
+      const step = advanceBuild(buildTile(world), stepGen, Infinity);
+      if (step.done) installTile(step.value);
+    } catch (error) {
+      strikeBadTile(spawnKey, error);
+    }
     const clear = streetPoint(spawn.x, spawn.z);
     spawn.x = clear.x;
     spawn.z = clear.z;
@@ -9945,14 +11820,18 @@ export function createGame(
     car.dx = dx;
     car.dz = dz;
     car.y = elevationAt(car.route.line, car.route.ys, d) + roadSurfaceY(car.route.cls);
-    // On a deck the barrier is real: lane, swerve and impact offset
-    // together may not put bodywork beside or through the floor.
+    // The roadway envelope is real at every level: on a deck the
+    // barrier, at grade the curb. Lane and swerve together may not put
+    // bodywork beside the road it is driving, and impact offset is
+    // bounded — a shove knocks a cab across its lane, but repeated
+    // pile-up nudges can no longer ratchet it off the street and into
+    // a plaza booth, where nothing used to notice.
     const elevated = car.y > 3.4;
-    const lateral = elevated
-      ? THREE.MathUtils.clamp(car.lane + car.swerve, -(car.route.width / 2 - 1.05), car.route.width / 2 - 1.05)
-      : car.lane + car.swerve;
+    const envelope = Math.max(0.6, car.route.width / 2 - 1.05);
+    const lateral = THREE.MathUtils.clamp(car.lane + car.swerve, -envelope, envelope);
     const offLen = Math.hypot(car.offX, car.offZ);
-    const offScale = elevated && offLen > 0.9 ? 0.9 / offLen : 1;
+    const offMax = elevated ? 0.9 : 5.5;
+    const offScale = offLen > offMax ? offMax / offLen : 1;
     car.x = p.x - dz * lateral + car.offX * offScale;
     car.z = p.z + dx * lateral + car.offZ * offScale;
     car.rot = Math.atan2(dx, dz) + car.rotOff;
@@ -10042,7 +11921,10 @@ export function createGame(
       car.damage = freshDamage();
       car.pitch = 0; car.roll = 0; car.pitchV = 0; car.rollV = 0;
       placeTrafficCar(car);
-      if (Math.hypot(car.x - cx, car.z - cz) >= minR * 0.72 && trafficClear(car, 2.6)) return;
+      // Clear of vehicles is not enough: the whole body must also be
+      // out of buildings, booths and pedestrian plazas.
+      if (Math.hypot(car.x - cx, car.z - cz) >= minR * 0.72 && trafficClear(car, 2.6) &&
+          !vehicleSolidHit(car, car.y)) return;
     }
     car.route = null;
   };
@@ -10083,6 +11965,7 @@ export function createGame(
       }
     }
     if (!best) return false;
+    const prev = { route: car.route, dir: car.dir, dist: car.dist, lane: car.lane, laneMax: car.laneMax };
     car.route = best.route;
     car.dir = best.dir;
     car.dist = THREE.MathUtils.clamp(best.dist, 3, best.route.total - 3);
@@ -10096,6 +11979,15 @@ export function createGame(
     );
     car.laneGoal = null; car.routeEndT = 0; car.stuckT = 0;
     placeTrafficCar(car);
+    // The snap to a connected route can land up to 24 m from where the
+    // car was; if that spot is inside a building or plaza, the
+    // continuation fails honestly and recovery reassigns the slot.
+    if (vehicleSolidHit(car, car.y)) {
+      car.route = prev.route; car.dir = prev.dir; car.dist = prev.dist;
+      car.lane = prev.lane; car.laneMax = prev.laneMax;
+      placeTrafficCar(car);
+      return false;
+    }
     return true;
   };
   for (const car of trafficCars) assignTraffic(car, spawn.x, spawn.z, 26, 330);
@@ -10678,9 +12570,14 @@ export function createGame(
         const step = Math.min(want, (hostile ? 4.7 : 5.4) * dt);
         const sx = hostile ? dx / d : -dx / d, sz = hostile ? dz / d : -dz / d;
         const nx = ped.x + sx * step, nz = ped.z + sz * step;
-        if (!buildingAt(nx, nz)) { ped.x = nx; ped.z = nz; }
-        else if (!buildingAt(nx, ped.z)) ped.x = nx;
-        else if (!buildingAt(ped.x, nz)) ped.z = nz;
+        // Free-space pursuit still needs a floor. A hostile or fleeing
+        // bridge walker used to check only buildings, leave the deck,
+        // and keep its height beside the railing.
+        const canStand = (x: number, z: number) =>
+          ped.y > 4 ? !!sameLevelSurface(x, z, ped.y, false, 1.6) : !buildingAt(x, z);
+        if (canStand(nx, nz)) { ped.x = nx; ped.z = nz; }
+        else if (canStand(nx, ped.z)) ped.x = nx;
+        else if (canStand(ped.x, nz)) ped.z = nz;
         ped.freeX = ped.x; ped.freeZ = ped.z;
         ped.y = surfaceAt(ped.x, ped.z, ped.y)?.y ?? ped.y;
         ped.facing = Math.atan2(hostile ? dx : -dx, hostile ? dz : -dz);
@@ -10938,15 +12835,25 @@ export function createGame(
 
       const escSpeed = Math.hypot(ped.escVX, ped.escVZ);
       ped.phase += dt * (ped.speed * 3.9 * ped.gait + escSpeed * 1.7 + ped.alarm * 1.1);
-      const x = ped.x + ped.avoidX + ped.escX;
-      const z = ped.z + ped.avoidZ + ped.escZ;
+      // Clamp after every term, not before avoidance was added: lane +
+      // escape + separation + player avoidance could sum past a
+      // walkway railing even though each term looked safe alone.
+      const placed = ped.y > 4
+        ? supportedOffset(ped.x, ped.z, ped.avoidX + ped.escX, ped.avoidZ + ped.escZ, ped.y)
+        : { x: ped.x + ped.avoidX + ped.escX, z: ped.z + ped.avoidZ + ped.escZ, y: ped.y };
+      const x = placed.x;
+      const z = placed.z;
       ped.rx = x;
       ped.rz = z;
       if (Math.hypot(x - px, z - pz) > 208) {
         for (const mesh of Object.values(pedParts)) setPart(mesh, i, x, -6, z, 0, 0, 0.0001);
         return;
       }
-      if (Math.hypot(x - camera.position.x, z - camera.position.z) < 2.6) { for (const mesh of Object.values(pedParts)) setPart(mesh, i, x, -6, z, 0, 0, 0.0001); return; }
+      // A walker inside the lens is hidden; an attacker never is. A
+      // hostile pedestrian within 2.6 m of the camera used to vanish
+      // and keep subtracting health (2026-12-17).
+      if (Math.hypot(x - camera.position.x, z - camera.position.z) < 2.6 &&
+          (ped.hostileT ?? 0) <= 0) { for (const mesh of Object.values(pedParts)) setPart(mesh, i, x, -6, z, 0, 0, 0.0001); return; }
       const sc = THREE.MathUtils.clamp(ped.scale, 0.88, 1.06);
       // While fleeing they face where they are actually going, turning
       // smoothly rather than snapping between the two headings
@@ -10972,7 +12879,7 @@ export function createGame(
       const twist = Math.sin(ped.phase) * (0.07 + run * 0.06);
       // Exact deck height where they actually stand, dodges included —
       // a walker beside a roadway never sinks to the waist in it.
-      const gy = ped.y > 4 ? Math.max(ped.y, surfaceAt(x, z, ped.y)?.y ?? ped.y) : ped.y;
+      const gy = placed.y;
       const hipY = gy + (0.96 + bob * 0.55) * sc;
       const shoulderY = gy + (1.43 + bob) * sc;
       setPart(pedParts.blob, i, x, gy, z, 0, 0, sc);
@@ -11028,9 +12935,14 @@ export function createGame(
         upper: THREE.InstancedMesh, fore: THREE.InstancedMesh, hand: THREE.InstancedMesh,
       ) => {
         const phonePose = side > 0 && (ped.phoneT ?? 0) > 0 ? ped.phoneKind ?? "film" : null;
-        const shoulder = phonePose ? (phonePose === "call" ? -0.35 : -1.08)
+        // The shared melee clock, drawn on the instanced body too: fist
+        // back, snap forward, damage only at full extension.
+        const swing = meleePose(meleeStates.get(ped));
+        const shoulder = swing ? (side > 0 ? swing.shoulder : swing.guard)
+          : phonePose ? (phonePose === "call" ? -0.35 : -1.08)
           : armsUp * (side < 0 ? 0.78 + ped.gait * 0.22 : 1.08 - ped.gait * 0.16) + Math.sin(phase) * stride * (0.62 + run * 0.3) * ped.gait + (side < 0 ? flail : -flail * 0.7);
-        const elbow = phonePose ? (phonePose === "call" ? 2.6 : 0.16)
+        const elbow = swing ? (side > 0 ? swing.elbow : swing.guardElbow)
+          : phonePose ? (phonePose === "call" ? 2.6 : 0.16)
           : ped.alarm > 0.4 ? 0.22 : 0.24 + run * 0.72 + Math.max(0, Math.sin(phase)) * 0.22;
         const sx = x + rx * side * 0.225 * sc * ped.build + fx * lean * 0.12 * sc;
         const sz = z + rz * side * 0.225 * sc * ped.build + fz * lean * 0.12 * sc;
@@ -11118,7 +13030,10 @@ export function createGame(
   let shownSigns: THREE.Sprite[] = [];
   const refreshSigns = (px: number, pz: number) => {
     const nearbyTiles = tilesNear(px, pz, SEAM_REACH + 60);
-    const spots = nearbyTiles.flatMap((t) => t.places);
+    // Tile margins can carry the same mapped place twice; one pill per
+    // place id, however many tiles answer.
+    const spots = [...new Map(nearbyTiles.flatMap((t) => t.places)
+      .map((spot) => [spot.place.id, spot])).values()];
     const near = spots
       .filter((s) => !/^citi ?bike\b/i.test(s.place.name) && !(matchBrand(s.place.brand ?? "") ?? matchBrand(s.place.name)))
       .map((s) => ({ s, d: Math.hypot(s.x - px, s.z - pz) }))
@@ -11181,7 +13096,8 @@ export function createGame(
         scene.add(sprite);
       }
       keptPills.push({ x: s.x, z: s.z });
-      sprite.position.set(s.x, 5.35 + cluster * 1.15, s.z);
+      sprite.position.set(s.x,
+        (isInformationBoard(s.place) ? 3.35 : 5.35) + cluster * 1.15, s.z);
       const occluded = signOccluded(s.x, s.z, d);
       sprite.userData.signOccluded = occluded;
       (sprite.material as THREE.SpriteMaterial).opacity = occluded ? 0.34 : 1;
@@ -11340,6 +13256,21 @@ export function createGame(
     mesh.position.set(x / px, y / py, z / pz); mesh.rotation.y = ry; mesh.receiveShadow = true;
     parent.add(mesh); return mesh;
   };
+  const unitCylinder = new THREE.CylinderGeometry(1, 1, 1, 8);
+  unitCylinder.userData.shared = true;
+  /** A real bracket between two points, for signs that used to float. */
+  const tRod = (parent: THREE.Object3D, a: [number, number, number], b: [number, number, number],
+    r: number, color: number | string) => {
+    const from = new THREE.Vector3(...a), to = new THREE.Vector3(...b);
+    const dir = to.clone().sub(from);
+    const len = dir.length();
+    if (len < 0.01) return null;
+    const mesh = new THREE.Mesh(unitCylinder, transitMat(color, 0.55));
+    mesh.scale.set(r, len, r);
+    mesh.position.copy(from.add(to).multiplyScalar(0.5));
+    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+    parent.add(mesh); return mesh;
+  };
   /** Collapse a room's direct static boxes into one mesh. Interiors and
    * stations are hundreds of unit-box meshes — shelves, stock, counters,
    * walls, benches — and a phone paid a draw call for every can. Animated
@@ -11436,7 +13367,7 @@ export function createGame(
   // A function declaration, not a const: tile building (parking-lot and
   // Coney Island signs) runs before this point in createGame, and a const
   // here crashed startup with a temporal-dead-zone error.
-  function textSign(lines: string[], w: number, h: number, bg = "#101114", fg = "#ffffff", bullet?: { text: string; color: string; textColor: string }) {
+  function textSign(lines: string[], w: number, h: number, bg = "#101114", fg = "#ffffff", bullet?: { text: string; color: string; textColor: string }, equalLines = false) {
     const c = document.createElement("canvas"); c.width = Math.round(THREE.MathUtils.clamp(w * (phone ? 104 : 180), phone ? 192 : 256, phone ? 576 : 1024)); c.height = Math.max(72, Math.round(c.width * h / w));
     const g = c.getContext("2d");
     if (g) {
@@ -11452,6 +13383,24 @@ export function createGame(
       }
       g.fillStyle = fg; g.textAlign = "left";
       const boardH = c.height * 1024 / c.width;
+      // Stacked blade names are one name, not a headline and a footnote:
+      // one shared measured size, centered, so EMPIRE / STATE can live
+      // on a 1.35 m blade instead of a five-metre board over the street.
+      let equalSize = 0;
+      if (equalLines && lines.length) {
+        const slotH = boardH / lines.length;
+        equalSize = Math.min(230, slotH * 0.84);
+        for (const line of lines) {
+          if (!line) continue;
+          g.font = `800 ${equalSize}px Archivo, system-ui, sans-serif`;
+          const m = g.measureText(line);
+          const glyphH = Math.max(1, (m.actualBoundingBoxAscent || equalSize * 0.72) + (m.actualBoundingBoxDescent || equalSize * 0.08));
+          const maxGlyphH = Math.max(8, slotH - Math.min(22, Math.max(7, slotH * 0.16)));
+          equalSize = Math.min(equalSize,
+            m.width > 952 ? equalSize * 952 / m.width : equalSize,
+            glyphH > maxGlyphH ? equalSize * maxGlyphH / glyphH : equalSize);
+        }
+      }
       lines.forEach((line, i) => {
         if (!line) return;
         // Fit the glyphs that are actually in the line, not a guessed
@@ -11460,10 +13409,10 @@ export function createGame(
         // type further, but no sign family can shave a T or swallow a g.
         const slotH = boardH / lines.length;
         const center = slotH * (i + 0.5);
-        let size = i === 0
+        let size = equalLines ? equalSize : i === 0
           ? Math.min(170, slotH * (lines.length === 1 ? 0.78 : 0.86))
           : Math.min(72, slotH * 0.72);
-        const setF = () => { g.font = `${i === 0 ? 800 : 650} ${size}px Archivo, system-ui, sans-serif`; };
+        const setF = () => { g.font = `${equalLines || i === 0 ? 800 : 650} ${size}px Archivo, system-ui, sans-serif`; };
         setF();
         const available = 1024 - x - 36;
         let measured = g.measureText(line);
@@ -11477,10 +13426,10 @@ export function createGame(
         if (measured.width > available) { size *= available / measured.width; setF(); measured = g.measureText(line); }
         const ascent = measured.actualBoundingBoxAscent || size * 0.72;
         const descent = measured.actualBoundingBoxDescent || 0;
-        g.globalAlpha = i === 0 ? 1 : 0.86;
+        g.globalAlpha = equalLines || i === 0 ? 1 : 0.86;
         g.textBaseline = "alphabetic";
-        g.textAlign = lines.length === 1 && !bullet ? "center" : "left";
-        g.fillText(line, lines.length === 1 && !bullet ? 512 : x, center + (ascent - descent) / 2);
+        g.textAlign = (equalLines || lines.length === 1) && !bullet ? "center" : "left";
+        g.fillText(line, (equalLines || lines.length === 1) && !bullet ? 512 : x, center + (ascent - descent) / 2);
       });
     }
     const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = phone ? 4 : 8; tex.userData.owned = true;
@@ -11906,11 +13855,10 @@ export function createGame(
       };
       if (q.hostileT > 0 && !transitState && !interiorState) {
         q.hostileT -= dt;
-        const d = moveToward(pos.x, pos.z, 4.6, 1.15);
-        if (d < 1.75 && q.attackT <= 0 && !driving) {
-          q.attackT = 1.05; audio.punch();
-          damagePlayer(9, `${q.label[0]?.toUpperCase()}${q.label.slice(1)} at ${park.name} fought back`);
-        }
+        moveToward(pos.x, pos.z, 4.6, 1.15);
+        npcMelee(q, q.g, dt, Math.hypot(q.g.position.x - pos.x, q.g.position.z - pos.z),
+          1.75, 9, `${q.label[0]?.toUpperCase()}${q.label.slice(1)} at ${park.name} fought back`,
+          !driving && sameLevel(q.g.position.y, groundY, 3), 1.05);
         continue;
       }
       if (q.fleeT > 0) {
@@ -11924,7 +13872,7 @@ export function createGame(
         moveToward(q.homeX, q.homeZ, 2.6, 0.1); continue;
       }
       const pd = Math.hypot(q.g.position.x - pos.x, q.g.position.z - pos.z);
-      if (pd < 0.85 && !driving && !ballparkMoment) {
+      if (pd < 0.85 && !driving && !ballparkMoment && sameLevel(q.g.position.y, groundY, 3)) {
         // Solid: he parts around you instead of letting you through him.
         const dx = (q.g.position.x - pos.x) / Math.max(0.05, pd);
         const dz = (q.g.position.z - pos.z) / Math.max(0.05, pd);
@@ -12678,13 +14626,8 @@ export function createGame(
             r.group.position.z = r.u; r.group.position.x = r.v;
             r.group.rotation.set(0, Math.atan2(dv, du), 0, "YXZ");
             animatePersonWalk(r.group, r.phase * 7, d > 0.85 ? 0.8 : 0.15);
-            r.attackT = (r.attackT ?? 0.45) - dt;
-            if (d < 1.08 && (r.attackT ?? 0) <= 0) {
-              r.attackT = 1.15; audio.punch();
-              damagePlayer(r.driver ? 8 : 6, r.driver ? "The bus driver fought back" : "A bus rider fought back");
-            }
-            const fist = limbOf(r.group,"armR");
-            if (fist) fist.rotation.x = (r.attackT ?? 0) > 0.82 ? -1.55 : -0.72;
+            npcMelee(r, r.group, dt, Math.hypot(transitState.u - r.u, transitState.v - r.v),
+              1.08, r.driver ? 8 : 6, r.driver ? "The bus driver fought back" : "A bus rider fought back");
             return;
           }
           r.hostileT = 0;
@@ -12776,6 +14719,8 @@ export function createGame(
   let noticeT = 0;
   let setback: string | null = null;
   let setbackT = 0;
+  let setbackDetail: string | null = null;
+  let downState: { title: string; detail: string; t: number; kind: "down" | "busted" | "drowned" } | null = null;
   let swimming = false;
   let swimEnergy = 100;
   type RoofVehicle = { x: number; z: number; rot: number; y?: number; suv?: boolean; vehicleType?: string;
@@ -12783,12 +14728,51 @@ export function createGame(
     speed?: number; stunned?: number; honkT?: number };
   let roofRide: { vehicle: RoofVehicle; kind: "parked" | "dynamic" | "traffic" | "police"; lx: number; lz: number } | null = null;
   let footStuckT = 0;
+  let wadeSplashT = 0;
   let footStuckCool = 0;
   let seasonMode: SeasonMode = "auto";
   let radioStation = 0;
   let tramBoardCooldown = 0;
   let interiorCooldown = 0;
+  let climbState: {
+    esc: FireEscape; up: boolean;
+    /** 1 toward the destination, -1 while a cancel walks the same
+     * iron back to where the climb started. */
+    dir: 1 | -1;
+    /** Arc-length waypoints on the drawn iron; kind is the segment
+     * leaving each point. Feet read these heights exactly. */
+    path: { x: number; z: number; y: number; kind: ClimbKind; at: number }[];
+    total: number; dist: number; kind: ClimbKind;
+    dropStart: number; dropEnd: number; streetY: number;
+  } | null = null;
+  /** One dynamic drop ladder for the whole city. Static iron stays
+   * retracted above every store; this ladder lowers only for the climb
+   * the player actually asked for, then counterweights itself away. */
+  const dropLadderGroup = new THREE.Group();
+  dropLadderGroup.visible = false;
+  scene.add(dropLadderGroup);
+  const dropRails = [-0.29, 0.29].map((x) => {
+    const mesh = new THREE.Mesh(unitBox, transitMat(0x22242a, 0.55));
+    mesh.scale.set(0.07, 1, 0.07); mesh.position.x = x;
+    dropLadderGroup.add(mesh); return mesh;
+  });
+  const dropRungs = Array.from({ length: 30 }, () => {
+    const mesh = new THREE.Mesh(unitBox, transitMat(0x22242a, 0.55));
+    mesh.scale.set(0.58, 0.045, 0.045);
+    dropLadderGroup.add(mesh); return mesh;
+  });
+  let dropLadder: { esc: FireEscape | null; amount: number; streetY: number } =
+    { esc: null, amount: 0, streetY: 0 };
+  /** The climb's camera claim. It outlives climbState by the length of
+   * the exit blend, so roof and sidewalk arrivals do not snap from a
+   * wide fire-escape frame back to the ordinary orbit in one frame. */
+  let climbCamera: {
+    esc: FireEscape; blend: number; yaw: number;
+    pitch: number; solveT: number;
+  } | null = null;
   let playerHurtCooldown = 0;
+  /** Visible flinch after a landed hit, so damage always has feedback. */
+  let playerHurtT = 0;
   let impactCooldown = 0;
   let evasionT = 0;
   let bustT = 0;
@@ -12807,7 +14791,7 @@ export function createGame(
   // camera, slow the feet, drift the wheel, and make driving a crime
   // the police can see. Food, coffee, sleep and time bring it down.
   const impairment = { alcohol: 0, weed: 0, nicotine: 0, sickT: 0, warnedDriving: false };
-  let consumedCartDog = false;
+  let consumedCartFood = false;
   const impairmentLevel = () => Math.min(1.6, impairment.alcohol + impairment.weed * 0.75 + impairment.nicotine * 0.22);
   let showT = 0;
   const RADIO_NAMES = ["City Soul 98.7", "Borough Beats 103.5", "Harbor Jazz 88.3"];
@@ -13069,10 +15053,11 @@ export function createGame(
         new THREE.MeshStandardMaterial({ color: 0xffd166, roughness: 0.4 }));
       star.rotation.x = Math.PI / 2; star.position.set(0, -0.02, 0.07); g.add(star);
     } else if (id === "traffic-cone") {
-      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.28, 0.78, 16), mat); g.add(body);
-      const band = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.205, 0.17, 16),
-        new THREE.MeshStandardMaterial({ color: 0xf2f0e8, roughness: 0.55 })); band.position.y = 0.02; g.add(band);
-      const base = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.055, 0.58), mat); base.position.y = -0.42; g.add(base);
+      // The street's own cone, same geometry at the same size, shifted
+      // to item space so grip, throw and set-down keep their origins.
+      const cone = makeTrafficCone();
+      cone.position.y = TRAFFIC_CONE_ITEM_Y;
+      g.add(cone);
     } else if (id === "trash-can") {
       const liner = new THREE.Mesh(new THREE.CylinderGeometry(0.31, 0.27, 0.88, 16, 1, true),
         new THREE.MeshStandardMaterial({ color: 0x22262a, roughness: 0.92, side: THREE.DoubleSide })); g.add(liner);
@@ -13175,7 +15160,11 @@ export function createGame(
       else if (progress.heldItem === "stool") heldMesh.position.set(0.14, -0.36, 0.02);
       else heldMesh.position.set(0, -0.46, 0.06);
       heldMesh.rotation.x = progress.heldItem === "chair" ? -0.32 : bulky ? 0.05 : 0.5;
-      heldMesh.scale.setScalar(progress.heldItem === "chair" ? 0.8 : bulky ? 0.92 : 1);
+      // A cone stays street size in the hand (its rim lands on the palm
+      // at -0.34); shrinking it 8% was one more way it was not the
+      // object that had been standing on the asphalt.
+      heldMesh.scale.setScalar(progress.heldItem === "chair" ? 0.8
+        : progress.heldItem === "traffic-cone" ? 1 : bulky ? 0.92 : 1);
       player.armR.mid.add(heldMesh);
     }
   };
@@ -13187,8 +15176,16 @@ export function createGame(
   const consumeHeld = () => {
     const id = progress.heldItem;
     if (!id) return null;
-    consumedCartDog = id === "hot-dog" && (progress.stats.cartHotDogs ?? 0) > 0;
-    if (consumedCartDog) progress.stats.cartHotDogs = Math.max(0, (progress.stats.cartHotDogs ?? 1) - 1);
+    // Cart provenance per item: only street-cart food rolls the sickness
+    // roulette, and throwing it away spends the cart one first.
+    const cartKey = `cartFood:${id}`;
+    const cartCount = (progress.stats[cartKey] ?? 0) +
+      (id === "hot-dog" ? progress.stats.cartHotDogs ?? 0 : 0);
+    consumedCartFood = cartCount > 0;
+    if (consumedCartFood) {
+      if ((progress.stats[cartKey] ?? 0) > 0) progress.stats[cartKey] = (progress.stats[cartKey] ?? 1) - 1;
+      else progress.stats.cartHotDogs = Math.max(0, (progress.stats.cartHotDogs ?? 1) - 1);
+    }
     progress.inventory[id] = Math.max(0, (progress.inventory[id] ?? 1) - 1);
     if (!progress.inventory[id]) delete progress.inventory[id];
     progress.heldItem = null;
@@ -13196,6 +15193,11 @@ export function createGame(
     return id;
   };
 
+  /** Food picked back up off the ground or a floor is street food now,
+   * wherever it was bought: eating it rolls the same roulette. */
+  const pickedUpFood = (id: string) => {
+    if (ITEMS[id]?.edible) progress.stats[`cartFood:${id}`] = (progress.stats[`cartFood:${id}`] ?? 0) + 1;
+  };
   const isBulkyItem = (id: string | null | undefined) => id === "traffic-cone" || id === "trash-can" || id === "chair" || id === "floor-lamp" || id === "stool";
   /** Durable things remain in the world after Use or a throw. Food and
    * drink can splat; a pan, phone, book, chair or pair of clippers may
@@ -13211,7 +15213,7 @@ export function createGame(
     p.group.rotation.set(p.tilt, p.rot, 0);
   };
   const dropLooseProp = (item: string, x: number, z: number, tilt = 0, rot = facing) => {
-    if (buildingAt(x, z)) { x += Math.sin(rot) * -1.2; z += Math.cos(rot) * -1.2; }
+    if (groundY <= 4 && buildingAt(x, z)) { x += Math.sin(rot) * -1.2; z += Math.cos(rot) * -1.2; }
     const group = itemMesh(item);
     scene.add(group);
     const p: LooseProp = { item, group, x, z, y: surfaceAt(x, z, groundY)?.y ?? groundY, rot, tilt, vx: 0, vz: 0, cool: 0 };
@@ -13220,20 +15222,32 @@ export function createGame(
     while (looseProps.length > 36) { const old = looseProps.shift(); if (old) disposeGroup(old.group); }
     return p;
   };
-  type StreetPickup = { item: string; d: number; loose?: LooseProp; cone?: typeof constructionCones[number]; prop?: Knockable };
+  type StreetPickup = { item: string; d: number; loose?: LooseProp; cone?: TrafficConeState;
+    eventCone?: typeof eventCones[number]; prop?: Knockable };
   const nearestStreetPickup = (): StreetPickup | null => {
-    if (driving || interiorState || transitState || swimming || groundY > 4) return null;
+    // No blanket height gate: loose props and cones carry their own y,
+    // so a cone set down on a bridge walkway or roof can be picked back
+    // up. Tile knockables are grade furniture and stay grade-only below.
+    if (driving || interiorState || transitState || swimming) return null;
     const found: StreetPickup[] = [];
     for (const p of looseProps) {
       const d = Math.hypot(p.x - pos.x, p.z - pos.z);
       if (d < 3.4 && Math.abs(p.y - groundY) < 3) found.push({ item: p.item, d, loose: p });
     }
     for (const c of constructionCones) {
-      if (c.taken) continue;
-      const d = Math.hypot(c.x - pos.x, c.z - pos.z);
-      if (d < 3.4 && Math.abs(c.y - groundY) < 3) found.push({ item: "traffic-cone", d, cone: c });
+      if (trafficConeInReach(c, pos.x, pos.z, groundY)) {
+        found.push({ item: "traffic-cone", d: Math.hypot(c.x - pos.x, c.z - pos.z), cone: c });
+      }
     }
-    for (const tile of tilesNear(pos.x, pos.z, 25)) for (const p of tile.knockables) {
+    // Permit-event cones are the same physical object, not street
+    // dressing: the St. James line can be picked up cone by cone.
+    for (const entry of eventCones) {
+      const c = entry.cone;
+      if (trafficConeInReach(c, pos.x, pos.z, groundY)) {
+        found.push({ item: "traffic-cone", d: Math.hypot(c.x - pos.x, c.z - pos.z), eventCone: entry });
+      }
+    }
+    if (groundY <= 4) for (const tile of tilesNear(pos.x, pos.z, 25)) for (const p of tile.knockables) {
       if ((p.kind !== "trash" && p.kind !== "cone") || p.state === "taken") continue;
       const d = Math.hypot(p.x + p.slideX - pos.x, p.z + p.slideZ - pos.z);
       if (d < 3.6) found.push({ item: p.kind === "trash" ? "trash-can" : "traffic-cone", d, prop: p });
@@ -13254,17 +15268,23 @@ export function createGame(
     } else if (found.cone) {
       found.cone.taken = true; found.cone.vx = 0; found.cone.vz = 0; found.cone.tiltV = 0;
       poseConstructionCones();
+    } else if (found.eventCone) {
+      const c = found.eventCone.cone;
+      c.taken = true; c.vx = 0; c.vz = 0; c.tiltV = 0;
+      poseEventCone(found.eventCone);
     } else if (found.prop) {
       found.prop.state = "taken";
       found.prop.apply(propMatrix(found.prop));
       propStates.set(found.prop.id, { state: "taken", fallX: found.prop.fallX, fallZ: found.prop.fallZ,
         angle: found.prop.angle, slideX: found.prop.slideX, slideZ: found.prop.slideZ, spin: found.prop.spin, landed: true });
     }
-    giveItem(found.item);
+    giveItem(found.item); pickedUpFood(found.item);
     addScore(0, "propsPickedUp");
     if ((progress.stats.propsPickedUp ?? 0) >= 3) achievement("Street Furniture, Portable");
     const label = ITEMS[found.item]?.label ?? found.item;
-    say(`${label[0]?.toUpperCase()}${label.slice(1)} in hand · THROW it, swing it, or USE to set it down.`, 4.2);
+    say(ITEMS[found.item]?.edible
+      ? `${label[0]?.toUpperCase()}${label.slice(1)} back in hand, off the ground. USE eats it — your call — HIT swings it, THROW throws it again.`
+      : `${label[0]?.toUpperCase()}${label.slice(1)} in hand · THROW it, swing it, or USE to set it down.`, 4.2);
     emitProgress();
   };
 
@@ -13481,7 +15501,8 @@ export function createGame(
     if (progress.cash < price) { say(`Not enough cash for a ${def.label} — drive a taxi fare, work a shift in a store, or take a delivery run.`); return false; }
     progress.cash -= price;
     giveItem(id);
-    if (id === "hot-dog" && memoryKind === "vendor") progress.stats.cartHotDogs = (progress.stats.cartHotDogs ?? 0) + 1;
+    if (memoryKind === "vendor" && def.edible)
+      progress.stats[`cartFood:${id}`] = (progress.stats[`cartFood:${id}`] ?? 0) + 1;
     addScore(15, "purchases");
     const entry = memoryKey ? rememberMe(memoryKey, source.replace(/^the /, ""), memoryKind, 1.2, `Bought a ${def.label}`, true) : null;
     const regular = entry && entry.affinity >= 3
@@ -13512,6 +15533,16 @@ export function createGame(
     if (interiorState) for (const q of (interiorState.group.userData.people ?? []) as InteriorPerson[]) { q.health=80; q.downT=0; q.fleeT=0; q.hostileT=0; q.g.rotation.x=0; }
   };
   const squareOne = (title: string) => {
+    if (downState) return;
+    const kind = /busted/i.test(title) ? "busted" as const : /harbor|drown/i.test(title) ? "drowned" as const : "down" as const;
+    const detail = `Score ${progress.score.toLocaleString()} and $${progress.cash} gone · items, achievements and landmarks reset · back with $80`;
+    downState = { title, detail, t: 0, kind };
+    setback = title; setbackDetail = detail; setbackT = 3.4;
+    climbState = null; seatState = null; handholdState = null; vy = 0;
+    if (driving) { driving.vx = 0; driving.vz = 0; pos.x = driving.x + Math.cos(driving.rot) * 2.2; pos.z = driving.z - Math.sin(driving.rot) * 2.2; groundY = driving.y; driving = null; }
+    player.root.visible = true;
+  };
+  const finishSquareOne = (title: string, detail: string) => {
     progress = {
       health: 100, lives: 3, score: 0, cash: 80, wanted: 0,
       achievements: [], unlocks: [], inventory: {}, heldItem: null, stats: {},
@@ -13520,7 +15551,7 @@ export function createGame(
     clearTransientEvents(); restoreOutfit();
     if (interiorState) { disposeGroup(interiorState.group); interiorState = null; }
     refreshHeld();
-    setback = title; setbackT = 6;
+    setback = title; setbackDetail = detail; setbackT = 2.6; player.root.rotation.set(0, facing, 0);
     options.onSquareOne?.();
     emitProgress();
     const pool = KNOWN_PLACES.filter((p) => !/bridge|liberty|cyclone/i.test(p.name));
@@ -13532,16 +15563,142 @@ export function createGame(
       });
     }
   };
-  const damagePlayer = (amount: number, cause: string) => {
-    if (playerHurtCooldown > 0 || setbackT > 4.5) return;
+  const damagePlayer = (amount: number, cause: string): boolean => {
+    if (downState || playerHurtCooldown > 0) return false;
     playerHurtCooldown = 0.55;
+    playerHurtT = 0.38;
     progress.health = Math.max(0, progress.health - amount);
     shake = Math.max(shake, Math.min(0.8, amount / 45));
-    if (progress.health > 0) { say(`${cause} · health ${Math.round(progress.health)}`, 2.2); emitProgress(); return; }
+    if (progress.health > 0) { say(`${cause} · health ${Math.round(progress.health)}`, 2.2); emitProgress(); return true; }
     // No lives: health is the meter, and empty means respawn with the
     // progress loss, exactly like a bust.
     squareOne("The city wins this round");
+    return true;
   };
+  // Every NPC who can hurt the player swings on this one clock (see
+  // combat.ts): pedestrians, officers, interior staff, train and bus
+  // riders, ballplayers and performers. Windup, snap, and damage only
+  // at the strike instant if the attacker is still drawn, standing, not
+  // flinching from a hit of their own, and the player is still in reach.
+  // No family subtracts health instantly any more.
+  const meleeStates = new WeakMap<object, MeleeState>();
+  const npcMelee = (
+    attacker: object, g: THREE.Group | null, dt: number,
+    dist: number, range: number, amount: number, cause: string,
+    valid = true, cooldown = 1.15,
+  ) => {
+    let state = meleeStates.get(attacker);
+    if (!state) { state = newMeleeState(); meleeStates.set(attacker, state); }
+    const stillValid = valid && !downState && (!g || (g.visible && !personReactions.has(g)));
+    const strike = advanceMelee(state, dt, {
+      canStart: stillValid && dist < range,
+      stillValid,
+      inReach: dist < range + 0.3,
+      cooldown,
+    });
+    if (g) {
+      const pose = meleePose(state);
+      if (pose) {
+        const limb = (name: string, x: number, z = 0) => {
+          const o = limbOf(g, name); if (o) { o.rotation.x = x; o.rotation.z = z; }
+        };
+        limb("armR", pose.shoulder, 0.1);
+        limb("elbowR", -pose.elbow);
+        limb("armL", pose.guard, -0.16);
+        limb("elbowL", -pose.guardElbow);
+        g.rotation.x = pose.lean;
+        g.userData.meleeLean = true;
+      } else if (g.userData.meleeLean) {
+        g.rotation.x = 0;
+        g.userData.meleeLean = false;
+      }
+    }
+    if (strike && damagePlayer(amount, cause)) audio.punch();
+    return state;
+  };
+  // Street performers are people, citywide: the pooled saxophonists,
+  // bucket drummers, guitarists and singers at plazas and station
+  // entrances, and the Tuesday sax player in Washington Square. They
+  // were the one NPC family a swing passed straight through (somewhere
+  // in the 50s, 2026-12-17). Nothing prevented, everything
+  // consequential: some fight back on the shared melee clock, some run,
+  // the crowd reacts, the case and instrument stay where they were, and
+  // the law hears about it from whoever actually saw it.
+  interface StreetPerformer {
+    g: THREE.Group; x: number; z: number; homeX: number; homeZ: number;
+    label: string; seed: number; health: number;
+    downT: number; hostileT: number; fleeT: number; phase: number; hitT: number;
+  }
+  const hurtPerformer = (q: StreetPerformer, dmg: number, why: string, heavy = false) => {
+    if (q.downT > 0) return;
+    q.health -= dmg;
+    for (const ped of peds.slice(0, pedLimit)) {
+      if (Math.hypot(ped.rx - q.x, ped.rz - q.z) < 22 && (ped.downT ?? 0) <= 0) {
+        ped.panic = Math.max(ped.panic, 0.85); ped.alarm = 1;
+      }
+    }
+    rememberMe(`person:${q.label}:${q.seed}`, q.label, "person", -6, `You hurt them — ${why}`);
+    if (q.health <= 0) {
+      q.downT = 8; q.hostileT = 0; q.fleeT = 0;
+      startPersonReaction(q.g, "fall", 1.1, 7.65);
+      say(`The ${q.label.toLowerCase()} is down by the open case. The whole corner saw that.`, 4);
+    } else if (seeded(q.seed * 3 + 7) > 0.32) {
+      q.hostileT = 13; q.fleeT = 0;
+      startPersonReaction(q.g, heavy ? "stagger" : "flinch", 1);
+      say(`You hit the ${q.label.toLowerCase()} — instrument down, fists up, right here.`, 3.5);
+    } else {
+      q.fleeT = 8; q.hostileT = 0;
+      startPersonReaction(q.g, heavy ? "stagger" : "flinch", 1);
+      say(`The ${q.label.toLowerCase()} runs, leaving the case. People are shouting.`, 3.5);
+    }
+    reportCrime(q.x, q.z, why, { police: 0.95, crowd: 0.7, some: 0.45, none: 0.08 });
+  };
+  /** Combat movement for one performer; true when it owns the body this
+   * frame, false when the caller should let them play. */
+  const updatePerformerCombat = (q: StreetPerformer, dt: number): boolean => {
+    q.hitT = Math.max(0, q.hitT - dt);
+    if (q.downT > 0) {
+      q.downT -= dt;
+      if (q.downT <= 0) { q.health = 50; q.fleeT = 5; }
+      return true;
+    }
+    const move = (tx: number, tz: number, speed: number, stop: number) => {
+      const dx = tx - q.x, dz = tz - q.z, d = Math.hypot(dx, dz) || 1;
+      if (d > stop) {
+        const step = Math.min(d - stop, speed * dt);
+        const nx = q.x + dx / d * step, nz = q.z + dz / d * step;
+        if (!buildingAt(nx, nz)) { q.x = nx; q.z = nz; }
+        else if (!buildingAt(nx, q.z)) q.x = nx;
+        else if (!buildingAt(q.x, nz)) q.z = nz;
+        q.phase += dt * (5 + speed * 2.2);
+        animatePersonWalk(q.g, q.phase, Math.min(1, speed / 3.6));
+      } else animatePersonWalk(q.g, q.phase, 0.1);
+      turnToward(q.g, Math.atan2(dx, dz), dt, 9);
+      q.g.position.set(q.x, surfaceAt(q.x, q.z, q.g.position.y)?.y ?? q.g.position.y, q.z);
+      return Math.hypot(tx - q.x, tz - q.z);
+    };
+    if (q.hostileT > 0 && (transitState || interiorState)) return true; // waits outside
+    if (q.hostileT > 0) {
+      q.hostileT -= dt;
+      const d = move(pos.x, pos.z, 4.4, 1.15);
+      npcMelee(q, q.g, dt, d, 1.7, 7, `The ${q.label.toLowerCase()} fought back`,
+        !driving && sameLevel(q.g.position.y, groundY, 3));
+      if (d > 60) q.hostileT = 0;
+      return true;
+    }
+    if (q.fleeT > 0) {
+      q.fleeT -= dt;
+      move(q.x + (q.x - pos.x), q.z + (q.z - pos.z), 5.2, 0);
+      return true;
+    }
+    if (Math.hypot(q.x - q.homeX, q.z - q.homeZ) > 0.7) {
+      move(q.homeX, q.homeZ, 2.4, 0.1);
+      return true;
+    }
+    return false;
+  };
+  const allPerformers = (): StreetPerformer[] =>
+    saxPerformer ? [...streetPerformers, saxPerformer] : streetPerformers;
   const downedGroups = new Map<Ped, THREE.Group>();
   const faceSpots = new Map<Ped, THREE.Mesh>();
   const damagePed = (ped: Ped, amount: number, cause: string, splat?: number, byPlayer = true) => {
@@ -13775,7 +15932,7 @@ export function createGame(
     // hit like anyone — and the city answers for it, heavily.
     // Ballplayers are people: athletes fight back, the umpire runs, the
     // bench empties toward you, and forty thousand witnesses call it in.
-    const playerHit = ballplayers.filter((q) => q.downT <= 0)
+    const playerHit = ballplayers.filter((q) => q.downT <= 0 && sameLevel(q.g.position.y, groundY, 3))
       .map((q) => ({ q, d: Math.hypot(q.g.position.x - pos.x, q.g.position.z - pos.z),
         dot: ((q.g.position.x - pos.x) * fx + (q.g.position.z - pos.z) * fz) /
           Math.max(0.1, Math.hypot(q.g.position.x - pos.x, q.g.position.z - pos.z)) }))
@@ -13805,7 +15962,7 @@ export function createGame(
       addWanted(q.downT > 0 ? 1.0 : 0.62, `fighting on the field at ${parkName}`);
       emitProgress(); return;
     }
-    const neighborHit = neighbors.filter((n) => (n.downT ?? 0) <= 0)
+    const neighborHit = neighbors.filter((n) => (n.downT ?? 0) <= 0 && sameLevel(n.group.position.y, groundY, 3))
       .map((n) => ({ n, d: Math.hypot(n.x - pos.x, n.z - pos.z),
         dot: ((n.x - pos.x) * fx + (n.z - pos.z) * fz) / Math.max(0.1, Math.hypot(n.x - pos.x, n.z - pos.z)) }))
       .filter((x) => x.d < (kind === "kick" ? 2.9 : 2.45) && x.dot > -0.05).sort((a, b) => a.d - b.d)[0];
@@ -13814,6 +15971,20 @@ export function createGame(
       const held0 = progress.heldItem ? ITEMS[progress.heldItem] : undefined;
       hurtNeighbor(neighborHit.n, (kind === "kick" ? 34 : 24) + (held0 && kind === "punch" ? held0.damage * 0.45 : 0), fx, fz, "assaulting a neighbor");
       if (held0 && kind === "punch" && held0.edible) consumeHeld();
+      emitProgress(); return;
+    }
+    const performerHit = allPerformers().filter((q) => q.downT <= 0 && Math.abs(q.g.position.y - groundY) < 3)
+      .map((q) => ({ q, d: Math.hypot(q.x - pos.x, q.z - pos.z),
+        dot: ((q.x - pos.x) * fx + (q.z - pos.z) * fz) / Math.max(0.1, Math.hypot(q.x - pos.x, q.z - pos.z)) }))
+      .filter((x) => x.d < (kind === "kick" ? 2.9 : 2.45) && x.dot > -0.05).sort((a, b) => a.d - b.d)[0];
+    if (performerHit) {
+      audio.punch();
+      const held0 = progress.heldItem ? ITEMS[progress.heldItem] : undefined;
+      hurtPerformer(performerHit.q,
+        (kind === "kick" ? 34 : 24) + (held0 && kind === "punch" ? held0.damage * 0.45 : 0),
+        `assaulting a street performer`, kind === "kick");
+      if (held0 && kind === "punch" && held0.edible) consumeHeld();
+      addScore(kind === "kick" ? 45 : 35, "fights");
       emitProgress(); return;
     }
     const target = peds.slice(0, pedLimit)
@@ -13842,7 +16013,7 @@ export function createGame(
       return;
     }
     // Officers on foot.
-    const cop = police.filter((u) => u.officerOut && (u.downT ?? 0) <= 0)
+    const cop = police.filter((u) => u.officerOut && (u.downT ?? 0) <= 0 && sameLevel(u.officerY, groundY, 3))
       .map((u) => ({ u, d: Math.hypot(u.officerX - pos.x, u.officerZ - pos.z),
         dot: ((u.officerX - pos.x) * fx + (u.officerZ - pos.z) * fz) / Math.max(0.1, Math.hypot(u.officerX - pos.x, u.officerZ - pos.z)) }))
       .filter((q) => q.d < (kind === "kick" ? 2.9 : 2.45) && q.dot > 0).sort((a, b) => a.d - b.d)[0];
@@ -13866,7 +16037,7 @@ export function createGame(
         person.g.getWorldPosition(w);
         const d = Math.hypot(w.x - pos.x, w.z - pos.z);
         const dot = ((w.x - pos.x) * fx + (w.z - pos.z) * fz) / Math.max(0.1, d);
-        if (d >= (kind === "kick" ? 2.9 : 2.45) || dot <= 0) continue;
+        if (d >= (kind === "kick" ? 2.9 : 2.45) || dot <= 0 || !sameLevel(w.y, groundY, 3)) continue;
         audio.punch();
         person.health -= kind === "kick" ? 34 : 24;
         // Flee away from the player, in the cart group's local frame.
@@ -13884,7 +16055,7 @@ export function createGame(
     // The cart or stand itself, if it is what the swing reaches first.
     {
       let bestCart: { v: Vendor; d: number } | null = null;
-      for (const v of allVendors()) {
+      for (const v of groundY < 3.2 ? allVendors() : []) {
         const hw = v.kind === "newsstand" ? 1.85 : 1.62, hd = v.kind === "newsstand" ? 1.05 : 0.78;
         const dx = pos.x - v.x, dz = pos.z - v.z, c = Math.cos(v.rot), sn = Math.sin(v.rot);
         const lx = dx * c - dz * sn, lz = dx * sn + dz * c;
@@ -14088,22 +16259,40 @@ export function createGame(
       consumeHeld(); eatT = 0.8; audio.eat();
       impairment.alcohol = Math.max(0, impairment.alcohol - (id === "coffee" ? 0.08 : 0.16));
       impairment.weed = Math.max(0, impairment.weed - 0.12);
-      const dirtyWater = id === "hot-dog" && consumedCartDog && Math.random() < 0.07;
-      if (dirtyWater) {
-        impairment.sickT = Math.max(impairment.sickT, 75);
-        progress.health = Math.max(12, progress.health - 10);
+      // Street-cart food only, and the dirty-water dog is the real
+      // roulette (see streetFoodOdds): one dog is a small chance, a
+      // streak of them climbs until it catches up with you. The notice
+      // is spoken last, after every achievement toast — the old order
+      // let "Dirty Water Dog Roulette" overwrite the sickness itself in
+      // the same frame, and nothing on the HUD ever said you were sick.
+      const streakKey = `cartStreak:${id}`;
+      const odds = consumedCartFood ? streetFoodOdds(id, progress.stats[streakKey] ?? 0) : 0;
+      let foodNotice: string; let foodNoticeT = 3.4;
+      if (odds > 0 && Math.random() < odds) {
+        impairment.sickT = Math.max(impairment.sickT, id === "hot-dog" ? 75 : 55);
+        progress.health = Math.max(12, progress.health - (id === "hot-dog" ? 10 : 7));
         swimEnergy = Math.max(20, swimEnergy - 18);
-        progress.stats.dirtyWaterDogs = (progress.stats.dirtyWaterDogs ?? 0) + 1;
-        say("Dirty-water-dog roulette: that one was a mistake. Queasy and slow for a bit — water, food, a bench or a pharmacy will help.", 6);
-        achievement("Dirty Water Dog Roulette");
+        progress.stats[streakKey] = 0;
+        progress.stats.streetFoodSick = (progress.stats.streetFoodSick ?? 0) + 1;
+        if (id === "hot-dog") {
+          progress.stats.dirtyWaterDogs = (progress.stats.dirtyWaterDogs ?? 0) + 1;
+          achievement("Dirty Water Dog Roulette");
+        }
+        foodNotice = id === "hot-dog"
+          ? "Dirty-water-dog roulette: that one was a mistake. You are sick — queasy and slow, and the HUD says so. Water, other food, a bench or a pharmacy will help."
+          : `That cart ${def.label} was a mistake. You are sick — queasy and slow for a bit. Water, other food, a bench or a pharmacy will help.`;
+        foodNoticeT = 7;
       } else {
+        if (odds > 0) progress.stats[streakKey] = (progress.stats[streakKey] ?? 0) + 1;
         progress.health = Math.min(100, progress.health + def.heal);
         swimEnergy = Math.min(100, swimEnergy + def.heal * 0.5);
-        if (id !== "hot-dog") impairment.sickT = Math.max(0, impairment.sickT - 25);
-        say(id === "hot-dog" ? "Hot dog on the street. Pure New York." : `${def.label} · health ${Math.round(progress.health)}`);
+        if (id === "remedy" || id === "first-aid") impairment.sickT = 0;
+        else if (!consumedCartFood) impairment.sickT = Math.max(0, impairment.sickT - 25);
+        foodNotice = id === "hot-dog" ? "Hot dog on the street. Pure New York." : `${def.label} · health ${Math.round(progress.health)}`;
       }
       addScore(10, "meals");
       if (id === "hot-dog") achievement("Pure New York");
+      say(foodNotice, foodNoticeT);
     } else {
       consumeHeld();
       const points = id === "book" || id === "newspaper" ? 60 : id === "flowers" ? 40 : 30;
@@ -14114,7 +16303,13 @@ export function createGame(
     }
     emitProgress();
   };
-  interface Projectile { id: string; group: THREE.Group; x: number; y: number; z: number; vx: number; vy: number; vz: number; t: number; floor: number; enclosed: boolean }
+  interface Projectile { id: string; group: THREE.Group; x: number; y: number; z: number; vx: number; vy: number; vz: number; t: number; floor: number; enclosed: boolean; anchor?: { x: number; z: number } | null }
+  /** A throw inside a moving train, bus or ferry rides the vehicle:
+   * world coordinates alone left it behind at the first frame. */
+  const projectileAnchor = () => transitState?.kind === "train" ? { x: trainFrame.x, z: trainFrame.z }
+    : transitState?.kind === "bus" ? { x: transitState.vehicle.group.position.x, z: transitState.vehicle.group.position.z }
+    : transitState?.kind === "ferry" ? (() => { const q = ferryPose(transitState.boat); return { x: q.x, z: q.z }; })()
+    : null;
   const projectiles: Projectile[] = [];
   const clearProjectiles = () => {
     for (const p of projectiles) disposeGroup(p.group);
@@ -14130,42 +16325,245 @@ export function createGame(
     const fx = Math.sin(facing), fz = Math.cos(facing);
     projectiles.push({
       id, group, x: pos.x + fx * 0.6, y: groundY + 1.55, z: pos.z + fz * 0.6,
-      vx: fx * (id === "trash-can" ? 10.5 : id === "traffic-cone" ? 13 : id === "baseball" ? 30 : id === "baseball-bat" ? 15 : interiorState || transitState ? 10 : 17) + playerVel.x * 0.4,
+      vx: fx * (id === "trash-can" ? 10.5 : id === "traffic-cone" ? 13 : id === "baseball" ? 30 : id === "baseball-bat" ? 15 : interiorState || transitState ? 10 : 17) + (transitState ? 0 : playerVel.x * 0.4),
       vy: id === "trash-can" ? 4.7 : id === "traffic-cone" ? 5.2 : 4.6,
-      vz: fz * (id === "trash-can" ? 10.5 : id === "traffic-cone" ? 13 : id === "baseball" ? 30 : id === "baseball-bat" ? 15 : interiorState || transitState ? 10 : 17) + playerVel.z * 0.4, t: 0,
-      floor: groundY, enclosed: !!(interiorState || transitState),
+      vz: fz * (id === "trash-can" ? 10.5 : id === "traffic-cone" ? 13 : id === "baseball" ? 30 : id === "baseball-bat" ? 15 : interiorState || transitState ? 10 : 17) + (transitState ? 0 : playerVel.z * 0.4), t: 0,
+      floor: groundY, enclosed: !!(interiorState || transitState), anchor: projectileAnchor(),
     });
     attackAnim = { kind: "punch", t: 0.32 };
     emitProgress();
+  };
+  /** A visible splat that stays on the person a while — food that hits
+   * somebody is worn, not absorbed. Pedestrians have their own face
+   * spot; every other family wears this one. */
+  const splatOn = (g: THREE.Group, def: ItemDef) => {
+    if (!def.edible && def.splat == null) return;
+    const old = g.getObjectByName("thrown-splat");
+    if (old) g.remove(old);
+    const spot = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 9),
+      new THREE.MeshStandardMaterial({ color: def.splat ?? def.color, roughness: 0.5 }));
+    spot.name = "thrown-splat";
+    spot.scale.set(1.15, 1.3, 0.35);
+    spot.position.set(0, 1.42, 0.19);
+    g.add(spot);
+    setTimeout(() => { spot.parent?.remove(spot); spot.geometry.dispose(); }, 18000);
+  };
+  const thrownSound = (p: Projectile, def: ItemDef) => {
+    if (Math.hypot(p.x - pos.x, p.z - pos.z) >= 40) return;
+    if (def.edible || def.splat != null) audio.splat(); else audio.punch();
+  };
+  /** Everyone projectiles used to be blind to. A hot dog thrown at a cart
+   * line passed through the queue because only pedestrians, performers,
+   * neighbors and interior people existed here; the seller, the line,
+   * ballplayers, officers, riders and everyone in a station, train or
+   * bus now take the same hit, wear the same splat and answer with the
+   * reactions their melee versions already had. */
+  const thrownHitPeople = (p: Projectile, def: ItemDef): boolean => {
+    const bulky = isBulkyItem(p.id);
+    const w = new THREE.Vector3();
+    const hits = (g: THREE.Group) => {
+      g.getWorldPosition(w);
+      return projectileHitsBody(p.x, p.y, p.z, w, bulky);
+    };
+    if (!p.enclosed) {
+      for (const vendor of allVendors()) {
+        if (Math.hypot(vendor.x - p.x, vendor.z - p.z) > 14) continue;
+        const people = vendor.people ?? [];
+        const index = people.findIndex((q) => q.downT <= 0 && hits(q.g));
+        const person = people[index];
+        if (!person) continue;
+        thrownSound(p, def); splatOn(person.g, def);
+        person.health -= def.damage;
+        const d = Math.hypot(w.x - pos.x, w.z - pos.z) || 1;
+        const awayX = (w.x - pos.x) / d, awayZ = (w.z - pos.z) / d;
+        person.dx = awayX * Math.cos(vendor.rot) - awayZ * Math.sin(vendor.rot);
+        person.dz = awayX * Math.sin(vendor.rot) + awayZ * Math.cos(vendor.rot);
+        const seller = index === 0;
+        if (person.health <= 0) {
+          person.downT = 8; person.fleeT = 0;
+          startPersonReaction(person.g, "fall", 1.05, 7.65);
+          say(`Down at the ${vendor.label} — a thrown ${def.label}. The line scatters.`, 4);
+        } else {
+          person.fleeT = seller ? 4 : 7;
+          startPersonReaction(person.g, def.damage >= 26 ? "stagger" : "flinch", 1.05);
+          say(seller
+            ? `The ${def.label} splats the ${vendor.label} seller. Shouting, phones out, cart abandoned for a minute.`
+            : `The ${def.label} splats someone in the ${vendor.label} line — they leave the line running, and the rest scatter.`, 4);
+        }
+        for (const other of people) if (other !== person && other.downT <= 0) {
+          other.fleeT = Math.max(other.fleeT, 4);
+          startPersonReaction(other.g, "flinch", 0.7);
+        }
+        rememberMe(`vendor:${vendor.id}`, vendor.label, "vendor", -5, `You threw a ${def.label} at the cart`);
+        addScore(70, "thrownHits");
+        reportCrime(vendor.x, vendor.z, `throwing a ${def.label} at the ${vendor.label}`,
+          { police: 0.9, crowd: 0.62, some: Math.max(0.4, def.wanted), none: 0.25 });
+        return true;
+      }
+      const player = ballplayers.find((q) => q.downT <= 0 && hits(q.g));
+      if (player) {
+        thrownSound(p, def); splatOn(player.g, def);
+        player.health -= def.damage;
+        const parkName = BALLPARK_GROUNDS.find((b) => b.id === ballplayerPark)?.name ?? "the ballpark";
+        if (player.health <= 0) {
+          player.downT = 8; player.hostileT = 0; player.fleeT = 0;
+          startPersonReaction(player.g, "fall", 1.05, 7.65);
+          say(`${player.label[0]?.toUpperCase()}${player.label.slice(1)} is down at ${parkName}. The crowd is on its feet.`, 4);
+        } else if (player.role === "umpire") {
+          player.fleeT = 7; startPersonReaction(player.g, "flinch", 1);
+          say(`A thrown ${def.label} gets the umpire. He runs, and security is already moving.`, 3.5);
+        } else {
+          player.hostileT = 14; player.fleeT = 0;
+          startPersonReaction(player.g, def.damage >= 26 ? "stagger" : "flinch", 1);
+          say(`The ${def.label} splats the ${player.label} — and the infield is coming.`, 3.5);
+        }
+        for (const o of ballplayers) if (o !== player && o.downT <= 0 && o.role !== "umpire") o.hostileT = Math.max(o.hostileT, 9);
+        addScore(70, "thrownHits");
+        addWanted(player.downT > 0 ? 1.0 : 0.62, `throwing a ${def.label} on the field at ${parkName}`);
+        return true;
+      }
+      const cop = police.find((u) => u.officerOut && (u.downT ?? 0) <= 0 &&
+        projectileHitsBody(p.x, p.y, p.z, { x: u.officerX, y: u.officerY, z: u.officerZ }, bulky));
+      if (cop) {
+        thrownSound(p, def); if (cop.officer) splatOn(cop.officer, def);
+        cop.health = (cop.health ?? 130) - def.damage;
+        addWanted(1.35, `throwing a ${def.label} at a police officer`);
+        addScore(90, "thrownHits");
+        if (cop.health <= 0) { cop.downT = 9; cop.health = 70; if (cop.officer) startPersonReaction(cop.officer, "fall", 1.1, 8.62); say("Officer down. Every unit in the city heard that.", 4); }
+        else { if (cop.officer) startPersonReaction(cop.officer, def.damage >= 26 ? "stagger" : "flinch", 1); say(`You threw a ${def.label} at an officer. That was a choice — backup is coming.`, 3.5); }
+        return true;
+      }
+      const rider = [...motoTraffic, ...cyclists].find((r) =>
+        projectileHitsBody(p.x, p.y, p.z, r.g.position, bulky));
+      if (rider) {
+        thrownSound(p, def); splatOn(rider.g, def);
+        addScore(70, "thrownHits");
+        if (def.damage >= 26) {
+          const sp = Math.hypot(p.vx, p.vz) || 1;
+          knockRider(rider, p.vx / sp * 5, p.vz / sp * 5);
+          say(`The thrown ${def.label} puts the rider off the bike.`, 3.5);
+          reportCrime(p.x, p.z, "knocking a rider off their bike", { police: 1.0, crowd: 0.7, some: 0.42, none: 0.08 });
+        } else {
+          audio.honk(3);
+          say(`The ${def.label} splats a passing rider. Shouting, a horn, and somebody filming.`, 3.5);
+          reportCrime(p.x, p.z, `throwing a ${def.label} at a rider`, { police: 0.8, crowd: 0.5, some: 0.35, none: 0.1 });
+        }
+        return true;
+      }
+      // The cart itself: food splats it and rocks it, heavy things do more.
+      for (const vendor of allVendors()) {
+        const hw = vendor.kind === "newsstand" ? 1.85 : 1.62, hd = vendor.kind === "newsstand" ? 1.05 : 0.78;
+        const dx = p.x - vendor.x, dz = p.z - vendor.z;
+        if (Math.abs(dx) > 4 || Math.abs(dz) > 4) continue;
+        const lx = dx * Math.cos(vendor.rot) - dz * Math.sin(vendor.rot);
+        const lz = dx * Math.sin(vendor.rot) + dz * Math.cos(vendor.rot);
+        const base = surfaceAt(vendor.x, vendor.z, 0)?.y ?? 0;
+        if (Math.abs(lx) > hw || Math.abs(lz) > hd || p.y < base + 0.15 || p.y > base + 2.7) continue;
+        thrownSound(p, def);
+        const sp = Math.hypot(p.vx, p.vz) || 1;
+        damageVendor(vendor, Math.max(0.05, def.damage / 150), p.vx / sp, p.vz / sp);
+        addScore(30, "thrownHits");
+        return true;
+      }
+      return false;
+    }
+    if (transitState?.kind === "station" && stationVisual) {
+      const vis = stationVisual;
+      const q = vis.passengers.find((person) => person.group.visible && (person.downT ?? 0) <= 0 && hits(person.group));
+      if (!q) return false;
+      thrownSound(p, def); splatOn(q.group, def);
+      q.health = (q.health ?? 100) - def.damage;
+      const sp = Math.hypot(p.vx, p.vz) || 1;
+      q.fleeU = (p.vx * vis.tx + p.vz * vis.tz) / sp;
+      q.fleeV = (p.vx * vis.tz - p.vz * vis.tx) / sp;
+      if (q.health <= 0) { q.downT = 8; startPersonReaction(q.group, "fall", 1.05, 7.65); say("Down on the platform. The whole station saw that.", 4); }
+      else { q.fleeT = 6; startPersonReaction(q.group, def.damage >= 26 ? "stagger" : "flinch", 1); say(`The ${def.label} splats someone on the platform — they run, and someone is already calling it in.`, 3.5); }
+      for (const o of vis.passengers) if (o !== q && (o.downT ?? 0) <= 0) { o.fleeT = Math.max(o.fleeT ?? 0, 3); o.fleeU = q.fleeU; o.fleeV = q.fleeV; }
+      addScore(70, "thrownHits"); addWanted(q.downT ? 0.85 : 0.48, `throwing a ${def.label} in the subway`);
+      return true;
+    }
+    if (transitState?.kind === "train" && trainInterior) {
+      const st = transitState;
+      const q = trainInterior.riders.find((r) => (r.downT ?? 0) <= 0 && hits(r.group));
+      if (!q) return false;
+      thrownSound(p, def); splatOn(q.group, def);
+      q.health = (q.health ?? 100) - def.damage;
+      q.seated = false; q.group.position.y = 0;
+      if (q.health <= 0) { q.downT = 8; q.fleeT = 0; q.hostileT = 0; startPersonReaction(q.group, "fall", 1.05, 7.65); say("Down in the car. Nobody is pretending not to see this.", 4); }
+      else if (trainInterior.riders.indexOf(q) % 4 === 2) {
+        q.hostileT = 12; q.fleeT = 0; q.attackT = Math.min(q.attackT ?? 0.45, 0.45);
+        startPersonReaction(q.group, "flinch", 1);
+        say(`The ${def.label} splats a rider — and they fight back, right here in the car.`, 3.5);
+      } else { q.fleeT = 6; q.hostileT = 0; startPersonReaction(q.group, "flinch", 1); q.homeU = q.u < st.u ? -6.6 : 6.6; q.homeV = 0; say(`The ${def.label} splats a rider — they head for the far end of the car.`, 3.5); }
+      for (const o of trainInterior.riders) if (o !== q && (o.downT ?? 0) <= 0 && (o.hostileT ?? 0) <= 0) startPersonReaction(o.group, "flinch", 0.55);
+      addScore(70, "thrownHits"); addWanted(q.downT ? 0.85 : 0.48, `throwing a ${def.label} on the train`);
+      return true;
+    }
+    if (transitState?.kind === "bus") {
+      const st = transitState, riders = st.vehicle.riders ?? [];
+      const q = riders.find((r) => (r.downT ?? 0) <= 0 && hits(r.group));
+      if (!q) return false;
+      thrownSound(p, def); splatOn(q.group, def);
+      q.health = (q.health ?? 100) - def.damage;
+      q.seated = false; q.group.position.y = 0.56;
+      if (q.health <= 0) {
+        q.downT = 8; q.fleeT = 0; q.hostileT = 0; startPersonReaction(q.group, "fall", 1.05, 7.65);
+        say(q.driver ? "The driver is down. The bus brakes to a stop and the doors open." : "Down in the aisle. The whole bus saw that.", 4);
+      } else if (q.driver || riders.indexOf(q) % 4 === 2) {
+        q.hostileT = 12; q.fleeT = 0; q.attackT = Math.min(q.attackT ?? 0.45, 0.45);
+        startPersonReaction(q.group, "flinch", 1);
+        say(q.driver ? `The ${def.label} splats the driver, who brakes hard, gets up and fights back.` : `The ${def.label} splats a rider — and they fight back, right here in the aisle.`, 3.5);
+      } else { q.fleeT = 6; q.hostileT = 0; startPersonReaction(q.group, "flinch", 1); q.homeU = q.u < st.u ? -5.1 : 4.55; q.homeV = 0; say(`The ${def.label} splats a rider — they scramble for the far end.`, 3.5); }
+      for (const o of riders) if (o !== q && !o.driver && (o.downT ?? 0) <= 0 && (o.hostileT ?? 0) <= 0) startPersonReaction(o.group, "flinch", 0.55);
+      addScore(70, "thrownHits");
+      addWanted(q.downT ? 0.85 : q.driver ? 0.62 : 0.48, q.driver ? "throwing things at a bus driver" : `throwing a ${def.label} on the bus`);
+      return true;
+    }
+    return false;
   };
   const updateProjectiles = (dt: number) => {
     if (dt > 0.017) { const n = Math.ceil(dt / 0.017); for (let k = 0; k < n; k++) updateProjectiles(dt / n); return; }
     for (let i = projectiles.length - 1; i >= 0; i--) {
       const p = projectiles[i] as Projectile;
       const def = ITEMS[p.id] as ItemDef;
+      if (p.anchor) {
+        const now = projectileAnchor();
+        if (now) { p.x += now.x - p.anchor.x; p.z += now.z - p.anchor.z; p.anchor = now; }
+      }
       p.t += dt; p.vy -= 15 * dt;
       p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
       p.group.position.set(p.x, p.y, p.z);
       p.group.rotation.x += dt * (isBulkyItem(p.id) ? 5.5 : 11); p.group.rotation.z += dt * (isBulkyItem(p.id) ? 2.5 : 7);
       let done = p.t > 4;
       const ped = p.enclosed ? undefined : peds.slice(0, pedLimit).find((q) => (q.downT ?? 0) <= 0 &&
-        Math.hypot(q.rx - p.x, q.rz - p.z) < (isBulkyItem(p.id) ? 0.98 : 0.72) && Math.abs(q.y + 1.25 - p.y) < 1.05);
-      if (ped) {
+        projectileHitsBody(p.x, p.y, p.z, { x: q.rx, y: q.y, z: q.rz }, isBulkyItem(p.id)));
+      const performer = p.enclosed ? undefined : allPerformers().find((q) => q.downT <= 0 &&
+        projectileHitsBody(p.x, p.y, p.z, { x: q.x, y: q.g.position.y, z: q.z }, isBulkyItem(p.id)));
+      if (!done && thrownHitPeople(p, def)) {
+        done = true;
+      } else if (performer && !ped) {
         if (Math.hypot(p.x-pos.x,p.z-pos.z) < 34) { if (def.splat != null) audio.splat(); else audio.punch(); }
-        damagePed(ped, def.damage, p.id === "frozen-bagel" ? "a frozen bagel at speed" : `a thrown ${def.label}`, def.splat);
+        splatOn(performer.g, def);
+        hurtPerformer(performer, def.damage, `throwing a ${def.label} at a street performer`, def.damage >= 30);
+        addScore(70, "thrownHits");
+        done = true;
+      } else if (ped) {
+        if (Math.hypot(p.x-pos.x,p.z-pos.z) < 34) { if (def.splat != null) audio.splat(); else audio.punch(); }
+        damagePed(ped, def.damage, p.id === "frozen-bagel" ? "a frozen bagel at speed" : `a thrown ${def.label}`, def.splat ?? (def.edible ? def.color : undefined));
         addScore(p.id === "frozen-bagel" ? 180 : 70, "thrownHits");
         addWanted(def.wanted, p.id === "frozen-bagel" ? "assault by frozen bagel" : `throwing a ${def.label}`);
         if (p.id === "frozen-bagel") achievement("Frozen Bagel, Serious Projectile");
         if (p.id === "pizza-slice") achievement("Slice in the Face");
         done = true;
       } else if (!p.enclosed && neighbors.some((n) => {
-          if ((n.downT ?? 0) > 0 || Math.hypot(n.x - p.x, n.z - p.z) >= (isBulkyItem(p.id) ? 0.62 : 0.45)) return false;
+          if ((n.downT ?? 0) > 0 || Math.hypot(n.x - p.x, n.z - p.z) >= (isBulkyItem(p.id) ? 1.0 : 0.82)) return false;
           const base = n.group.position.y;
           const top = base + (n.kind === "resting" || n.kind === "encampment" ? 0.55 : n.kind === "sitting" ? 1.18 : 1.78);
           return p.y >= base + 0.12 && p.y <= top;
         })) {
-        const n = neighbors.find((q) => (q.downT ?? 0) <= 0 && Math.hypot(q.x - p.x, q.z - p.z) < (isBulkyItem(p.id) ? 0.62 : 0.45)) as Neighbor;
+        const n = neighbors.find((q) => (q.downT ?? 0) <= 0 && Math.hypot(q.x - p.x, q.z - p.z) < (isBulkyItem(p.id) ? 1.0 : 0.82)) as Neighbor;
         const sp = Math.hypot(p.vx, p.vz) || 1;
+        thrownSound(p, def); splatOn(n.person, def);
         hurtNeighbor(n, def.damage, p.vx / sp, p.vz / sp, "throwing things at a neighbor");
         done = true;
       } else if (p.enclosed && interiorState && (() => {
@@ -14173,9 +16571,10 @@ export function createGame(
           const u = dx * Math.cos(s.rot) - dz * Math.sin(s.rot);
           const v = dx * Math.sin(s.rot) + dz * Math.cos(s.rot);
           const q = ((s.group.userData.people ?? []) as InteriorPerson[]).find((person) =>
-            person.downT <= 0 && Math.hypot(person.g.position.x - u, person.g.position.z - v) < (isBulkyItem(p.id) ? 0.82 : 0.58) &&
-            p.y > 0.35 && p.y < 2.05);
+            person.downT <= 0 && Math.hypot(person.g.position.x - u, person.g.position.z - v) < (isBulkyItem(p.id) ? 1.05 : 0.85) &&
+            p.y >= 0.12 && p.y <= 2.38);
           if (!q) return false;
+          splatOn(q.g, def);
           q.health -= def.damage;
           if (q.health <= 0) { q.downT = 9; q.fleeT = 0; q.hostileT = 0; startPersonReaction(q.g, "fall", 1.05, 8.6); }
           else if (q.staff) { q.hostileT = Math.max(q.hostileT, 12); q.fleeT = 0; startPersonReaction(q.g, "stagger", 1); }
@@ -14214,15 +16613,22 @@ export function createGame(
         done = true;
       }
       if (done) {
-        if (isDurableItem(p.id) && p.id !== "wine-bottle") {
+        // Nothing thrown evaporates. Food used to vanish the frame it
+        // landed or splatted somebody; now the hot dog is on the ground
+        // where it fell, indoors and in transit too, and picking it back
+        // up lets you eat it (it has been on the ground — the roulette
+        // knows), swing it or throw it again. Only the wine bottle
+        // shatters, because glass does.
+        if (p.id === "wine-bottle") {
+          audio.clang(0.7); effects.debris(p.x, Math.max(0.3, p.y), p.z, 0.35);
+        } else {
           let lx = p.x, lz = p.z;
           const sp = Math.hypot(p.vx, p.vz) || 1;
           if (!p.enclosed && buildingAt(lx, lz)) { lx -= p.vx / sp * 1.5; lz -= p.vz / sp * 1.5; }
           if (p.enclosed) dropItemHere(p.id, isBulkyItem(p.id) ? 1.25 : 0.65, lx, lz);
           else dropLooseProp(p.id, lx, lz, isBulkyItem(p.id) ? 1.38 : 0.65, Math.atan2(p.vx, p.vz));
-          if (p.id === "trash-can" || p.id === "pan") audio.clang(0.55); else audio.thud(0.18);
-        } else if (p.id === "wine-bottle") {
-          audio.clang(0.7); effects.debris(p.x, Math.max(0.3, p.y), p.z, 0.35);
+          if (p.id === "trash-can" || p.id === "pan") audio.clang(0.55);
+          else if (!def.edible) audio.thud(0.18);
         }
         disposeGroup(p.group); projectiles.splice(i, 1); emitProgress();
       }
@@ -14230,7 +16636,7 @@ export function createGame(
   };
   interface PoliceUnit {
     group: THREE.Group; officer: THREE.Group; x: number; z: number; y: number; rot: number; speed: number;
-    officerX: number; officerZ: number; officerOut: boolean; red: THREE.Mesh; blue: THREE.Mesh; health?: number; downT?: number; walkPhase?: number; attackT?: number; parked?: boolean; hitT?: number;
+    officerX: number; officerZ: number; officerY: number; officerOut: boolean; red: THREE.Mesh; blue: THREE.Mesh; health?: number; downT?: number; walkPhase?: number; attackT?: number; parked?: boolean; hitT?: number;
   }
   const police: PoliceUnit[] = [];
   /** Who actually saw it. Wanted level used to be omniscient: stepping
@@ -14332,9 +16738,15 @@ export function createGame(
     police.length = 0;
   };
   const makePolice = () => {
-    const angle = Math.random() * Math.PI * 2;
-    const raw = { x: pos.x + Math.cos(angle) * 88, z: pos.z + Math.sin(angle) * 88 };
-    const spot = streetPoint(raw.x, raw.z);
+    // Several approaches, whole body clear: a unit never materializes
+    // with its nose in a storefront or resting in a plaza.
+    let spot = streetPoint(pos.x + 88, pos.z);
+    for (let k = 0; k < 8; k++) {
+      const angle = Math.random() * Math.PI * 2;
+      const cand = streetPoint(pos.x + Math.cos(angle) * 88, pos.z + Math.sin(angle) * 88);
+      spot = cand;
+      if (!vehicleSolidHit({ x: cand.x, z: cand.z, rot: Math.atan2(pos.x - cand.x, pos.z - cand.z), suv: false }, groundY)) break;
+    }
     const group = new THREE.Group();
     tBox(group, 0, 0.62, 0, 1.92, 0.68, 4.9, 0xe9edf2);
     tBox(group, 0, 0.72, 0, 1.98, 0.28, 4.94, 0x17456e);
@@ -14367,7 +16779,8 @@ export function createGame(
     const unit: PoliceUnit = {
       group, officer, x: spot.x, z: spot.z, y: surfaceAt(spot.x, spot.z, 0, true)?.y ?? 0,
       rot: Math.atan2(pos.x - spot.x, pos.z - spot.z), speed: 0,
-      officerX: spot.x, officerZ: spot.z, officerOut: false, red, blue,
+      officerX: spot.x, officerZ: spot.z,
+      officerY: surfaceAt(spot.x, spot.z, 0, true)?.y ?? 0, officerOut: false, red, blue,
     };
     police.push(unit);
     return unit;
@@ -14399,7 +16812,10 @@ export function createGame(
       const dx = pos.x + slot.x - unit.x, dz = pos.z + slot.z - unit.z;
       const d = Math.hypot(dx, dz);
       const playerD0 = Math.hypot(pos.x - unit.x, pos.z - unit.z);
-      if (playerD0 < 13 || (playerD0 < 68 && lineOfSight(unit.x, unit.z, pos.x, pos.z))) contact = true;
+      // A cruiser in the roadway under a bridge has not made contact
+      // with the walkway overhead, whatever the plan view says.
+      if (sameLevel(unit.y, groundY, 6) &&
+          (playerD0 < 13 || (playerD0 < 68 && lineOfSight(unit.x, unit.z, pos.x, pos.z)))) contact = true;
       const wantRot = Math.atan2(dx, dz);
       let diff = wantRot - unit.rot;
       while (diff > Math.PI) diff -= Math.PI * 2;
@@ -14431,7 +16847,8 @@ export function createGame(
       unit.group.rotation.y = unit.rot;
       const flash = Math.floor(gameplayTime * 5) % 2 === 0;
       unit.red.visible = flash; unit.blue.visible = !flash;
-      if (!driving && playerD < 19 && (unit.officerOut || Math.abs(unit.speed) < 0.35)) {
+      if (!driving && playerD < 19 &&
+          (unit.officerOut || (Math.abs(unit.speed) < 0.35 && sameLevel(unit.y, groundY, 3)))) {
         // Stop and park first. Nobody steps out of a moving cruiser, and
         // the car stays put while the officer is on foot.
         unit.speed = 0; unit.parked = true;
@@ -14439,10 +16856,11 @@ export function createGame(
           unit.officerOut = true;
           unit.officerX = unit.x - Math.cos(unit.rot) * 1.6;
           unit.officerZ = unit.z + Math.sin(unit.rot) * 1.6;
+          unit.officerY = sameLevelSurface(unit.officerX, unit.officerZ, unit.y, false, 1.6)?.y ?? unit.y;
         }
         unit.downT = Math.max(0, (unit.downT ?? 0) - dt);
         if ((unit.downT ?? 0) > 0) {
-          unit.officer.position.set(unit.officerX, (surfaceAt(unit.officerX, unit.officerZ, groundY)?.y ?? groundY) + 0.15, unit.officerZ);
+          unit.officer.position.set(unit.officerX, unit.officerY + 0.15, unit.officerZ);
           unit.officer.rotation.set(-Math.PI / 2 + 0.08, unit.officer.rotation.y, 0, "YXZ");
           continue;
         }
@@ -14451,21 +16869,26 @@ export function createGame(
         const od = Math.hypot(ox, oz) || 1;
         if (od > 1.25) {
           const px = unit.officerX + ox / od * 4.9 * dt, pz = unit.officerZ + oz / od * 4.9 * dt;
-          if (!buildingAt(px, pz)) { unit.officerX = px; unit.officerZ = pz; }
+          // The officer walks on the cruiser's surface, never the
+          // player's: groundY here teleported them onto a bridge deck
+          // from the road below.
+          const next = unit.officerY > 4
+            ? sameLevelSurface(px, pz, unit.officerY, false, 1.6)
+            : !buildingAt(px, pz) ? surfaceAt(px, pz, unit.officerY) : null;
+          if (next) { unit.officerX = px; unit.officerZ = pz; unit.officerY = next.y; }
         }
         const walking = od > 1.25;
         unit.walkPhase = (unit.walkPhase ?? 0) + dt * (walking ? 9.5 : 0);
         animatePersonWalk(unit.officer, unit.walkPhase, walking ? 1 : 0);
         unit.officer.position.set(unit.officerX,
-          (surfaceAt(unit.officerX, unit.officerZ, groundY)?.y ?? groundY) + (walking ? Math.abs(Math.cos(unit.walkPhase)) * 0.045 : 0),
+          unit.officerY + (walking ? Math.abs(Math.cos(unit.walkPhase)) * 0.045 : 0),
           unit.officerZ);
         unit.officer.rotation.y = Math.atan2(ox, oz);
-        unit.attackT = Math.max(0, (unit.attackT ?? 0) - dt);
-        if (od < 1.8 && (unit.attackT ?? 0) <= 0 && progress.wanted >= 1) {
-          unit.attackT = 1.15; audio.punch();
-          damagePlayer(7, "An officer fought back");
-        }
-        if (od < 12 || (od < 55 && lineOfSight(unit.officerX, unit.officerZ, pos.x, pos.z))) contact = true;
+        npcMelee(unit, unit.officer, dt, Math.hypot(pos.x - unit.officerX, pos.z - unit.officerZ),
+          1.8, 7, "An officer fought back",
+          progress.wanted >= 1 && unit.officerOut && sameLevel(unit.officerY, groundY, 3));
+        if (sameLevel(unit.officerY, groundY, 6) &&
+            (od < 12 || (od < 55 && lineOfSight(unit.officerX, unit.officerZ, pos.x, pos.z)))) contact = true;
       } else if (driving || playerD > 34) { unit.officerOut = false; unit.parked = false; }
     }
     if (progress.wanted < 1) {
@@ -14499,8 +16922,10 @@ export function createGame(
         }
       }
     }
-    const closeOfficer = police.some((p) => p.officerOut && Math.hypot(p.officerX - pos.x, p.officerZ - pos.z) < 1.7);
-    const boxed = police.some((p) => Math.hypot(p.x - pos.x, p.z - pos.z) < 6.2);
+    const closeOfficer = police.some((p) => p.officerOut && sameLevel(p.officerY, groundY, 3) &&
+      Math.hypot(p.officerX - pos.x, p.officerZ - pos.z) < 1.7);
+    const boxed = police.some((p) => sameLevel(p.y, groundY, 3) &&
+      Math.hypot(p.x - pos.x, p.z - pos.z) < 6.2);
     if (!hidden && (closeOfficer || boxed) && speedNow < 2.4) {
       bustT += dt;
       if (bustT > 0.4) say("They have you — move!", 0.8);
@@ -14516,6 +16941,9 @@ export function createGame(
     office?: { stage: "lobby" | "floor" | "meeting"; floor: number };
     closed?: boolean;
     kitchen?: boolean; upper?: boolean; parent?: InteriorState;
+    /** Outward yaw of the real door, when the room's own rot is not it
+     * (landmark rooms are built axis-aligned behind a rotated facade). */
+    exitYaw?: number;
     restaurant?: { tier: string; label: string; price: number; health: number; score: number;
       seatU: number; seatV: number; mealU: number; mealV: number };
   }
@@ -14774,7 +17202,7 @@ export function createGame(
     streamingHoldUntil = Math.max(streamingHoldUntil, performance.now() + 1500);
     fetchQueue.length = 0;
     buildQueue.length = 0;
-    building = null;
+    cancelStreamerBuild();
     replacements.clear();
     const sorted = [...tiles.values()]
       .sort((a, b) => rectDist(x, z, a.data.bounds) - rectDist(x, z, b.data.bounds));
@@ -14784,7 +17212,7 @@ export function createGame(
     const signs = [...signCache.entries()].sort((a, b) =>
       Math.hypot(a[1].position.x - x, a[1].position.z - z) -
       Math.hypot(b[1].position.x - x, b[1].position.z - z));
-    for (const [id, sprite] of signs.slice(12)) {
+    for (const [id, sprite] of signs.slice(0)) { // no name pills are visible indoors
       scene.remove(sprite);
       const mat = sprite.material as THREE.SpriteMaterial;
       mat.map?.dispose();
@@ -14803,8 +17231,8 @@ export function createGame(
     if (pendingInterior) return;
     pendingInterior = window.setTimeout(() => {
       pendingInterior = 0;
-      if (!disposed && !interiorState && !transitState && !driving) run();
-    }, 90);
+      if (!disposed && !interiorState && !transitState && !driving && !climbState) run();
+    }, 170);
   };
   const interiorWorld = (s: InteriorState, u: number, v: number) => ({
     x: s.cx + u * Math.cos(s.rot) + v * Math.sin(s.rot),
@@ -14826,6 +17254,7 @@ export function createGame(
       const door = chaosOf(s.parent.group).kitchenDoor;
       if (door) { s.parent.u = door.u - 0.6; s.parent.v = door.v; }
       s.parent.enteredAt = gameplayTime;
+      viewYaw = camYaw; // a held stick reads this room, not the kitchen
       syncInteriorPlayer();
       say(`Back in the dining room at ${s.parent.name}.`, 2.4);
       return;
@@ -14837,6 +17266,7 @@ export function createGame(
       const lift = s.parent.group.userData.vertical as { u: number; v: number } | undefined;
       if (lift) { s.parent.u = lift.u; s.parent.v = lift.v; }
       s.parent.enteredAt = gameplayTime;
+      viewYaw = camYaw;
       syncInteriorPlayer();
       say(`Elevator ding — back on the ground floor at ${s.parent.name}.`, 2.6);
       return;
@@ -14851,11 +17281,43 @@ export function createGame(
       streamingHoldUntil = Math.max(streamingHoldUntil, performance.now() + 550);
       streamTimer = 0;
     }
+    // Out the door, facing the street, camera settled behind at a
+    // distance the facade can actually clear. The exit used to inherit
+    // the room's yaw — axis-aligned for a landmark behind a rotated
+    // wall — and a full orbit distance inside the building, so collision
+    // shoved the player while the camera snapped in and hunted back out:
+    // the wig-out on leaving the Empire State box (2026-12-17). Step
+    // outward while the point is still in a footprint, then hand back a
+    // calm three metres that eases open as the player walks.
+    const outward = s.exitYaw ?? s.rot;
+    const ox = Math.sin(outward), oz = Math.cos(outward);
     pos.x = s.exitX; pos.z = s.exitZ; pos.y = 0; vy = 0;
+    for (let step = 0; step < 8 && buildingAt(pos.x, pos.z); step++) {
+      pos.x += ox * 0.8; pos.z += oz * 0.8;
+    }
     groundY = surfaceAt(pos.x, pos.z, 0)?.y ?? 0;
     safeLanding();
     blob.visible = true;
     collide();
+    facing = outward;
+    camYaw = outward + Math.PI;
+    // Movement reads the actual camera yaw, and the first frame out
+    // moves before the camera is solved: without this a held joystick
+    // spent that frame walking by the room's yaw, not the street's.
+    viewYaw = camYaw;
+    camPitch = THREE.MathUtils.clamp(camPitch, 0.12, 0.42);
+    exteriorCamera.distance = Math.min(exteriorCamera.distance, 3.2);
+    exteriorCamera.clearFor = 0;
+    exteriorCamera.blocked = true;
+    // The street's collision memory is from before the door, possibly
+    // another view of another facade. Forget it and open the same
+    // window a rotation does: the distance is the player's zoom clamped
+    // by the wall actually behind them, so nothing creeps or hunts
+    // after the cut and a stationary player gets a stationary camera.
+    exteriorCamera.lastView = undefined;
+    exteriorCamera.lastWant = undefined;
+    exteriorCamera.sinceTurn = 0;
+    lookHoldUntil = 0;
   };
   const moveInInterior = (vx: number, vz: number, dt: number, speed: number) => {
     if (!interiorState || mealT > 0 || showT > 0) return; // seated at the table / in the house until the meal is done
@@ -15063,6 +17525,13 @@ export function createGame(
     blob.visible = false;
     facing = s.rot + Math.PI;
     camYaw = facing + Math.PI;
+    // The cut is the whole transition. Movement reads the actual camera
+    // yaw and runs before the camera is solved, so the street's yaw used
+    // to steer the first frame inside — a held joystick stepped sideways
+    // before the room camera ever drew. Now a held stick simply keeps
+    // walking into the room, in the direction the camera shows.
+    viewYaw = camYaw;
+    lookHoldUntil = 0;
     syncInteriorPlayer();
     say(s.name, 2.4);
   };
@@ -15265,11 +17734,11 @@ export function createGame(
   const buildShopInterior = (place: Place, anchorX: number, anchorZ: number, doorNx?: number, doorNz?: number, deferred = false, breakIn = false) => {
     if ((phone || lowPower) && !deferred) {
       if (pendingInterior) return;
-      prepareEnclosedMemory(anchorX, anchorZ, 2);
+      prepareEnclosedMemory(anchorX, anchorZ, 1);
       deferInterior(() => buildShopInterior(place, anchorX, anchorZ, doorNx, doorNz, true, breakIn));
       return;
     }
-    if (!deferred) prepareEnclosedMemory(anchorX, anchorZ, 2);
+    if (!deferred) prepareEnclosedMemory(anchorX, anchorZ, 1);
     let ox = doorNx ?? anchorX - place.x, oz = doorNz ?? anchorZ - place.z;
     if (doorNx == null && Math.hypot(ox, oz) < 1.2) {
       const road = nearestRoadGlobal(anchorX, anchorZ);
@@ -16811,8 +19280,14 @@ export function createGame(
       }
       for (let i = 0; i < 9; i++) {
         const x = -6 + i * 1.8;
-        const cone = new THREE.Mesh(new THREE.ConeGeometry(0.28,0.72,14), transitMat(0xd96a1e));
-        cone.position.set(x,0.48,2.8 + (i % 2) * 0.25); g.add(cone); solid(x,2.8,0.22);
+        const z = 2.8 + (i % 2) * 0.25;
+        const cone = makeTrafficCone();
+        // The street cone indoors too, on the floor rather than sunk
+        // through it, and registered like every other grabbable prop:
+        // pick it up, carry it out, set it down or throw it.
+        cone.position.set(x, 0.13, z); g.add(cone);
+        const ob = { u: x, v: z, r: 0.22 }; obstacles.push(ob);
+        chaosOf(g).props.push({ item: "traffic-cone", label: "traffic cone", g: cone, u: x, v: z, obstacle: ob });
       }
       for (const x of [-1, 4, 9]) { tBox(g, x, 0.65, 6.8, 3.2, 1.1, 0.35, 0x39424a); tBox(g, x, 0.85, 6.58, 3.0, 0.28, 0.06, 0xf6c90e); solidRect(x,6.8,1.65,0.25); }
       peopleSpots = [[-8,4.2,2.6],[-2,0.8,Math.PI],[4.5,0.5,-2.4],[10,4.5,0.4],[0,5.2,Math.PI]];
@@ -17133,6 +19608,18 @@ export function createGame(
     { id: "penn-east", name: "Penn Station", kind: "penn", x: -560, z: 868, cx: -616, cz: 877, w: 76, d: 64, h: 13, detail: "Seventh Avenue entrance · concourse · Amtrak · NJ Transit · LIRR", nx: 1, nz: 0, snapped: false },
     { id: "penn-west", name: "Penn Station", kind: "penn", x: -738, z: 868, cx: -616, cz: 877, w: 76, d: 64, h: 13, detail: "Eighth Avenue entrance · concourse · Amtrak · NJ Transit · LIRR", nx: -1, nz: 0, snapped: false },
     { id: "msg", name: "Madison Square Garden", kind: "msg", x: -676, z: 912, cx: -676, cz: 878, w: 84, d: 64, h: 22, detail: "Arena bowl · court · scoreboard", nx: 0, nz: 1, snapped: false },
+    // 350 Fifth Avenue: the signed east-facade lobby portal, snapped to
+    // the mapped Empire State footprint when its tile loads. It was the
+    // one major tower with a model and a landmark wish but no door, so a
+    // player on West 32nd had nothing to find and no pill to follow.
+    // Seed on the mapped Fifth Avenue wall itself (OSM way 34633854,
+    // read 2026-12-17: east edge (28.7,1121.5)-(57.6,1069.4), midpoint
+    // (43.2,1095.5), outward (0.87,0.48)). The old axis-aligned seed sat
+    // 30 m north of the wall's middle on a rotated grid, close enough to
+    // the West 34th facade for the snap to argue about it.
+    { id: "empire", name: "Empire State Building", kind: "empire", x: 43.2, z: 1095.5, cx: -13, cz: 1064, w: 58, d: 46, h: 11, detail: "350 Fifth Avenue · Art Deco lobby · observatory elevators", nx: 0.87, nz: 0.48, snapped: false },
+    { id: "amnh", name: "American Museum of Natural History", kind: "amnh", x: 1085, z: -2572, cx: 950, cz: -2572, w: 64, d: 50, h: 14, detail: "200 Central Park West · Theodore Roosevelt Memorial Hall · dinosaurs", nx: 1, nz: 0, snapped: false },
+    { id: "hayden", name: "Hayden Planetarium", kind: "hayden", x: 1027, z: -2690, cx: 1027, cz: -2605, w: 46, d: 40, h: 16, detail: "Rose Center for Earth and Space · glass cube · planetarium sphere", nx: 0, nz: -1, snapped: false },
   ];
   const landmarkDoorGroup = new THREE.Group();
   scene.add(landmarkDoorGroup);
@@ -17141,9 +19628,13 @@ export function createGame(
     const g = new THREE.Group();
     g.position.set(door.x, 0, door.z);
     g.rotation.y = Math.atan2(door.nx, door.nz);
+    // Invisible until snapped to a verified wall: a portal drawn at seed
+    // coordinates before its tile loads is a signed door floating over a
+    // sidewalk, and the player finds it before the building does.
+    g.visible = false;
     landmarkDoorGroup.add(g); landmarkDoorMeshes.set(door.id, g);
     const stone = door.kind === "msg" ? 0x9a8d78 : 0xb8a888;
-    const trim = door.kind === "penn" ? 0x17456e : door.kind === "msg" ? 0x0d2c4f : 0x39424a;
+    const trim = door.kind === "penn" ? 0x17456e : door.kind === "msg" ? 0x0d2c4f : door.kind === "empire" ? 0x3a2f22 : 0x39424a;
     // One portal in the actual facade. The old ticket/shop bays ran in a
     // straight line from a snapped center point while the real wall
     // turned away, leaving signed doors floating over the sidewalk with
@@ -17184,25 +19675,45 @@ export function createGame(
     tBox(g, 0, 6.48, 0.95, 11.8, 0.24, 2.1, trim);
     tBox(g, 0, 6.30, 0.95, 11.2, 0.09, 1.9, 0xffe2b0);
     for (let x = -5.5; x <= 5.6; x += 0.61) tBox(g, x, 6.48, 2.03, 0.15, 0.15, 0.08, 0xffe2b0);
+    tBox(g, 0, 7.65, 0.52, 11.85, 1.95, 0.18, 0x22262e);
+    for (const x of [-4.6, 0, 4.6]) tBox(g, x, 7.65, 0.22, 0.12, 0.12, 0.52, 0x22262e);
     const sign = textSign([door.name.toUpperCase()], 11.6, 1.75,
       door.kind === "penn" ? "#17456e" : door.kind === "msg" ? "#0d2c4f" : "#20242c",
       door.kind === "msg" ? "#ffb020" : "#ffffff");
     sign.position.set(0, 7.65, 0.72); g.add(sign);
+    tBox(g, 0, 5.28, 0.58, 11.0, 0.94, 0.14, 0x22262e);
+    for (const x of [-4.4, 4.4]) tBox(g, x, 5.28, 0.28, 0.1, 0.1, 0.62, 0x22262e);
     const sub = textSign([door.kind === "msg" ? "ARENA ENTRANCE · TICKETS"
+      : door.kind === "empire" ? "350 FIFTH AVENUE · LOBBY · OBSERVATORY"
+      : door.kind === "amnh" ? "200 CENTRAL PARK WEST · MUSEUM ENTRANCE"
+      : door.kind === "hayden" ? "ROSE CENTER · PLANETARIUM ENTRANCE"
       : door.kind === "penn" ? "ENTRANCE · AMTRAK · NJ TRANSIT · LIRR" : "MAIN CONCOURSE ENTRANCE"],
       10.8, 0.78, door.kind === "penn" ? "#ffb020" : "#101820", door.kind === "penn" ? "#101820" : "#ffffff");
     sub.position.set(0, 5.28, 0.78); g.add(sub);
-    const bladeText = door.kind === "msg" ? "MSG" : door.kind === "penn" ? "PENN STATION" : "GRAND CENTRAL";
+    const bladeLines = door.kind === "msg" ? ["MSG"]
+      : door.kind === "empire" ? ["EMPIRE", "STATE"]
+      : door.kind === "amnh" ? ["NATURAL", "HISTORY"]
+      : door.kind === "hayden" ? ["HAYDEN"]
+      : door.kind === "penn" ? ["PENN", "STATION"] : ["GRAND", "CENTRAL"];
     for (const side of [-1, 1]) {
-      const bladeW = door.kind === "penn" ? 5.2 : 3.8;
-      const blade = textSign([bladeText], bladeW, 1.0,
-        door.kind === "penn" ? "#17456e" : door.kind === "msg" ? "#0d2c4f" : "#20242c", "#ffffff");
-      // The whole perpendicular board stands clear of the facade; a
-      // fixed 2 m center buried the end of PENN STATION in the wall.
-      const bladeZ = bladeW / 2 + 0.28;
+      // A blade sign, not a bridge. The old Empire board ran 0.28-5.48 m
+      // out from the facade at head height over Fifth Avenue — the black
+      // STATE boards in the screenshot. Stacked equal lines fit a 1.35 m
+      // board 0.19-1.54 m out, on a wall plate, two horizontals and a
+      // diagonal brace.
+      const bladeW = 1.35;
+      const bladeH = bladeLines.length > 1 ? 1.18 : 0.82;
+      const blade = textSign(bladeLines, bladeW, bladeH,
+        door.kind === "penn" ? "#17456e" : door.kind === "msg" ? "#0d2c4f" : "#20242c", "#ffffff",
+        undefined, true);
+      const bladeZ = bladeW / 2 + 0.19;
       blade.position.set(side * 5.65, 7.35, bladeZ); blade.rotation.y = side * Math.PI / 2; g.add(blade);
-      tBox(g, side * 5.65, 8.0, bladeZ / 2, 0.09, 0.09, bladeZ + 0.4, 0x22262e);
-      tBox(g, side * 5.65, 6.72, bladeZ / 2, 0.09, 0.09, bladeZ + 0.4, 0x22262e);
+      tBox(g, side * 5.65, 7.35, 0.06, 0.2, bladeH + 0.28, 0.12, 0x22262e);
+      for (const y of [7.35 - bladeH / 2 - 0.07, 7.35 + bladeH / 2 + 0.07]) {
+        tRod(g, [side * 5.65, y, 0.05], [side * 5.65, y, bladeZ + bladeW / 2 - 0.08], 0.04, 0x22262e);
+      }
+      tRod(g, [side * 5.65, 8.45, 0.05],
+        [side * 5.65, 7.35 + bladeH / 2 + 0.07, bladeZ + bladeW / 2 - 0.18], 0.032, 0x22262e);
     }
   }
   /** Snap each landmark entrance onto the actual loaded building wall.
@@ -17214,17 +19725,19 @@ export function createGame(
       if (!force && Math.hypot(door.cx - pos.x, door.cz - pos.z) > 520) continue;
       let host = buildingAt(door.cx, door.cz);
       const namedPattern = door.kind === "grand-central" ? /grand central/i
+        : door.kind === "empire" ? /empire state/i
+        : door.kind === "amnh" || door.kind === "hayden" ? /american museum of natural history/i
         : door.kind === "penn" ? /penn|pennsylvania|madison square garden/i : /madison square garden/i;
       const named = tilesNear(door.cx, door.cz, 180).flatMap((t) => t.polys)
         .filter((q) => namedPattern.test(q.name ?? "") && Math.hypot(q.cx - door.cx, q.cz - door.cz) < 130)
         .sort((a,b) => Math.hypot(a.cx-door.cx,a.cz-door.cz)-Math.hypot(b.cx-door.cx,b.cz-door.cz));
       if (named[0]) host = named[0];
-      if (!host) {
-        const cands = tilesNear(door.cx, door.cz, 160).flatMap((t) => t.polys)
-          .filter((q) => q.area > 1200 && Math.hypot(q.cx - door.cx, q.cz - door.cz) < 95)
-          .sort((a,b) => Math.hypot(a.cx-door.cx,a.cz-door.cz)-Math.hypot(b.cx-door.cx,b.cz-door.cz));
-        host = cands[0] ?? null;
-      }
+      // No generic neighbour, ever. The old fallback snapped a portal
+      // permanently to any large building within 95 m, so a neighbouring
+      // tile streaming first could weld the Empire State lobby to the
+      // tower across Fifth Avenue for the whole session. The host is the
+      // named building or the footprint that actually contains the
+      // landmark's centre; until one of those loads, the door waits.
       if (!host) continue;
       let best: { x:number; z:number; nx:number; nz:number; d:number } | null = null;
       for (let i=0;i<host.pts.length;i++) {
@@ -17239,7 +19752,10 @@ export function createGame(
         let nx=-uz, nz=ux;
         if ((c.x-host.cx)*nx+(c.z-host.cz)*nz < 0) { nx=-nx; nz=-nz; }
         const dot = nx * door.nx + nz * door.nz;
-        if (dot < 0.22) continue;
+        // Manhattan's grid puts a side street's normal at about 0.49
+        // against an avenue door: 0.22 let West 34th compete for the
+        // Fifth Avenue portal. The intended facade reads 0.87 or better.
+        if (dot < 0.55) continue;
         // Keep the whole 10.9 m portal on this one segment when the
         // segment can carry it; short curved segments are penalized.
         const along = len > 11.4 ? THREE.MathUtils.clamp(c.t*len, 5.7, len-5.7) : len/2;
@@ -17251,7 +19767,7 @@ export function createGame(
       door.nx=best.nx; door.nz=best.nz;
       door.x=best.x+best.nx*0.08; door.z=best.z+best.nz*0.08; door.snapped=true;
       const g=landmarkDoorMeshes.get(door.id);
-      if (g) { g.position.set(door.x,0,door.z); g.rotation.y=Math.atan2(door.nx,door.nz); }
+      if (g) { g.position.set(door.x,0,door.z); g.rotation.y=Math.atan2(door.nx,door.nz); g.visible=true; }
     }
   };
   const buildLandmarkInterior = (door: typeof LANDMARK_INTERIORS[number], deferred = false) => {
@@ -17268,7 +19784,7 @@ export function createGame(
     interiorShell(g, w, d, h, door.kind === "msg" ? 0x39424a : 0xd8cdb8, 0x8a8274);
     const obstacles: { u: number; v: number; r: number }[] = [];
     {
-      const wallTex = door.kind === "grand-central" ? grandCentralWallTexture()
+      const wallTex = door.kind === "grand-central" || door.kind === "empire" || door.kind === "amnh" || door.kind === "hayden" ? grandCentralWallTexture()
         : door.kind === "penn" ? pennConcourseTexture() : arenaWallTexture();
       const repeats: [number, number] = door.kind === "msg" ? [2.4, 1] : [3, 1];
       texPlane(g, wallTex, w, h, 0, h / 2, -d / 2 + 0.24, 0, 0, repeats);
@@ -17379,6 +19895,109 @@ export function createGame(
       }
       for (let x = -30; x <= 30; x += 6) for (const z of [-24, -8, 8, 24]) tBox(g, x, h - 0.45, z, 3.4, 0.1, 0.7, 0xfff2cf);
       actionU = 0; actionV = -d / 2 + 8.5;
+    } else if (door.kind === "empire") {
+      // A bounded Art Deco lobby presentation, not a claimed survey:
+      // marble floor, elevator banks, security and observatory desks,
+      // and the tower itself in the mural over the far wall. The room is
+      // deliberately smaller than the concourses so a phone can open it
+      // without another arena-sized memory peak.
+      const mural = textSign(["EMPIRE STATE BUILDING", "350 FIFTH AVENUE · 1931"], 20, 2.6, "#241c14", "#e8c987");
+      mural.position.set(0, 7.2, -d / 2 + 0.8); g.add(mural);
+      // Stepped tower relief under the name.
+      tBox(g, 0, 1.5, -d / 2 + 0.75, 7.5, 3.0, 0.28, 0xb8a888);
+      tBox(g, 0, 3.6, -d / 2 + 0.78, 4.6, 2.4, 0.28, 0xcbbfa4);
+      tBox(g, 0, 5.2, -d / 2 + 0.8, 1.5, 1.6, 0.28, 0xe8c987);
+      tBox(g, 0, 6.25, -d / 2 + 0.8, 0.18, 0.8, 0.2, 0xe8c987);
+      for (const x of [-21, -11, 11, 21]) for (const z of [-13, 0, 13]) {
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 0.88, h - 1.4, 12), transitMat(0xcbbfa4));
+        col.position.set(x, (h - 1.4) / 2, z); g.add(col);
+        tBox(g, x, h - 1.1, z, 2.0, 0.55, 2.0, 0x8a7a5c);
+        obstacles.push({ u: x, v: z, r: 0.95 });
+      }
+      // Brass elevator banks down both sides, observatory bank signed.
+      for (const sx of [-1, 1]) for (const z of [-15, -8, -1, 6, 13]) {
+        tBox(g, sx * (w / 2 - 0.75), 2.25, z, 0.5, 4.5, 3.2, 0x3a2f22);
+        tBox(g, sx * (w / 2 - 1.05), 2.1, z, 0.18, 4.0, 2.5, 0xb8923a);
+        tBox(g, sx * (w / 2 - 1.18), 2.1, z, 0.08, 4.0, 0.09, 0x241c14);
+        tBox(g, sx * (w / 2 - 1.18), 4.45, z, 0.1, 0.28, 0.7, 0xffe2b0);
+      }
+      const liftSign = textSign(["OBSERVATORY ELEVATORS"], 9.5, 1.0, "#241c14", "#e8c987");
+      liftSign.position.set(w / 2 - 1.25, 5.5, -4.5); liftSign.rotation.y = -Math.PI / 2; g.add(liftSign);
+      // Security desk in the middle, observatory tickets at the far end.
+      tBox(g, 0, 0.65, 4, 9, 1.15, 1.5, 0x39424a);
+      tBox(g, 0, 1.32, 4, 9.4, 0.16, 1.8, 0xb8923a);
+      obstacles.push({ u: 0, v: 4, r: 2.4 });
+      const security = textSign(["SECURITY · BUILDING LOBBY"], 7.5, 0.85, "#20242c", "#ffffff");
+      security.position.set(0, 2.2, 4.85); g.add(security);
+      tBox(g, 0, 0.7, -d / 2 + 6.2, 13, 1.25, 1.6, 0x3a2f22);
+      tBox(g, 0, 1.42, -d / 2 + 6.2, 13.5, 0.16, 1.9, 0xe8c987);
+      obstacles.push({ u: 0, v: -d / 2 + 6.2, r: 3.0 });
+      const tickets = textSign(["OBSERVATORY", "Tickets · game economy"], 10, 1.5, "#241c14", "#e8c987");
+      tickets.position.set(0, 3.2, -d / 2 + 5.2); g.add(tickets);
+      for (const x of [-16, 16]) {
+        tBox(g, x, 0.55, 10, 6.5, 0.18, 0.9, 0x5a4634);
+        tBox(g, x, 1.0, 9.5, 6.5, 0.75, 0.16, 0x4a3826);
+        obstacles.push({ u: x, v: 10, r: 1.5 });
+      }
+      for (let x = -20; x <= 20; x += 10) for (const z of [-14, 0, 14]) tBox(g, x, h - 0.5, z, 3.2, 0.12, 0.8, 0xffe2b0);
+      actionU = 0; actionV = -d / 2 + 10;
+    } else if (door.kind === "amnh" || door.kind === "hayden") {
+      // Bounded presentations, not claimed surveys: the memorial hall
+      // with a sauropod skeleton over the floor, or the Rose Center cube
+      // with the sphere and planetarium seats under it.
+      const hayden = door.kind === "hayden";
+      const title = textSign(hayden ? ["HAYDEN PLANETARIUM", "Rose Center for Earth and Space"]
+        : ["AMERICAN MUSEUM OF NATURAL HISTORY", "Theodore Roosevelt Memorial Hall"], 22, 2.4, "#20242c", "#e8c987");
+      title.position.set(0, h - 2.2, -d / 2 + 0.8); g.add(title);
+      for (const x of [-w / 2 + 6, -w / 4, w / 4, w / 2 - 6]) for (const z of [-d / 4, d / 4]) {
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.95, h - 1.4, 12), transitMat(0xcbbfa4));
+        col.position.set(x, (h - 1.4) / 2, z); g.add(col);
+        obstacles.push({ u: x, v: z, r: 1.0 });
+      }
+      if (hayden) {
+        const sphere = new THREE.Mesh(new THREE.SphereGeometry(7.5, 24, 18), transitMat(0xd8dee6));
+        sphere.position.set(0, 9.5, -4); g.add(sphere);
+        const band = new THREE.Mesh(new THREE.TorusGeometry(7.55, 0.12, 8, 36), transitMat(0x31556b));
+        band.rotation.x = Math.PI / 2; band.position.copy(sphere.position); g.add(band);
+        for (const [ox, oz] of [[-6, -10], [6, -10], [-6, 2], [6, 2]] as [number, number][])
+          tBox(g, ox, 2.2, oz, 0.5, 4.4, 0.5, 0x6d767e);
+        obstacles.push({ u: 0, v: -4, r: 5.5 });
+        const starPts = new Float32Array(360 * 3);
+        for (let i = 0; i < 360; i++) starPts.set([(seeded(i * 17 + 3) - 0.5) * (w - 6), h - 0.6 - seeded(i * 7) * 2, (seeded(i * 29 + 7) - 0.5) * (d - 6)], i * 3);
+        const starGeo = new THREE.BufferGeometry();
+        starGeo.setAttribute("position", new THREE.BufferAttribute(starPts, 3));
+        g.add(new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xcfe0ee, size: 0.16 })));
+        for (let row = 0; row < 4; row++) for (let x = -12; x <= 12; x += 2.4) {
+          tBox(g, x, 0.55 + row * 0.35, 8 + row * 2.2, 1.7, 0.22, 1.0, 0x24344e);
+          tBox(g, x, 1.05 + row * 0.35, 8.6 + row * 2.2, 1.7, 0.9, 0.18, 0x1b283e);
+        }
+        obstacles.push({ u: 0, v: 11, r: 3.2 });
+      } else {
+        // Sauropod skeleton: legs, spine, ribs, long neck and tail, in
+        // bone-colored merged boxes over a low plinth.
+        tBox(g, 0, 0.3, -2, 30, 0.6, 8, 0x8d867c);
+        obstacles.push({ u: 0, v: -2, r: 4.2 });
+        for (const [ox, oz] of [[-7, -4.5], [-7, 0.5], [6, -4.5], [6, 0.5]] as [number, number][])
+          tBox(g, ox, 2.6, oz, 0.55, 5.2, 0.55, 0xd8cdb8);
+        for (let i = 0; i <= 12; i++) {
+          const x = -9 + i * 1.5, y = 5.6 + Math.sin(i / 12 * Math.PI) * 0.8;
+          tBox(g, x, y, -2, 1.2, 0.35, 0.35, 0xe2d8c4);
+          if (i > 1 && i < 11) for (const sz of [-1, 1]) tBox(g, x, y - 1.2, -2 + sz * 1.5, 0.16, 2.6, 0.16, 0xd8cdb8);
+        }
+        for (let i = 0; i <= 7; i++) tBox(g, 9.5 + i * 1.15, 6.0 + i * 0.72, -2, 1.0, 0.28, 0.28, 0xe2d8c4);
+        tBox(g, 18.6, 11.4, -2, 1.7, 0.7, 0.8, 0xe2d8c4); // skull
+        for (let i = 0; i <= 7; i++) tBox(g, -9.5 - i * 1.2, 5.8 - i * 0.35, -2, 1.1, 0.24, 0.24, 0xd8cdb8);
+        for (const x of [-22, -14, 14, 22]) {
+          tBox(g, x, 1.1, -d / 2 + 4.5, 6, 2.2, 1.4, 0x39424a);
+          tBox(g, x, 1.5, -d / 2 + 4.5, 5.4, 1.5, 1.55, 0x9fc4d8);
+          obstacles.push({ u: x, v: -d / 2 + 4.5, r: 1.8 });
+        }
+      }
+      tBox(g, 0, 0.7, d / 2 - 7, 12, 1.25, 1.6, 0x39424a);
+      obstacles.push({ u: 0, v: d / 2 - 7, r: 2.6 });
+      const desk = textSign([hayden ? "PLANETARIUM TICKETS" : "MUSEUM ADMISSION", "Game economy"], 10, 1.4, "#20242c", "#ffffff");
+      desk.position.set(0, 2.8, d / 2 - 7.9); desk.rotation.y = Math.PI; g.add(desk);
+      actionU = 0; actionV = d / 2 - 11;
     } else {
       // A sane arena at sane scale: regulation-sized court, apron, stepped
       // lower bowl and upper tier with aisles, a vomitory tunnel from the
@@ -17556,7 +20175,8 @@ export function createGame(
       } : undefined));
     enterInterior({
       id: door.id, name: door.name, kind: door.kind, cx: door.cx, cz: door.cz, rot: 0, w, d, h,
-      exitX: door.x + door.nx * 3.2, exitZ: door.z + door.nz * 3.2, group: g, obstacles, actionU, actionV, detail: door.detail,
+      exitX: door.x + door.nx * 4.2, exitZ: door.z + door.nz * 4.2, group: g, obstacles, actionU, actionV, detail: door.detail,
+      exitYaw: Math.atan2(door.nx, door.nz),
     });
     achievement(`Inside ${door.name}`);
   };
@@ -18080,9 +20700,22 @@ export function createGame(
         if (!text) continue;
         signs++;
         const sign = verticalSign(text, signs % 3 === 0 ? "#17456e" : signs % 3 === 1 ? "#6e1224" : "#20242c", "#ffd166");
-        sign.position.set(q.x + q.nx * 1.15 + q.nz * 2.2, 4.4, q.z + q.nz * 1.15 - q.nx * 2.2);
+        // The anchor already stands 0.77 m off the wall; adding another
+        // 1.15 m floated the board over the sidewalk, and a fixed 2.2 m
+        // lateral could put it over the next shop. Stay inside the
+        // allocated front, close to the facade, on two brackets.
+        const lateral = Math.min(2.2, Math.max(0.7, (q.width ?? 5.2) / 2 - 0.45));
+        const signX = q.x + q.nx * 0.08 + q.nz * lateral;
+        const signZ = q.z + q.nz * 0.08 - q.nx * lateral;
+        sign.position.set(signX, 4.4, signZ);
         sign.rotation.y = Math.atan2(q.nx, q.nz) + Math.PI / 2;
         g.add(sign);
+        for (const y of [3.35, 5.45]) {
+          tRod(g, [signX - q.nx * 0.82, y, signZ - q.nz * 0.82],
+            [signX + q.nx * 0.24, y, signZ + q.nz * 0.24], 0.032, 0x22262e);
+        }
+        tRod(g, [signX - q.nx * 0.82, 5.95, signZ - q.nz * 0.82],
+          [signX + q.nx * 0.18, 5.45, signZ + q.nz * 0.18], 0.026, 0x22262e);
         // Produce and goods crates where the trade spills onto the sidewalk.
         if (["supermarket","convenience","greengrocer","restaurant","bakery"].includes(kind) && signs % 2 === 0) {
           const cx = q.x + q.nx * 1.5 - q.nz * 2.6, cz = q.z + q.nz * 1.5 + q.nx * 2.6;
@@ -18600,7 +21233,7 @@ export function createGame(
         .filter((q) => q.d < 220).sort((a, b) => a.d - b.d)[0];
       let shop: { name: string; x: number; z: number; d: number } | null = null;
       for (const tile of tilesNear(pos.x, pos.z, 320)) for (const q of tile.places) {
-        if (ENTERABLE_EXCLUDE.has(q.place.kind) || /^citi ?bike\b/i.test(q.place.name)) continue;
+        if (ENTERABLE_EXCLUDE.has(q.place.kind) || isInformationBoard(q.place) || /^citi ?bike\b/i.test(q.place.name)) continue;
         const service = placeService(q.place.kind, q.place.name);
         if (!poiItem(q.place.name, q.place.kind) && !(service && service.price > 0)) continue;
         const d = Math.hypot(q.x - pos.x, q.z - pos.z);
@@ -18792,14 +21425,29 @@ export function createGame(
   const nearestEnterable = (maxD = 9) => {
     let best: { place: Place; x: number; z: number; nx: number; nz: number; d: number } | null = null;
     for (const tile of tilesNear(pos.x, pos.z, SEAM_REACH)) for (const s of tile.places) {
-      if (ENTERABLE_EXCLUDE.has(s.place.kind) || /^citi ?bike\b/i.test(s.place.name)) continue;
+      if (ENTERABLE_EXCLUDE.has(s.place.kind) || isInformationBoard(s.place) || /^citi ?bike\b/i.test(s.place.name)) continue;
       const d = Math.hypot(s.x - pos.x, s.z - pos.z);
       if (d < maxD && (!best || d < best.d)) best = { place: s.place, x: s.x, z: s.z, nx: s.nx, nz: s.nz, d };
     }
     return best;
   };
+  /** The nearest standing information kiosk/board, at its drawn spot. */
+  const nearestInformationBoard = (maxD = 7) => {
+    let best: { place: Place; x: number; z: number; d: number } | null = null;
+    for (const tile of tilesNear(pos.x, pos.z, SEAM_REACH)) for (const s of tile.places) {
+      if (!isInformationBoard(s.place)) continue;
+      const d = Math.hypot(s.x - pos.x, s.z - pos.z);
+      if (d < maxD && (!best || d < best.d)) best = { place: s.place, x: s.x, z: s.z, d };
+    }
+    return best;
+  };
   let closedNoticeAt = 0;
   const enterPlace = (place: Place, x: number, z: number, nx: number, nz: number, force = false) => {
+    // A standing map board has no interior, whatever path asks. The
+    // spatial threshold below was the one caller that never checked, so
+    // walking into the Walk NYC sign in Times Square entered a store
+    // (2026-12-17); the guard lives here so no caller can reopen it.
+    if (isInformationBoard(place)) return false;
     const hours = openingState(place);
     if (hours.state === "closed" && !force) {
       if (gameplayTime > closedNoticeAt) {
@@ -18834,7 +21482,13 @@ export function createGame(
     if (shutterGroup) { disposeGroup(shutterGroup); shutterGroup = null; }
     const found: { place: Place; x: number; z: number; nx: number; nz: number; width?: number; d: number }[] = [];
     for (const tile of tilesNear(pos.x, pos.z, SEAM_REACH + 170)) for (const q of tile.places) {
-      if (ENTERABLE_EXCLUDE.has(q.place.kind)) continue;
+      // Allowlist, not exclusion list. Any mapped place with hours used
+      // to qualify, so the Broadhurst wore a dark roll-down slab under
+      // its sign on West 44th and churches, hotels, schools and museums
+      // could too (2026-12-17). Resolved kind honours subtype/name
+      // repairs; theatres and civic fronts simply have no shutter.
+      if (ENTERABLE_EXCLUDE.has(q.place.kind) || isInformationBoard(q.place) ||
+          !shutterForKind(resolvedPlaceKind(q.place))) continue;
       const d = Math.hypot(q.x - pos.x, q.z - pos.z);
       if (d < 170 && openingState(q.place).state === "closed") found.push({ ...q, d });
     }
@@ -18843,13 +21497,19 @@ export function createGame(
     shutterGroup = new THREE.Group(); scene.add(shutterGroup);
     for (const q of found.slice(0, phone || lowPower ? 22 : 34)) {
       const g = new THREE.Group();
-      g.position.set(q.x - q.nx * 0.34, surfaceAt(q.x, q.z, 0)?.y ?? 0, q.z - q.nz * 0.34);
+      // Anchor is about 0.5 m proud of the wall; the grille sits just
+      // in front of the glass and behind the entry cheeks, below the
+      // fascia. Continuous slats with a header and rails read as a
+      // shutter at an oblique angle, not a floating grey slab.
+      g.position.set(q.x - q.nx * 0.38, surfaceAt(q.x, q.z, 0)?.y ?? 0, q.z - q.nz * 0.38);
       g.rotation.y = Math.atan2(q.nx, q.nz); shutterGroup.add(g);
-      const sw = Math.max(2.4, Math.min(7.2, (q.width ?? 3.6) - 0.35));
-      for (let i = 0; i < 10; i++) tBox(g, 0, 0.28 + i * 0.31, 0, sw, 0.2, 0.09, i % 2 ? 0x6d767e : 0x8b959c);
-      for (const x of [-sw/2, sw/2]) tBox(g, x, 1.7, 0, 0.14, 3.4, 0.14, 0x39424a);
+      const sw = Math.max(2.2, Math.min(7.2, (q.width ?? 3.6) - 0.35));
+      for (let i = 0; i < 10; i++)
+        tBox(g, 0, 0.16 + i * 0.29, 0, sw, 0.28, 0.06, i % 2 ? 0x69737c : 0x8b959c);
+      tBox(g, 0, 3.02, 0.02, sw + 0.18, 0.24, 0.16, 0x39424a);
+      for (const x of [-sw / 2, sw / 2]) tBox(g, x, 1.52, 0.02, 0.14, 3.04, 0.14, 0x39424a);
       const sign = textSign(["CLOSED"], 1.5, 0.46, "#20242c", "#ffd166");
-      sign.position.set(0, 2.25, 0.12); g.add(sign);
+      sign.position.set(0, 2.18, 0.07); g.add(sign);
     }
   };
   const allVendors = () => [...vendors, ...fairVendors];
@@ -19080,7 +21740,7 @@ export function createGame(
     if (key === eventKey && Math.hypot(pos.x - eventCenter.x, pos.z - eventCenter.z) < 130) return;
     eventKey = key; eventCenter = { x: pos.x, z: pos.z };
     if (eventGroup) { disposeGroup(eventGroup); eventGroup = null; }
-    streetClosures = []; eventColliders = [];
+    streetClosures = []; eventColliders = []; eventCones = [];
     if (!liveCity?.events.length) return;
     const now = nyClock().now;
     const segments: Segment[] = [];
@@ -19094,6 +21754,7 @@ export function createGame(
       const list = byName.get(k) ?? []; list.push(sg); byName.set(k, list);
     }
     const group = new THREE.Group();
+    const coneSpawns: { id: string; x: number; z: number }[] = [];
     let placed = 0;
     const cap = phone || lowPower ? 2 : 3;
     for (const event of liveCity.events) {
@@ -19172,10 +21833,15 @@ export function createGame(
         for (let along = -Math.min(22, len / 2.4); along <= Math.min(22, len / 2.4); along += 5.5) {
           const cx = best.x + dx * along + nx * (seg.width / 2 - 1.1);
           const cz = best.z + dz * along + nz * (seg.width / 2 - 1.1);
-          const cone = new THREE.Mesh(new THREE.ConeGeometry(0.19, 0.62, 12), transitMat(0xd96a1e));
-          cone.position.set(cx, y + 0.31, cz); group.add(cone);
-          tBox(group, cx, y + 0.36, cz, 0.3, 0.1, 0.3, 0xf4f0e4);
-          eventColliders.push({ x: cx, z: cz, r: 0.2 });
+          // Spawns, not scenery. The old spike wore its stripe as a
+          // white box pushed through it — the slab in the West 44th
+          // screenshot — and even after the model was unified these
+          // cones had only a static collider, so the player could not
+          // pick one up. They are reconciled below into the same
+          // dynamic state as DOT construction cones.
+          if (!coneSpawns.some((q) => Math.hypot(q.x - cx, q.z - cz) < 4.5)) {
+            coneSpawns.push({ id: trafficConeSpawnId("event", cx, cz), x: cx, z: cz });
+          }
         }
       }
       const sign = textSign([
@@ -19190,6 +21856,15 @@ export function createGame(
         // Panel and post are solid across their drawn width.
         for(const o of [-1.7,-0.85,0,0.85,1.7]) eventColliders.push({x:sx+dx*o,z:sz+dz*o,r:0.34}); }
     }
+    eventCones = reconcileTrafficCones(eventConeMemory, coneSpawns,
+      (x, z) => surfaceAt(x, z, 0, true)?.y ?? 0.1)
+      .map((cone) => {
+        const mesh = makeTrafficCone();
+        group.add(mesh);
+        const entry = { cone, mesh };
+        poseEventCone(entry);
+        return entry;
+      });
     if (placed) { eventGroup = group; scene.add(group); }
   };
 
@@ -19397,6 +22072,7 @@ export function createGame(
   let rumbleTimer = 6;
   let saxGroup: THREE.Group | null = null;
   let saxSpot: { x: number; z: number } | null = null;
+  let saxPerformer: StreetPerformer | null = null;
   let saxTimer = 0;
   let saxPhraseNo = 0;
   const SAX_HOME = { x: -933, z: 2897 }; // Washington Square, mapped anchor
@@ -19420,6 +22096,7 @@ export function createGame(
     const nearSquare = Math.hypot(pos.x - SAX_HOME.x, pos.z - SAX_HOME.z) < 340;
     if (!tuesday || !nearSquare) {
       if (saxGroup) { disposeGroup(saxGroup); saxGroup = null; saxSpot = null; }
+      if (saxPerformer) { disposeGroup(saxPerformer.g); saxPerformer = null; }
       return;
     }
     if (!saxGroup) {
@@ -19428,31 +22105,40 @@ export function createGame(
       saxGroup = new THREE.Group();
       saxGroup.position.set(spot.x, surfaceAt(spot.x, spot.z, 0)?.y ?? 0, spot.z);
       const player2 = simplePerson(0x3a2430, 0x8a5c40);
-      saxGroup.add(player2);
+      // The man is scene-level and the case stays at the spot: he can be
+      // hit, fight back or run like every other performer in the city.
+      player2.position.copy(saxGroup.position);
+      scene.add(player2);
+      saxPerformer = { g: player2, x: spot.x, z: spot.z, homeX: spot.x, homeZ: spot.z,
+        label: "Tuesday sax player", seed: 1979, health: 100,
+        downT: 0, hostileT: 0, fleeT: 0, phase: 0, hitT: 0 };
       const limbs = player2.userData.limbs as Record<string, THREE.Group> | undefined;
       if (limbs?.armL) limbs.armL.rotation.x = -0.9;
       if (limbs?.armR) limbs.armR.rotation.x = -0.7;
       // The horn: body, bell, neck, in brass.
       const brass = new THREE.MeshStandardMaterial({ color: 0xc9a45c, roughness: 0.32, metalness: 0.75 });
       const body = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.05, 0.62, 10), brass);
-      body.position.set(0.16, 1.12, 0.3); body.rotation.x = 0.22; saxGroup.add(body);
+      body.position.set(0.16, 1.12, 0.3); body.rotation.x = 0.22; player2.add(body);
       const bell = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.2, 14, 1, true), brass);
-      bell.position.set(0.16, 0.86, 0.42); bell.rotation.x = -1.1; saxGroup.add(bell);
+      bell.position.set(0.16, 0.86, 0.42); bell.rotation.x = -1.1; player2.add(bell);
       const neck = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.022, 8, 12, Math.PI), brass);
-      neck.position.set(0.1, 1.46, 0.26); neck.rotation.z = 0.4; saxGroup.add(neck);
+      neck.position.set(0.1, 1.46, 0.26); neck.rotation.z = 0.4; player2.add(neck);
       // Open case at his feet, a few bills already in it.
       tBox(saxGroup, 0.1, 0.06, 0.85, 0.85, 0.12, 0.42, 0x22262e);
       tBox(saxGroup, 0.1, 0.14, 0.85, 0.78, 0.04, 0.36, 0x6e1224);
       for (let i = 0; i < 5; i++) tBox(saxGroup, -0.15 + i * 0.13, 0.18, 0.8 + (i % 2) * 0.1, 0.15, 0.015, 0.07, 0x7a9a6a);
       scene.add(saxGroup);
     }
-    if (saxSpot) {
-      const dx = saxSpot.x - pos.x, dz = saxSpot.z - pos.z;
+    if (saxSpot && saxPerformer) {
+      const dx = saxPerformer.x - pos.x, dz = saxPerformer.z - pos.z;
       const d = Math.hypot(dx, dz) || 1;
-      saxGroup.rotation.y = Math.atan2(pos.x - saxSpot.x, pos.z - saxSpot.z) + Math.sin(gameplayTime * 0.4) * 0.3;
-      saxGroup.position.y = (surfaceAt(saxSpot.x, saxSpot.z, 0)?.y ?? 0) + Math.abs(Math.sin(gameplayTime * 2.2)) * 0.03;
+      const fighting = updatePerformerCombat(saxPerformer, dt);
+      if (!fighting) {
+        saxPerformer.g.rotation.y = Math.atan2(pos.x - saxSpot.x, pos.z - saxSpot.z) + Math.sin(gameplayTime * 0.4) * 0.3;
+        saxPerformer.g.position.y = (surfaceAt(saxSpot.x, saxSpot.z, 0)?.y ?? 0) + Math.abs(Math.sin(gameplayTime * 2.2)) * 0.03;
+      }
       saxTimer -= dt;
-      if (saxTimer <= 0 && d < 70) {
+      if (!fighting && saxTimer <= 0 && d < 70) {
         saxTimer = 3.4 + Math.random() * 2.4;
         const pan = (dx * Math.cos(camYaw) - dz * Math.sin(camYaw)) / d;
         audio.saxPhrase(THREE.MathUtils.clamp(1.1 - d / 70, 0, 1), pan, saxPhraseNo++);
@@ -19593,6 +22279,8 @@ export function createGame(
   let currentOffice: OfficeContext | null = null;
   const buildOffice = (stage: "lobby" | "floor" | "meeting", floor = 1) => {
     const o = currentOffice; if (!o) return;
+    // Elevator/meeting transitions never hold two rooms at once.
+    if (interiorState?.office) { disposeGroup(interiorState.group); interiorState = null; }
     const w = stage === "floor" ? 24 : stage === "lobby" ? 20 : 16;
     const d = stage === "floor" ? 17 : stage === "lobby" ? 15 : 12;
     const h = stage === "lobby" ? 5.4 : 4.4;
@@ -19817,7 +22505,7 @@ export function createGame(
     }
   };
   const startOffice = (ctx: OfficeContext) => {
-    currentOffice = ctx; prepareEnclosedMemory(ctx.cx, ctx.cz, 2);
+    currentOffice = ctx; prepareEnclosedMemory(ctx.cx, ctx.cz, 1);
     const finish = () => { if (currentOffice === ctx && !interiorState && !transitState && !driving) {
       buildOffice("lobby"); addScore(90, "officesEntered"); emitProgress();
       if (ctx.closed) { addWanted(1.1, `breaking into ${ctx.name}`); rememberMe(`place:${ctx.id}`, ctx.name, "shopkeeper", -9, "You forced your way in after hours"); }
@@ -20018,7 +22706,7 @@ export function createGame(
         ? Math.round(record.residentialAreaSqFt / (record.unitsResidential as number)) : null,
       seed: Math.abs(hashText(`${record?.complexLot ? b.id : record?.bbl ?? b.id}|${address}|${b.id}`)),
     };
-    prepareEnclosedMemory(poly.cx, poly.cz, 2);
+    prepareEnclosedMemory(poly.cx, poly.cz, 1);
     const home = currentHome;
     const finish = () => {
       if (currentHome !== home || interiorState || transitState || driving) return;
@@ -21020,37 +23708,149 @@ export function createGame(
     if (stage === "elevator" || stage === "stairwell") { buildHomeLobby(); return true; }
     return false;
   };
-  let climbState: { esc: TileRuntime["fireEscapes"][number]; t:number; dur:number; up:boolean; streetY:number } | null = null;
+  const angleDiff = (a: number, b: number) => {
+    let d = a - b;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    return d;
+  };
+  /** Offers live in climb.ts: airborne players get none (a fall's
+   * ground is already the street, which is how "pull the ladder"
+   * re-armed mid-fall and climbed back up), the host roof outranks a
+   * neighbour's iron, and a roof offer is always down. */
   const nearestFireEscape = () => {
-    let best: {esc:TileRuntime["fireEscapes"][number];d:number;up:boolean}|null=null;
-    for(const tile of tilesNear(pos.x,pos.z,SEAM_REACH)) for(const esc of tile.fireEscapes){
-      const up=groundY<4;
-      if(!up && Math.abs(esc.height-groundY)>3.2) continue;
-      const d=Math.hypot(esc.x-pos.x,esc.z-pos.z);
-      if(d<(up?6.5:10) && (!best||d<best.d)) best={esc,d,up};
+    const offers: FireEscapeOffer[] = [];
+    for (const tile of tilesNear(pos.x, pos.z, SEAM_REACH)) for (const esc of tile.fireEscapes) {
+      const host = groundY >= 4 && tile.polys.some((q) =>
+        tile.data.buildings[q.index]?.id === esc.id && pointInPoly(pos.x, pos.z, q.pts));
+      const offer = fireEscapeOffer(esc, host, pos.x, pos.z, groundY, pos.y);
+      if (offer) offers.push(offer);
     }
-    return best;
+    return bestFireEscapeOffer(offers);
+  };
+  const updateDropLadder = (dt: number) => {
+    const esc = dropLadder.esc;
+    if (!esc) { dropLadderGroup.visible = false; return; }
+    let target = 0;
+    if (climbState?.esc === esc) {
+      target = climbState.up
+        ? (climbState.dist < climbState.dropEnd + 1.2 ? 1 : 0)
+        : (climbState.dist > climbState.dropStart - 7 ? 1 : 0);
+    }
+    dropLadder.amount += THREE.MathUtils.clamp(
+      target - dropLadder.amount, -dt / 1.4, dt / 0.85);
+    if (dropLadder.amount <= 0.001 && !climbState) {
+      dropLadder = { esc: null, amount: 0, streetY: 0 };
+      dropLadderGroup.visible = false;
+      return;
+    }
+    const amount = THREE.MathUtils.clamp(dropLadder.amount, 0, 1);
+    const ease = amount * amount * (3 - 2 * amount);
+    const platform = esc.y0 + 0.12;
+    const bottom = retractedLadderBottom(esc.y0) +
+      (dropLadder.streetY + 0.18 - retractedLadderBottom(esc.y0)) * ease;
+    const top = platform + 0.92;
+    const foot = (30 / 384 - 0.5) * esc.width;
+    dropLadderGroup.visible = amount > 0.001;
+    dropLadderGroup.position.set(
+      esc.x + esc.dx * foot + esc.nx * 0.07, 0,
+      esc.z + esc.dz * foot + esc.nz * 0.07);
+    dropLadderGroup.rotation.y = Math.atan2(esc.nx, esc.nz);
+    for (const rail of dropRails) {
+      rail.scale.y = Math.max(0.05, top - bottom);
+      rail.position.y = (top + bottom) / 2;
+    }
+    dropRungs.forEach((rung, i) => {
+      const y = bottom + 0.3 + i * 0.36;
+      rung.visible = y < top - 0.08;
+      rung.position.y = y;
+    });
   };
   const updateClimb=(dt:number)=>{
-    if(!climbState)return;
-    const {esc,up,streetY}=climbState; climbState.t+=dt;
-    const raw=Math.min(1,climbState.t/climbState.dur), q=up?raw:1-raw;
-    // Switchbacks on the drawn balconies, then over the parapet: the
-    // player is on the iron the whole way, never teleported to a roof.
-    const climbQ=Math.min(1,q/0.88), level=climbQ*esc.levels;
-    const along=(Math.floor(level)%2===0? (level%1)*2-1 : 1-(level%1)*2)*(esc.width/2-0.7);
-    const inward=q<=0.88?0:(q-0.88)/0.12*3.4;
-    pos.x=esc.x+esc.dx*(q>0.88?along*(1-(q-0.88)/0.12):along)-esc.nx*inward;
-    pos.z=esc.z+esc.dz*(q>0.88?along*(1-(q-0.88)/0.12):along)-esc.nz*inward;
-    groundY=streetY+(esc.height-streetY)*(q<=0.88?climbQ:1);
-    pos.y=0; vy=0; facing=Math.atan2(-esc.nx,-esc.nz);
-    if(raw>=1){
-      climbState=null; safeLanding();
-      if(up){addScore(120,"rooftops");achievement("Fire Escape");say("Roof level — bulkheads, water towers and the whole block. Mind the edge; the escape takes you down.",4.5);}
-      else say("Back on the sidewalk.",2.5);
+    if(!climbState){ updateDropLadder(dt); return; }
+    // One owner for the player's position. A spatial shop door used to
+    // capture the inward-facing climb at street height, then this update
+    // kept dragging pos and groundY up the facade while the camera stayed
+    // clamped in Pinky's: a black void with a nail-salon card. Doors now
+    // exclude climbing outright; if any other state ever wins, the climb
+    // yields cleanly instead of fighting it.
+    if(interiorState || transitState || driving){
+      climbState=null; climbCamera=null;
+      updateDropLadder(dt);
+      if(interiorState) syncInteriorPlayer();
+      return;
     }
+    const state = climbState, { esc, up, path, total, dir } = state;
+    state.dist = advanceClimbDist(state.dist, total, dir, dt, state.kind);
+    const pose = climbPose(path, state.dist);
+    state.kind = pose.kind;
+    pos.x = pose.x;
+    pos.z = pose.z;
+    groundY = pose.y;
+    pos.y = 0; vy = 0;
+    // Face the travel on stairs and landings, the wall on a ladder —
+    // turned, not snapped, so the landing switchback reads as a turn.
+    // A cancel travels the segment the other way.
+    const travelX = pose.dx * dir, travelZ = pose.dz * dir;
+    const want = pose.kind === "ladder"
+      ? Math.atan2(-esc.nx, -esc.nz)
+      : Math.hypot(travelX, travelZ) > 0.05 ? Math.atan2(travelX, travelZ) : facing;
+    facing += angleDiff(want, facing) * Math.min(1, dt * 7);
+    if (climbFinished(state.dist, total, dir)) {
+      const completed = dir === 1;
+      const atRoof = completed ? up : !up;
+      climbState = null; safeLanding();
+      // The street endpoint is still inside a generous shop threshold.
+      // Without a cooldown, climbing down beside Pinky's could hand the
+      // player straight through its door on the next frame. Face the
+      // sidewalk and let the threshold re-arm only after the player has
+      // had time to walk away or turn back deliberately.
+      interiorCooldown = Math.max(interiorCooldown, gameplayTime + 2.5);
+      if (completed && up) { addScore(120, "rooftops"); achievement("Fire Escape"); say("Roof level — bulkheads, water towers and the whole block. The fire escape prompt takes you safely back down.", 5); }
+      else if (atRoof) say("Back on the roof — the fire escape prompt is here whenever you want down.", 3);
+      else { facing = Math.atan2(esc.nx, esc.nz); say("Back on the sidewalk, no fall required.", 2.5); }
+    }
+    updateDropLadder(dt);
+  };
+  /** The climb card, asked before any height gate. transitHud used
+   * to return null above 4 m before streetGameplay ever ran, so the
+   * roof prompt this code already had could not appear — the player
+   * stood at the edge with no button, then got the street's "pull the
+   * ladder" once falling had reset the ground below (2026-12-17). */
+  const fireEscapeHud = () => {
+    if (climbState) {
+      const { up, dir } = climbState;
+      const goingDown = up ? dir === -1 : dir === 1;
+      return {
+        title: "Fire escape",
+        detail: goingDown
+          ? "Iron balconies down to the sidewalk · the camera keeps the landing in frame"
+          : "Iron balconies to the roof · the camera keeps the landing in frame",
+        actions: [{ id: "climb-cancel", label: dir === 1
+          ? `Cancel — go back ${up ? "down to the street" : "up to the roof"} safely`
+          : `Resume — ${up ? "climb to the roof" : "climb down to the street"}` }],
+        selected: 0,
+      };
+    }
+    if (driving || transitState || groundY < 4) return null;
+    const roofEscape = nearestFireEscape();
+    if (!roofEscape || roofEscape.up) return null;
+    return {
+      title: "Rooftop",
+      detail: `The fire escape is ${Math.max(1, Math.round(roofEscape.d))} m away · climb down safely any time, no edge required`,
+      actions: [{ id: climbActionId(roofEscape), label: "Climb down the fire escape to the street" }],
+      selected: 0,
+    };
   };
   const streetGameplay = () => {
+    const escapeCard = fireEscapeHud();
+    if (escapeCard) {
+      const pickup = climbState ? null : nearestStreetPickup();
+      return pickup ? {
+        ...escapeCard,
+        actions: [{ id: "pickup-prop", label: `Pick up the ${ITEMS[pickup.item]?.label}` }, ...escapeCard.actions],
+      } : escapeCard;
+    }
     const actions: NonNullable<HudUpdate["transit"]>["actions"] = [];
     let title = ""; let detail = "";
     const door = LANDMARK_INTERIORS.map((d) => ({ d, dist: Math.hypot(d.x - pos.x, d.z - pos.z) }))
@@ -21105,11 +23905,27 @@ export function createGame(
     }
     const escape = !driving && !climbState ? nearestFireEscape() : null;
     if (escape) {
-      if(!title){title=escape.up?"Fire escape":"Rooftop";detail=escape.up?"Iron balconies to the roof · trespass has witnesses":"Water towers and bulkheads · the escape goes down";}
-      actions.unshift({id:`climb-escape:${escape.esc.id}`,label:escape.up?"Climb the fire escape to the roof":"Climb down the fire escape"});
+      // On a roof the way down owns the card outright. It used to lose
+      // the title to any shop or landmark the street below offered, and
+      // a player who cannot see the exit jumps (2026-12-17).
+      if (!escape.up) {
+        title = "Rooftop";
+        detail = `Water towers and bulkheads · the fire escape is ${Math.max(1, Math.round(escape.d))} m away and goes safely down`;
+      } else if (!title) { title = "Fire escape"; detail = "Retracted drop ladder above the store, iron switchbacks, roof ladder · trespass has witnesses"; }
+      actions.unshift({id:climbActionId(escape),label:escape.up?"Pull down the drop ladder and climb to the roof":"Climb down the fire escape to the street"});
     }
-    const performer = streetPerformers.map(q=>({q,d:Math.hypot(q.x-pos.x,q.z-pos.z)})).filter(x=>x.d<6).sort((a,b)=>a.d-b.d)[0];
+    const performer = streetPerformers.filter(q=>q.downT<=0&&q.hostileT<=0).map(q=>({q,d:Math.hypot(q.x-pos.x,q.z-pos.z)})).filter(x=>x.d<6).sort((a,b)=>a.d-b.d)[0];
     if(performer){ if(!title){title=performer.q.label;detail="Playing the corner · case open";} actions.push({id:"performer-tip",label:"Tip the performer $5"}); }
+    const board = !driving && groundY < 4 ? nearestInformationBoard(7) : null;
+    if (board) {
+      const label = informationLabel(board.place);
+      if (!door && (!title || board.d < 4.5)) {
+        title = label.title;
+        detail = `${label.detail.toLowerCase()} · streets, subway and landmarks from here`;
+      }
+      actions.unshift({ id: `info-board:${board.place.id}`,
+        label: `Read the ${label.title} map` });
+    }
     const shop = nearestEnterable(8.5);
     if (shop && !door) {
       const hours = openingState(shop.place);
@@ -21154,7 +23970,7 @@ export function createGame(
         actions.push({ id: `office-enter:${office.b.id}`, label: `Go into ${label} · office lobby` });
       }
     }
-    if (saxGroup && saxSpot && Math.hypot(saxSpot.x - pos.x, saxSpot.z - pos.z) < 9) {
+    if (saxGroup && saxSpot && saxPerformer && saxPerformer.downT <= 0 && saxPerformer.hostileT <= 0 && Math.hypot(saxPerformer.x - pos.x, saxPerformer.z - pos.z) < 9) {
       if (!title) { title = "The Tuesday sax player"; detail = "Washington Square, Tuesdays, weather and embouchure permitting"; }
       actions.push({ id: "sax-tip", label: "Drop $5 in the case" });
     }
@@ -21163,14 +23979,22 @@ export function createGame(
       title = closure.name;
       detail = "Real NYC permit, today · the block is closed and the traffic knows it";
     }
-    if (!title) {
-      const near = LANDMARK_INTERIORS.map((d) => ({ d, dist: Math.hypot(d.x - pos.x, d.z - pos.z) }))
-        .filter((x) => x.dist < 85).sort((a, b) => a.dist - b.dist)[0];
+    {
+      // Entrance guidance has to survive a shop pill. On West 32nd the
+      // Bank of Hope owned the card and the Empire State door, a block
+      // and a half away, was outside the old 85 m no-title-only radius:
+      // nothing on screen said where it was. Within 230 m the nearest
+      // signed landmark door rides in the detail line; with no nearer
+      // title it owns the card. The door action itself still appears
+      // only at the portal.
+      const near = !door && groundY < 5 ? LANDMARK_INTERIORS.map((d) => ({ d, dist: Math.hypot(d.x - pos.x, d.z - pos.z) }))
+        .filter((x) => x.dist < 230).sort((a, b) => a.dist - b.dist)[0] : undefined;
       if (near) {
         const dir = ["south", "south-east", "east", "north-east", "north", "north-west", "west", "south-west"][
           Math.round(((Math.atan2(near.d.x - pos.x, near.d.z - pos.z) + Math.PI * 2) % (Math.PI * 2)) / (Math.PI / 4)) % 8];
-        title = near.d.name;
-        detail = `Signed entrance ${Math.round(near.dist)} m ${dir} — walk through the doors`;
+        const guide = `${near.d.name} signed entrance ${Math.round(near.dist)} m ${dir}`;
+        if (!title) { title = near.d.name; detail = `${guide} — walk through the doors`; }
+        else if (!detail.includes(near.d.name)) detail = detail ? `${detail} · ${guide}` : guide;
       }
     }
     return { title, detail, actions };
@@ -21182,7 +24006,7 @@ export function createGame(
     return s && court && s.u >= court.minU && s.u <= court.maxU && s.v >= court.minV && s.v <= court.maxV ? court : null;
   };
   const nearestOutdoorCourt = () => {
-    if (interiorState || transitState || driving) return null;
+    if (interiorState || transitState || driving || groundY > 4) return null;
     let best: { x: number; z: number; hoops: { x: number; z: number }[]; d: number } | null = null;
     for (const tile of tilesNear(pos.x, pos.z, 60)) for (const c of tile.courts) {
       const d = Math.hypot(c.x - pos.x, c.z - pos.z);
@@ -21280,7 +24104,9 @@ export function createGame(
         out.push({ id: "interior:plancha-shove", label: "Shove them onto the plancha" });
     }
     if (bottle) out.push({ id: "interior:grab-bottle", label: "Take a wine bottle · swing or throw it" });
-    if (prop) out.push({ id: "interior:grab-prop", label: `Pick up the ${prop.label} · furniture is a weapon` });
+    if (prop) out.push({ id: "interior:grab-prop", label: prop.item === "traffic-cone"
+      ? "Pick up the traffic cone · carry, set down or throw it"
+      : `Pick up the ${prop.label} · furniture is a weapon` });
     if (table?.cloth && table.state === "set") out.push({ id: "interior:pull-cloth", label: "Pull the tablecloth off" });
     if (table) out.push({ id: "interior:flip-table", label: "Flip the table" });
     if (flipped) out.push({ id: "interior:right-table", label: "Set the flipped table upright" });
@@ -21369,6 +24195,14 @@ export function createGame(
       detail: "The line · plancha ripping hot · pass, walk-in, dish pit · staff only, and here you are",
       kitchen: true, parent, residential: undefined, restaurant: parent.restaurant,
     };
+    // The kitchen was the one room that inherited whatever yaw the
+    // dining room ended on, so its camera could start in front of the
+    // player or across the line. Same threshold as every other door:
+    // facing in, camera behind, a held stick reading this room.
+    facing = parent.rot + Math.PI;
+    camYaw = facing + Math.PI;
+    viewYaw = camYaw;
+    lookHoldUntil = 0;
     syncInteriorPlayer();
     say(`The kitchen at ${parent.name}. “Behind! Hot! — who are you?”`, 4);
   };
@@ -21439,15 +24273,22 @@ export function createGame(
       emitProgress(); return true;
     }
     if (id === "interior:grab-prop" && prop) {
+      if (isBulkyItem(prop.item) && Object.keys(progress.inventory).some((k) =>
+        isBulkyItem(k) && (progress.inventory[k] ?? 0) > 0)) {
+        say("Your hands are already full — THROW what you are carrying, or USE to set it down.", 4);
+        return true;
+      }
       prop.taken = true; prop.g.visible = false;
       if (prop.obstacle) { prop.obstacle.r = 0; prop.obstacle.hw = 0; prop.obstacle.hd = 0; prop.obstacle.u = 999; }
-      giveItem(prop.item);
+      giveItem(prop.item); pickedUpFood(prop.item);
       const witnesses = (s.group.userData.people ?? []) as InteriorPerson[];
       if (witnesses.some((q) => q.staff && q.downT <= 0) && !s.residential) {
         rememberMe(`place:${s.id}`, s.name, "shopkeeper", -2, `You took the ${prop.label}`);
         addWanted(0.1, `taking things at ${s.name}`);
       }
-      say(`${prop.label[0]?.toUpperCase()}${prop.label.slice(1)} in hand. USE sets it down, HIT swings it, THROW throws it — indoors too.`, 4);
+      say(ITEMS[prop.item]?.edible
+        ? `${prop.label[0]?.toUpperCase()}${prop.label.slice(1)} back in hand, off the floor. USE eats it, HIT swings it, THROW throws it again.`
+        : `${prop.label[0]?.toUpperCase()}${prop.label.slice(1)} in hand. USE sets it down, HIT swings it, THROW throws it — indoors too.`, 4);
       emitProgress(); return true;
     }
     if (id === "interior:pull-cloth" && table?.cloth) {
@@ -21527,6 +24368,10 @@ export function createGame(
       actions.push({ id: "interior:buy:coffee", label: "Coffee $3" }, { id: "interior:service", label: "Check the simulated board" });
     } else if (s.kind === "msg") {
       actions.push({ id: "interior:buy:hot-dog", label: "Arena hot dog $5" }, { id: "interior:buy:souvenir", label: "Souvenir $15" }, { id: "interior:service", label: "Take in the bowl" });
+    } else if (s.kind === "empire") {
+      actions.push({ id: "interior:buy:souvenir", label: "Observatory souvenir $15" }, { id: "interior:service", label: "Take in the Art Deco lobby" });
+    } else if (s.kind === "amnh" || s.kind === "hayden") {
+      actions.push({ id: "interior:buy:souvenir", label: "Museum souvenir $15" }, { id: "interior:service", label: s.kind === "hayden" ? "Watch the planetarium show" : "Take in the dinosaurs" });
     } else if (s.kind === "bank" || s.kind === "atm") {
       actions.push({ id: "interior:service", label: "Withdraw $60 game cash" });
     } else if (s.kind === "hotel" || s.kind === "hostel") {
@@ -21674,7 +24519,8 @@ export function createGame(
       const q = nearestTransitProp();
       if (q) {
         transitProps.splice(transitProps.indexOf(q), 1); q.parent.remove(q.group);
-        giveItem(q.item); say(`${ITEMS[q.item]?.label ?? q.item} back in hand.`, 3); emitProgress();
+        giveItem(q.item); pickedUpFood(q.item);
+        say(ITEMS[q.item]?.edible ? `${ITEMS[q.item]?.label} back in hand, off the floor. USE eats it, HIT swings it, THROW throws it again.` : `${ITEMS[q.item]?.label ?? q.item} back in hand.`, 3.6); emitProgress();
       }
       return true;
     }
@@ -21706,10 +24552,43 @@ export function createGame(
       return true;
     }
     if (id.startsWith("office:")) return officeAction(id);
-    if (id.startsWith("climb-escape:")) {
-      const found=nearestFireEscape();
-      if(found && String(found.esc.id)===id.slice(13)){
-        climbState={esc:found.esc,t:0,dur:2.2+found.esc.levels*1.05,up:found.up,streetY:found.up?groundY:(validSurface(found.esc.x+found.esc.nx*2,found.esc.z+found.esc.nz*2,0)?.y??0)};
+    if (id === "climb-cancel") {
+      // Turn around on the iron itself: the same path, walked back to
+      // the roof or sidewalk it started from. Never a drop.
+      if (climbState) climbState.dir = climbState.dir === 1 ? -1 : 1;
+      return true;
+    }
+    if (id.startsWith("climb-escape-")) {
+      const wanted = parseClimbAction(id);
+      const found = wanted ? nearestFireEscape() : null;
+      // The card's direction must still be the offer's: a stale roof
+      // card can never start an up-climb, or the other way round.
+      if (wanted && found && found.up === wanted.up && String(found.esc.id) === wanted.escId) {
+        if (pendingInterior) { window.clearTimeout(pendingInterior); pendingInterior = 0; }
+        const streetY = found.up ? groundY
+          : (validSurface(found.esc.x + found.esc.nx * 2, found.esc.z + found.esc.nz * 2, 0)?.y ?? 0);
+        const built = buildClimbPath(found.esc, found.up, streetY,
+          { x: pos.x, z: pos.z, y: found.up ? streetY : groundY });
+        climbState = { esc: found.esc, up: found.up, dir: 1, path: built.path, total: built.total, dist: 0, kind: "walk",
+          dropStart: built.dropStart, dropEnd: built.dropEnd, streetY };
+        dropLadder = { esc: found.esc, amount: dropLadder.esc === found.esc ? dropLadder.amount : 0, streetY };
+        // Claim the camera on entry. The climb used to inherit whatever
+        // orbit the player happened to have; side-on or partly into the
+        // facade, ordinary collision then hugged the iron so closely the
+        // player could not tell what was happening. Start from the
+        // three-quarter outward side nearest the current view, so the
+        // transition is a pull-back rather than a flip. A manual drag
+        // during the climb still wins for its usual look-hold.
+        const outward = Math.atan2(found.esc.nx, found.esc.nz);
+        const sides = [outward - 0.55, outward + 0.55];
+        climbCamera = {
+          esc: found.esc, blend: 0,
+          yaw: sides.reduce((best, yaw) =>
+            Math.abs(angleDiff(yaw, camYaw)) < Math.abs(angleDiff(best, camYaw)) ? yaw : best,
+          sides[0] as number),
+          pitch: 0.13, solveT: 0,
+        };
+        lookHoldUntil = 0;
         if(found.up) addWanted(0.3,"climbing a fire escape");
       }
       return true;
@@ -21845,13 +24724,41 @@ export function createGame(
       if (vendor) buyItem(item, `the ${vendor.label}`, `vendor:${vendor.id}`, "vendor");
       return true;
     }
+    if (id.startsWith("info-board:")) {
+      if (climbState) return true;
+      const board = nearestInformationBoard(12);
+      if (!board || String(board.place.id) !== id.slice(11)) return true;
+      // The board answers from the same mapped city the player stands in:
+      // this street, the nearest subway entrance, the nearest signed
+      // landmark door. No invented directions.
+      const compass = (x: number, z: number) => ["south", "south-east", "east", "north-east", "north", "north-west", "west", "south-west"][
+        Math.round(((Math.atan2(x - pos.x, z - pos.z) + Math.PI * 2) % (Math.PI * 2)) / (Math.PI / 4)) % 8];
+      const road = nearestRoadGlobal(board.x, board.z, true);
+      let subway: { x: number; z: number; d: number; desc?: string } | null = null;
+      for (const tile of tilesNear(pos.x, pos.z, 400)) for (const e of tile.subwayEntrances) {
+        const d = Math.hypot(e.x - pos.x, e.z - pos.z);
+        if (!subway || d < subway.d) subway = { x: e.x, z: e.z, d, desc: e.desc };
+      }
+      const door = LANDMARK_INTERIORS
+        .map((d) => ({ d, dist: Math.hypot(d.x - pos.x, d.z - pos.z) }))
+        .sort((a, b) => a.dist - b.dist)[0];
+      const label = informationLabel(board.place);
+      say([
+        `${label.title} · you are here${road.name ? `, by ${road.name}` : ""}`,
+        subway ? `subway entrance ${Math.round(subway.d)} m ${compass(subway.x, subway.z)}${subway.desc ? ` (${subway.desc})` : ""}` : null,
+        door ? `${door.d.name} ${Math.round(door.dist)} m ${compass(door.d.x, door.d.z)}` : null,
+      ].filter(Boolean).join(" · "), 7.5);
+      return true;
+    }
     if (id.startsWith("shop:") || id.startsWith("breakin:")) {
+      if (climbState) return true;
       const shop = nearestEnterable(14);
       const wanted = id.startsWith("breakin:") ? id.slice(8) : id.slice(5);
       if (shop && String(shop.place.id) === wanted) enterPlace(shop.place, shop.x, shop.z, shop.nx, shop.nz, id.startsWith("breakin:"));
       return true;
     }
     if (id.startsWith("interior:") && !interiorState) {
+      if (climbState) return true;
       const door = LANDMARK_INTERIORS.find((d) => d.id === id.slice(9));
       if (door) { buildLandmarkInterior(door); return true; }
       return false;
@@ -21972,6 +24879,10 @@ export function createGame(
         addScore(60, "landmarksInside"); say("Simulated departures. The real railroad is still out there.");
       } else if (s.kind === "msg") {
         addScore(90, "landmarksInside"); say("The Garden bowl, presented as a game — not tonight's event.");
+      } else if (s.kind === "empire") {
+        addScore(90, "landmarksInside"); say("350 Fifth Avenue — marble, brass elevator banks and the observatory desks, presented as a game lobby.");
+      } else if (s.kind === "amnh" || s.kind === "hayden") {
+        addScore(120, "landmarksInside"); say(s.kind === "hayden" ? "The sphere, the seats and the stars — a game presentation of the Hayden Planetarium." : "The memorial hall and its sauropod — a game presentation of the museum.");
       } else {
         const service = placeService(s.kind, s.name);
         if (!service) {
@@ -21991,7 +24902,6 @@ export function createGame(
     return false;
   };
   let trashBags: { x: number; z: number; r?: number }[] = [];
-  let liveSolids: { x: number; z: number; rot: number; hw: number; hd: number }[] = [];
   const collideGameplay = () => {
     // Waiting for a bus is still standing on the street. Returning for
     // every transit state is why a waiting player could clip through it.
@@ -22015,7 +24925,11 @@ export function createGame(
       pos.x = cx + lx * c + lz * sn;
       pos.z = cz - lx * sn + lz * c;
     };
-    for (const v of allVendors()) {
+    // Street furniture lives at grade. None of it may push a player on
+    // a bridge walkway or ramp above it — a vendor or trash bag under
+    // an approach was an invisible wall forty meters up.
+    const atGrade = groundY < 3.2;
+    for (const v of atGrade ? allVendors() : []) {
       if (Math.hypot(v.x - pos.x, v.z - pos.z) > 6) continue;
       if (v.kind === "newsstand") pushRect(v.x, v.z, v.rot, 1.85, 1.05);
       else pushRect(v.x, v.z, v.rot, 1.62, 0.78);
@@ -22036,22 +24950,22 @@ export function createGame(
       }
     }
     refreshDockSolids();
-    for (const d of dockSolids) if (Math.hypot(d.x - pos.x, d.z - pos.z) < 14) pushRect(d.x, d.z, d.rot, d.hw, d.hd);
+    if (atGrade) for (const d of dockSolids) if (Math.hypot(d.x - pos.x, d.z - pos.z) < 14) pushRect(d.x, d.z, d.rot, d.hw, d.hd);
     // LinkNYC kiosks, market tables and sign posts: drawn solid, solid.
-    for (const d of liveSolids) if (Math.hypot(d.x - pos.x, d.z - pos.z) < 8) pushRect(d.x, d.z, d.rot, d.hw, d.hd);
+    if (atGrade) for (const d of liveSolids) if (Math.hypot(d.x - pos.x, d.z - pos.z) < 8) pushRect(d.x, d.z, d.rot, d.hw, d.hd);
     for (const d of busStopSolids) {
       if (Math.abs(d.y - groundY) > 3.5 || pos.y >= d.top - 0.12 || Math.hypot(d.x - pos.x, d.z - pos.z) > 7) continue;
       pushRect(d.x, d.z, d.rot, d.hw, d.hd);
     }
     if (!driving && pos.y < 1.1) for (const q of busStopPeople)
       if (Math.abs(q.y - groundY) < 3.5 && Math.hypot(q.x - pos.x, q.z - pos.z) < 3) pushCircle(q.x, q.z, 0.34);
-    if (!driving && pos.y < 0.85) for (const b of trashBags) if (Math.hypot(b.x-pos.x,b.z-pos.z)<4) pushCircle(b.x,b.z,b.r ?? 0.46);
+    if (atGrade && !driving && pos.y < 0.85) for (const b of trashBags) if (Math.hypot(b.x-pos.x,b.z-pos.z)<4) pushCircle(b.x,b.z,b.r ?? 0.46);
     // People are solid, gently. Rendered position, not route position:
     // avoidance lag is exactly how a walker clipped through the player.
     // Both yield; if yielding would put them in a wall, the player does.
     if (!driving && pos.y < 1.1) {
       for (const ped of peds.slice(0, pedLimit)) {
-        if ((ped.downT ?? 0) > 0 || Math.abs(ped.y - groundY) > 3) continue;
+        if ((ped.downT ?? 0) > 0 || Math.abs(ped.y - groundY) > 2.2) continue;
         const dx = pos.x - ped.rx, dz = pos.z - ped.rz, d = Math.hypot(dx, dz);
         if (d >= 0.74) continue;
         const nx = d > 0.001 ? dx / d : 1, nz = d > 0.001 ? dz / d : 0;
@@ -22062,28 +24976,28 @@ export function createGame(
         ped.rx -= nx * overlap * pedShare; ped.rz -= nz * overlap * pedShare;
         if (speedNow > 3.2) { ped.stumble = Math.max(ped.stumble, 0.45); ped.alarm = Math.max(ped.alarm, 0.5); }
       }
-      for (const u of police) if (u.officerOut && (u.downT ?? 0) <= 0) pushCircle(u.officerX, u.officerZ, 0.34);
-      for (const q of ballplayers) if (q.downT <= 0) pushCircle(q.g.position.x, q.g.position.z, 0.34);
-      for (const e of ejected) if (e.t > 1.7) pushCircle(e.x, e.z, 0.34);
+      for (const u of police) if (u.officerOut && (u.downT ?? 0) <= 0 && Math.abs(u.y - groundY) < 2.2) pushCircle(u.officerX, u.officerZ, 0.34);
+      for (const q of ballplayers) if (q.downT <= 0 && Math.abs(q.g.position.y - groundY) < 2.2) pushCircle(q.g.position.x, q.g.position.z, 0.34);
+      for (const e of ejected) if (e.t > 1.7 && Math.abs(e.y - groundY) < 2.2) pushCircle(e.x, e.z, 0.34);
     }
-    for (const n of neighbors) {
+    for (const n of atGrade ? neighbors : []) {
       if (Math.hypot(n.x - pos.x, n.z - pos.z) > 5) continue;
       if (n.kind === "encampment") pushRect(n.x, n.z, n.rot, 1.9, 1.25);
       else if (n.kind === "resting") pushRect(n.x, n.z, n.rot, 0.75, 1.2);
       else pushCircle(n.x, n.z, 0.55);
     }
-    for (const p of police) if (Math.abs(p.y - groundY) < 4 && Math.hypot(p.x - pos.x, p.z - pos.z) < 6) {
+    for (const p of police) if (Math.abs(p.y - groundY) < 2.4 && Math.hypot(p.x - pos.x, p.z - pos.z) < 6) {
       // The whole car, not a circle at its center: nose and trunk used to
       // be walk-through.
       for (const c of carCircles({ ...p, suv: false })) pushCircle(c.x, c.z, c.r);
     }
     for (const r of [...motoTraffic, ...cyclists]) {
-      if (Math.abs(r.g.position.y - groundY) > 4 || Math.hypot(r.g.position.x - pos.x, r.g.position.z - pos.z) > 4) continue;
+      if (Math.abs(r.g.position.y - groundY) > 2.4 || Math.hypot(r.g.position.x - pos.x, r.g.position.z - pos.z) > 4) continue;
       for (const c of carCircles({ x: r.g.position.x, z: r.g.position.z, rot: r.g.rotation.y, suv: false, vehicleType: r.type })) pushCircle(c.x, c.z, c.r);
     }
     // The memorial pools are respected: parapet collision in every tile,
     // never a swimming pool and never a shortcut.
-    for (const pts of MEMORIAL_POOLS) {
+    for (const pts of atGrade ? MEMORIAL_POOLS : []) {
       if (Math.hypot(pos.x + 2332, pos.z - 5165) > 180) continue;
       const c = closestOnPoly(pos.x, pos.z, pts);
       if (pointInPoly(pos.x, pos.z, pts) || c.dist < 0.65) {
@@ -22106,13 +25020,14 @@ export function createGame(
         if (p.item === "trash-can") audio.clang(0.35);
       }
     }
-    for (const c of constructionCones) {
-      if(c.taken||Math.abs(c.y-groundY)>3||Math.hypot(c.x-pos.x,c.z-pos.z)>3)continue;
-      const dx=c.x-pos.x,dz=c.z-pos.z,d=Math.hypot(dx,dz);
-      if(d<0.72&&d>0.001){
+    for (const c of [...constructionCones, ...eventCones.map((q) => q.cone)]) {
+      if (c.taken || Math.abs(c.y - groundY) > 3 || Math.hypot(c.x - pos.x, c.z - pos.z) > 3) continue;
+      const dx = c.x - pos.x, dz = c.z - pos.z, d = Math.hypot(dx, dz);
+      if (d < 0.72 && d > 0.001) {
         // A cone is light, not ghostly: your shin knocks it over.
-        c.dirX=dx/d;c.dirZ=dz/d;c.tiltV=Math.max(c.tiltV,4.5);c.vx+=dx/d*1.4;c.vz+=dz/d*1.4;
-        pos.x=c.x-dx/d*0.72;pos.z=c.z-dz/d*0.72;
+        c.dirX = dx / d; c.dirZ = dz / d; c.tiltV = Math.max(c.tiltV, 4.5);
+        c.vx += dx / d * 1.4; c.vz += dz / d * 1.4;
+        pos.x = c.x - dx / d * 0.72; pos.z = c.z - dz / d * 0.72;
       }
     }
     // Foliage is soft physical: bushes and flower beds push you around
@@ -22260,8 +25175,11 @@ export function createGame(
   const updateGameplay = (dt: number) => {
     gameplayTime += dt;
     noticeT -= dt; if (noticeT <= 0) notice = null;
-    setbackT -= dt; if (setbackT <= 0) setback = null;
-    playerHurtCooldown -= dt; impactCooldown -= dt;
+    if (downState) {
+      downState.t += dt; setbackT = Math.max(setbackT, 0.5);
+      if (downState.t >= 3.2) { const d = downState; downState = null; finishSquareOne(d.title, d.detail); }
+    } else { setbackT -= dt; if (setbackT <= 0) { setback = null; setbackDetail = null; } }
+    playerHurtCooldown -= dt; impactCooldown -= dt; playerHurtT = Math.max(0, playerHurtT - dt);
     if (attackAnim) { attackAnim.t -= dt; if (attackAnim.t <= 0) attackAnim = null; }
     eatT = Math.max(0, eatT - dt);
     if (!started) return;
@@ -22325,7 +25243,8 @@ export function createGame(
             turnToward(q.g, Math.atan2(s.u - q.g.position.x, s.v - q.g.position.z), dt, 5);
             q.phase += dt * 2; animatePersonWalk(q.g, q.phase, 0.06);
           }
-          if (hostile && d < 1.7 && q.attackT <= 0 && showT <= 0) { q.attackT=1.2; audio.punch(); damagePlayer(7,`Staff at ${s.name} fought back`); }
+          if (hostile) npcMelee(q, q.g, dt, Math.hypot(s.u - q.g.position.x, s.v - q.g.position.z),
+            1.7, 7, `Staff at ${s.name} fought back`, showT <= 0, 1.2);
         } else {
           // Living room, not statues: staff work their counter, customers
           // browse/queue between collision-checked points, everybody
@@ -22532,13 +25451,13 @@ export function createGame(
         }
       }
       if ((ped.hostileT ?? 0) > 0 && Math.hypot(ped.rx-pos.x,ped.rz-pos.z) > 55) { ped.hostileT=0; ped.fleeT=0; ped.freeX=undefined; ped.freeZ=undefined; }
-      if ((ped.hostileT ?? 0) > 0 && !transitState && !interiorState && !driving) {
-        ped.attackT = (ped.attackT ?? 0) - dt;
-        if (Math.hypot(ped.rx - pos.x, ped.rz - pos.z) < 1.65 && (ped.attackT ?? 0) <= 0) {
-          ped.attackT = 1.15;
-          audio.punch();
-          damagePlayer(8, `${ped.identity.name} hit you`);
-        }
+      if ((ped.hostileT ?? 0) > 0) {
+        // Called even when invalid, so a swing is cancelled the frame
+        // the player drives off or goes inside, never left frozen.
+        npcMelee(ped, null, dt, Math.hypot(ped.rx - pos.x, ped.rz - pos.z),
+          1.65, 8, `${ped.identity.name} hit you`,
+          !transitState && !interiorState && !driving &&
+          (ped.downT ?? 0) <= 0 && (ped.reactionT ?? 0) <= 0 && Math.abs(ped.y - groundY) < 3);
       }
     }
     // Cars hurt people, including the player; driving into somebody is
@@ -22570,7 +25489,7 @@ export function createGame(
         } else animatePersonWalk(q.g, q.phase, 0.06);
       }
       if (!driving && !transitState && !interiorState && gameplayTime > fallGraceUntil && groundY < lastGroundY - 7.5 && pos.y <= 0.01) {
-        damagePlayer(Math.min(45, (lastGroundY - groundY) * 2.2), "A hard fall");
+        damagePlayer(Math.min(130, Math.max(12, (lastGroundY - groundY - 4) * 5.2)), "A hard fall");
       }
     }
     lastGroundY = groundY;
@@ -22586,7 +25505,7 @@ export function createGame(
         player.torso.rotation.x = 0; player.head.rotation.x = 0;
       }
     }
-    if (swimming) {
+    if (swimming && !downState) {
       groundY = river.position.y - 1.02 + Math.sin(gameplayTime * 2.2) * 0.07;
       swimEnergy -= dt * (2.1 + speedNow * 1.35);
       if (swimEnergy <= 0) { swimEnergy = 0; squareOne("The harbor keeps the score"); return; }
@@ -22600,7 +25519,7 @@ export function createGame(
     // inward from the OSM point (often along the street) and demanded
     // speed after building collision had already stopped you, so walking
     // into Kitaro Sushi did nothing and only the button worked.
-    if (!driving && !transitState && !interiorState && !swimming && gameplayTime > interiorCooldown && groundY < 4) {
+    if (!driving && !transitState && !interiorState && !climbState && !swimming && gameplayTime > interiorCooldown && groundY < 4) {
       const atThreshold = (x: number, z: number, nx: number, nz: number, halfWidth: number) => {
         const dx = pos.x - x, dz = pos.z - z;
         const outward = dx * nx + dz * nz;
@@ -22623,9 +25542,10 @@ export function createGame(
       else {
         let best: { q: { place: Place; x: number; z: number; nx: number; nz: number }; score: number } | null = null;
         for (const tile of tilesNear(pos.x, pos.z, SEAM_REACH)) for (const q of tile.places) {
-          if (ENTERABLE_EXCLUDE.has(q.place.kind) || /^citi ?bike\b/i.test(q.place.name)) continue;
+          if (ENTERABLE_EXCLUDE.has(q.place.kind) || isInformationBoard(q.place) || /^citi ?bike\b/i.test(q.place.name)) continue;
           if (Math.abs(q.x - pos.x) > 7 || Math.abs(q.z - pos.z) > 7) continue;
-          const score = atThreshold(q.x, q.z, q.nx, q.nz, 2.1);
+          const score = atThreshold(q.x, q.z, q.nx, q.nz,
+            THREE.MathUtils.clamp((q.width ?? 5.2) / 2, 1.25, 2.1));
           if (score != null && (!best || score < best.score)) best = { q, score };
         }
         if (best) enterPlace(best.q.place, best.q.x, best.q.z, best.q.nx, best.q.nz);
@@ -22660,6 +25580,69 @@ export function createGame(
     for (const d of buildingDamage.values()) d.group.visible = streetVisible;
   };
   const applyGameplayPose = () => {
+    if (downState) {
+      // The beat before respawn: busted hands go up first, a swimmer
+      // slips under, everyone else falls over and stays down while the
+      // camera frames the body and the card names what was lost.
+      const t = downState.t;
+      const fallAt = downState.kind === "busted" ? 0.75 : 0.12;
+      const k = THREE.MathUtils.clamp((t - fallAt) / 0.85, 0, 1);
+      const ease = k * k * (3 - 2 * k);
+      player.root.rotation.set(-ease * 1.48, facing, ease * 0.18, "YXZ");
+      if (downState.kind === "drowned") player.root.position.y -= ease * 0.75;
+      const handsUp = downState.kind === "busted" && k < 1 ? 1 - ease : 0;
+      player.armL.joint.rotation.x = -2.8 * handsUp - ease * 0.5;
+      player.armR.joint.rotation.x = -2.8 * handsUp + ease * 0.35;
+      player.armL.joint.rotation.z = -0.35 - ease * 0.65;
+      player.armR.joint.rotation.z = 0.35 + ease * 0.8;
+      player.armL.mid.rotation.x = -0.25 - ease * 0.3;
+      player.armR.mid.rotation.x = -0.25 - ease * 0.55;
+      player.legL.joint.rotation.x = ease * 0.12; player.legR.joint.rotation.x = -ease * 0.08;
+      player.legL.mid.rotation.x = ease * 0.22; player.legR.mid.rotation.x = ease * 0.1;
+      player.torso.rotation.x = ease * 0.08; player.head.rotation.x = -ease * 0.18;
+      player.head.rotation.y = ease * 0.45;
+      return;
+    }
+    if (climbState) {
+      // Feet on the iron, not an idle statue ferried up a facade: the
+      // gait phase is the distance actually climbed. Stairs get a
+      // lifted-knee climb with a hand to the rail, ladders hand over
+      // hand against the wall, landings an ordinary stride.
+      const ph = climbState.dist * 3.6;
+      const sn = Math.sin(ph), cs = Math.cos(ph);
+      if (climbState.kind === "ladder") {
+        player.torso.rotation.x = 0.22; player.torso.rotation.y = sn * 0.07;
+        player.head.rotation.x = climbState.up ? -0.32 : 0.3;
+        player.armL.joint.rotation.x = -2.5 + sn * 0.55;
+        player.armR.joint.rotation.x = -2.5 - sn * 0.55;
+        player.armL.joint.rotation.z = -0.22; player.armR.joint.rotation.z = 0.22;
+        player.armL.mid.rotation.x = -0.35 - Math.max(0, cs) * 0.4;
+        player.armR.mid.rotation.x = -0.35 - Math.max(0, -cs) * 0.4;
+        player.legL.joint.rotation.x = -0.55 - Math.max(0, -sn) * 0.75;
+        player.legR.joint.rotation.x = -0.55 - Math.max(0, sn) * 0.75;
+        player.legL.mid.rotation.x = 0.5 + Math.max(0, -sn) * 0.8;
+        player.legR.mid.rotation.x = 0.5 + Math.max(0, sn) * 0.8;
+        player.hips.position.y = 0.92 + Math.abs(cs) * 0.03;
+      } else {
+        const stair = climbState.kind === "stair";
+        const swing = stair ? 0.72 : 0.6;
+        player.legL.joint.rotation.x = sn * swing - (stair ? 0.18 : 0);
+        player.legR.joint.rotation.x = -sn * swing - (stair ? 0.18 : 0);
+        player.legL.mid.rotation.x = 0.12 + Math.max(0, -Math.cos(ph - 0.35)) * (stair ? 1.25 : 0.85);
+        player.legR.mid.rotation.x = 0.12 + Math.max(0, Math.cos(ph - 0.35)) * (stair ? 1.25 : 0.85);
+        player.torso.rotation.x = stair ? (climbState.up ? 0.24 : 0.1) : 0.08;
+        player.torso.rotation.y = sn * 0.07;
+        player.head.rotation.x = stair && !climbState.up ? 0.22 : -0.05;
+        // Outside hand slides the rail on stairs; both swing on landings.
+        player.armR.joint.rotation.x = stair ? -0.62 : -sn * 0.45;
+        player.armR.mid.rotation.x = stair ? -0.3 : -0.35;
+        player.armL.joint.rotation.x = sn * 0.45;
+        player.armL.mid.rotation.x = -0.4 - Math.max(0, sn) * 0.3;
+        player.armL.joint.rotation.z = -0.14; player.armR.joint.rotation.z = stair ? 0.3 : 0.14;
+        player.hips.position.y = 0.95 + Math.abs(cs) * 0.035;
+      }
+      return;
+    }
     if (swimming) {
       const t = gameplayTime * 5.2;
       player.torso.rotation.x = 0.72;
@@ -22741,7 +25724,14 @@ export function createGame(
       player.root.position.y -= 0.42;
       return;
     }
-    if (attackAnim) {
+    if (playerHurtT > 0) {
+      const k = Math.sin(Math.min(1, 1 - playerHurtT / 0.38) * Math.PI);
+      player.torso.rotation.x = -0.3 * k;
+      player.torso.rotation.z = 0.14 * k;
+      player.head.rotation.x = -0.24 * k;
+      player.armL.joint.rotation.x = -0.9 * k;
+      player.armR.joint.rotation.x = -0.7 * k;
+    } else if (attackAnim) {
       const total = attackAnim.kind === "kick" ? 0.42 : 0.32;
       const k = Math.sin(Math.min(1, 1 - attackAnim.t / total) * Math.PI);
       if (attackAnim.kind === "punch") {
@@ -23583,7 +26573,7 @@ export function createGame(
     transitState = state;
     tunnelGroup.visible = false; elGroup.visible = false; trainRideY = ELEVATED_STOPS.has(id) ? 8.6 : -13.05;
     const station = SUBWAY_STATIONS[id];
-    prepareEnclosedMemory(station?.x ?? pos.x, station?.z ?? pos.z, 2);
+    prepareEnclosedMemory(station?.x ?? pos.x, station?.z ?? pos.z, 1);
     const visual = buildStation(id);
     if (train && visual) {
       state.lineId = train.route.id; state.direction = train.dir.direction;
@@ -24547,7 +27537,7 @@ export function createGame(
     const key = `${liveCity?.fetchedAt ?? ""}|${Math.round(pos.x / 220)}:${Math.round(pos.z / 220)}|${st?.out.map((q) => q.name).join(",") ?? ""}|${st?.collecting ?? false}|${tiles.size}`;
     if (key !== trashKey) {
       trashKey = key;
-      while (trashGroup.children.length) trashGroup.remove(trashGroup.children[0] as THREE.Object3D);
+      while (trashGroup.children.length) { const c = trashGroup.children[0] as THREE.Group; trashGroup.remove(c); disposeGroup(c); } // removed is not disposed: GPU buffers leaked every rebuild
       trashBags = []; trashTruck = null;
       if (st?.out.length && !interiorState) {
         let made = 0; const cap = phone || lowPower ? 42 : 80;
@@ -24632,7 +27622,7 @@ export function createGame(
     return g;
   };
   const rebuildRats = () => {
-    rats.forEach((r) => { r.g.parent?.remove(r.g); });
+    rats.forEach((r) => { r.g.parent?.remove(r.g); disposeGroup(r.g); });
     rats = [];
     const record = liveCity?.nearby.rats;
     const night = sceneHour < 7 || sceneHour > 16.5;
@@ -24765,7 +27755,7 @@ export function createGame(
   let streetLifeKey="";
   interface Animal{g:THREE.Group;x:number;z:number;hx:number;hz:number;tx:number;tz:number;seed:number;flyT:number;wait:number;kind:"pigeon"|"squirrel";wings?:THREE.Mesh[]}
   let animals:Animal[]=[];
-  let streetPerformers:{g:THREE.Group;x:number;z:number;label:string;seed:number}[]=[];
+  let streetPerformers:StreetPerformer[]=[];
   const buildPigeon=(seed:number)=>{
     const g=new THREE.Group(); const bodyC=[0x8b9096,0x6a7078,0xb9bdc4,0x555a61,0x7a6a62][Math.abs(seed)%5] as number;
     const body=new THREE.Mesh(new THREE.SphereGeometry(0.14,10,8),transitMat(bodyC));body.scale.set(.85,.8,1.45);body.position.y=.18;g.add(body);
@@ -24785,7 +27775,7 @@ export function createGame(
     return g;
   };
   const rebuildStreetLife=()=>{
-    while(streetLifeGroup.children.length) streetLifeGroup.remove(streetLifeGroup.children[0] as THREE.Object3D);
+    while(streetLifeGroup.children.length) { const c=streetLifeGroup.children[0] as THREE.Group; streetLifeGroup.remove(c); disposeGroup(c); }
     animals=[];streetPerformers=[];
     const day=sceneHour>6&&sceneHour<20.5; if(!day) return;
     const tilesHere=tilesNear(pos.x,pos.z,300);
@@ -24808,19 +27798,24 @@ export function createGame(
       const labels=["Street saxophonist","Bucket drummer","Subway guitarist","Doo-wop singer"];
       const g=simplePerson([0x6e2230,0x31556b,0xc8a45c,0x14504e][i%4] as number,[0x8a5c40,0xe8c39a,0x5f3d2c,0xc99a78][i%4] as number);
       const y=validSurface(a.x,a.z,0)?.y??0;g.position.set(a.x,y,a.z);g.rotation.y=seeded(i*43+Math.round(a.x))*6.28;
-      if(i%4===1){for(const dx of[-.45,0,.45]){const b=new THREE.Mesh(new THREE.CylinderGeometry(.24,.2,.48,12),transitMat(0xe4e0d4));b.position.set(dx,.24,.65);g.add(b);}}
+      // Buckets and the open case belong to the spot, not the body: a
+      // fight or a flight leaves them standing where the music was.
+      const props=new THREE.Group();props.position.copy(g.position);props.rotation.y=g.rotation.y;streetLifeGroup.add(props);
+      if(i%4===1){for(const dx of[-.45,0,.45]){const b=new THREE.Mesh(new THREE.CylinderGeometry(.24,.2,.48,12),transitMat(0xe4e0d4));b.position.set(dx,.24,.65);props.add(b);}}
       else if(i%4===2){const gt=new THREE.Mesh(new THREE.SphereGeometry(.3,12,9),transitMat(0x8a5c32));gt.scale.set(1,1.2,.32);gt.position.set(.12,1,.28);gt.rotation.z=-.5;g.add(gt);tBox(g,.48,1.32,.28,.65,.07,.06,0x4a3220);}
       else {const sax=new THREE.Mesh(new THREE.ConeGeometry(.13,.65,10),transitMat(0xc9a45c));sax.position.set(.18,1.05,.3);sax.rotation.z=.5;g.add(sax);}
-      tBox(g,0,.07,1.05,.85,.12,.45,0x20242c); // open case
-      streetLifeGroup.add(g);streetPerformers.push({g,x:a.x,z:a.z,label:labels[i%4] as string,seed:i*71+Math.round(a.x)});
+      tBox(props,0,.07,1.05,.85,.12,.45,0x20242c); // open case
+      streetLifeGroup.add(g);streetPerformers.push({g,x:a.x,z:a.z,homeX:a.x,homeZ:a.z,label:labels[i%4] as string,seed:i*71+Math.round(a.x),health:100,downT:0,hostileT:0,fleeT:0,phase:i*1.7,hitT:0});
     });
   };
   const updateStreetLife=(dt:number)=>{
     const key=`${Math.round(pos.x/220)}:${Math.round(pos.z/220)}|${sceneHour>6&&sceneHour<20.5}|${tiles.size}`;
     streetLifeGroup.visible=!interiorState&&transitState?.kind!=="station"&&transitState?.kind!=="train";
     if(!streetLifeGroup.visible)return;
-    if(key!==streetLifeKey){streetLifeKey=key;rebuildStreetLife();}
-    for(const q of streetPerformers) animatePersonWalk(q.g,transitTime*2.2+q.seed,0.18);
+    // A pooled performer mid-fight is not rebuilt out of existence by a
+    // streaming key change; the pool refreshes when the corner is calm.
+    if(key!==streetLifeKey&&!streetPerformers.some(q=>q.hostileT>0||q.fleeT>0||q.downT>0)){streetLifeKey=key;rebuildStreetLife();}
+    for(const q of streetPerformers) if(!updatePerformerCombat(q,dt)) animatePersonWalk(q.g,transitTime*2.2+q.seed,0.18);
     for(const a of animals){
       const dist=Math.hypot(a.x-pos.x,a.z-pos.z);a.g.visible=dist<170;if(!a.g.visible)continue;
       a.wait-=dt;
@@ -24858,10 +27853,14 @@ export function createGame(
     livePropKey = key;
     while (livePropGroup.children.length) {
       const child = livePropGroup.children[0] as THREE.Group;
-      livePropGroup.remove(child);
+      livePropGroup.remove(child); disposeGroup(child); // sign canvases leaked on every live refetch
     }
     const near = liveCity?.nearby;
     liveSolids = [];
+    // Live furniture can arrive after the cars. Reconciliation runs once
+    // in the traffic update, where parked, traffic and dynamic bodies
+    // can all be judged together.
+    vehicleFurnitureDirty = true;
     if (!near) return;
     for (const k of (near.linkNyc?.points ?? []).filter((q) => Math.hypot(q.x - pos.x, q.z - pos.z) < 420).slice(0, phone ? 14 : 26)) {
       const g = new THREE.Group();
@@ -24895,6 +27894,7 @@ export function createGame(
       }
       const sign = textSign([m.name, `${m.days ?? "Farmers market"}${m.hours ? ` · ${m.hours}` : ""}`], 6.5, 1.0, "#1d3a28", "#e8f2e2");
       sign.position.set(0, 3.5, 2.2); g.add(sign);
+      for (const x of [-2.8, 2.8]) tBox(g, x, 1.75, 2.2, 0.1, 3.5, 0.1, 0x39424a);
       for (let i = 0; i < 6; i++) liveSolids.push({ x: m.x - 12.5 + i * 5, z: m.z, rot: 0, hw: 1.9, hd: 0.8 });
       livePropGroup.add(g);
     }
@@ -25124,13 +28124,8 @@ export function createGame(
           r.group.position.z = r.u; r.group.position.x = r.v;
           r.group.rotation.set(0, Math.atan2(dv, du), 0, "YXZ");
           animatePersonWalk(r.group, r.phase * 7, d > 0.85 ? 0.8 : 0.15);
-          r.attackT = (r.attackT ?? 0.45) - dt;
-          if (d < 1.08 && (r.attackT ?? 0) <= 0) {
-            r.attackT = 1.15; audio.punch();
-            damagePlayer(6, "A train rider fought back");
-          }
-          const fist = limbOf(r.group,"armR");
-          if (fist) fist.rotation.x = (r.attackT ?? 0) > 0.82 ? -1.55 : -0.72;
+          npcMelee(r, r.group, dt, Math.hypot(transitState.u - r.u, transitState.v - r.v),
+            1.08, 6, "A train rider fought back");
         } else if ((r.fleeT ?? 0) > 0) {
           r.fleeT = (r.fleeT ?? 0) - dt;
           r.u += Math.sign(r.homeU - r.u) * Math.min(Math.abs(r.homeU - r.u), dt * 2.6);
@@ -25217,6 +28212,11 @@ export function createGame(
     }
     if (wheelRide) return { title: "The Wonder Wheel", detail: "Swinging car on the serpentine track · the boardwalk, the Cyclone, the Atlantic", actions: [{ id: "exit-wheel", label: "Leave ride" }], selected: 0 };
     if (interiorState) return interiorHud();
+    // Before the groundY > 4 gate below, and before ferries, courts
+    // and platforms: a climb in progress and a roof's way down own
+    // the card at any height.
+    const escapeCard = fireEscapeHud();
+    if (escapeCard) return escapeCard;
     if (driving) {
       let card: HudUpdate["transit"] = null;
       if (driving.vehicleType === "citibike") {
@@ -25332,7 +28332,7 @@ export function createGame(
         ],
       };
     }
-    if (!transitState && !driving) {
+    if (!transitState && !driving && groundY < 4) {
       // Anywhere on terminal ground — entrance, plaza, bus side or the
       // waterfront by the slip — not one invisible 62 m circle hundreds
       // of meters from the boat. Watching it arrive is enough.
@@ -25396,7 +28396,19 @@ export function createGame(
         actions: [{ id: `tram:${tramPlat.end}`, label: "Ride the Tram" }], selected: 0,
       };
     }
-    if (groundY > 4) return null;
+    if (groundY > 4) {
+      // A deck is not an actionless void: things dropped here can be
+      // picked up here. Vehicles keep their own near-car button.
+      const pickup = nearestStreetPickup();
+      if (!pickup) return null;
+      const label = ITEMS[pickup.item]?.label ?? pickup.item.replace(/-/g, " ");
+      return {
+        title: label[0]?.toUpperCase() + label.slice(1),
+        detail: "On this deck · pick it up, set it down, throw it — it stays where it lands",
+        actions: [{ id: "pickup-prop", label: `Pick up the ${label}` }],
+        selected: 0,
+      };
+    }
     const stadium = STADIUMS.find((q) => Math.hypot(q.x - pos.x, q.z - pos.z) < 150);
     if (stadium && !transitState) {
       const ell = ((pos.x - stadium.x) / 112) ** 2 + ((pos.z - stadium.z) / 96) ** 2;
@@ -25589,7 +28601,7 @@ export function createGame(
       const fz = Math.cos(car.rot);
       // A bicycle has no radiator. It bends; it does not steam or sputter.
       if (!(car.kind === "dynamic" && (car.vehicleType === "bicycle" || car.vehicleType === "citibike")))
-        effects.steamBurst(car.x + fx * 1.9, 0.95, car.z + fz * 1.9);
+        effects.steamBurst(car.x + fx * 1.9, car.y + 0.95, car.z + fz * 1.9);
       const distance = Math.hypot(car.x - pos.x, car.z - pos.z);
       if (car === driving || distance < 70) audio.sputter(car === driving ? 1 : 1 - distance / 70);
     }
@@ -25607,9 +28619,11 @@ export function createGame(
   ) => {
     if (strength < 0.035) return;
     const s = Math.min(1, strength);
-    effects.dust(x, z, s, 0.6);
-    if (kind !== "building" || s > 0.22) effects.sparkBurst(x, 0.65, z, nx, nz, s);
-    if (s > 0.16) effects.debris(x, 0.8, z, s);
+    // Effects belong to the deck the vehicle is on, not the street
+    // underneath a bridge or roof.
+    effects.dust(x, z, s, car.y + 0.6);
+    if (kind !== "building" || s > 0.22) effects.sparkBurst(x, car.y + 0.65, z, nx, nz, s);
+    if (s > 0.16) effects.debris(x, car.y + 0.8, z, s);
     const vol = s * Math.max(car === driving ? 1 : 0, audible(x, z));
     if (vol > 0.03) {
       if (kind === "building") audio.thud(vol);
@@ -25636,11 +28650,11 @@ export function createGame(
       scuffs.push(mesh);
     }
   }
-  const leaveScuff = (x: number, z: number, nx: number, nz: number, strength: number) => {
+  const leaveScuff = (x: number, z: number, nx: number, nz: number, strength: number, y = 0) => {
     const mesh = scuffs[scuffHead];
     scuffHead = (scuffHead + 1) % scuffs.length;
     if (!mesh) return;
-    mesh.position.set(x + nx * 0.06, 0.75, z + nz * 0.06);
+    mesh.position.set(x + nx * 0.06, y + 0.75, z + nz * 0.06);
     mesh.rotation.y = Math.atan2(nx, nz);
     mesh.scale.setScalar(0.7 + strength * 1.3);
   };
@@ -25732,11 +28746,11 @@ export function createGame(
               const amount = impactAmount(impact, 1.08);
               damageCar(car, contact.px, contact.pz, amount);
               impactFeedback(car, contact.px, contact.pz, contact.nx, contact.nz, amount + impact / 22, "building");
-              leaveScuff(contact.px, contact.pz, contact.nx, contact.nz, amount);
+              leaveScuff(contact.px, contact.pz, contact.nx, contact.nz, amount, car.y);
               if (car.kind === "traffic") car.stunned = Math.max(car.stunned, 1.4);
             } else if (tangential > 2.4) {
               // Grinding along the facade: sparks, a scrape, paint left behind
-              effects.sparkBurst(contact.px, 0.6, contact.pz, contact.nx, contact.nz, 0.16);
+              effects.sparkBurst(contact.px, car.y + 0.6, contact.pz, contact.nx, contact.nz, 0.16);
               if (car === driving) audio.scrape(Math.min(1, tangential / 13));
               damageCar(car, contact.px, contact.pz, dt * tangential * 0.006);
               const drag = Math.max(0, 1 - dt * 1.5);
@@ -25811,10 +28825,17 @@ export function createGame(
         f.cool = gameplayTime + 0.6; audio.rustle(0.9); audio.thud(two ? 0.2 : 0.12);
       }
     }
-    if(car.y<4) for(const circle of carCircles(car)) for(const c of constructionCones){ if(c.taken)continue;
-      if(Math.hypot(c.x-circle.x,c.z-circle.z)>circle.r+0.45)continue;
-      const v=pointVelocity(car,c.x,c.z),sp=Math.hypot(v.x,v.z);
-      if(sp>0.25){c.dirX=v.x/sp;c.dirZ=v.z/sp;c.tiltV=Math.max(c.tiltV,5+sp*0.35);c.vx=v.x*0.72;c.vz=v.z*0.72;c.spin+=sp*0.25;if(car===driving&&sp>2)audio.thud(0.12);}
+    if (car.y < 4) for (const circle of carCircles(car)) {
+      for (const c of [...constructionCones, ...eventCones.map((q) => q.cone)]) {
+        if (c.taken || Math.abs(c.y - car.y) > 3) continue;
+        if (Math.hypot(c.x - circle.x, c.z - circle.z) > circle.r + 0.45) continue;
+        const v = pointVelocity(car, c.x, c.z), sp = Math.hypot(v.x, v.z);
+        if (sp > 0.25) {
+          c.dirX = v.x / sp; c.dirZ = v.z / sp; c.tiltV = Math.max(c.tiltV, 5 + sp * 0.35);
+          c.vx = v.x * 0.72; c.vz = v.z * 0.72; c.spin += sp * 0.25;
+          if (car === driving && sp > 2) audio.thud(0.12);
+        }
+      }
     }
     // Carts, newsstands and docks are solid to vehicles; a struck cart
     // is damaged and shoved, not an invisible wall.
@@ -26087,13 +29108,18 @@ export function createGame(
       }
     }
     for (const a of seasonAttachments) a.group.matrix.copy(propMatrix(a.prop));
-    let conesMoved=false;
-    for(const c of constructionCones){
-      if(Math.abs(c.vx)+Math.abs(c.vz)+Math.abs(c.tiltV)<0.01)continue;
-      conesMoved=true;c.x+=c.vx*dt;c.z+=c.vz*dt;c.vx*=Math.max(0,1-dt*3.2);c.vz*=Math.max(0,1-dt*3.2);
-      c.tilt=Math.min(1.48,c.tilt+c.tiltV*dt);c.tiltV=c.tilt>=1.48?0:c.tiltV+dt*7;
+    let conesMoved = false;
+    for (const c of constructionCones) {
+      if (!stepTrafficCone(c, dt)) continue;
+      conesMoved = true;
+      c.y = surfaceAt(c.x, c.z, c.y)?.y ?? c.y;
     }
-    if(conesMoved)poseConstructionCones();
+    if (conesMoved) poseConstructionCones();
+    for (const entry of eventCones) {
+      if (!stepTrafficCone(entry.cone, dt)) continue;
+      entry.cone.y = surfaceAt(entry.cone.x, entry.cone.z, entry.cone.y)?.y ?? entry.cone.y;
+      poseEventCone(entry);
+    }
 
     // A thrown cone or trash can is a physical thing where it landed:
     // cars, buses, riders and people knock it along instead of driving
@@ -26196,6 +29222,83 @@ export function createGame(
     }
   };
 
+  /** Tile/live furniture plus the runtime stands and docks. Dynamic
+   * physics already collided with all of these; ordinary route traffic
+   * and parked placement were the paths that never asked. */
+  const vehicleStreetFurnitureHit = (car: VehicleBodyLike, y: number): boolean => {
+    if (y >= 4) return false;
+    if (vehicleFurnitureHit(car, y)) return true;
+    const box = vehicleBox(car);
+    refreshDockSolids();
+    if (dockSolids.some((q) => boxHitsBox(box, q))) return true;
+    for (const v of allVendors()) {
+      if (Math.abs(v.x - car.x) > 12 || Math.abs(v.z - car.z) > 12) continue;
+      if (boxHitsBox(box, {
+        x: v.x, z: v.z, rot: v.rot,
+        hw: v.kind === "newsstand" ? 1.85 : 1.62,
+        hd: v.kind === "newsstand" ? 1.05 : 0.78,
+      })) return true;
+    }
+    return eventColliders.some((q) => q.r >= 0.34 && boxHitsCircle(box, q.x, q.z, q.r));
+  };
+
+  /** One bounded reconciliation when live furniture arrives or moves.
+   * A kiosk can land inside a car that was parked before the feed
+   * answered; leaving it there was the screenshot. Parked cars first
+   * try a real gap along their own curb, then give the spot up rather
+   * than wear the kiosk. Live traffic is rehomed by the ordinary pool,
+   * wrecks and dynamic cars are depenetrated by the same prop physics
+   * that prices actually driving into furniture. */
+  const reconcileVehicleFurniture = () => {
+    if (!vehicleFurnitureDirty) return;
+    vehicleFurnitureDirty = false;
+    const seen = new Set<ParkedCar>();
+    const touched = new Set<TileRuntime>();
+    for (const solid of liveSolids) {
+      for (const tile of tilesNear(solid.x, solid.z, 30)) {
+        for (const spot of parkedNear(tile, solid.x, solid.z, 1)) {
+          if (seen.has(spot) || spot.extracted) continue;
+          seen.add(spot);
+          const y = spot.y ?? 0;
+          if (!vehicleStreetFurnitureHit(spot, y)) continue;
+          const fx = Math.sin(spot.rot), fz = Math.cos(spot.rot);
+          let moved = false;
+          for (const shift of [3.4, -3.4, 6.8, -6.8, 10.2, -10.2, 14, -14]) {
+            const cand = { ...spot, x: spot.x + fx * shift, z: spot.z + fz * shift };
+            if (vehicleSolidHit(cand, y) || vehicleStreetFurnitureHit(cand, y)) continue;
+            const vehicleThere =
+              trafficCars.some((q) => q.route && Math.abs(q.y - y) < 4 && circlesOverlap(cand, q, -0.04)) ||
+              dynamicCars.some((q) => Math.abs(q.y - y) < 4 && circlesOverlap(cand, q, -0.04)) ||
+              tilesNear(cand.x, cand.z, 20).some((t) =>
+                parkedNear(t, cand.x, cand.z, 1).some((q) =>
+                  q !== spot && !q.extracted && circlesOverlap(cand, q, -0.04)));
+            if (vehicleThere) continue;
+            spot.x = cand.x; spot.z = cand.z;
+            tile.parkedCars?.setCar(spot.slot, spot.x, spot.z, spot.rot, { y });
+            moved = true;
+            break;
+          }
+          if (!moved) {
+            spot.extracted = true;
+            tile.parkedCars?.setCar(spot.slot, spot.x, spot.z, spot.rot, { hidden: true });
+          }
+          touched.add(tile);
+        }
+      }
+    }
+    for (const tile of touched) tile.parkedCars?.commit();
+    for (const car of trafficCars) {
+      if (!car.route || !vehicleStreetFurnitureHit(car, car.y)) continue;
+      if (car.damage.dead) collideProps(car);
+      else car.route = null;
+    }
+    for (const car of dynamicCars) {
+      if (car.waterT != null || !vehicleStreetFurnitureHit(car, car.y)) continue;
+      collideProps(car);
+      if (car === driving) { pos.x = car.x; pos.z = car.z; }
+    }
+  };
+
   // --- traffic, with somewhere to be and opinions about obstacles --------------
   let trafficTimer = 0;
   const updateSignalLamps = () => {
@@ -26219,6 +29322,8 @@ export function createGame(
     }
   };
   const updateTraffic = (dt: number) => {
+    reconcileVehicleFurniture();
+    refreshDockSolids();
     signalTimer -= dt;
     if (signalTimer <= 0) { signalTimer = 0.2; updateSignalLamps(); }
     trafficTimer += dt;
@@ -26231,11 +29336,21 @@ export function createGame(
         if (car.slot >= trafficLimit) { car.route = null; continue; }
         if (takeover?.car === car) continue; // stopping for the player, never recycled
         const d = Math.hypot(car.x - pos.x, car.z - pos.z);
-        // Never stuck inside a column or building: such a car is recycled
-        // to a clean route instead of sitting in the structure.
-        if (car.route && car.y < 4 && (buildingAt(car.x, car.z) ||
-            Math.hypot(car.x - 1802.6, car.z - -353.4) < 8 || Math.hypot(car.x - 2636, car.z - 70) < 8)) {
-          car.route = null;
+        // Never stuck inside a column, building or booth: the whole
+        // body is judged, not the center — the TKTS cab's center was
+        // legally in the plaza while its nose was through the doors.
+        // A live car resting in a pedestrian plaza is recycled too; a
+        // wreck the player shoved there stays as the consequence.
+        if (car.route) {
+          const hit = vehicleSolidHit(car, car.y);
+          if ((hit === "furniture" || vehicleStreetFurnitureHit(car, car.y)) && car.damage.dead) {
+            collideProps(car); // a wreck stays, but not interpenetrating steel
+          } else if (hit === "building" || hit === "furniture" ||
+              vehicleStreetFurnitureHit(car, car.y) ||
+              (hit === "plaza" && !car.damage.dead && car.speed < 1.2) ||
+              (car.y < 4 && (Math.hypot(car.x - 1802.6, car.z - -353.4) < 8 || Math.hypot(car.x - 2636, car.z - 70) < 8))) {
+            car.route = null;
+          }
         }
         // Bounded recovery: a truly stuck leader or cross-traffic cycle
         // is rehomed after 18 s. Queues behind the player are legitimate
@@ -26306,10 +29421,10 @@ export function createGame(
       let deadAhead: CarBody | null = null;
       let deadForward = Infinity;
       if (!wrecked && !yielding) {
-        const candidates: CarBody[] = [
-          ...dynamicCars,
-          ...trafficCars.filter((other) => other !== car && other.route),
-        ];
+        const candidates = trafficCandidates;
+        candidates.length = 0;
+        for (const other of dynamicCars) candidates.push(other);
+        for (const other of trafficCars) if (other !== car && other.route) candidates.push(other);
         for (const other of candidates) {
           if (!other.damage.dead || Math.abs(other.y - car.y) > 4 || Math.hypot(other.vx, other.vz) > 2.5) continue;
           if (Math.abs(other.x - car.x) > 38 || Math.abs(other.z - car.z) > 38) continue;
@@ -26387,6 +29502,18 @@ export function createGame(
           for (const circle of carCircles(spot)) considerPoint(circle.x, circle.z, circle.r * 0.88, 0);
         }
       }
+      // LinkNYC kiosks, market tables and Citi Bike docks in the lane
+      // are obstacles traffic can see, not a surprise at the hard gate.
+      // Long docks are sampled along their real length.
+      if (car.y < 4) for (const q of [...liveSolids, ...dockSolids]) {
+        if (Math.abs(q.x - car.x) > 42 || Math.abs(q.z - car.z) > 42) continue;
+        const ax = Math.cos(q.rot), az = -Math.sin(q.rot);
+        const span = Math.max(0, q.hw - 0.4);
+        for (let off = -span; off <= span + 0.01; off += 2.6) {
+          considerPoint(q.x + ax * off, q.z + az * off, Math.max(0.34, q.hd), 0);
+          if (span === 0) break;
+        }
+      }
       // People in the road: brake and wait, never edge through them
       for (const ped of peds) {
         if (Math.abs(ped.y - car.y) < 4 && Math.abs(ped.rx - car.x) < 24 && Math.abs(ped.rz - car.z) < 24) {
@@ -26430,6 +29557,7 @@ export function createGame(
       car.stunned = Math.max(0, car.stunned - dt);
       const prev = { dist: car.dist, lane: car.lane, offX: car.offX, offZ: car.offZ, rotOff: car.rotOff, route: car.route };
       const wasClear = trafficClear(car);
+      const wasFurnitureClear = !vehicleStreetFurnitureHit(car, car.y);
       if (car.laneGoal != null && !wrecked) {
         const lateralStep = Math.min(1.05, 0.45 + car.speed * 0.16) * dt;
         car.lane += THREE.MathUtils.clamp(car.laneGoal - car.lane, -lateralStep, lateralStep);
@@ -26467,11 +29595,15 @@ export function createGame(
       } else car.routeEndT = 0;
       placeTrafficCar(car);
       // Hard bodywork gate: a frame of driving may never end inside
-      // another vehicle. If it would, the car simply does not take that
-      // frame's step — it stops at the gap it already had. (A car shoved
-      // into another by the player is left to the impulse solver, which
-      // separates traffic pairs in physicsStep.)
-      if (car.route && wasClear && !trafficClear(car)) {
+      // another vehicle or street furniture. If it would, the car simply
+      // does not take that frame's step — it stops at the gap it already
+      // had, and bounded stuck recovery eventually rehomes a leader whose
+      // mapped lane is genuinely blocked. (A car shoved into another by
+      // the player is left to the impulse solver, which separates traffic
+      // pairs in physicsStep; shoved furniture contact goes through
+      // collideProps there too.)
+      if (car.route && ((wasClear && !trafficClear(car)) ||
+          (wasFurnitureClear && vehicleStreetFurnitureHit(car, car.y)))) {
         car.route = prev.route;
         car.dist = prev.dist;
         car.offX = prev.offX;
@@ -26484,7 +29616,7 @@ export function createGame(
         // Keep a safe sliver of lane-change progress if only the forward
         // step was too much; if the lateral step itself touches bodywork,
         // take that back too.
-        if (!trafficClear(car)) {
+        if (!trafficClear(car) || vehicleStreetFurnitureHit(car, car.y)) {
           car.lane = prev.lane;
           placeTrafficCar(car);
         }
@@ -26589,24 +29721,58 @@ export function createGame(
     const car = driving;
     if (!car) return false;
     if (car.waterT != null) { say("No reset out of the river — GET OUT and swim to shore.", 4); return false; }
-    let best: { x: number; z: number; y: number; rot: number; score: number } | null = null;
+    // Recovery is a placement, so it gets placement rules: the whole
+    // body clear of buildings, plazas, LinkNYC/street furniture, parked
+    // rows and live vehicles. The old nearest-centreline point could put
+    // a wedged car straight back through the kiosk it was wedged on.
+    // Rank nearby segments first, then test a bounded set of positions
+    // along and across each real roadway.
+    const segments: { seg: Segment; t: number; dist: number; score: number }[] = [];
     for (const tile of tilesNear(car.x, car.z, 160)) {
       for (const seg of tile.segments) {
         if (PED_CLASSES.has(seg.cls) || seg.cls === "runway" || seg.cls === "taxiway") continue;
         const c = closestOnSegment(car.x, car.z, seg.ax, seg.az, seg.bx, seg.bz);
         if (c.dist > 130) continue;
         const y = seg.ay + (seg.by - seg.ay) * c.t + roadSurfaceY(seg.cls);
-        if (y <= 3.2 && buildingAt(c.x, c.z)) continue;
-        const dx = seg.bx - seg.ax;
-        const dz = seg.bz - seg.az;
-        if (Math.hypot(dx, dz) < 3) continue;
-        let rot = Math.atan2(dx, dz);
-        // Keep the heading the player roughly had, not a coin flip.
-        const turn = Math.atan2(Math.sin(rot - car.rot), Math.cos(rot - car.rot));
-        if (Math.abs(turn) > Math.PI / 2) rot += Math.PI;
-        const score = c.dist + Math.abs(y - car.y) * 2.4;
-        if (!best || score < best.score) best = { x: c.x, z: c.z, y, rot, score };
+        segments.push({ seg, t: c.t, dist: c.dist, score: c.dist + Math.abs(y - car.y) * 2.4 });
       }
+    }
+    segments.sort((a, b) => a.score - b.score);
+    let best: { x: number; z: number; y: number; rot: number; score: number } | null = null;
+    for (const { seg, t, score: segmentScore } of segments.slice(0, 28)) {
+      const dx = seg.bx - seg.ax, dz = seg.bz - seg.az;
+      const len = Math.hypot(dx, dz);
+      if (len < 6) continue;
+      const ux = dx / len, uz = dz / len;
+      let rot = Math.atan2(dx, dz);
+      // Keep the heading the player roughly had, not a coin flip.
+      const turn = Math.atan2(Math.sin(rot - car.rot), Math.cos(rot - car.rot));
+      if (Math.abs(turn) > Math.PI / 2) rot += Math.PI;
+      const lateralMax = Math.max(0, seg.width / 2 - 1.15);
+      for (const shift of [0, -6, 6, -12, 12, -20, 20, -32, 32, -48, 48]) {
+        const at = t * len + shift;
+        if (at < 3 || at > len - 3) continue;
+        const y = seg.ay + (seg.by - seg.ay) * (at / len) + roadSurfaceY(seg.cls);
+        for (const lateral of [0, -2.8, 2.8, -5.2, 5.2]) {
+          if (Math.abs(lateral) > lateralMax) continue;
+          const x = seg.ax + ux * at - uz * lateral;
+          const z = seg.az + uz * at + ux * lateral;
+          const cand = { ...car, x, z, rot };
+          if (vehicleSolidHit(cand, y) || vehicleStreetFurnitureHit(cand, y)) continue;
+          const vehicleThere =
+            trafficCars.some((q) => q.route && Math.abs(q.y - y) < 4 && circlesOverlap(cand, q, -0.04)) ||
+            dynamicCars.some((q) => q !== car && Math.abs(q.y - y) < 4 && circlesOverlap(cand, q, -0.04)) ||
+            (y < 4 && tilesNear(x, z, 20).some((tile) =>
+              parkedNear(tile, x, z, 1).some((q) => !q.extracted && circlesOverlap(cand, q, -0.04))));
+          if (vehicleThere) continue;
+          const score = segmentScore + Math.abs(shift) * 0.55 + Math.abs(lateral) * 0.35 +
+            Math.hypot(x - car.x, z - car.z) * 0.12;
+          if (!best || score < best.score) best = { x, z, y, rot, score };
+        }
+      }
+      // The nearest clear road is enough; do not scan the borough for a
+      // theoretically prettier recovery while the player is wedged.
+      if (best && segmentScore > best.score + 18) break;
     }
     if (!best) return false;
     car.x = best.x; car.z = best.z; car.y = best.y; car.rot = best.rot;
@@ -26681,7 +29847,8 @@ export function createGame(
       say("You drove into the fair crowd. Everyone saw that.", 3.5);
     }
     for (const u of police) {
-      if (!u.officerOut || (u.downT ?? 0) > 0 || (u.hitT ?? 0) > 0) continue;
+      if (!u.officerOut || (u.downT ?? 0) > 0 || (u.hitT ?? 0) > 0 ||
+          !sameLevel(u.officerY, car.y, 3)) continue;
       const c = contact(u.officerX, u.officerZ); if (!c) continue;
       u.hitT = 1.4; u.health = (u.health ?? 130) - amount;
       u.officerX += prev.vx / speed * 1.4; u.officerZ += prev.vz / speed * 1.4;
@@ -26689,6 +29856,13 @@ export function createGame(
       else startPersonReaction(u.officer, "stagger", 1.2);
       consequence(c.x, c.z, 1.8, "hitting a police officer with a vehicle");
       say("You hit an officer. Every unit in the city heard that.", 4);
+    }
+    for (const q of allPerformers()) {
+      if (q.downT > 0 || q.hitT > 0 || Math.abs(q.g.position.y - car.y) >= 3) continue;
+      const c = contact(q.x, q.z); if (!c) continue;
+      q.hitT = 1.4;
+      hurtPerformer(q, amount, "hitting a street performer with a vehicle", true);
+      consequence(c.x, c.z, 1.15, "hitting a street performer");
     }
     for (const e of ejected) {
       if ((e.hitT ?? 0) > 0 || Math.abs(e.y - car.y) >= 3) continue;
@@ -26757,11 +29931,16 @@ export function createGame(
      * below, lands with damage by fall speed, and a car with no surface
      * below at all is recovered to the nearest road rather than hovering. */
     const applyGravity = (car: DynamicCar) => {
+      const beforeY = car.y;
       car.unsupportedT = (car.unsupportedT ?? 0) + dt;
       car.vy = (car.vy ?? 0) - 22 * dt;
       car.y += car.vy * dt;
       car.pitchV += dt * 0.35;
-      const support = supportBelow(car.x, car.z, car.y + 2.5);
+      // Ask from where the fall started, not 2.5 m above where it has
+      // got to: the old query could choose a roof or deck overhead and
+      // snap a falling vehicle upward onto it.
+      const support = supportBelow(car.x, car.z, beforeY + 0.05,
+        car.vehicleType ? "two-wheeler" : true);
       if (!support) {
         if (!isDry(car.x, car.z)) {
           if (car.y <= river.position.y + 0.3) enterWater(car);
@@ -26793,21 +29972,25 @@ export function createGame(
     // a barrier instead of wedging the whole car in place.
     for (const car of dynamicCars) {
       const prev = before.get(car);
+      const body: SurfaceBody = car.vehicleType ? "two-wheeler" : true;
       if (car.waterT != null) { updateWaterCar(car, dt); continue; }
       if ((car.unsupportedT ?? 0) > 0) { applyGravity(car); continue; }
-      let surface = validSurface(car.x, car.z, car.y, true);
+      let surface = validSurface(car.x, car.z, car.y, body);
       if (surface && car.y - surface.y > 1.25) {
         // A deck seam or level gap is a barrier, never a hole: a car that
         // was supported last frame stays on its deck (Queensboro).
-        const prevSurface = prev ? validSurface(prev.x, prev.z, prev.y, true) : null;
-        if (prev && prevSurface && prev.y > 2.2) {
+        const prevSurface = prev ? validSurface(prev.x, prev.z, prev.y, body) : null;
+        // A mapped deck seam is a barrier; a roof or modeled platform
+        // edge is a real edge, and driving off it is a fall with
+        // consequences, not an invisible wall.
+        if (prev && prevSurface?.seg && prev.y > 2.2) {
           car.x = prev.x; car.z = prev.z; car.y = prevSurface.y;
           car.vx *= 0.35; car.vz *= 0.35; car.angVel *= 0.5;
           continue;
         }
         applyGravity(car); continue;
       }
-      if (!surface && prev && !validSurface(prev.x, prev.z, prev.y, true)) {
+      if (!surface && prev && !validSurface(prev.x, prev.z, prev.y, body)) {
         // Collisions left it off every deck (the flying SUV on a column):
         // it does not get to stay there.
         applyGravity(car);
@@ -26823,7 +30006,10 @@ export function createGame(
         // scrapes on with friction, and the hit costs damage, sound and
         // camera shake like every other impact. Hitting a bridge side
         // used to stop the car dead.
-        const prevSurface = validSurface(prev.x, prev.z, prev.y, true);
+        const prevSurface = validSurface(prev.x, prev.z, prev.y, body);
+        if (prevSurface && !prevSurface.seg && prev.y > 2.2) {
+          applyGravity(car); continue;
+        }
         if (prevSurface?.seg && prev.y > 2.2) {
           const seg = prevSurface.seg;
           const c = closestOnSegment(wanted.x, wanted.z, seg.ax, seg.az, seg.bx, seg.bz);
@@ -26863,14 +30049,14 @@ export function createGame(
             const along = (wanted.x - prev.x) * tx + (wanted.z - prev.z) * tz;
             car.x = prev.x + tx * along;
             car.z = prev.z + tz * along;
-            surface = validSurface(car.x, car.z, prev.y, true);
+            surface = validSurface(car.x, car.z, prev.y, body);
             if (!surface) {
               car.x = prev.x;
               car.z = prev.z;
               surface = prevSurface;
             }
             for (const back of [0.85, 0.5, 0.25]) {
-              const clear = validSurface(car.x - nx * back, car.z - nz * back, prev.y, true);
+              const clear = validSurface(car.x - nx * back, car.z - nz * back, prev.y, body);
               if (clear) { car.x -= nx * back; car.z -= nz * back; surface = clear; break; }
             }
             // A slow head-on press gets a gentle inward roll-off, so gas,
@@ -26882,13 +30068,13 @@ export function createGame(
           }
         }
         if (!surface) {
-        surface = validSurface(wanted.x, prev.z, prev.y, true);
+        surface = validSurface(wanted.x, prev.z, prev.y, body);
         if (surface) {
           car.z = prev.z;
           car.vz *= 0.18;
           car.vx *= 0.82;
         } else {
-          surface = validSurface(prev.x, wanted.z, prev.y, true);
+          surface = validSurface(prev.x, wanted.z, prev.y, body);
           if (surface) {
             car.x = prev.x;
             car.vx *= 0.18;
@@ -27043,10 +30229,14 @@ export function createGame(
         }
       }
     }
-    // A cab knocked out of its lane can still meet a building or a pole
+    // A cab knocked out of its lane can still meet a building or a pole.
+    // Any real offset or rotation counts, not just a fast one: slow
+    // pile-up nudges were exactly how a queued cab worked its nose
+    // into a booth between collision checks.
     for (const car of trafficCars) {
       if (!car.route) continue;
-      if (car.stunned > 0 || Math.hypot(car.offVX, car.offVZ) > 0.7) {
+      if (car.stunned > 0 || Math.hypot(car.offVX, car.offVZ) > 0.7 ||
+          Math.hypot(car.offX, car.offZ) > 0.3 || Math.abs(car.rotOff) > 0.08) {
         collideBuildings(car, dt);
         collideProps(car);
       }
@@ -27059,13 +30249,15 @@ export function createGame(
       car.group.visible = !far;
       if (!far) {
         if (car.renderX != null && car.renderZ != null) {
-          const covered = (car.x - car.renderX) * Math.sin(car.rot) + (car.z - car.renderZ) * Math.cos(car.rot);
-          if (Math.abs(covered) < 4) car.wheelSpin = (car.wheelSpin ?? 0) + covered / (car.suv ? 0.37 : 0.335);
+          const covered = groundCovered(car.renderX, car.renderZ, car.x, car.z, car.rot);
+          car.wheelSpin = rollWheelSpin(car.wheelSpin ?? 0, covered,
+            car.vehicleType ? TWO_WHEELER_WHEEL_RADIUS[car.vehicleType] : car.suv ? 0.37 : 0.335);
         }
         car.renderX = car.x; car.renderZ = car.z;
         const sfx=Math.sin(car.rot), sfz=Math.cos(car.rot);
-        const ahead=surfaceAt(car.x+sfx*2.2,car.z+sfz*2.2,car.y,true)?.y??car.y;
-        const behind=surfaceAt(car.x-sfx*2.2,car.z-sfz*2.2,car.y,true)?.y??car.y;
+        const slopeBody: SurfaceBody = car.vehicleType ? "two-wheeler" : true;
+        const ahead=surfaceAt(car.x+sfx*2.2,car.z+sfz*2.2,car.y,slopeBody)?.y??car.y;
+        const behind=surfaceAt(car.x-sfx*2.2,car.z-sfz*2.2,car.y,slopeBody)?.y??car.y;
         const slopePitch=THREE.MathUtils.clamp(Math.atan2(behind-ahead,4.4),-0.32,0.32);
         car.render.setCar(0, car.x, car.z, car.rot, {
           damage: car.damage, pitch: car.pitch+slopePitch, roll: car.roll, y: car.y,
@@ -27239,7 +30431,7 @@ export function createGame(
           }
         }
       }
-      if (pos.y < 0.85) {
+      {
         const push = (cx: number, cz: number, r: number) => {
           const dx = pos.x - cx, dz = pos.z - cz;
           const min = r + 0.38;
@@ -27255,10 +30447,15 @@ export function createGame(
         };
         for (const tile of tilesNear(pos.x, pos.z, 25)) {
           for (const c of collidersNear(tile, pos.x, pos.z)) {
-            if (groundY >= (c.y ?? 0) - 2 && groundY <= (c.y ?? 0) + (c.h ?? 4) && Math.abs(c.x - pos.x) < c.r + 4 && Math.abs(c.z - pos.z) < c.r + 4) push(c.x, c.z, c.r);
+            // A jump clears what a jump clears: feet above the object's
+            // own top pass, everything taller stays solid. The old flat
+            // pos.y gate let a hop clip through bulkheads, water towers
+            // and lamp posts alike.
+            if (groundY + pos.y >= (c.y ?? 0) + (c.h ?? 4) - 0.05) continue;
+            if (groundY >= (c.y ?? 0) - 0.8 && groundY <= (c.y ?? 0) + (c.h ?? 4) && Math.abs(c.x - pos.x) < c.r + 4 && Math.abs(c.z - pos.z) < c.r + 4) push(c.x, c.z, c.r);
           }
           for (const prop of knockablesNear(tile, pos.x, pos.z)) {
-            if (prop.state !== "up" || groundY > 4 || Math.abs(prop.x - pos.x) > 18 || Math.abs(prop.z - pos.z) > 18) continue;
+            if (pos.y >= 0.85 || prop.state !== "up" || groundY > 4 || Math.abs(prop.x - pos.x) > 18 || Math.abs(prop.z - pos.z) > 18) continue;
             if (prop.kind === "trash" || prop.kind === "cone") {
               const dx = prop.x - pos.x, dz = prop.z - pos.z, d = Math.hypot(dx, dz);
               if (d < 0.88 && d > 0.001 && speedNow > 0.65) {
@@ -27270,17 +30467,19 @@ export function createGame(
             for (const c of prop.colliders) push(c.x, c.z, c.r);
           }
           for (const car of parkedNear(tile, pos.x, pos.z)) {
-            if (car.extracted || groundY > 4 || Math.abs(car.x - pos.x) > 5 || Math.abs(car.z - pos.z) > 5) continue;
+            if (pos.y >= 0.85 || car.extracted || groundY > 4 || Math.abs(car.x - pos.x) > 5 || Math.abs(car.z - pos.z) > 5) continue;
             for (const c of carCircles(car)) push(c.x, c.z, c.r);
           }
         }
         for (const car of dynamicCars) {
-          if (Math.abs(car.y - groundY) > 4 || Math.abs(car.x - pos.x) > 5 || Math.abs(car.z - pos.z) > 5) continue;
+          if (pos.y >= 0.85 || Math.abs(car.y - groundY) > 2.4 || Math.abs(car.x - pos.x) > 5 || Math.abs(car.z - pos.z) > 5) continue;
           for (const c of carCircles(car)) push(c.x, c.z, c.r);
         }
-        for (const c of eventColliders) if (Math.abs(c.x-pos.x)<5&&Math.abs(c.z-pos.z)<5) push(c.x,c.z,c.r);
+        if (pos.y < 0.85 && groundY < 3.2) for (const c of eventColliders) if (Math.abs(c.x-pos.x)<5&&Math.abs(c.z-pos.z)<5) push(c.x,c.z,c.r);
         for (const car of trafficCars) {
-          if (!car.route || Math.abs(car.y - groundY) > 4 || Math.abs(car.x - pos.x) > 5 || Math.abs(car.z - pos.z) > 5) continue;
+          // Body height, not four meters: traffic on the roadway below a
+          // walkway may not shove the walker above it.
+          if (pos.y >= 0.85 || !car.route || Math.abs(car.y - groundY) > 2.4 || Math.abs(car.x - pos.x) > 5 || Math.abs(car.z - pos.z) > 5) continue;
           for (const c of carCircles(car)) push(c.x, c.z, c.r);
         }
       }
@@ -27291,6 +30490,7 @@ export function createGame(
       // through Penn sideways or backwards.
       if (groundY < 5 && !interiorState && !transitState) {
         for (const door of LANDMARK_INTERIORS) {
+          if (!door.snapped) continue; // no invisible wall at seed coordinates
           const dx = pos.x - door.x, dz = pos.z - door.z;
           if (Math.abs(dx) > 9 || Math.abs(dz) > 9) continue;
           const u = dx * door.nz - dz * door.nx;
@@ -27318,6 +30518,9 @@ export function createGame(
           const c = closestOnSegment(pos.x, pos.z, r.ax, r.az, r.bx, r.bz);
           const railY = r.ay + (r.by - r.ay) * c.t;
           if (Math.abs(railY - groundY) > 3) continue;
+          // A barrier whose base hangs above your knees is another
+          // deck's rail overhead, not a wall in front of you.
+          if (railY > groundY + 0.55) continue;
           if (groundY + pos.y > railY + r.top - 0.04) continue; // jumped it
           if (c.dist >= 0.42) continue;
           if (c.dist > 0.0001) {
@@ -27362,21 +30565,21 @@ export function createGame(
       }
     }
     for (const car of dynamicCars) {
-      if (car.waterT != null || car.damage.dead || Math.abs(car.y - groundY) > 4 || Math.hypot(car.vx, car.vz) > 3) continue;
+      if (car.waterT != null || car.damage.dead || !sameLevel(car.y, groundY) || Math.hypot(car.vx, car.vz) > 3) continue;
       const dist = Math.hypot(car.x - pos.x, car.z - pos.z);
       if (dist < (car.bus ? 8.5 : 4.8) && (!best || dist < best.dist)) {
         best = { kind: "dynamic", car, taxi: car.taxi, dist };
       }
     }
     for (const unit of police) {
-      if (Math.abs(unit.y - groundY) > 4 || (unit.speed > 3 && !unit.officerOut)) continue;
+      if (!sameLevel(unit.y, groundY) || (unit.speed > 3 && !unit.officerOut)) continue;
       const dist = Math.hypot(unit.x - pos.x, unit.z - pos.z);
       if (dist < 5.4 && (!best || dist < best.dist)) best = { kind: "police", unit, taxi: false, dist };
     }
     // Traffic too, moving or stopped, from a little farther off: flag it
     // down and the driver brakes to a stop and hands it over.
     for (const car of trafficCars) {
-      if (!car.route || takeover || car.damage.dead || Math.abs(car.y - groundY) > 4) continue;
+      if (!car.route || takeover || car.damage.dead || !sameLevel(car.y, groundY)) continue;
       const dist = Math.hypot(car.x - pos.x, car.z - pos.z);
       if (dist < 8.5 && (!best || dist < best.dist)) {
         best = { kind: "traffic", car, taxi: car.taxi, dist };
@@ -27395,15 +30598,6 @@ export function createGame(
     player.root.visible = true;
     blob.visible = true;
     const rx = Math.cos(car.rot), rz = -Math.sin(car.rot);
-    const spots: [number, number][] = [
-      [car.x - rx * 2.4, car.z - rz * 2.4],
-      [car.x + rx * 2.4, car.z + rz * 2.4],
-      [car.x - rx * 3.6, car.z - rz * 3.6],
-      [car.x + rx * 3.6, car.z + rz * 3.6],
-      [car.x - Math.sin(car.rot) * 4.2, car.z - Math.cos(car.rot) * 4.2],
-    ];
-    if (car.bus) { const fx=Math.sin(car.rot),fz=Math.cos(car.rot);
-      spots.unshift([car.x+fx*3.7-fz*2.6, car.z+fz*3.7+fx*2.6],[car.x+fx*3.7+fz*2.6, car.z+fz*3.7-fx*2.6]); }
     if (car.waterT != null) {
       const side = car.bus ? 3.5 : 2.6;
       pos.x = car.x - rx * side; pos.z = car.z - rz * side; pos.y = 0; vy = 0;
@@ -27411,9 +30605,19 @@ export function createGame(
       audio.splash(); say("Out and swimming — shore is the way back. Watch your energy.", 4.5);
       return;
     }
-    const spot = spots.find(([x, z]) => loadedAt(x, z) && validSurface(x, z, car.y) && (car.y > 4 || !buildingAt(x, z))) ?? [car.x, car.z];
-    pos.x = spot[0]; pos.z = spot[1]; pos.y = 0; vy = 0;
-    groundY = surfaceAt(pos.x, pos.z, car.y)?.y ?? car.y;
+    const fx = Math.sin(car.rot), fz = Math.cos(car.rot);
+    const spots = vehicleExitOffsets(car.vehicleType ? "two-wheeler" : car.bus ? "bus" : "car")
+      .map((o) => [car.x + rx * o.side + fx * o.along, car.z + rz * o.side + fz * o.along] as [number, number]);
+    // Same level, not merely valid: on a narrow bridge walkway the old
+    // 2.4 m car-door spots were over the railing and the road below
+    // could answer within the continuity window.
+    const found = spots.flatMap(([x, z]) => {
+      if (!loadedAt(x, z) || (car.y <= 4 && buildingAt(x, z))) return [];
+      const surface = sameLevelSurface(x, z, car.y);
+      return surface ? [{ x, z, y: surface.y }] : [];
+    })[0];
+    pos.x = found?.x ?? car.x; pos.z = found?.z ?? car.z; pos.y = 0; vy = 0;
+    groundY = found?.y ?? car.y;
     facing = car.rot;
     collide();
   };
@@ -27430,7 +30634,13 @@ export function createGame(
     if (!g.parent) scene.add(g);
     g.visible = true; animatePersonWalk(g, 0, 0);
     const rx = Math.cos(rot), rz = -Math.sin(rot);
-    ejected.push({ g, x: x - rx * 0.6, z: z - rz * 0.6, y, dx: -rx, dz: -rz, t: 0, angry: Math.random() < 0.55, rot });
+    const startX = x - rx * 0.6, startZ = z - rz * 0.6;
+    const startSurface = sameLevelSurface(startX, startZ, y);
+    ejected.push({
+      g, x: startSurface ? startX : x, z: startSurface ? startZ : z,
+      y: startSurface?.y ?? y, dx: -rx, dz: -rz, t: 0,
+      angry: Math.random() < 0.55, rot,
+    });
     reportCrime(x, z, "carjacking", { police: 1.7, crowd: 1.25, some: 1.0, none: 0.9 });
     addScore(60, "carjackings");
     emitProgress();
@@ -27440,8 +30650,19 @@ export function createGame(
     for (let i = ejected.length - 1; i >= 0; i--) {
       const e = ejected[i] as typeof ejected[number];
       e.t += dt; e.hitT = Math.max(0, (e.hitT ?? 0) - dt);
+      const moveEjected = (dist: number) => {
+        // A rider thrown from a bridge bike tumbles on that deck or
+        // stops at its railing; they do not float beside it at deck
+        // height and then drop to the roadway.
+        for (const scale of [1, 0.5, 0.25]) {
+          const nx = e.x + e.dx * dist * scale, nz = e.z + e.dz * dist * scale;
+          if (e.y <= 4 && buildingAt(nx, nz)) continue;
+          const surface = sameLevelSurface(nx, nz, e.y, false, 1.6);
+          if (surface) { e.x = nx; e.z = nz; e.y = surface.y; return; }
+        }
+      };
       if (e.t < 0.65) { // thrown clear, tumbling
-        e.x += e.dx * dt * 4.6; e.z += e.dz * dt * 4.6;
+        moveEjected(dt * 4.6);
         e.g.position.set(e.x, e.y + Math.sin((e.t / 0.65) * Math.PI) * 0.7, e.z);
         e.g.rotation.set(-(e.t / 0.65) * 1.45, e.rot, 0, "YXZ");
       } else if (e.t < 1.7) { // on the asphalt, scrambling up
@@ -27452,8 +30673,7 @@ export function createGame(
         e.g.position.set(e.x, e.y + Math.abs(Math.sin(e.t * 9)) * 0.09, e.z);
         e.g.rotation.set(Math.sin(e.t * 9) * 0.1, Math.atan2(pos.x - e.x, pos.z - e.z), Math.sin(e.t * 12) * 0.08, "YXZ");
       } else { // enough — running for the sidewalk
-        e.x += e.dx * dt * 4.2; e.z += e.dz * dt * 4.2;
-        e.y = surfaceAt(e.x, e.z, e.y)?.y ?? e.y;
+        moveEjected(dt * 4.2);
         e.g.position.set(e.x, e.y + Math.abs(Math.sin(e.t * 11)) * 0.07, e.z);
         e.g.rotation.set(0.16, Math.atan2(e.dx, e.dz), 0, "YXZ");
       }
@@ -27516,7 +30736,7 @@ export function createGame(
       g: unit.officer,
       x: unit.officerOut ? unit.officerX : unit.x - rx * 0.6,
       z: unit.officerOut ? unit.officerZ : unit.z - rz * 0.6,
-      y: unit.y, dx: -rx, dz: -rz,
+      y: unit.officerOut ? unit.officerY : unit.y, dx: -rx, dz: -rz,
       t: unit.officerOut ? 1.7 : 0, angry: true, rot: unit.rot,
     });
     // Clone the cruiser's materials before it enters the dynamic pool:
@@ -27671,18 +30891,29 @@ export function createGame(
     };
     const bike = type==="bicycle"||type==="citibike";
     const wr = bike?0.34:type==="scooter"?0.25:0.32, wb=bike?0.55:type==="scooter"?0.62:0.72;
+    // Each wheel is one group on its own axle, like a car's: tire, hub,
+    // spokes and a reflector that makes the turn readable at street
+    // distance. Rotation.x is the roll — forward is +z, so a positive
+    // angle carries the top of the tire forward.
+    const wheelGroups: THREE.Group[] = [];
     for (const z of [-wb,wb]) {
       // Contact patch exactly at the group origin: torus center carries
       // the tube radius too, or every tire sinks that far into the street.
       const tube=bike?0.035:0.07;
+      const axle=new THREE.Group(); axle.position.set(0,wr+tube,z); axle.name="two-wheel";
       const w=new THREE.Mesh(new THREE.TorusGeometry(wr,tube,8,20),mat(0x17181c));
-      w.position.set(0,wr+tube,z); w.rotation.y=Math.PI/2; g.add(w);
+      w.rotation.y=Math.PI/2; axle.add(w);
       const hub=new THREE.Mesh(new THREE.CylinderGeometry(0.05,0.05,0.08,8),mat(0xb9c0c8));
-      hub.position.set(0,wr+tube,z); hub.rotation.z=Math.PI/2; g.add(hub);
+      hub.rotation.z=Math.PI/2; axle.add(hub);
       for(let k=0;k<6;k++){ const a=(k/6)*Math.PI;
         const sp=new THREE.Mesh(new THREE.CylinderGeometry(0.008,0.008,wr*1.92,5),mat(0x9aa2ac));
-        sp.position.set(0,wr+tube,z); sp.rotation.x=a; g.add(sp); }
+        sp.rotation.x=a; axle.add(sp); }
+      const reflector=new THREE.Mesh(new THREE.BoxGeometry(0.1,0.075,0.04),mat(bike?0xe08a1e:0xc7ccd3));
+      reflector.position.set(0,wr-0.03,0); axle.add(reflector);
+      g.add(axle); wheelGroups.push(axle);
     }
+    g.userData.wheels=wheelGroups;
+    g.userData.wheelSpin=0;
     const sph=(x:number,y:number,z:number,r:number,c:number,sx=1,sy=1,sz=1)=>{
       const m=new THREE.Mesh(new THREE.SphereGeometry(r,16,12),mat(c)); m.position.set(x,y,z);
       m.scale.set(sx,sy,sz); m.castShadow=true; g.add(m); return m; };
@@ -27760,6 +30991,20 @@ export function createGame(
     g.add(rider);
     return g;
   };
+  /** Roll one two-wheeler's wheels by the ground it just covered.
+   * Route riders call this with their frame-start position; dynamic
+   * ones receive the same accumulated angle through their render opts.
+   * Parked and docked bikes are never called, so they never turn. */
+  const setTwoWheelerSpin = (g: THREE.Group, spin: number) => {
+    g.userData.wheelSpin = spin;
+    for (const w of (g.userData.wheels as THREE.Group[] | undefined) ?? []) w.rotation.x = spin;
+  };
+  const rollRouteRider = (g: THREE.Group, type: TwoWheeler, fromX: number, fromZ: number) => {
+    setTwoWheelerSpin(g, rollWheelSpin(
+      (g.userData.wheelSpin as number | undefined) ?? 0,
+      groundCovered(fromX, fromZ, g.position.x, g.position.z, g.rotation.y),
+      TWO_WHEELER_WHEEL_RADIUS[type], 3));
+  };
   const makeTwoWheeler = (type: TwoWheeler, x:number,z:number,y:number,rot:number,existing?: THREE.Group): DynamicCar => {
     const colors=[0xc43a32,0x2b6cb0,0x2f855a,0xe8e2d4,0x22242a,0xdd6b20];
     // A taken bike is the same bike: its group, paint and delivery box
@@ -27768,8 +31013,9 @@ export function createGame(
     const color=typeof existing?.userData.paint==="number" ? existing.userData.paint as number
       : type==="citibike"?0x1d6fb8:(colors[Math.floor(Math.random()*colors.length)]??0x22242a);
     const group=existing ?? twoWheelerGroup(type,color); group.position.set(x,y,z); group.rotation.y=rot; scene.add(group);
-    const render={ group, commit:()=>{}, setCar:(_i:number,cx:number,cz:number,r:number,opts:{y?:number;pitch?:number;roll?:number;hidden?:boolean}={})=>{
+    const render={ group, commit:()=>{}, setCar:(_i:number,cx:number,cz:number,r:number,opts:{y?:number;pitch?:number;roll?:number;hidden?:boolean;spin?:number}={})=>{
       group.visible=!opts.hidden;
+      if (opts.spin != null) setTwoWheelerSpin(group, opts.spin);
       // Rolled around its ground origin, bars and mirrors would dip under
       // the paving; a fallen bike rests on them instead.
       group.position.set(cx,(opts.y??0)+Math.abs(Math.sin(opts.roll??0))*0.17,cz);
@@ -27778,7 +31024,8 @@ export function createGame(
     const car: DynamicCar={ kind:"dynamic", id:`two:${type}:${x.toFixed(0)},${z.toFixed(0)}:${Math.random()}`,
       color:C(color), render:render as DynamicCar["render"], group, vehicleType:type,
       x,z,rot,y,vx:0,vz:0,angVel:0,mass:type==="motorcycle"?0.35:0.18,suv:false,taxi:false,
-      damage:freshDamage(),pitch:0,roll:0,pitchV:0,rollV:0,smokeT:0 };
+      damage:freshDamage(),pitch:0,roll:0,pitchV:0,rollV:0,smokeT:0,
+      wheelSpin:(group.userData.wheelSpin as number | undefined) ?? 0 };
     dynamicCars.push(car); return car;
   };
   const dockGroups=new Map<string,THREE.Group>(); const dockCounts=new Map<string,number>();
@@ -27853,6 +31100,7 @@ export function createGame(
     if (near(pos.x, pos.z, groundY, 7)) return false;
     for (const tile of tilesNear(x, z, 20))
       if (parkedNear(tile, x, z, 1).some((c) => !c.extracted && near(c.x, c.z, c.y ?? 0, 4.5))) return false;
+    if (y < 4 && buildingAt(x, z)) return false;
     return true;
   };
   /** Following and braking with real velocities. Other riders used to be
@@ -28297,6 +31545,7 @@ export function createGame(
       return;
     }
     for(let i=cyclists.length-1;i>=0;i--){ const c=cyclists[i] as typeof cyclists[number];
+      const frameStart={x:c.g.position.x,z:c.g.position.z};
       { const desired=riderDesiredSpeed(c,Math.sin(c.g.rotation.y),Math.cos(c.g.rotation.y),c.cruise,false);
         c.speed+=THREE.MathUtils.clamp(desired-c.speed,-6*dt,2.2*dt); }
       c.dist+=c.dir*dt*c.speed;
@@ -28304,15 +31553,16 @@ export function createGame(
       if(c.dist<4){ c.dist=4; c.dir=1; } else if(c.dist>c.route.total-4){ c.dist=c.route.total-4; c.dir=-1; }
       c.offX=(c.offX??0)*Math.max(0,1-dt*1.4); c.offZ=(c.offZ??0)*Math.max(0,1-dt*1.4);
       const p=pointAt(c.route.line,c.dist); const dx=p.dx*c.dir, dz=p.dz*c.dir;
-      { const rx=p.x-dz*c.offset+(c.offX??0), rz=p.z+dx*c.offset+(c.offZ??0);
-        const ry=elevationAt(c.route.line,c.route.ys,c.dist)+c.route.yOff;
-        const surf=surfaceAt(rx,rz,ry,true)?.y;
-        c.g.position.set(rx,surf!=null&&Math.abs(surf-ry)<1.4?surf:ry,rz); }
+      { const ry=elevationAt(c.route.line,c.route.ys,c.dist)+c.route.yOff;
+        const placed=supportedOffset(p.x-dz*c.offset,p.z+dx*c.offset,c.offX??0,c.offZ??0,ry,"two-wheeler");
+        c.g.position.set(placed.x,placed.y,placed.z); }
       c.g.rotation.y=Math.atan2(dx,dz);
+      rollRouteRider(c.g,c.type,frameStart.x,frameStart.z);
       { const legs=c.g.userData.riderLegs as (THREE.Object3D|undefined)[]|undefined;
         if(legs?.[0]&&legs[1]){ const ph=c.dist*2.4, amp=Math.min(1,c.speed/1.5);
           legs[0].rotation.x=-0.78+Math.sin(ph)*0.3*amp; legs[1].rotation.x=-0.78-Math.sin(ph)*0.3*amp; } } }
     for(let i=motoTraffic.length-1;i>=0;i--){ const m=motoTraffic[i] as typeof motoTraffic[number];
+      const frameStart={x:m.g.position.x,z:m.g.position.z};
       { // Riders follow and brake too — density must not mean clipping
         // through the cab ahead.
         const p0=pointAt(m.route.line,THREE.MathUtils.clamp(m.dist,2,m.route.total-2));
@@ -28384,11 +31634,11 @@ export function createGame(
       }
       m.offX=(m.offX??0)*Math.max(0,1-dt*1.2); m.offZ=(m.offZ??0)*Math.max(0,1-dt*1.2);
       const p=pointAt(m.route.line,THREE.MathUtils.clamp(m.dist,2,m.route.total-2)); const dx=p.dx*m.dir, dz=p.dz*m.dir;
-      { const rx=p.x-dz*m.lane+(m.offX??0), rz=p.z+dx*m.lane+(m.offZ??0);
-        const ry=elevationAt(m.route.line,m.route.ys,m.dist)+roadSurfaceY(m.route.cls);
-        const surf=surfaceAt(rx,rz,ry,true)?.y;
-        m.g.position.set(rx,surf!=null&&Math.abs(surf-ry)<1.4?surf:ry,rz); }
-      m.g.rotation.y=Math.atan2(dx,dz); }
+      { const ry=elevationAt(m.route.line,m.route.ys,m.dist)+roadSurfaceY(m.route.cls);
+        const placed=supportedOffset(p.x-dz*m.lane,p.z+dx*m.lane,m.offX??0,m.offZ??0,ry,"two-wheeler");
+        m.g.position.set(placed.x,placed.y,placed.z); }
+      m.g.rotation.y=Math.atan2(dx,dz);
+      rollRouteRider(m.g,m.type,frameStart.x,frameStart.z); }
     rideTimer-=dt; if(rideTimer>0||transitState) return; rideTimer=1.2;
     // Parked two-wheelers at real sidewalk samples near the player
     for(let i=dynamicCars.length-1;i>=0;i--){ const c=dynamicCars[i] as DynamicCar;
@@ -28641,8 +31891,16 @@ export function createGame(
    * camera comes with the point, out in the street looking at the place
    * you asked for. */
   const arrivalPoint = (
-    x: number, z: number, destination = "",
+    x: number, z: number, asked: string | TravelDestination = "",
   ): { x: number; z: number; y: number; camYaw: number; facing: number } => {
+    // The label is the place; the detail (address, neighborhood,
+    // borough) only helps find its entrance. Decks are judged by the
+    // label alone, so a bridge whose detail mentions a park still
+    // lands on its promenade and a park that borrowed the bridge's
+    // name still lands in the park.
+    const label = typeof asked === "string" ? asked : asked.label;
+    const destination = typeof asked === "string" ? asked : `${asked.label} ${asked.detail ?? ""}`;
+    const gradeOnly = gradeDestination(label);
     const classPenalty: Record<string, number> = {
       primary: 0, secondary: 2, pedestrian: 5, tertiary: 6,
       residential: 16, living_street: 18, unclassified: 20,
@@ -28656,8 +31914,10 @@ export function createGame(
         const y = seg.ay + (seg.by - seg.ay) * c.t + 0.1;
         // An address under the BQE lands on its street, never on the deck.
         // A mapped footway stays eligible, heavily penalized, so asking
-        // for a bridge itself can still put you on its promenade.
-        if (y > 3.2 && !PED_CLASSES.has(seg.cls)) continue;
+        // for a bridge itself can still put you on its promenade — but a
+        // label that plainly names somewhere at grade (a bridge park, a
+        // pier, a station, a numbered address) never uses one at all.
+        if (y > 3.2 && (!PED_CLASSES.has(seg.cls) || gradeOnly)) continue;
         roads.push({
           seg, x: c.x, z: c.z, y, dist: c.dist,
           score: c.dist + (classPenalty[seg.cls] ?? 12) + (seg.name ? 0 : 16) + (y > 3.2 ? 85 : 0),
@@ -28673,6 +31933,85 @@ export function createGame(
       // Never inside a monument: big solid colliders are walls, not landings.
       tilesNear(px, pz, 40).every((tile) => tile.colliders.every((c) =>
         (c.h ?? 4) < 6 || Math.hypot(c.x - px, c.z - pz) > c.r + 2.5));
+    // Asking for the structure itself lands on it. A bridge is also a
+    // named place at grade in the tile data, and the entrance branch
+    // below used to win whenever the ground under the span read dry —
+    // which is how the Williamsburg Bridge chip (and the same typed
+    // search) put the player on a slab under the deck. Only a segment
+    // whose own name names the label itself qualifies (identity, not
+    // word overlap: "Brooklyn Bridge Park" is not the Brooklyn
+    // Bridge), or an unnamed walkway at a mapped bridge place the
+    // label names, so a park, pier, plaza, station, building or
+    // address underneath still lands underneath, an
+    // elevated highway address still lands on its street (roadways
+    // must be mapped bridges), and a subway station on its sidewalk.
+    // The walkway always outranks the roadway; a crossing with no
+    // walkway (the Verrazzano) uses the deck edge.
+    if (label.trim()) {
+      const bridgePlace = tilesNear(x, z, 240).flatMap((t) => t.places).some((q) =>
+        q.place.kind === "bridge" && Math.hypot(q.place.x - x, q.place.z - z) < 180 &&
+        deckDestinationMatches(label, q.place.name));
+      const decks: { seg: Segment; x: number; z: number; y: number; score: number }[] = [];
+      for (const tile of tilesNear(x, z, 240)) for (const seg of tile.segments) {
+        const c = closestOnSegment(x, z, seg.ax, seg.az, seg.bx, seg.bz);
+        const y = seg.ay + (seg.by - seg.ay) * c.t + 0.1;
+        if (y <= 3.2) continue;
+        const ped = PED_CLASSES.has(seg.cls);
+        const named = deckDestinationMatches(label, seg.name);
+        if (!ped && !seg.bridge) continue;
+        if (named ? c.dist > 70 : !(bridgePlace && ped && c.dist <= 40)) continue;
+        decks.push({ seg, x: c.x, z: c.z, y, score: c.dist + (ped ? 0 : 1000) + (named ? 0 : 40) });
+      }
+      decks.sort((a, b) => a.score - b.score);
+      for (const deck of decks.slice(0, 24)) {
+        const dx = deck.seg.bx - deck.seg.ax, dz = deck.seg.bz - deck.seg.az;
+        const len = Math.hypot(dx, dz);
+        if (len < 1) continue;
+        const ux = dx / len, uz = dz / len, nx = -uz, nz = ux;
+        const offsets = PED_CLASSES.has(deck.seg.cls)
+          ? [0, 0.7, -0.7]
+          : [deck.seg.width / 2 - 1.2, -(deck.seg.width / 2 - 1.2), 0];
+        for (const shift of [0, 6, -6, 14, -14, 26, -26]) for (const off of offsets) {
+          const px = deck.x + ux * shift + nx * off;
+          const pz = deck.z + uz * shift + nz * off;
+          const surface = surfaceAt(px, pz, deck.y);
+          if (!surface?.seg || surface.y <= 3.2 || Math.abs(surface.y - deck.y) > 3) continue;
+          if (!clear(px, pz, surface.y)) continue;
+          const look = Math.atan2(ux, uz);
+          return { x: px, z: pz, y: surface.y, camYaw: look + Math.PI, facing: look };
+        }
+      }
+    }
+    // A major landmark with a signed portal lands at that portal. This
+    // has to outrank allocated storefronts and geocoder centroids: the
+    // Empire State Building had a tower model but no known-place entry,
+    // no door and no arrival, so searching it could leave the player on
+    // West 32nd with a Bank of Hope pill and nothing to follow. Names
+    // are judged by the label (a hotel whose detail mentions a landmark
+    // stays a hotel); 350 Fifth is the one address that is the building.
+    {
+      const flat = (v: string) => v.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+      const askedLabel = flat(label), askedAll = flat(destination);
+      const kind = /\bempire state\b/.test(askedLabel) || /\b350 (fifth|5th)\b/.test(askedAll) ? "empire"
+        : /\bgrand central\b/.test(askedLabel) ? "grand-central"
+        : /\b(penn|pennsylvania) station\b/.test(askedLabel) ? "penn"
+        : /\b(madison square garden|msg)\b/.test(askedLabel) ? "msg"
+        : /\b(hayden planetarium|rose center)\b/.test(askedLabel) ? "hayden"
+        : /\b(american museum of natural history|museum of natural history|natural history museum|amnh)\b/.test(askedLabel) ? "amnh" : null;
+      if (kind) {
+        snapLandmarkDoors(true);
+        const door = LANDMARK_INTERIORS.filter((d) => d.kind === kind &&
+            Math.hypot(d.cx - x, d.cz - z) < 300)
+          .sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z))[0];
+        if (door) for (const out of [10, 8, 12, 6, 14, 4.5]) for (const side of [0, 2, -2, 4, -4]) {
+          const px = door.x + door.nx * out + door.nz * side;
+          const pz = door.z + door.nz * out - door.nx * side;
+          if (!clear(px, pz, 0)) continue;
+          const look = Math.atan2(door.x - px, door.z - pz);
+          return { x: px, z: pz, y: surfaceAt(px, pz, 0)?.y ?? 0.1, camYaw: look + Math.PI, facing: look };
+        }
+      }
+    }
     // A named place or street address lands at the entrance that was
     // actually allocated for it, facing its sign — not on the avenue
     // around the corner because that road outranked its own street.
@@ -28682,13 +32021,23 @@ export function createGame(
       const wanted = norm(destination);
       const matches = tilesNear(x,z,SEAM_REACH+180).flatMap((t)=>t.places).map((q)=>{
         const name=norm(q.place.name), addr=norm(q.place.address), d=Math.hypot(q.place.x-x,q.place.z-z);
-        const score=(name && wanted.includes(name)?0:1000)+(addr && wanted.includes(addr)?-500:0)+d;
+        // Longest matched name first: the park that borrowed a bridge\u2019s name outranks the bridge place beside it.
+        const score=(name && wanted.includes(name)?-name.length*20:1000)+(addr && wanted.includes(addr)?-500:0)+d;
         return {q,d,score,hit:(!!name&&wanted.includes(name))||(!!addr&&wanted.includes(addr))};
       }).filter((m)=>m.hit&&m.d<180).sort((a,b)=>a.score-b.score);
       const m=matches[0];
-      if (m) for (const out of [7.5,6,9,4.5,11]) for (const side of [0,2,-2,4,-4]) {
+      if (m) for (const out of [7.5,6,9,4.5,11,3.2,13]) for (const side of [0,2,-2,4,-4,7,-7]) {
         const px=m.q.x+m.q.nx*out+m.q.nz*side, pz=m.q.z+m.q.nz*out-m.q.nx*side;
         if (!clear(px,pz,0)) continue;
+        const look=Math.atan2(m.q.x-px,m.q.z-pz);
+        return {x:px,z:pz,y:surfaceAt(px,pz,0)?.y??0,camYaw:look+Math.PI,facing:look};
+      }
+      // A big collider or a wet reading must not send a named arrival
+      // to a generic road point down the block: standing in front of
+      // the door, outside every building, always beats that.
+      if (m) for (const out of [5,7,3.5,9,12]) for (const side of [0,3,-3,6,-6]) {
+        const px=m.q.x+m.q.nx*out+m.q.nz*side, pz=m.q.z+m.q.nz*out-m.q.nx*side;
+        if (!loadedAt(px,pz) || buildingAt(px,pz)) continue;
         const look=Math.atan2(m.q.x-px,m.q.z-pz);
         return {x:px,z:pz,y:surfaceAt(px,pz,0)?.y??0,camYaw:look+Math.PI,facing:look};
       }
@@ -28798,94 +32147,165 @@ export function createGame(
     return { x: point.x, z: point.z, y: point.y, camYaw: look + Math.PI, facing: look };
   };
 
-  const teleport = async (x: number, z: number, signal?: AbortSignal, destination = ""): Promise<boolean> => {
-    if (progress.wanted >= 1) { say("Wanted — escape in the city. No quick travel."); return false; }
-    seatState = null; handholdState = null; roofRide = null;
+  const teleport = async (x: number, z: number, signal?: AbortSignal, destination: string | TravelDestination = "", restore = false, restoreY?: number): Promise<boolean> => {
+    if (!restore && progress.wanted >= 1) { say("Wanted — escape in the city. No quick travel."); return false; }
     const t = tileAt(x, z);
     if (!inRegion(t.tx, t.tz)) return false;
-    const key = tileKey(t.tx, t.tz);
-    if (!tiles.has(key)) {
-      let data = tileCache.get(key) ?? null;
-      if (!data && options.fetchTile) {
+    const generation = ++teleportGeneration;
+    teleportInFlight++;
+    const superseded = () => disposed || generation !== teleportGeneration || !!signal?.aborted;
+    try {
+      // What the trip was agreed under. The fetch can take a minute, and
+      // the city does not hold still for it: a wanted level, a bust or a
+      // death (setbackT jumps back up), or climbing into a car meanwhile
+      // all cancel the arrival instead of placing the player anyway. A
+      // square-one respawn starts inside its own setback, so only a NEW
+      // one counts; driving at the start keeps the old behavior of
+      // stepping out on arrival.
+      const setback0 = setbackT;
+      const driving0 = !!driving;
+      const invalidated = () => !restore &&
+        (progress.wanted >= 1 || setbackT > setback0 + 0.01 || (!!driving && !driving0));
+      seatState = null; handholdState = null; roofRide = null;
+      const key = tileKey(t.tx, t.tz);
+      if (!tiles.has(key)) {
+        let data = tileCache.get(key) ?? null;
+        if (!data && options.fetchTile) {
+          try {
+            data = await options.fetchTile(t.tx, t.tz);
+          } catch {
+            data = null;
+          }
+        }
+        if (superseded()) return false;
+        if (!data) { say("Couldn't load that neighborhood — try again in a moment."); return false; }
+        if (invalidated()) return false;
+        tileCache.set(key, data);
+        fetchStrikes.delete(key);
+        retryAt.delete(key);
+        // Build it in slices between frames — a dense tile is real work, and
+        // the loading card should keep breathing while it happens. If the
+        // streamer already started this tile, finish its generator instead
+        // of building the same streets twice.
+        const gen = building?.key === key ? building.gen : buildTile(data);
+        if (building?.key === key) building = null;
+        // The old neighborhood stops drawing while the new one builds:
+        // loading gets the whole thread in responsive slices, instead of
+        // competing with rendering streets nobody is looking at anymore.
+        // Free the old neighborhood before the new tile exists, so a long
+        // teleport never holds two neighborhoods at once on a phone. The
+        // tile underfoot stays until arrival, in case of a cancel.
+        if (phone || lowPower) {
+          fetchQueue.length = 0;
+          buildQueue.length = 0;
+          if (building?.key !== key) cancelStreamerBuild();
+          // Even the tile underfoot, when the destination is far: keeping
+          // Times Square built while Washington Square (the heaviest tile
+          // measured) built beside it was the teleport memory peak. A
+          // cancel simply streams home ground back from cache.
+          for (const tile of [...tiles.values()]) {
+            if (rectDist(x, z, tile.data.bounds) > LOAD_RADIUS) unloadTile(tile);
+          }
+          for (const [id, sprite] of [...signCache]) {
+            scene.remove(sprite);
+            const mat = sprite.material as THREE.SpriteMaterial;
+            mat.map?.dispose(); mat.dispose(); signCache.delete(id);
+          }
+          shownSigns = [];
+          sweepSharedCaches();
+          await new Promise((resolve) => setTimeout(resolve, 150)); // let iOS reclaim before building
+          if (superseded()) { streamTimer = 1; return false; }
+          // And the old borough's touched cars: a wreck left in Manhattan
+          // is not luggage Brooklyn has to carry. Distance is measured to
+          // the destination by moving the prune's reference point first
+          // only on arrival, so here we simply cap the surplus.
+          pruneDynamicCars();
+        }
+        travelingBuilds++;
         try {
-          data = await options.fetchTile(t.tx, t.tz);
-        } catch {
-          data = null;
+          for (;;) {
+            const step = advanceBuild(gen, stepGen, phone ? 8 : 20);
+            if (step.done) {
+              if (superseded()) return false; // a newer trip owns the city now
+              if (!tiles.has(key)) installTile(step.value);
+              badTiles.delete(key);
+              break;
+            }
+            // A message channel, not a timer: timers get throttled to a
+            // second apiece whenever the browser thinks the page is in the
+            // background, which turned a few seconds of building into a
+            // loading card that never finished.
+            await yieldThread();
+            if (superseded()) {
+              // Cancelled: nobody moves, and the half-built streets are
+              // closed down and their caches reclaimed, not left for the
+              // next unload to notice.
+              try { gen.return(undefined as never); } catch { /* already closed */ }
+              sweepSharedCaches();
+              return false;
+            }
+          }
+        } catch (error) {
+          // The destination tile is malformed: nobody moves, the tile is
+          // struck, and the render loop is released by the finally below.
+          strikeBadTile(key, error);
+          if (!superseded()) say("Couldn't load that neighborhood — try again in a moment.");
+          return false;
+        } finally {
+          travelingBuilds = Math.max(0, travelingBuilds - 1);
         }
+        if (superseded() || invalidated()) return false;
       }
-      if (!data || signal?.aborted) return false;
-      tileCache.set(key, data);
-      // Build it in slices between frames — a dense tile is real work, and
-      // the loading card should keep breathing while it happens. If the
-      // streamer already started this tile, finish its generator instead
-      // of building the same streets twice.
-      const gen = building?.key === key ? building.gen : buildTile(data);
-      if (building?.key === key) building = null;
-      // The old neighborhood stops drawing while the new one builds:
-      // loading gets the whole thread in responsive slices, instead of
-      // competing with rendering streets nobody is looking at anymore.
-      // Free the old neighborhood before the new tile exists, so a long
-      // teleport never holds two neighborhoods at once on a phone. The
-      // tile underfoot stays until arrival, in case of a cancel.
-      if (phone || lowPower) {
-        const here = tileAt(pos.x, pos.z);
-        fetchQueue.length = 0;
-        buildQueue.length = 0;
-        for (const tile of [...tiles.values()]) {
-          if (tile.tx === here.tx && tile.tz === here.tz) continue;
-          if (rectDist(x, z, tile.data.bounds) > LOAD_RADIUS) unloadTile(tile);
-        }
-        // And the old borough's touched cars: a wreck left in Manhattan
-        // is not luggage Brooklyn has to carry. Distance is measured to
-        // the destination by moving the prune's reference point first
-        // only on arrival, so here we simply cap the surplus.
-        pruneDynamicCars();
+      // The old neighborhood goes; queues re-form around the new one. The
+      // crowd and traffic pools recycle themselves by distance, so the new
+      // streets are alive within a breath.
+      fetchQueue.length = 0;
+      buildQueue.length = 0;
+      for (const tile of [...tiles.values()]) {
+        if (tile.key !== key && rectDist(x, z, tile.data.bounds) > LOAD_RADIUS + (phone ? 110 : 330)) unloadTile(tile);
       }
-      travelingBuild = true;
-      try {
-        let step = stepGen(gen);
-        while (!step.done) {
-          const t0 = performance.now();
-          while (!step.done && performance.now() - t0 < (phone ? 12 : 20)) step = stepGen(gen);
-          // A message channel, not a timer: timers get throttled to a
-          // second apiece whenever the browser thinks the page is in the
-          // background, which turned a few seconds of building into a
-          // loading card that never finished.
-          if (!step.done) await yieldThread();
-          if (signal?.aborted) return false; // cancelled: nobody moves
-        }
-        if (!tiles.has(key)) installTile(step.value);
-      } finally {
-        travelingBuild = false;
-      }
+      if (superseded() || invalidated()) return false;
+      // A refreshed phone session restores the deck, ramp or roof it
+      // was actually on when that exact surface still exists. Ordinary
+      // arrival logic is the fallback, not the first answer: it quite
+      // reasonably sends an address under a bridge to the street.
+      const exact = restore && restoreY != null && Number.isFinite(restoreY)
+        ? sameLevelSurface(x, z, restoreY, false, 1.6) : null;
+      const clear = exact && (exact.y > 4 || !buildingAt(x, z))
+        ? { x, z, y: exact.y, camYaw, facing }
+        : arrivalPoint(x, z, destination);
+      placePlayer(clear.x, clear.z, clear.camYaw, clear.y); safeLanding();
+      facing = clear.facing;
+      camPitch = 0.21;
+      // Arrival starts from the player's own zoom, not the last
+      // street's collision memory: a blocked distance carried across
+      // a teleport crept back out over the new address (2026-12-17).
+      // The first frame's wall test still pulls in at once if the new
+      // street is narrower than the zoom.
+      camDistShown = camDist;
+      exteriorCamera.distance = camDist;
+      exteriorCamera.clearFor = 0;
+      exteriorCamera.blocked = false;
+      exteriorCamera.lastWant = undefined;
+      exteriorCamera.lastView = undefined;
+      playerVel.x = 0;
+      playerVel.z = 0;
+      // Arrival is a borough transition: far touched cars are disposed
+      // now, not whenever the streamer next ticks.
+      pruneDynamicCars();
+      refreshSigns(pos.x, pos.z);
+      streamTimer = 1;
+      return true;
+    } finally {
+      teleportInFlight = Math.max(0, teleportInFlight - 1);
     }
-    // The old neighborhood goes; queues re-form around the new one. The
-    // crowd and traffic pools recycle themselves by distance, so the new
-    // streets are alive within a breath.
-    fetchQueue.length = 0;
-    buildQueue.length = 0;
-    for (const tile of [...tiles.values()]) {
-      if (tile.key !== key && rectDist(x, z, tile.data.bounds) > LOAD_RADIUS + (phone ? 110 : 330)) unloadTile(tile);
-    }
-    const clear = arrivalPoint(x, z, destination);
-    placePlayer(clear.x, clear.z, clear.camYaw, clear.y); safeLanding();
-    facing = clear.facing;
-    camPitch = 0.21;
-    playerVel.x = 0;
-    playerVel.z = 0;
-    // Arrival is a borough transition: far touched cars are disposed
-    // now, not whenever the streamer next ticks.
-    pruneDynamicCars();
-    refreshSigns(pos.x, pos.z);
-    streamTimer = 1;
-    return true;
   };
 
   // --- input: every pointer tracked by its own ID --------------------------------
   const el = renderer.domElement;
-  // The canvas must be able to own the keyboard: clicking back into the
-  // game after typing elsewhere left focus outside it until a UI button
-  // was clicked — the canvas never asked.
+  // The canvas must be able to own the keyboard. Inside the Muse shell,
+  // clicking back into the game pane after typing in chat left focus in
+  // the chat until a UI button was clicked — the canvas never asked.
   el.tabIndex = -1;
   el.style.outline = "none";
   const focusGame = () => {
@@ -28944,13 +32364,21 @@ export function createGame(
   const onKeyUp = (e: KeyboardEvent) => { keys.delete(e.code); keyUntil.delete(e.code); };
   window.addEventListener("keydown", onKeyDown);
   window.addEventListener("keyup", onKeyUp);
-  let lookPointer: { id: number; x: number; y: number } | null = null;
+  /** Canvas pointers only: the joystick, buttons and panels are separate
+   * DOM, so a pinch here can never fight them. The bookkeeping is pure
+   * in touchCamera.ts, with the watchdog this family was missing: one
+   * touch iOS interrupted without a pointerup used to leave a ghost
+   * finger in the map, and every fresh single finger after it pinched
+   * against the ghost — zoom only, rotation done for, noticed twice
+   * deep into a phone session while holding a trash can. Held items
+   * never touch input; a long session was the real ingredient. */
+  const cameraTouch = newCameraTouch();
   /** No input may latch: a blur, a hidden page or a cancelled touch
    * clears keys, look-drag and every held control at once. */
   const resetGameInput = () => {
     keys.clear();
     keyUntil.clear();
-    lookPointer = null;
+    resetCameraTouch(cameraTouch);
     joystick.x = 0;
     joystick.y = 0;
     // RUN is a toggle the UI owns, not a held touch: clearing it here
@@ -28967,32 +32395,55 @@ export function createGame(
   window.addEventListener("focus", resetGameInput);
   window.addEventListener("pagehide", resetGameInput);
   document.addEventListener("visibilitychange", onVisibility);
+  // A primary pointerdown anywhere — joystick, button, panel, canvas —
+  // means the browser admits no other active touch, so any canvas
+  // pointer still remembered is a ghost. Capture phase, so the canvas
+  // handler below then arms the fresh finger on a clean map. This is
+  // what heals the leak even when the next gesture starts on the stick.
+  const onAnyPointerDown = (e: PointerEvent) => {
+    if (e.isPrimary) cameraPrimaryDown(cameraTouch);
+  };
+  window.addEventListener("pointerdown", onAnyPointerDown, true);
+  // Ups and cancels are heard on the window too, wherever they land.
+  const onAnyPointerEnd = (e: PointerEvent) => cameraPointerEnd(cameraTouch, e.pointerId);
+  window.addEventListener("pointerup", onAnyPointerEnd, true);
+  window.addEventListener("pointercancel", onAnyPointerEnd, true);
+  const cameraWatchdogTimer = window.setInterval(() => {
+    cameraWatchdog(cameraTouch, (id) => {
+      try { return el.hasPointerCapture(id); } catch { return false; }
+    });
+  }, 450);
 
   const onPointerDown = (e: PointerEvent) => {
     if (started) audio.unlock();
     // Clicking the game means playing the game: keyboard included.
     focusGame();
     e.preventDefault();
-    // A fresh touch always wins over a stale one iOS forgot to cancel.
-    lookPointer = { id: e.pointerId, x: e.clientX, y: e.clientY };
-    try { el.setPointerCapture(e.pointerId); } catch { /* ID check is the guard */ }
+    let captured = false;
+    try { el.setPointerCapture(e.pointerId); captured = el.hasPointerCapture(e.pointerId); }
+    catch { /* the primary and buttons reconciliations still guard */ }
+    cameraPointerDown(cameraTouch,
+      { id: e.pointerId, x: e.clientX, y: e.clientY, captured }, camDist);
   };
   const onPointerMove = (e: PointerEvent) => {
-    if (!lookPointer || lookPointer.id !== e.pointerId) return;
-    const dx = e.clientX - lookPointer.x;
-    const dy = e.clientY - lookPointer.y;
-    lookPointer.x = e.clientX;
-    lookPointer.y = e.clientY;
-    camYaw -= dx * 0.0052;
-    camPitch = Math.max(0.04, Math.min(1.15, camPitch + dy * 0.004));
+    const action = cameraPointerMove(cameraTouch, e.pointerId, e.clientX, e.clientY, e.buttons);
+    if (!action) return;
+    if (action.kind === "pinch") {
+      setCameraDistance(pinchCameraDistance(action.startDistance, action.startSpread, action.spread));
+    } else {
+      camYaw -= action.dx * 0.0052;
+      camPitch = Math.max(0.04, Math.min(1.15, camPitch + action.dy * 0.004));
+    }
     lookHoldUntil = performance.now() + 2600;
   };
-  const onPointerEnd = (e: PointerEvent) => {
-    if (lookPointer?.id === e.pointerId) lookPointer = null;
-  };
+  const onPointerEnd = (e: PointerEvent) => cameraPointerEnd(cameraTouch, e.pointerId);
+  // Proportional to the reported delta, never the sign alone: a
+  // MacBook trackpad's momentum tail used to zoom a full notch per
+  // shrinking event until the endpoint (cameraStability.ts).
+  const wheelZoom = newWheelZoomState();
   const onWheel = (e: WheelEvent) => {
     e.preventDefault();
-    camDist = Math.max(6, Math.min(24, camDist + Math.sign(e.deltaY) * 1.6));
+    setCameraDistance(wheelCameraDistance(wheelZoom, camDist, e, performance.now()));
   };
   el.addEventListener("pointerdown", onPointerDown);
   el.addEventListener("pointermove", onPointerMove);
@@ -29001,9 +32452,27 @@ export function createGame(
   el.addEventListener("lostpointercapture", onPointerEnd);
   el.addEventListener("wheel", onWheel, { passive: false });
 
-  const resize = () => {
+  // A drawing-buffer realloc clears the canvas, so when it happens is
+  // the whole flicker story: the ResizeObserver fired on every drag
+  // callback, and the quality governor called setPixelRatio (which
+  // reallocs inside three.js) right after rendering — both could hand
+  // the compositor a blank canvas for a frame. Now every size or pixel
+  // change only marks a pending resize, applied once at the start of a
+  // frame that will actually render, coalescing a whole drag to the
+  // latest size and never presenting an empty buffer.
+  let pendingResize = false;
+  let appliedW = 0, appliedH = 0, appliedPixelRatio = 0;
+  const resize = () => { pendingResize = true; };
+  const applyResize = () => {
+    pendingResize = false;
+    // No WebGL drawing-buffer realloc under a phone keyboard/panel; the
+    // real size is applied when the panel closes.
+    if ((phone || lowPower) && uiHold) return;
     const w = container.clientWidth || 1;
     const h = container.clientHeight || 1;
+    if (w === appliedW && h === appliedH && pixelRatio === appliedPixelRatio) return;
+    appliedW = w; appliedH = h; appliedPixelRatio = pixelRatio;
+    renderer.setPixelRatio(pixelRatio);
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.fov = camera.aspect < 0.8 ? 68 : 58;
@@ -29011,7 +32480,7 @@ export function createGame(
   };
   const observer = new ResizeObserver(resize);
   observer.observe(container);
-  resize();
+  applyResize();
 
   // --- light modes, applied to every built tile and remembered for new ones ----
   const applyMaterials = (next: LightMode, lampsOn: boolean, windowGlow = 1) => {
@@ -29144,6 +32613,7 @@ export function createGame(
   let frameEma = 16;
   let intervalMs = 16.7;
   let qualityTimer = 0;
+  let recoveryTimer = 0;
   refreshSigns(pos.x, pos.z);
 
   const forwardSpeed = (car: CarBody) => car.vx * Math.sin(car.rot) + car.vz * Math.cos(car.rot);
@@ -29183,23 +32653,32 @@ export function createGame(
       stuck: !!driving && stuckTimer > 2.2,
       clock: newYorkClock().label,
       timeMode,
-      transit: transitHud(),
+      transit: (() => {
+        const card = downState ? null : transitHud();
+        if (!card) return null;
+        const seen = new Set<string>();
+        return { ...card, actions: card.actions.filter((a) =>
+          seen.has(a.id) ? false : (seen.add(a.id), true)) };
+      })(),
       perf: { ...perf },
       progress: cloneProgress(),
-      notice, setback,
+      notice, setback, setbackDetail,
       fare: fareState ? { phase: fareState.phase, label: fareState.label, seconds: Math.max(0, fareState.seconds), dist: Math.hypot(fareState.x - pos.x, fareState.z - pos.z), x: fareState.x, z: fareState.z }
         : deliveryState ? { phase: "delivery" as const, label: `${deliveryState.label} · $${deliveryState.pay}`, seconds: Math.max(0, deliveryState.seconds), dist: Math.hypot(deliveryState.x - pos.x, deliveryState.z - pos.z), x: deliveryState.x, z: deliveryState.z } : null,
-      swimming, swimEnergy,
+      swimming, swimEnergy, sickSeconds: Math.ceil(impairment.sickT),
       controls: {
-        move: ballparkMoment?.kind !== "bases" && !driving && !wheelRide && transitState?.kind !== "tram" && cycloneRide?.phase !== "riding" && cycloneRide?.phase !== "boarding",
-        fight: !driving && !cycloneRide && !wheelRide,
-        jump: !driving && !cycloneRide && !wheelRide && !swimming,
-        run: !driving && !cycloneRide && transitState?.kind !== "tram",
+        move: !downState && ballparkMoment?.kind !== "bases" && !driving && !wheelRide && transitState?.kind !== "tram" && cycloneRide?.phase !== "riding" && cycloneRide?.phase !== "boarding",
+        fight: !downState && !driving && !cycloneRide && !wheelRide,
+        jump: !downState && !driving && !cycloneRide && !wheelRide && !swimming,
+        run: !downState && !driving && !cycloneRide && transitState?.kind !== "tram",
       },
       season: { mode: seasonMode, theme: seasonTheme() },
       fair: (() => { const f = fairToday(); return { name: f.name, x: fairCenter?.x ?? f.x, z: fairCenter?.z ?? f.z, active: f.active }; })(),
       radio: driving && !driving.vehicleType && radioStation >= 0 ? RADIO_NAMES[radioStation] ?? null : null,
       opportunity: nearestOpportunity(),
+      enclosed: !!interiorState || transitState?.kind === "station" || transitState?.kind === "train",
+      restorable: !interiorState && !transitState && !cycloneRide && !wheelRide &&
+        !swimming && !climbState && !downState,
     });
   };
   sendHud();
@@ -29209,10 +32688,18 @@ export function createGame(
     const frameStart = performance.now();
     try {
       const now = frameStart;
-      if (travelingBuild) {
+      if (travelingBuilds > 0) {
         last = now;
         return;
       }
+      // A phone panel/keyboard owns the screen: the city behind it draws
+      // about four times a second instead of simulating and rendering a
+      // full Midtown frame under the panel mount that refreshed the pane.
+      if ((phone || lowPower) && uiHold) {
+        if (now - uiFrameAt < 240) { last = now; return; }
+        uiFrameAt = now;
+      }
+      if (pendingResize) applyResize(); // this frame renders, so the cleared buffer is never presented
       intervalMs = now - last;
       const dt = Math.min(0.05, Math.max(0.001, intervalMs / 1000));
       last = now;
@@ -29220,7 +32707,10 @@ export function createGame(
       impairment.alcohol = Math.max(0, impairment.alcohol - dt / 240);
       impairment.weed = Math.max(0, impairment.weed - dt / 300);
       impairment.nicotine = Math.max(0, impairment.nicotine - dt / 75);
-      impairment.sickT = Math.max(0, impairment.sickT - dt * (seatState ? 2.5 : 1));
+      if (impairment.sickT > 0) {
+        impairment.sickT = Math.max(0, impairment.sickT - dt * (seatState ? 2.5 : 1));
+        if (impairment.sickT === 0) say("Your stomach settles. New York forgives you this time.", 3.4);
+      }
       if (driving && impairmentLevel() > 0.45 && Math.hypot(driving.vx, driving.vz) > 4 && !impairment.warnedDriving) {
         impairment.warnedDriving = true;
         addWanted(1.2, "impaired driving");
@@ -29231,13 +32721,13 @@ export function createGame(
         liveTimer += dt;
         if (liveTimer > 20) { liveTimer = 0; applyLive(); }
       }
-      streamingPaused = !!interiorState || transitState?.kind === "station" || now < streamingHoldUntil;
+      streamingPaused = !!interiorState || transitState?.kind === "station" || now < streamingHoldUntil || teleportInFlight > 0 || ((phone || lowPower) && uiHold);
       if (!streamingPaused) updateStreaming(dt);
       if (!started && !reduced) camYaw += dt * 0.07;
 
       const prevX = pos.x, prevZ = pos.z;
-      let ix = joystick.x, iy = joystick.y;
-      if (started) {
+      let ix = downState ? 0 : joystick.x, iy = downState ? 0 : joystick.y;
+      if (started && !downState) {
         if (keyActive("KeyW") || keyActive("ArrowUp")) iy -= 1;
         if (keyActive("KeyS") || keyActive("ArrowDown")) iy += 1;
         if (keyActive("KeyA") || keyActive("ArrowLeft")) ix -= 1;
@@ -29264,6 +32754,14 @@ export function createGame(
         const dir = viewYaw - angle + (reduced ? 0 : Math.sin(elapsed * 1.6) * 0.16 * buzz + Math.sin(elapsed * 4.3) * 0.05 * buzz);
         const vx = -Math.sin(dir), vz = -Math.cos(dir);
         targetSpeed = (swimming ? (running ? 3.7 : 2.7) : running ? 8.6 : 4.3) * mag * (1 - Math.min(0.32, buzz * 0.18)) * (impairment.sickT > 0 ? 0.72 : 1);
+        // Ankle-deep fountain or pool water: slower feet and a splash,
+        // never the swim clock. The Unisphere is a fountain, not the
+        // East River.
+        if (!swimming && !interiorState && !transitState && groundY < 3.2 && pos.y <= 0.05 && shallowWaterAt(pos.x, pos.z)) {
+          targetSpeed *= 0.55;
+          wadeSplashT -= dt;
+          if (wadeSplashT <= 0) { wadeSplashT = 0.42; audio.splash(); }
+        }
         if (interiorState || transitState?.kind === "station" || transitState?.kind === "train" || transitState?.kind === "bus" || transitState?.kind === "ferry") {
           if (interiorState) moveInInterior(vx, vz, dt, targetSpeed);
           else if (transitState?.kind === "ferry") moveInFerry(vx, vz, dt, targetSpeed);
@@ -29407,6 +32905,16 @@ export function createGame(
         else footStuckT = Math.max(0, footStuckT - dt * 2);
         if (footStuckT > 2.1 && footStuckCool <= 0) { recoverFootStuck(); footStuckT = 0; footStuckCool = 4; }
       }
+      // The universal finite guard, after every system that assigns
+      // groundY or the player position directly (decks, trains, ferries,
+      // rides, cars) and before the camera reads them: one NaN must cost
+      // a frame of last frame's ground, never the session.
+      if (Number.isFinite(groundY)) groundYFallback = groundY;
+      else groundY = groundYFallback;
+      if (!Number.isFinite(pos.x)) pos.x = Number.isFinite(prevX) ? prevX : spawn.x;
+      if (!Number.isFinite(pos.z)) pos.z = Number.isFinite(prevZ) ? prevZ : spawn.z;
+      if (!Number.isFinite(pos.y)) pos.y = 0;
+      if (!Number.isFinite(vy)) vy = 0;
 
       // Stride tied to ground speed, poses eased rather than snapped:
       // takeoff, air and landing blend, and idle is breathing and a
@@ -29567,13 +33075,54 @@ export function createGame(
         camYaw += diff * Math.min(1, dt * 1.6);
       }
       const target = new THREE.Vector3(pos.x, groundY + pos.y + (driving ? 2.1 : transitState?.kind === "train" || transitState?.kind === "bus" ? 1.68 : transitState || interiorState ? 2.05 : 2.5), pos.z);
-      const wantDist = transitState?.kind === "station" ? Math.min(camDist, 4.8)
-        : transitState?.kind === "train" ? 3.6
-        : transitState?.kind === "tram" ? 5.2
-        : transitState?.kind === "ferry" ? Math.max(camDist, 13)
-        : transitState?.kind === "bus" ? 3.6
-        : interiorState ? Math.min(camDist, interiorState.h > 8 ? 10 : 6.5)
-        : cycloneRide ? 7.5 : wheelRide ? 13 : driving?.bus ? Math.max(camDist, 18) : driving?.vehicleType ? 7.5 : driving ? Math.max(camDist, 13) : camDist;
+      // Every vehicle answers the same pinch, scroll and +/- zoom as
+      // walking (cameraStability.ts): no pinned two-wheeler distance,
+      // no car/bus floor eating zoom-in.
+      camDistShown = advanceZoomDistance(camDistShown, camDist, dt);
+      const zoomDist = camDistShown;
+      const baseWantDist = transitState?.kind === "station" ? Math.min(zoomDist, 4.8)
+        : transitState?.kind === "train" ? vehicleCameraDistance("train", zoomDist)
+        : transitState?.kind === "tram" ? vehicleCameraDistance("tram", zoomDist)
+        : transitState?.kind === "ferry" ? vehicleCameraDistance("ferry", zoomDist)
+        : transitState?.kind === "bus" ? vehicleCameraDistance("transit-bus", zoomDist)
+        : interiorState ? Math.min(zoomDist, interiorState.h > 8 ? 10 : 6.5)
+        : cycloneRide ? vehicleCameraDistance("cyclone", zoomDist)
+        : wheelRide ? vehicleCameraDistance("wheel", zoomDist)
+        : driving?.bus ? vehicleCameraDistance("bus", zoomDist)
+        : driving?.vehicleType ? vehicleCameraDistance("two-wheeler", zoomDist)
+        : driving ? vehicleCameraDistance("car", zoomDist) : zoomDist;
+      let wantDist = baseWantDist;
+      if (downState) {
+        // Slow push-in and orbit on the body, never a snap to a new city.
+        camYaw += dt * 0.22; camPitch += (0.34 - camPitch) * Math.min(1, dt * 2);
+        target.y = groundY + pos.y + 0.75;
+        wantDist = 6.8;
+      }
+      if (climbCamera) {
+        const goal = climbState ? 1 : 0;
+        climbCamera.blend += THREE.MathUtils.clamp(
+          goal - climbCamera.blend, -dt / 0.95, dt / 0.7);
+        if (!climbState && climbCamera.blend <= 0.001) climbCamera = null;
+        else {
+          const ease = climbCamera.blend * climbCamera.blend * (3 - 2 * climbCamera.blend);
+          const esc = climbCamera.esc;
+          if (climbState && performance.now() > lookHoldUntil) {
+            const k = 1 - Math.exp(-dt * 2.5);
+            camYaw += angleDiff(climbCamera.yaw, camYaw) * k;
+            camPitch += (climbCamera.pitch - camPitch) * k;
+          }
+          // Frame the person on the iron, not the whole tower: the anchor
+          // stays mostly with the player and leans toward the escape's
+          // centre, so switchbacks do not swing the view, while the
+          // lower target keeps player, balconies and landing together.
+          target.x += (esc.x - pos.x) * 0.3 * ease;
+          target.z += (esc.z - pos.z) * 0.3 * ease;
+          target.y += (groundY + pos.y + 1.55 - target.y) * ease;
+          const climbDist = climbFramingDistance(Math.min(18, Math.max(13.5,
+            11.5 + esc.width * 0.55 + (camera.aspect < 0.8 ? 2.2 : 0))), zoomDist);
+          wantDist += (climbDist - baseWantDist) * ease;
+        }
+      }
       let dist = wantDist;
       if (!transitState && !interiorState && !cycloneRide) {
         // Continuous camera collision. Discrete 0.6 m samples popped the
@@ -29595,10 +33144,10 @@ export function createGame(
             }
           }
         }
-        const blocked = (d: number) => {
-          const cx = pos.x + Math.sin(camYaw) * Math.cos(camPitch) * d;
-          const cz = pos.z + Math.cos(camYaw) * Math.cos(camPitch) * d;
-          const cy = target.y + Math.sin(camPitch) * d;
+        const blocked = (d: number, yaw = camYaw, pitch = camPitch) => {
+          const cx = pos.x + Math.sin(yaw) * Math.cos(pitch) * d;
+          const cz = pos.z + Math.cos(yaw) * Math.cos(pitch) * d;
+          const cy = target.y + Math.sin(pitch) * d;
           const hit = buildingAt(cx, cz);
           if (hit && cy < hit.height) return true;
           // Decks are geometry too: arriving beside Macombs Dam put the
@@ -29609,27 +33158,76 @@ export function createGame(
               const c = closestOnSegment(cx, cz, seg.ax, seg.az, seg.bx, seg.bz);
               if (c.dist > seg.width / 2 + 0.4) continue;
               const deckY = seg.ay + (seg.by - seg.ay) * c.t;
-              if (cy > deckY - 1.6 && cy < deckY + 1.3) return true;
+              if (cy <= deckY - 1.6 || cy >= deckY + 1.3) continue;
+              // The deck under the player's own feet is not a camera
+              // wall. Death/busted framing lowers the target enough
+              // that the walkway itself used to block the first sample
+              // and crush the view to minimum distance.
+              const own = closestOnSegment(pos.x, pos.z, seg.ax, seg.az, seg.bx, seg.bz);
+              const ownY = seg.ay + (seg.by - seg.ay) * own.t;
+              if (own.dist <= seg.width / 2 + 0.55 && sameLevel(ownY, groundY, 1.8)) continue;
+              return true;
             }
           }
-          return blockers.some((b) => cy > b.y - 0.3 && cy < b.h && Math.hypot(b.x - cx, b.z - cz) < b.r + 0.22);
+          return false;
         };
-        let desired = wantDist;
-        let prev = 0.35;
-        for (let d = 0.65; d <= wantDist + 0.001; d += phone || lowPower ? 0.45 : 0.3) {
-          if (blocked(d)) {
-            let lo = prev, hi = d;
-            for (let k = 0; k < (phone || lowPower ? 5 : 7); k++) { const mid = (lo + hi) / 2; if (blocked(mid)) hi = mid; else lo = mid; }
-            desired = Math.max(0.4, lo - 0.3);
-            break;
+        const clearDistance = (yaw: number, pitch: number, step: number) => {
+          let clear = wantDist;
+          let prev = 0.35;
+          for (let d = 0.65; d <= wantDist + 0.001; d += step) {
+            if (blocked(d, yaw, pitch)) {
+              let lo = prev, hi = d;
+              for (let k = 0; k < (phone || lowPower ? 5 : 7); k++) {
+                const mid = (lo + hi) / 2;
+                if (blocked(mid, yaw, pitch)) hi = mid; else lo = mid;
+              }
+              clear = Math.max(0.4, lo - 0.3);
+              break;
+            }
+            prev = d;
           }
-          prev = d;
+          // Thin things are not sampled. A pole or tree between two
+          // 0.45 m phone samples used to appear and disappear as the
+          // player moved, snapping the camera in and letting it hunt
+          // back out. Cylinders have an exact ray intersection; use it.
+          for (const blocker of blockers) {
+            const hit = rayBlockerDistance(pos.x, pos.z, target.y, yaw, pitch, blocker);
+            if (hit != null) clear = Math.min(clear, Math.max(0.4, hit - 0.3));
+          }
+          return Math.max(0.4, Math.min(wantDist, clear));
+        };
+        if (climbState && climbCamera && performance.now() > lookHoldUntil) {
+          climbCamera.solveT -= dt;
+          if (climbCamera.solveT <= 0) {
+            // Collision-aware, but throttled: a tree, pole or neighbouring
+            // facade on one ray should move the climb to another outward
+            // three-quarter view, not pull it into the player's shoulder.
+            // Continuity is scored too, so the camera does not flip sides
+            // every time two angles are both clear.
+            climbCamera.solveT = 0.35;
+            const outward = Math.atan2(climbCamera.esc.nx, climbCamera.esc.nz);
+            let bestYaw = climbCamera.yaw;
+            let bestScore = -Infinity;
+            for (const offset of [-0.92, -0.64, -0.36, 0, 0.36, 0.64, 0.92]) {
+              const yaw = outward + offset;
+              const clear = clearDistance(yaw, climbCamera.pitch, 0.8);
+              const score = Math.min(clear, wantDist)
+                - Math.abs(angleDiff(yaw, climbCamera.yaw)) * 1.7
+                - Math.abs(Math.abs(offset) - 0.55) * 1.1;
+              if (score > bestScore) { bestScore = score; bestYaw = yaw; }
+            }
+            climbCamera.yaw = bestYaw;
+          }
         }
-        if (desired < camDistNow) camDistNow = desired; // never linger inside a facade
-        else camDistNow = Math.min(desired, camDistNow + (desired - camDistNow) * (1 - Math.exp(-dt * 2.4)) + dt * 0.4);
-        dist = Math.min(camDistNow, wantDist);
+        const desired = clearDistance(camYaw, camPitch, phone || lowPower ? 0.45 : 0.3);
+        // Immediate pull-in, debounced release: a facade corner that
+        // alternates between wall and open street no longer pumps the
+        // view in and out while the player is actively moving.
+        dist = Math.min(stableExteriorDistance(exteriorCamera, desired, dt, wantDist, { yaw: camYaw, pitch: camPitch, x: pos.x, z: pos.z }), wantDist);
       } else {
-        camDistNow = wantDist;
+        exteriorCamera.distance = wantDist;
+        exteriorCamera.clearFor = 0;
+        exteriorCamera.blocked = false;
       }
       shake *= Math.exp(-dt * 7);
       const shakeX = reduced ? 0 : Math.sin(elapsed * 79) * shake * 0.22;
@@ -29667,6 +33265,15 @@ export function createGame(
           // Keep camera near player along flight and below sloped ceiling at
           // its own u; fixed ceiling height put it inside gray slab.
           cu = THREE.MathUtils.clamp(cu, st.u - 3.4, st.u + 3.4);
+          if (onStair && performance.now() > lookHoldUntil && Math.abs(cu - st.u) < 2.4) {
+            // A side-on orbit in a 1.4 m shaft is all wall. Slide along
+            // the flight itself, toward the side the orbit already chose
+            // (or the roomier side when it chose neither), still inside
+            // the shaft and under its sloped ceiling.
+            const side = Math.abs(cu - st.u) > 0.35 ? Math.sign(cu - st.u)
+              : st.u - box.u0 > box.u1 - st.u ? -1 : 1;
+            cu = THREE.MathUtils.clamp(st.u + side * 2.8, Math.max(box.u0, st.u - 3.4), Math.min(box.u1, st.u + 3.4));
+          }
           camera.position.x = vis.cx + vis.tx * cu + vis.tz * cv;
           camera.position.z = vis.cz + vis.tz * cu - vis.tx * cv;
           const stairY = onStair ? M + (THREE.MathUtils.clamp(cu,16,34)-16)/18*(P-M)
@@ -29702,13 +33309,30 @@ export function createGame(
         const st = interiorState;
         const dx = Math.sin(st.rot), dz = Math.cos(st.rot);
         const ox = camera.position.x - st.cx, oz = camera.position.z - st.cz;
-        let cu = ox * dz - oz * dx;
-        let cv = ox * dx + oz * dz;
-        cu = THREE.MathUtils.clamp(cu, -st.w / 2 + 0.5, st.w / 2 - 0.5);
-        cv = THREE.MathUtils.clamp(cv, -st.d / 2 + 0.5, st.d / 2 - 0.5);
-        camera.position.x = st.cx + dz * cu + dx * cv;
-        camera.position.z = st.cz - dx * cu + dz * cv;
-        camera.position.y = THREE.MathUtils.clamp(camera.position.y, 1.2, st.h - 0.5);
+        const desiredU = ox * dz - oz * dx;
+        const desiredV = ox * dx + oz * dz;
+        const px = pos.x - st.cx, pz = pos.z - st.cz;
+        // No memory, no slide, no side to choose: the player's orbit
+        // pulled in by the walls, at a height that belongs to the
+        // distance that survived (cameraStability.ts). The rate-limited
+        // wall slide this replaced set off sideways on the first frame
+        // of every inside place — entry is always crushed at the door —
+        // and reached 74 degrees off axis about a second later, curving
+        // a held joystick with it because movement reads the actual
+        // camera yaw. A clamp cannot flick and cannot swoop.
+        const solved = stableRoomCamera({
+          playerU: px * dz - pz * dx,
+          playerV: px * dx + pz * dz,
+          desiredU, desiredV,
+          desiredY: camera.position.y,
+          targetY: target.y,
+          u0: -st.w / 2 + 0.5, u1: st.w / 2 - 0.5,
+          v0: -st.d / 2 + 0.5, v1: st.d / 2 - 0.5,
+          y0: 1.2, y1: st.h - 0.5,
+        });
+        camera.position.x = st.cx + dz * solved.u + dx * solved.v;
+        camera.position.z = st.cz - dx * solved.u + dz * solved.v;
+        camera.position.y = solved.y;
       }
       camera.lookAt(target.x + shakeX * 0.4, target.y + shakeY * 0.4, target.z);
       if (!reduced && impairmentLevel() > 0.05) {
@@ -29817,8 +33441,13 @@ export function createGame(
       // iPhone can submit in 8 ms and still present at 30 fps, and the old
       // meter never degraded anything. Tab-switch gaps do not count.
       if (intervalMs > 0 && intervalMs < 250) frameEma = frameEma * 0.92 + intervalMs * 0.08;
-      qualityTimer += dt;
-      if (qualityTimer > (phone || lowPower ? 1.2 : 2.2) && frameEma > (phone || lowPower ? 19 : 26)) {
+      // The timer only runs while frames are actually slow. It used to run
+      // always, so after minutes of smooth play the first hitch that pushed
+      // the average over the line degraded quality instantly — and nothing
+      // ever raised it again, so one dense block left the rest of the
+      // session jagged.
+      qualityTimer = frameEma > (phone || lowPower ? 19 : 26) ? qualityTimer + dt : 0;
+      if (qualityTimer > (phone || lowPower ? 1.2 : 2.2)) {
         // Sustained slowness only: one streaming hitch must not pop the
         // pixel ratio and read as a flicker.
         qualityTimer = 0;
@@ -29828,8 +33457,7 @@ export function createGame(
           // and density always gave before pixels did.)
           perf.quality++;
           pixelRatio = 0.9;
-          renderer.setPixelRatio(pixelRatio);
-          resize();
+          resize(); // pending: reallocs at next frame's start, never blanking this one
         } else if (pedQualityCap > PED_COUNT * 0.52) {
           // Density gives first, before pixels or stability ever do.
           perf.quality++;
@@ -29839,8 +33467,7 @@ export function createGame(
         } else if (pixelRatio > 0.85) {
           perf.quality++;
           pixelRatio = Math.max(0.85, pixelRatio - 0.15);
-          renderer.setPixelRatio(pixelRatio);
-          resize();
+          resize(); // pending: reallocs at next frame's start, never blanking this one
         } else if (sun.castShadow) {
           perf.quality++;
           sun.castShadow = false; // contact shadows stay
@@ -29857,6 +33484,21 @@ export function createGame(
           densityTimer = 2.2;
         }
       }
+      // And climb back: four seconds of frames at refresh rate buys a
+      // twentieth of pixel ratio back, up to where the session started.
+      // 17.4 ms sits just over a 60 Hz interval and well under the 19 ms
+      // degrade line, so the two cannot flap; panels and teleports, whose
+      // frames prove nothing, do not count toward recovery.
+      if (pixelRatio < pixelRatioHome && frameEma < 17.4 && !uiHold && teleportInFlight === 0) {
+        recoveryTimer += dt;
+        if (recoveryTimer > 4) {
+          recoveryTimer = 0;
+          pixelRatio = Math.min(pixelRatioHome, pixelRatio + 0.05);
+          resize(); // pending: reallocs at next frame's start, never blanking this one
+        }
+      } else {
+        recoveryTimer = 0;
+      }
     } catch {
       // One bad frame never kills the walk; the next frame tries again.
     }
@@ -29866,14 +33508,26 @@ export function createGame(
   return {
     dispose: () => {
       disposed = true;
+      teleportGeneration++; // no trip arrives in a torn-down city
       cancelAnimationFrame(raf);
       observer.disconnect();
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", resetGameInput);
+      window.removeEventListener("focus", resetGameInput);
       window.removeEventListener("pagehide", resetGameInput);
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pointerdown", onAnyPointerDown, true);
+      window.removeEventListener("pointerup", onAnyPointerEnd, true);
+      window.removeEventListener("pointercancel", onAnyPointerEnd, true);
+      window.clearInterval(cameraWatchdogTimer);
+      // iOS Safari caps live WebGL contexts and audio contexts: a rebuilt
+      // game must not leave the old city's tiles, sounds or GPU context
+      // holding their seats.
+      for (const tile of [...tiles.values()]) unloadTile(tile);
+      audio.close();
       renderer.dispose();
+      renderer.forceContextLoss();
       el.remove();
     },
     start: () => {
@@ -29923,26 +33577,51 @@ export function createGame(
         const child = liveConstruction.children[0] as THREE.Object3D;
         liveConstruction.remove(child); disposeGroup(child as THREE.Group);
       }
-      const conePts: [number, number][] = [];
-      for (const work of data.construction) {
-        for (let i = 0; i + 1 < work.points.length; i++) {
-          const a = work.points[i] as [number, number], b = work.points[i+1] as [number, number];
-          const len = Math.hypot(b[0]-a[0], b[1]-a[1]); if (!len) continue;
-          const dx = (b[0]-a[0])/len, dz = (b[1]-a[1])/len;
-          for (let d = 4; d < len; d += 11) conePts.push([a[0]+dx*d-dz*3.4, a[1]+dz*d+dx*3.4]);
-        }
-      }
-      constructionCones=conePts.slice(0,240).map(([x,z])=>({x,z,y:surfaceAt(x,z,0)?.y??0,vx:0,vz:0,tilt:0,tiltV:0,dirX:1,dirZ:0,spin:0}));
-      constructionConeMesh=null;
+      // Several DOT permits commonly describe the same block. The old
+      // loop made a cone per record and sliced in feed order: live
+      // Times Square data stacked ten identical cones in one place,
+      // so pickup could appear to do nothing, and every three-minute
+      // refresh rebuilt taken cones. Segments and points are now
+      // deduplicated, the cap is spent nearest the player, a curb
+      // offset proved inside a loaded footprint returns to its mapped
+      // road, and session state survives the refresh.
+      const coneSpawns = constructionTrafficConeSpawns(
+        data.construction.flatMap((work) => work.lines), pos, 300)
+        .flatMap((spawn) => {
+          if (!buildingAt(spawn.x, spawn.z)) return [spawn];
+          return spawn.roadX != null && spawn.roadZ != null &&
+            !buildingAt(spawn.roadX, spawn.roadZ)
+            ? [{ ...spawn, x: spawn.roadX, z: spawn.roadZ }] : [];
+        })
+        .slice(0, 240);
+      constructionCones = reconcileTrafficCones(constructionConeMemory, coneSpawns,
+        (x, z) => surfaceAt(x, z, 0)?.y ?? 0);
+      constructionConeMesh = null;
       if (constructionCones.length) {
-        const cones = new THREE.InstancedMesh(new THREE.ConeGeometry(0.3, 0.8, 12),
-          new THREE.MeshStandardMaterial({ color: 0xd96a1e, roughness: 0.7 }), constructionCones.length);
+        // The shared striped cone, not a plain orange spike: these are
+        // the cones the player picks up, and the object must not change
+        // in their hand.
+        const cones = new THREE.InstancedMesh(trafficConeGeometry(),
+          shared.solid, constructionCones.length);
+        cones.castShadow = true; cones.receiveShadow = true;
         cones.frustumCulled = false; liveConstruction.add(cones); constructionConeMesh=cones; poseConstructionCones();
       }
       if (timeMode === "live") applyLive();
     },
-    setProgress: (next) => { progress = { ...next, achievements: [...next.achievements], unlocks: [...next.unlocks], inventory: { ...next.inventory }, stats: { ...next.stats } }; restoreOutfit(); refreshHeld(); sendHud(); },
+    setProgress: (next) => { progress = { ...next, achievements: [...next.achievements], unlocks: [...next.unlocks], inventory: { ...next.inventory }, stats: { ...next.stats },
+      // Deep-cloned on ingress: the game mutates memory, passport and
+      // ghost runs in place, and the caller's copy (React state, a
+      // queued save) must never change under it.
+      memory: next.memory ? Object.fromEntries(Object.entries(next.memory).map(([k, v]) => [k, { ...v }])) : undefined,
+      passport: next.passport ? { ...next.passport } : undefined,
+      ghosts: next.ghosts ? Object.fromEntries(Object.entries(next.ghosts).map(([k, v]) => [k, { seconds: v.seconds, path: [...v.path] }])) : undefined,
+    }; restoreOutfit(); refreshHeld(); sendHud(); },
     clearTransientEvents: () => { clearTransientEvents(); sendHud(); },
+    dismissNotice: (text) => {
+      // Exact match only: closing a building card must never erase a
+      // newer notice the player has not seen yet.
+      if (notice === text) { notice = null; noticeT = 0; sendHud(); }
+    },
     attack: (kind) => { attack(kind); sendHud(); },
     useItem: () => { useItem(); sendHud(); },
     throwItem: () => { throwItem(); sendHud(); },
@@ -29958,6 +33637,10 @@ export function createGame(
     resetCarToRoad: () => { const ok = resetCarToRoad(); if (ok) sendHud(); return ok; },
     focusGame,
     setSteer: (steer) => { touchSteer = steer; },
+    zoomCamera: (direction) => {
+      setCameraDistance(stepCameraDistance(camDist, direction));
+      lookHoldUntil = performance.now() + 2600;
+    },
     setPedals: (gas, brake) => { pedals.gas = gas; pedals.brake = brake; },
     setBeacon: (target) => {
       if (target) { beacon.position.set(target.x, 0, target.z); beacon.visible = true; }
@@ -29975,6 +33658,12 @@ export function createGame(
     placePlayer: (x, z, yaw) => { placePlayer(x, z, yaw); sendHud(); },
     teleport: async (x, z, signal, destination) => {
       const ok = await teleport(x, z, signal, destination);
+      if (ok) sendHud();
+      return ok;
+    },
+    setUiHold: (held) => { uiHold = held; uiFrameAt = 0; if (!held) { streamTimer = 0; resize(); } },
+    restorePlace: async (x, z, y) => {
+      const ok = await teleport(x, z, undefined, "", true, y);
       if (ok) sendHud();
       return ok;
     },
@@ -30030,6 +33719,10 @@ export function createGame(
             parkedMotorcycles: dynamicCars.filter((c) => c.vehicleType === "motorcycle").length,
             maxTrafficStuckT: Math.max(0, ...live.map((c) => c.stuckT)),
             signals: [...tiles.values()].flatMap((t) => t.trafficSignals).slice(0, 12).map((sg) => signalState(sg)),
+            fronts: [...tiles.values()].flatMap((t) => t.fronts),
+            commons: [...tiles.values()].flatMap((t) => t.data.buildings).filter((b) => b.commons).map((b) => ({ name: b.name, method: b.commons?.method, file: b.commons?.file, material: b.commons?.material, style: b.commons?.style, colour: b.commons?.colour })),
+            down: downState ? { ...downState } : null,
+            fireEscapes: [...tiles.values()].flatMap((t) => t.fireEscapes),
           };
         })(),
         signs: shownSigns.map((s) => ({
@@ -30094,6 +33787,7 @@ export function createGame(
               fallback: fronts.filter((f) => f.tier === "fallback").length,
               loading: fronts.filter((f) => f.loading).length,
               fullNames: fronts.filter((f) => f.tier === "full").map((f) => f.building),
+              fronts: fronts.map((f) => ({ building: f.building, width: f.halfWidth * 2, y0: f.y0, height: f.height, tier: f.tier, loading: f.loading, x: f.x, z: f.z })),
             };
           })(),
           geometries: renderer.info.memory.geometries,
@@ -30164,7 +33858,9 @@ export function createGame(
           anyY: any?.y ?? null,
           anyCls: any?.seg?.cls ?? null,
           validFoot: !!validSurface(x, z, y),
+          validTwoWheeler: !!validSurface(x, z, y, "two-wheeler"),
           validCar: !!validSurface(x, z, y, true),
+          supportBelowY: supportBelow(x, z, y, "two-wheeler")?.y ?? null,
         };
       },
       resetCarToRoad: () => { const ok = resetCarToRoad(); if (ok) sendHud(); return ok; },

@@ -15,12 +15,35 @@ export type ActionClient = {
   ) => Promise<z.infer<(typeof Actions)[K]["response"]>>;
 };
 
+/** No request may hang forever: a hung getTile held the streamer's single
+ * phone fetch slot (and a teleport's loading card) open for the whole
+ * session. Deadlines sit just above the server's own (tile pull 90 s,
+ * area re-pull 240 s). Hand-rolled with AbortController rather than
+ * AbortSignal.timeout, which older Safari does not have — a missing
+ * deadline API must never throw before the fetch itself. */
+const DEADLINE_MS: Record<string, number> = {
+  getTile: 100_000, getWorld: 100_000, refreshWorld: 250_000, getBuilding: 30_000, geocode: 25_000,
+};
+
 async function call(action: string, args: unknown): Promise<unknown> {
-  const response = await fetch("/actions", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ action, args }),
-  });
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); },
+    DEADLINE_MS[action] ?? 20_000);
+  let response: Response;
+  try {
+    response = await fetch("/actions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action, args }),
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (timedOut) throw new Error("The city took too long to answer. Try again in a minute.");
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
   const data = (await response.json().catch(() => null)) as
     | { error?: string }
     | null;
@@ -34,3 +57,21 @@ export const api = new Proxy({} as ActionClient, {
   get: (_target, action) =>
     typeof action === "string" ? (args: unknown) => call(action, args) : undefined,
 });
+
+/** One progress save that survives a closing tab (fetch keepalive), or
+ * null when the body is past the keepalive size limit and the caller
+ * should send it the ordinary way. Same action endpoint and envelope
+ * the typed client posts; the save queue decides when this may run, so
+ * ordering is never this function's to break. */
+export function saveProgressKeepalive(progress: unknown): Promise<void> | null {
+  const body = JSON.stringify({ action: "saveProgress", args: { progress } });
+  if (body.length >= 60_000) return null;
+  return fetch("/actions", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body,
+    keepalive: true,
+  }).then((response) => {
+    if (!response.ok) throw new Error(`save answered ${response.status}`);
+  });
+}
