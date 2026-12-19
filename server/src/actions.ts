@@ -36,18 +36,22 @@ createPullSlot,
 createSingleFlight,
 openWaterMustDrop,
 osmLevels,
+rescueSections,
 ringIsOpen,
 sanitizeElements,
 sanitizeLiveCity,
 seamHostFor,
 withTimeout,
 type LatLon,
+USER_AGENT,
 type RawElement,
+type RescueSchema,
 } from "./guards";
 import { knownPlace, nearestKnownPlaces, type KnownPlace } from "./places";
 import * as schema from "./schema";
 import { getLiveCityData } from "./live";
 import { rideQuote } from "./rides";
+import { dropTileAnswer } from "./tileAnswers";
 import { getBuildingRecord } from "./building";
 import { OVERTURE, OVERTURE_RELEASE } from "./overture";
 import { enrichWithCommons, parseWikiTags, type CommonsEvidence, type WikiTags } from "./commons";
@@ -376,6 +380,11 @@ export const Actions = {
       tiles: z.array(z.object({ tx: z.number(), tz: z.number() })),
     }),
     async handler(ctx, args) {
+      // Both coordinates or neither (Manus round 3): a lone tx or tz
+      // used to read as no centre at all and start a full-region
+      // refresh — on a clean database, a large unnecessary import.
+      if ((args.tx == null) !== (args.tz == null))
+        throw new Error("A neighborhood re-pull needs both tile coordinates.");
       const center =
         args.tx != null && args.tz != null ? { tx: args.tx, tz: args.tz } : undefined;
       if (!center && !ctx.internal) {
@@ -454,6 +463,15 @@ export const Actions = {
       })),
     }),
     async handler(_ctx, args) {
+      // Rides run inside the mapped city (Claude round 3). Any point
+      // within +/-40 km was accepted, so an Atlantic or New Jersey
+      // destination asked OSRM for a long route and shipped back (and
+      // priced) a multi-thousand-point line, occupying the shared lane.
+      const inCity = (q: { x: number; z: number }) =>
+        inRegion(Math.floor((q.x - TILE_OFFSET) / TILE_SIZE), Math.floor((q.z - TILE_OFFSET) / TILE_SIZE));
+      if (!inCity(args.from) || !inCity(args.to)) {
+        return { options: [], conditions: "", note: "Rides run inside the mapped city. Pick a destination on the map." };
+      }
       return rideQuote(args.mode, args.from, args.to, args.avoid ?? []);
     },
   }),
@@ -492,8 +510,12 @@ export const Actions = {
     request: z.object({ x: z.number().min(-40000).max(40000), z: z.number().min(-40000).max(40000) }),
     response: liveCitySchema,
     async handler(_ctx, args) {
-      // One NaN in one feed absents that section, never the whole city.
-      return sanitizeLiveCity(await getLiveCityData(args.x, args.z));
+      // One NaN — or one wrong-typed record — in one feed absents that
+      // row or section, never the whole city (Manus round 3).
+      const data = sanitizeLiveCity(await getLiveCityData(args.x, args.z));
+      return liveCitySchema.parse(rescueSections(
+        liveCitySchema as unknown as RescueSchema, data,
+        { fetchedAt: new Date().toISOString(), season: data.season ?? "" }));
     },
   }),
 
@@ -542,13 +564,21 @@ export const Actions = {
     response: z.object({ progress: progressSchema, epoch: z.number(), stale: z.boolean() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+      // A delayed save from another tab must not resurrect a reset
+      // game, and the check and the write are one statement (Manus
+      // round 3): the upsert only lands while the stored reset epoch
+      // is still the one this tab hydrated under, so no interleaving
+      // — another process included — can pass the check, pause, and
+      // recreate progress after a reset commits.
+      const mine = args.epoch ?? 0;
+      await db.run(sql`INSERT INTO player_progress (id, payload, updated_at)
+        SELECT ${ctx.playerId}, ${JSON.stringify(args.progress)}, ${Date.now()}
+        WHERE COALESCE((SELECT CAST(payload AS INTEGER) FROM player_progress
+          WHERE id = ${`${ctx.playerId}-epoch`}), 0) <= ${mine}
+        ON CONFLICT(id) DO UPDATE SET payload = excluded.payload,
+          updated_at = excluded.updated_at`);
       const epoch = await progressEpoch(ctx);
-      // A delayed save from another tab must not resurrect a reset game:
-      // the reset epoch survives deletion, and older saves are refused.
-      if ((args.epoch ?? 0) < epoch) return { progress: defaultProgress(), epoch, stale: true };
-      const row = { id: ctx.playerId, payload: JSON.stringify(args.progress), updatedAt: new Date() };
-      await db.insert(schema.playerProgress).values(row)
-        .onConflictDoUpdate({ target: schema.playerProgress.id, set: row });
+      if (mine < epoch) return { progress: defaultProgress(), epoch, stale: true };
       return { progress: args.progress, epoch, stale: false };
     },
   }),
@@ -689,6 +719,7 @@ async function ensureTileOnce(ctx: Ctx, tx: number, tz: number): Promise<TileRow
 }
 
 async function saveTile(ctx: Ctx, tx: number, tz: number, snapshot: Snapshot) {
+  dropTileAnswer(tx, tz); // the stored tile is about to change: no stale gzip answer
   const db = ctx.db<typeof schema>();
   const row = {
     areaId: tileId(tx, tz),
@@ -742,7 +773,7 @@ async function fetchPlutoLots(core: Bounds, signal: AbortSignal): Promise<PlutoL
       const response = await fetch(
         `https://data.cityofnewyork.us/resource/64uk-42ks.json?${params}`,
         { signal: withTimeout(signal, 14_000),
-          headers: { accept: "application/json", "user-agent": "RealWorldNYC/1.0 (PLUTO facade record)" } },
+          headers: { accept: "application/json", "user-agent": USER_AGENT } },
       );
       if (!response.ok) throw new Error(`PLUTO ${response.status}`);
       const rows = (await response.json()) as Record<string, unknown>[];
@@ -1080,7 +1111,7 @@ function bboxFor(b: Bounds): Bbox {
   };
 }
 
-const USER_AGENT = "RealWorldNYC/1.0 (browser game; daily OpenStreetMap refresh)";
+// The shared descriptive agent lives in guards.ts (Claude round 3).
 
 function latLonInRing(p: LatLon, ring: LatLon[]): boolean {
   let inside = false;

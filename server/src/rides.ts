@@ -21,6 +21,7 @@
 // invented.
 
 import { computedHoliday } from "./live";
+import { createSerialCache, USER_AGENT } from "./guards";
 
 const ORIGIN = { lat: 40.758, lon: -73.9855 };
 const METERS_PER_LAT = 111_320;
@@ -246,22 +247,57 @@ function instruction(step: OsrmStep): string {
   return name ? `Continue on ${name}` : "Continue";
 }
 
-const cache = new Map<string, { at: number; routes: OsrmRoute[]; snaps: number[] }>();
-let lastRequestAt = 0;
-let queue: Promise<unknown> = Promise.resolve();
+/** A successful OSRM answer, runtime-checked before it may enter the
+ * cache (Manus round 3): the payload was a compile-time cast accepted
+ * on its code and a non-empty route list, so missing geometry, empty
+ * legs or a non-finite distance threw during quote transformation —
+ * and the malformed route was already cached for ten minutes. A bad
+ * route costs only itself; no good route is a no-route answer. */
+export function validOsrmRoutes(data: unknown): { routes: OsrmRoute[]; snaps: number[] } | null {
+  if (!data || typeof data !== "object") return null;
+  const d = data as { code?: unknown; routes?: unknown; waypoints?: unknown };
+  if (d.code !== "Ok" || !Array.isArray(d.routes)) return null;
+  const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+  const routes = d.routes.filter((raw): raw is OsrmRoute => {
+    if (!raw || typeof raw !== "object") return false;
+    const r = raw as Partial<OsrmRoute>;
+    if (!finite(r.distance) || r.distance <= 0 || !finite(r.duration) || r.duration < 0) return false;
+    const coords = r.geometry?.coordinates;
+    if (!Array.isArray(coords) || coords.length < 2 ||
+        !coords.every((c) => Array.isArray(c) && finite(c[0]) && finite(c[1]) &&
+          Math.abs(c[0]) <= 180 && Math.abs(c[1]) <= 90)) return false;
+    return Array.isArray(r.legs) && r.legs.length > 0 && r.legs.every((leg) =>
+      Array.isArray(leg?.steps) && leg.steps.every((step) =>
+        !!step && finite(step.distance) && step.distance >= 0 &&
+        typeof step.maneuver?.type === "string"));
+  });
+  if (!routes.length) return null;
+  const snaps = Array.isArray(d.waypoints)
+    ? d.waypoints.map((w) => {
+        const v = (w as { distance?: unknown } | null)?.distance;
+        return finite(v) && v >= 0 ? v : 0;
+      })
+    : [];
+  return { routes, snaps };
+}
+
+/** One shared lane to the public OSRM demo server: under one request
+ * a second for the whole app, answers cached ten minutes, identical
+ * in-flight asks shared, and at most six waiting (Claude + Manus
+ * round 3). The hand-rolled queue had no ceiling, so one client
+ * posting distinct routes could hold every other player's quote
+ * behind minutes of its own requests — and the demo server's own
+ * policy is the thing that would then block this one. Past the cap a
+ * quote fails fast with the existing "routing did not answer" note. */
+const osrmLane = createSerialCache<{ routes: OsrmRoute[]; snaps: number[] }>({
+  spacingMs: 1100, ttlMs: 10 * 60_000, maxPending: 6, maxEntries: 60,
+});
 
 async function osrm(from: { lat: number; lon: number }, to: { lat: number; lon: number },
     via?: { lat: number; lon: number }) {
   const waypoints = via ? [from, via, to] : [from, to];
   const key = waypoints.map((q) => `${q.lon.toFixed(4)},${q.lat.toFixed(4)}`).join(";");
-  const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < 10 * 60_000) return hit;
-  // The demo server asks for under one request a second; every player of
-  // this copy shares one serialized lane.
-  const run = async () => {
-    const wait = lastRequestAt + 1100 - Date.now();
-    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    lastRequestAt = Date.now();
+  return osrmLane(key, async () => {
     const url = `https://router.project-osrm.org/route/v1/driving/` +
       waypoints.map((q) => `${q.lon},${q.lat}`).join(";") +
       `?alternatives=${via ? 1 : 3}&steps=true&geometries=geojson&overview=full`;
@@ -270,29 +306,17 @@ async function osrm(from: { lat: number; lon: number }, to: { lat: number; lon: 
     try {
       const response = await fetch(url, {
         signal: controller.signal,
-        headers: { accept: "application/json", "user-agent": "RealWorldNYC/1.0 (personal game; OSRM demo, cached, under 1 req/s)" },
+        headers: { accept: "application/json", "user-agent": USER_AGENT },
       });
       if (!response.ok) throw new Error(`OSRM ${response.status}`);
-      const data = await response.json() as {
-        code: string; routes?: OsrmRoute[]; waypoints?: { distance?: number }[];
-      };
-      if (data.code !== "Ok" || !data.routes?.length) throw new Error(`OSRM ${data.code}`);
-      const entry = {
-        at: Date.now(), routes: data.routes,
-        snaps: (data.waypoints ?? []).map((w) => w.distance ?? 0),
-      };
-      cache.set(key, entry);
-      if (cache.size > 60) cache.delete(cache.keys().next().value as string);
-      return entry;
+      const valid = validOsrmRoutes(await response.json());
+      if (!valid) throw new Error("OSRM answered without a usable route");
+      return valid;
     } finally {
       clearTimeout(timer);
     }
-  };
-  const result = queue.then(run, run);
-  queue = result.catch(() => undefined);
-  return result;
+  });
 }
-
 
 /** Does this route's own geometry drive through a closure? Segment
  * distance, not vertices: a long straight avenue step can cross a

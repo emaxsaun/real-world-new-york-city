@@ -329,6 +329,11 @@ function GameScreen({
   const uiHoldRef = useRef(false);
   const placeSavedAt = useRef(0);
   const travelSeq = useRef(0);
+  // Only the newest address search / ride quote may touch the panel
+  // (Manus round 3): a slow earlier answer used to replace newer
+  // results, or offer a fare for a destination already abandoned.
+  const searchSeq = useRef(0);
+  const quoteSeq = useRef(0);
   // Notifications sit below the HUD that is actually on screen, not at a
   // guessed pixel row. Streaming, heat and earn rows change the phone
   // stack's height; the old fixed pill covered the address button and the
@@ -375,7 +380,14 @@ function GameScreen({
     if (staleTabRef.current) return;
     if (keepalive) {
       const sent = saveProgressKeepalive(progress, epochRef.current);
-      if (sent) { await sent; return; }
+      if (sent) {
+        const r = await sent;
+        if (r.stale) {
+          staleTabRef.current = true;
+          setLongNotice("This game was reset in another tab. This tab has stopped saving so it cannot undo that reset — reload to play the current game.");
+        }
+        return;
+      }
     }
     const r = await api.saveProgress({ progress, epoch: epochRef.current });
     if (r.stale) {
@@ -846,11 +858,14 @@ function GameScreen({
     }
   };
   const search = useMutation({
-    mutationFn: (query: string) =>
+    mutationFn: ({ query }: { query: string; seq: number }) =>
       api.geocode({ query, near: hud ? { x: hud.x, z: hud.z } : undefined }),
-    onError: (e) =>
-      setGoNote(e instanceof Error ? e.message : "The address lookup didn't answer. Try again."),
-    onSuccess: (result) => {
+    onError: (e, v) => {
+      if (v.seq === searchSeq.current)
+        setGoNote(e instanceof Error ? e.message : "The address lookup didn't answer. Try again.");
+    },
+    onSuccess: (result, v) => {
+      if (v.seq !== searchSeq.current) return; // a newer search owns the panel
       // Typed addresses always show their choices; quick jumps never come
       // through here at all — they travel on their own coordinates.
       setGoResults(result.results);
@@ -858,15 +873,19 @@ function GameScreen({
     },
   });
   const quoteRide = useMutation({
-    mutationFn: async (hit: { label: string; x: number; z: number }) => {
+    mutationFn: async ({ hit }: { hit: { label: string; x: number; z: number }; seq: number }) => {
       const mode = goMode === "jump" ? "taxi" : goMode;
       const here = hudRef.current;
       if (!here) throw new Error("The city is still waking up — try again in a second.");
       const quote = await api.getRideQuote({ mode, from: { x: here.x, z: here.z }, to: { x: hit.x, z: hit.z }, avoid: here.closures });
       return { label: hit.label, mode, quote };
     },
-    onError: (e) => setGoNote(e instanceof Error ? e.message : "The route planner didn't answer. Try again."),
-    onSuccess: (result) => {
+    onError: (e, v) => {
+      if (v.seq === quoteSeq.current)
+        setGoNote(e instanceof Error ? e.message : "The route planner didn't answer. Try again.");
+    },
+    onSuccess: (result, v) => {
+      if (v.seq !== quoteSeq.current) return; // mode or destination moved on
       if (result.quote.note || result.quote.options.length === 0) {
         setRideQuote(null);
         setGoNote(result.quote.note ?? "No drivable route came back for that.");
@@ -892,7 +911,7 @@ function GameScreen({
       return;
     }
     setRideQuote(null); setGoNote(null);
-    quoteRide.mutate(hit);
+    quoteRide.mutate({ hit, seq: ++quoteSeq.current });
   };
   const submitAddress = () => {
     if (address.trim().length < 2) {
@@ -905,7 +924,7 @@ function GameScreen({
     // a failed lookup should not leave the old address sitting there.
     const query = address.trim();
     setAddress("");
-    search.mutate(query);
+    search.mutate({ query, seq: ++searchSeq.current });
   };
 
   const cityTotals = {
@@ -1528,7 +1547,7 @@ function GameScreen({
                   key={mode}
                   type="button"
                   aria-pressed={goMode === mode}
-                  onClick={() => { setGoMode(mode); setRideQuote(null); setGoNote(null); }}
+                  onClick={() => { quoteSeq.current++; setGoMode(mode); setRideQuote(null); setGoNote(null); }}
                   className={`rounded-full px-1 py-2 text-[11px] font-extrabold transition active:scale-95 ${goMode === mode ? mode === "taxi" ? "bg-[#f2b705] text-[#1a1400]" : "bg-[#ff2e88] text-white" : "border border-white/18 text-[#c3cbe6]"}`}
                 >
                   {label}

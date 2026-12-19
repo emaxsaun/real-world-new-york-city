@@ -149,3 +149,19 @@ export function tileYieldsBudget(
 ): boolean {
   return !heldDesired || heldScore > newScore + (flying ? 40 : 12);
 }
+
+/** Massing is not free (Manus round 3): merged footprint walls and
+ * roofs are a fraction of a full tile — no colliders, canvases, shops
+ * or signs — but a phone at its full-tile ceiling plus unbounded
+ * massing is exactly the memory the ceiling exists to prevent. Aerial
+ * geometry counts at this fraction of the tile's full cost against a
+ * combined ceiling a fifth above the streets' own budget: one dense
+ * Washington Square massing (about 2,940 full) fits beside a full
+ * phone budget, a second dense one waits, and ground that already
+ * overran the budget underfoot gets no scenery at all. */
+export const AERIAL_COST_FRACTION = 0.12;
+export function aerialFitsBudget(
+  builtCost: number, aerialHeldCost: number, nextTileCost: number, budget: number,
+): boolean {
+  return builtCost + aerialHeldCost + nextTileCost * AERIAL_COST_FRACTION <= budget * 1.2;
+}

@@ -15,6 +15,8 @@
 // facts. Every network section is bounded and fail-soft: a Commons
 // outage leaves an ordinary OSM/PLUTO tile.
 
+import { USER_AGENT } from "./guards";
+
 export interface WikiTags { q?: string; c?: string; i?: string }
 export interface CommonsEvidence {
   method: "osm-file" | "wikidata-p18" | "osm-category" | "wikidata-p373" | "geosearch-name" | "geosearch-address";
@@ -32,7 +34,7 @@ export interface CommonsBuilding {
 const ORIGIN = { lat: 40.758, lon: -73.9855 };
 const MPLAT = 111_320;
 const MPLON = 111_320 * Math.cos((ORIGIN.lat * Math.PI) / 180);
-const UA = "RealWorldNYC/1.0 (https://github.com/emaxsaun/real-world-new-york-city; strict Commons facade evidence)";
+const UA = USER_AGENT;
 
 async function getJson<T>(url: string, ms = 7000, signal?: AbortSignal): Promise<T | null> {
   if (signal?.aborted) return null;

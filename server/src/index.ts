@@ -12,6 +12,7 @@ import { Actions } from "./actions";
 import { makeCtx } from "./db";
 import type { ActionDefinition } from "./runtime";
 import { startDailyRefresh } from "./scheduler";
+import { clearTileAnswers, tileAnswerCache, tileAnswerKey } from "./tileAnswers";
 
 const port = Number(process.env.PORT ?? 10000);
 const distDir = resolve(import.meta.dir, "../../client/dist");
@@ -55,7 +56,9 @@ function json(value: unknown, status = 200, extra: Record<string, string> = {}):
  * dropped whenever a refresh replaces the map; a free instance's one
  * slow core stops re-reading and re-compressing Times Square for
  * every visitor. Player answers are never cached. */
-const tileAnswerCache = new Map<string, { at: number; gz: Uint8Array }>();
+// The cache lives in tileAnswers.ts so saveTile — the nightly
+// rotation and every live pull included — drops a replaced tile's
+// stale gzip, not only a manual refresh through HTTP (round 3).
 function gzJson(gz: Uint8Array, extra: Record<string, string> = {}): Response {
   return new Response(gz, {
     headers: {
@@ -82,7 +85,7 @@ function actionJson(
   const gz = Bun.gzipSync(new TextEncoder().encode(text));
   if (name === "getTile") {
     const a = args as { tx?: number; tz?: number };
-    tileAnswerCache.set(`${a.tx},${a.tz}`, { at: Date.now(), gz });
+    tileAnswerCache.set(tileAnswerKey(a.tx ?? 0, a.tz ?? 0), { at: Date.now(), gz });
     while (tileAnswerCache.size > 160)
       tileAnswerCache.delete(tileAnswerCache.keys().next().value as string);
   }
@@ -119,6 +122,10 @@ function playerFor(request: Request): { id: string; setCookie?: string } {
 
 const LIMITS: Record<string, { max: number; windowMs: number }> = {
   refreshWorld: { max: 20, windowMs: 3_600_000 },
+  // Every uncached quote is a call on the shared public OSRM demo
+  // server, one per 1.1 s for the whole app: the default 900/min per
+  // IP could back that lane up for every other player (Claude).
+  getRideQuote: { max: 12, windowMs: 60_000 },
   geocode: { max: 120, windowMs: 60_000 },
   getTile: { max: 900, windowMs: 60_000 },
   getLiveCity: { max: 120, windowMs: 60_000 },
@@ -217,12 +224,12 @@ async function handleAction(request: Request): Promise<Response> {
   }
   if (name === "getTile" && (request.headers.get("accept-encoding") ?? "").includes("gzip")) {
     const a = args as { tx?: number; tz?: number };
-    const held = tileAnswerCache.get(`${a.tx},${a.tz}`);
+    const held = tileAnswerCache.get(tileAnswerKey(a.tx ?? 0, a.tz ?? 0));
     if (held && Date.now() - held.at < 10 * 60_000) return gzJson(held.gz, cookie);
   }
   try {
     const result = await definition.handler(makeCtx(player.id), args);
-    if (name === "refreshWorld") tileAnswerCache.clear();
+    if (name === "refreshWorld") clearTileAnswers();
     return actionJson(request, name, args, definition.response.parse(result), cookie);
   } catch (error) {
     // Includes a handler result that fails its own response schema: that

@@ -8,7 +8,7 @@
 // MTA and NYC Open Data.
 
 import { getNearbyFeeds } from "./nearby";
-import { createFeedCache, geoJsonLines } from "./guards";
+import { createFeedCache, geoJsonLines, USER_AGENT } from "./guards";
 
 const ORIGIN = { lat: 40.758, lon: -73.9855 };
 const METERS_PER_LAT = 111_320;
@@ -25,7 +25,7 @@ async function fetchJson<T>(url: string): Promise<T> {
   try {
     const response = await fetch(url, {
       signal: controller.signal,
-      headers: { accept: "application/json", "user-agent": "RealWorldNYC/1.0" },
+      headers: { accept: "application/json", "user-agent": USER_AGENT },
     });
     if (!response.ok) throw new Error(`${response.status} ${url}`);
     return (await response.json()) as T;

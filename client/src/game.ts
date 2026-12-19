@@ -108,7 +108,8 @@ import {
 } from "./groundPaint";
 import { groundCovered, rollWheelSpin, TWO_WHEELER_WHEEL_RADIUS } from "./wheels";
 import {
-  AERIAL_LOD_DROP_ALTITUDE, aerialLodWanted, altitudeShadowBudget, flightViewBudget,
+  AERIAL_COST_FRACTION, AERIAL_LOD_DROP_ALTITUDE, aerialFitsBudget, aerialLodWanted,
+  altitudeShadowBudget, flightViewBudget,
   streamEvictionScore, tileYieldsBudget, TRAM_NEAR,
 } from "./altitudeView";
 import {
@@ -120,7 +121,7 @@ import {
 } from "./rideDodge";
 import {
   AIRPORTS, angleWrap, approachFloor, nearestAirport, runwayFrame, runwayPosition,
-  safeFloor, scenicTour, stepFlight, stickClimb, type Airport, type Runway,
+  safeFloor, safeFloorAt, scenicTour, stepFlight, stickClimb, type Airport, type Runway,
 } from "./flight";
 import {
   constructionTrafficConeSpawns,
@@ -7164,7 +7165,10 @@ export function createGame(
             // Unknown colour word: keep the shingles.
           }
         }
-        if (pitched && edges.length >= 3) {
+        // One validity flag before every roof branch (Manus round 3):
+        // a self-intersecting outline used to lose only its flat cap
+        // and still grow a pitched roof across the crossing.
+        if (!b.roofSkip && pitched && edges.length >= 3) {
           const longest = [...edges].sort((a, c) => c.len - a.len)[0];
           if (longest) {
             const ax = longest.dx;
@@ -11490,6 +11494,16 @@ export function createGame(
     // no installed tile shows yet; pruning waits for completion,
     // failure or cancellation (all of which sweep again).
     if (building || travelingBuilds > 0) return;
+    // A cancelled or failed build strands no fronts (Manus round 3):
+    // with nothing building, a registered front no installed tile
+    // owns is an orphan whose texture this sweep would otherwise
+    // call active forever. Retire it before counting what is in use.
+    {
+      const owned = new Set([...tiles.values()].flatMap((t) => t.photoFronts));
+      for (const front of [...activePhotoFronts]) {
+        if (!owned.has(front)) { front.alive = false; activePhotoFronts.delete(front); }
+      }
+    }
     const inUse = new Set<THREE.Texture>();
     for (const t of tiles.values()) {
       for (const mat of t.ownedMats) {
@@ -11944,6 +11958,7 @@ export function createGame(
     for (const key of [...aerialTiles.keys()]) {
       if (tiles.has(key) || !desiredKeys.has(key)) removeAerialTile(key);
     }
+    if (aerialTiles.size >= MAX_TILES) return;
     const next = [...desiredKeys]
       .filter((key) => !aerialTiles.has(key) && !aerialFailed.has(key) && aerialLodWanted({
         altitude, desired: true, built: tiles.has(key), cached: tileCache.has(key),
@@ -11952,6 +11967,14 @@ export function createGame(
     if (!next) return;
     const data = tileCache.get(next);
     if (!data) return;
+    // Combined ceiling (Manus round 3, altitudeView.ts): full streets
+    // plus massing at its fraction, never massing on top of a budget
+    // the ground underfoot already overran.
+    const aerialHeld = [...aerialTiles.keys()].reduce((n, key) => {
+      const held = tileCache.get(key);
+      return n + (held ? tileCost(held) * AERIAL_COST_FRACTION : 0);
+    }, 0);
+    if (!aerialFitsBudget(builtCost(), aerialHeld, tileCost(data), PHONE_TILE_BUDGET)) return;
     try {
       const group = buildAerialTile(data);
       aerialTiles.set(next, group);
@@ -12940,6 +12963,9 @@ export function createGame(
     return meshes;
   })();
 
+  // The mesh list once, not Object.values per downed pedestrian per
+  // frame (Manus round 3).
+  const pedPartMeshes = Object.values(pedParts);
   let pedTimer = 0;
   interface Vehicle { x: number; z: number; y: number; dx: number; dz: number; speed: number; player?: boolean }
   const pedVehicles: Vehicle[] = [];
@@ -13004,7 +13030,7 @@ export function createGame(
         // The gameplay layer draws the fallen person; the instanced
         // walker must not also stand there.
         ped.rx = ped.freeX ?? ped.x; ped.rz = ped.freeZ ?? ped.z;
-        for (const mesh of Object.values(pedParts)) setPart(mesh, i, ped.rx, -6, ped.rz, 0, 0, 0.0001);
+        for (const mesh of pedPartMeshes) setPart(mesh, i, ped.rx, -6, ped.rz, 0, 0, 0.0001);
         return;
       }
       if ((ped.pauseT ?? 0) > 0 && (ped.hostileT ?? 0) <= 0 && (ped.fleeT ?? 0) <= 0) {
@@ -13031,7 +13057,11 @@ export function createGame(
         // bridge walker used to check only buildings, leave the deck,
         // and keep its height beside the railing.
         const canStand = (x: number, z: number) =>
-          ped.y > 4 ? !!sameLevelSurface(x, z, ped.y, false, 1.6) : !buildingAt(x, z);
+          // At grade too (Manus round 3): buildings alone let a
+          // fleeing walker cross the shoreline and keep running on
+          // the river, or over a tile that has not arrived.
+          ped.y > 4 ? !!sameLevelSurface(x, z, ped.y, false, 1.6)
+            : !buildingAt(x, z) && !!validSurface(x, z, ped.y);
         if (canStand(nx, nz)) { ped.x = nx; ped.z = nz; }
         else if (canStand(nx, ped.z)) ped.x = nx;
         else if (canStand(ped.x, nz)) ped.z = nz;
@@ -13304,14 +13334,14 @@ export function createGame(
       ped.rx = x;
       ped.rz = z;
       if (Math.hypot(x - px, z - pz) > 208) {
-        for (const mesh of Object.values(pedParts)) setPart(mesh, i, x, -6, z, 0, 0, 0.0001);
+        for (const mesh of pedPartMeshes) setPart(mesh, i, x, -6, z, 0, 0, 0.0001);
         return;
       }
       // A walker inside the lens is hidden; an attacker never is. A
       // hostile pedestrian within 2.6 m of the camera used to vanish
       // and keep subtracting health (2026-12-17).
       if (Math.hypot(x - camera.position.x, z - camera.position.z) < 2.6 &&
-          (ped.hostileT ?? 0) <= 0) { for (const mesh of Object.values(pedParts)) setPart(mesh, i, x, -6, z, 0, 0, 0.0001); return; }
+          (ped.hostileT ?? 0) <= 0) { for (const mesh of pedPartMeshes) setPart(mesh, i, x, -6, z, 0, 0, 0.0001); return; }
       const sc = THREE.MathUtils.clamp(ped.scale, 0.88, 1.06);
       // While fleeing they face where they are actually going, turning
       // smoothly rather than snapping between the two headings
@@ -13436,7 +13466,7 @@ export function createGame(
         yaw, 0.05, ped.bag === 2 || ped.bag === 3 ? sc : 0.0001,
       );
     });
-    for (const mesh of Object.values(pedParts)) mesh.instanceMatrix.needsUpdate = true;
+    for (const mesh of pedPartMeshes) mesh.instanceMatrix.needsUpdate = true;
   };
 
   // Density follows the neighborhood: mapped places and tall commercial
@@ -13480,7 +13510,7 @@ export function createGame(
     trafficLimit = Math.max(9, Math.min(trafficQualityCap, Math.round(TRAFFIC_COUNT * (0.62 + urban * 0.42) * time)));
     // Hidden people cost no vertices: zero-scaled instances still ran
     // the vertex shader for every body part in the pool.
-    for (const mesh of Object.values(pedParts)) mesh.count = pedLimit;
+    for (const mesh of pedPartMeshes) mesh.count = pedLimit;
   };
 
   // --- signs for the real places, wherever the player has got to ----------------
@@ -16404,7 +16434,7 @@ export function createGame(
     happyT: number; eatT: number; sickT: number; hitT: number;
     barkT: number; biteCool: number; phase: number; wander: number;
     dropped: boolean; nerve: number; lastOwnerHealth: number;
-    petAt: number; seed: number; poopT: number; squatT: number;
+    petAt: number; talkAt: number; seed: number; poopT: number; squatT: number;
   }
   const DOG_BREEDS: { breed: string; size: number; coat: number; belly: number; flop: boolean; nerve: number }[] = [
     { breed: "golden retriever", size: 1.12, coat: 0xc9a05e, belly: 0xe2c48e, flop: true, nerve: 0.3 },
@@ -16487,7 +16517,7 @@ export function createGame(
         size: built.def.size, health: 100, downT: 0, fleeT: 0, biteT: 0, happyT: 0,
         eatT: 0, sickT: 0, hitT: 0, barkT: 0, biteCool: 0, phase: i * 1.7,
         wander: i * 2.3, dropped: false, nerve: built.def.nerve,
-        lastOwnerHealth: 100, petAt: 0, seed, poopT: 20 + i * 7, squatT: 0,
+        lastOwnerHealth: 100, petAt: 0, talkAt: 0, seed, poopT: 20 + i * 7, squatT: 0,
       });
     }
   }
@@ -16804,9 +16834,13 @@ export function createGame(
       const blend = 1 - Math.exp(-dt * 5);
       d.vx += (wvx - d.vx) * blend; d.vz += (wvz - d.vz) * blend;
       let nx = d.x + d.vx * dt, nz = d.z + d.vz * dt;
-      if (d.y < 4 && buildingAt(nx, nz)) {
-        if (!buildingAt(nx, d.z)) nz = d.z;
-        else if (!buildingAt(d.x, nz)) nx = d.x;
+      // A dog needs dry ground too (Manus round 3): buildings alone
+      // let one flee or wander onto the river beside a pier.
+      const dogCanStand = (x: number, z: number) =>
+        d.y >= 4 || (!buildingAt(x, z) && !!validSurface(x, z, d.y));
+      if (!dogCanStand(nx, nz)) {
+        if (dogCanStand(nx, d.z)) nz = d.z;
+        else if (dogCanStand(d.x, nz)) nx = d.x;
         else { nx = d.x; nz = d.z; }
       }
       d.x = nx; d.z = nz;
@@ -16814,7 +16848,8 @@ export function createGame(
       if (!d.dropped && d.downT <= 0) {
         const lx = d.x - owner.rx, lz = d.z - owner.rz, ll = Math.hypot(lx, lz);
         if (ll > 2.7) {
-          d.x = owner.rx + lx / ll * 2.7; d.z = owner.rz + lz / ll * 2.7;
+          const cx = owner.rx + lx / ll * 2.7, cz = owner.rz + lz / ll * 2.7;
+          if (dogCanStand(cx, cz)) { d.x = cx; d.z = cz; }
           if (d.biteT > 0 && (owner.hostileT ?? 0) <= 0 && (owner.fleeT ?? 0) <= 0) {
             // Held back, lunging at the end of the leash.
             owner.pauseT = Math.max(owner.pauseT ?? 0, 0.4);
@@ -22187,7 +22222,7 @@ export function createGame(
         pedParts.shinL.setColorAt(i,shorts?skin:pant); pedParts.shinR.setColorAt(i,shorts?skin:pant);
         pedParts.scarf.setColorAt(i,C(accent)); pedParts.cap.setColorAt(i,C(accent));
       });
-      for(const m of Object.values(pedParts)) if(m.instanceColor)m.instanceColor.needsUpdate=true;
+      for(const m of pedPartMeshes) if(m.instanceColor)m.instanceColor.needsUpdate=true;
     }
     const species=(t:{x:number;z:number})=>seeded(Math.round(t.x*3+t.z*7));
     if (theme === "spring") {
@@ -25899,7 +25934,11 @@ export function createGame(
         ];
         say(`${owner.identity.name}: ${lines[Math.abs(d.seed + Math.floor(gameplayTime / 30)) % lines.length]}`, 5);
         rememberMe(pedMemoryKey(owner), owner.identity.name, "person", 1, `Asked about ${d.name}`, true);
-        addScore(18, "dogTalks"); emitProgress();
+        // The conversation is always there; the points are not a
+        // faucet (Manus round 3) — one award per dog per two minutes,
+        // like petting.
+        if (gameplayTime > d.talkAt) { d.talkAt = gameplayTime + 120; addScore(18, "dogTalks"); }
+        emitProgress();
         return true;
       }
       d.happyT = 7; d.fleeT = 0;
@@ -26495,7 +26534,7 @@ export function createGame(
       // be walk-through.
       for (const c of carCircles({ ...p, suv: false })) pushCircle(c.x, c.z, c.r);
     }
-    for (const r of [...motoTraffic, ...cyclists]) {
+    for (const riderPool of riderPools) for (const r of riderPool) {
       if (Math.abs(r.g.position.y - groundY) > 2.4 || Math.hypot(r.g.position.x - pos.x, r.g.position.z - pos.z) > 4) continue;
       for (const c of carCircles({ x: r.g.position.x, z: r.g.position.z, rot: r.g.rotation.y, suv: false, vehicleType: r.type })) pushCircle(c.x, c.z, c.r);
     }
@@ -29642,7 +29681,12 @@ export function createGame(
         c.fleeT -= dt;
         const ax = c.x - pos.x, az = c.z - pos.z, al = Math.hypot(ax, az) || 1;
         const nx = c.x + ax / al * 5.5 * dt, nz = c.z + az / al * 5.5 * dt;
-        if (!buildingAt(nx, nz)) { c.x = nx; c.z = nz; }
+        // Dry ground or stay (Manus round 3): a missing surface used
+        // to read as grade, and the cat fled across the water.
+        const catCanStand = (x: number, z: number) => !buildingAt(x, z) && !!validSurface(x, z, 0);
+        if (catCanStand(nx, nz)) { c.x = nx; c.z = nz; }
+        else if (catCanStand(nx, c.z)) c.x = nx;
+        else if (catCanStand(c.x, nz)) c.z = nz;
         c.g.rotation.y = Math.atan2(ax, az);
         c.g.position.set(c.x, (validSurface(c.x, c.z, 0)?.y ?? 0) + Math.abs(Math.sin(transitTime * 16 + c.seed)) * 0.08, c.z);
         if (c.fleeT <= 0) { c.x = c.hx; c.z = c.hz; c.g.position.set(c.x, c.y, c.z); }
@@ -29739,7 +29783,10 @@ export function createGame(
     buildRealNy(tilesHere, plazaPts);
   };
   const updateStreetLife=(dt:number)=>{
-    const key=`${Math.round(pos.x/220)}:${Math.round(pos.z/220)}|${sceneHour>6&&sceneHour<20.5}|${tiles.size}`;
+    // Tile generations, not the count (Manus round 3): a tile replaced
+    // in place kept the count and left the old cats, solids and
+    // performers standing on streets that had changed under them.
+    const key=`${Math.round(pos.x/220)}:${Math.round(pos.z/220)}|${sceneHour>6&&sceneHour<20.5}|${tileInstalls}:${tileUnloads}`;
     // Cats, chess and pigeons are sidewalk detail. Their rebuild key
     // carries a 220 m cell and the tile count, so a plane over dense
     // Manhattan rebuilt the whole pool every few seconds and on every
@@ -31454,7 +31501,7 @@ export function createGame(
       }
       // Riders are traffic, not ghosts: motorcycles, scooters and cyclists
       // get the same bodywork braking as a cab.
-      for (const rider of [...motoTraffic, ...cyclists]) {
+      for (const riderPool of riderPools) for (const rider of riderPool) {
         const rx = rider.g.position.x, rz = rider.g.position.z;
         if (Math.abs(rider.g.position.y - car.y) > 4 || Math.abs(rx - car.x) > 34 || Math.abs(rz - car.z) > 34) continue;
         const speedAlong = (Math.sin(rider.g.rotation.y) * rider.speed) * car.dx +
@@ -33067,6 +33114,9 @@ export function createGame(
   let rideTimer=0;
   const cyclists:{g:THREE.Group;route:PedRoute;dist:number;dir:number;type:TwoWheeler;speed:number;cruise:number;offset:number;offX?:number;offZ?:number}[]=[];
   const motoTraffic:{g:THREE.Group;route:TrafficRoute;dist:number;dir:number;lane:number;speed:number;cruise:number;type:TwoWheeler;delivery:boolean;offX?:number;offZ?:number;endT?:number}[]=[];
+  // Both rider pools, named once: per-car traffic work used to spread
+  // them into a fresh array for every car, every frame (Manus round 3).
+  const riderPools = [motoTraffic, cyclists] as const;
   type RouteRider = typeof cyclists[number] | typeof motoTraffic[number];
   const inPlayerView = (x: number, z: number, maxD = 430) => {
     const d = Math.hypot(x - pos.x, z - pos.z);
@@ -33108,7 +33158,7 @@ export function createGame(
       if (f > 0 && f < 22 && Math.abs(l) < lat)
         desired = Math.min(desired, Math.max(0, vx * dx + vz * dz + (f - gap) * 0.9));
     };
-    for (const o of [...motoTraffic, ...cyclists]) {
+    for (const riderPool of riderPools) for (const o of riderPool) {
       if (o === self) continue;
       consider(o.g.position.x, o.g.position.z, o.g.position.y,
         Math.sin(o.g.rotation.y) * o.speed, Math.cos(o.g.rotation.y) * o.speed, 2.7, 1.15);
@@ -33158,7 +33208,7 @@ export function createGame(
       ...police.map((c) => ({ x:c.x,z:c.z,y:c.y,rot:c.rot,vx:Math.sin(c.rot)*c.speed,vz:Math.cos(c.rot)*c.speed,suv:false })),
       ...buses.flatMap((bus) => [-4.6,-1.6,1.6,4.6].map((u) => ({ x:bus.group.position.x+Math.sin(bus.group.rotation.y)*u,z:bus.group.position.z+Math.cos(bus.group.rotation.y)*u,y:bus.group.position.y,rot:bus.group.rotation.y,vx:Math.sin(bus.group.rotation.y)*bus.speed,vz:Math.cos(bus.group.rotation.y)*bus.speed,suv:true,bus }))),
     ];
-    for (const rider of [...motoTraffic, ...cyclists]) {
+    for (const riderPool of riderPools) for (const rider of riderPool) {
       const rx = rider.g.position.x, rz = rider.g.position.z, ry = rider.g.position.y;
       if (Math.hypot(rx - pos.x, rz - pos.z) > 190) continue;
       const rvx = Math.sin(rider.g.rotation.y) * rider.speed, rvz = Math.cos(rider.g.rotation.y) * rider.speed;
@@ -33934,10 +33984,33 @@ export function createGame(
     if (rideState || interiorState || transitState || cycloneRide || wheelRide) {
       say("Finish the ride you are in first.", 3.5); return false;
     }
+    // No cab comes to 400 metres (Manus round 3): a quote opened
+    // before takeoff could start, and board, a ride mid-flight or
+    // under a canopy.
+    if (flightState || parachuteState) {
+      say("You are in the air. Land first — cabs keep to the streets.", 4); return false;
+    }
+    // A cab is not an escape hatch (Claude round 3): quick travel and
+    // flight school already refuse a wanted player, and no driver
+    // stops for one either. A car you hopped into is still yours, and
+    // the police still chase it.
+    if (plan.mode !== "own" && progress.wanted >= 1) {
+      say("No cab will stop for you with the police on your tail.", 4); return false;
+    }
     const pts: { x: number; z: number }[] = [];
     for (let i = 0; i + 1 < plan.points.length; i += 2)
       pts.push({ x: plan.points[i] as number, z: plan.points[i + 1] as number });
     if (pts.length < 2) { say("No drivable route came back for that.", 4); return false; }
+    // rideSample() recurses on a zero-length route (its tail asks for
+    // a point 24 m back, which is the same point): a route that never
+    // leaves its start overflowed the stack (Claude round 3). The
+    // server refuses these; this keeps a malformed answer — non-finite
+    // points included — from ever reaching the car.
+    let routeLength = 0;
+    for (let i = 1; i < pts.length; i++)
+      routeLength += Math.hypot((pts[i] as { x: number }).x - (pts[i - 1] as { x: number }).x,
+        (pts[i] as { z: number }).z - (pts[i - 1] as { z: number }).z);
+    if (!(routeLength >= 30)) { say("No drivable route came back for that.", 4); return false; }
     let car: DynamicCar;
     let join = 0;
     const drivers = ["Sal", "Priya", "Marcus", "Elena", "Kwame", "Rosa", "Dmitri", "Grace", "Omar", "June"];
@@ -34166,7 +34239,7 @@ export function createGame(
     for (const o of trafficCars) if (o.route && Math.abs(o.y - car.y) < 3.5)
       circles(o, Math.sin(o.rot) * o.speed + o.offVX, Math.cos(o.rot) * o.speed + o.offVZ);
     for (const o of dynamicCars) if (o !== car && Math.abs(o.y - car.y) < 3.5) circles(o, o.vx, o.vz);
-    for (const o of [...motoTraffic, ...cyclists]) {
+    for (const riderPool of riderPools) for (const o of riderPool) {
       if (Math.abs(o.g.position.y - car.y) > 3.5) continue;
       circles({ x: o.g.position.x, z: o.g.position.z, rot: o.g.rotation.y, suv: false, vehicleType: o.type },
         Math.sin(o.g.rotation.y) * o.speed, Math.cos(o.g.rotation.y) * o.speed);
@@ -34427,7 +34500,10 @@ export function createGame(
     if (r.phase === "waiting") {
       r.waitT += dt; r.speed = 0;
       const d = Math.hypot(pos.x - car.x, pos.z - car.z);
-      if (d < 8 && !driving) {
+      // Street level, not just overhead (Manus round 3): a canopy or
+      // a roof directly above the cab is not boarding it.
+      if (d < 8 && !driving && !flightState && !parachuteState &&
+          Math.abs(groundY - car.y) < 3) {
         r.boardT += dt;
         if (r.boardT > 0.5) {
           r.phase = "riding"; r.waitT = 0;
@@ -34597,7 +34673,7 @@ export function createGame(
     // Riders and cruisers were not obstacles at all: the ride car
     // braked for the fallen scooter and would have driven through
     // the rider queued behind it.
-    for (const o of [...motoTraffic, ...cyclists]) {
+    for (const riderPool of riderPools) for (const o of riderPool) {
       if (ignored(o)) continue;
       if (Math.sin(o.g.rotation.y) * fx + Math.cos(o.g.rotation.y) * fz < -0.35) continue;
       obstacle(o.g.position.x, o.g.position.z, o.g.position.y, 1.9, 1.1);
@@ -34782,9 +34858,7 @@ export function createGame(
   let flightObstacles: { x: number; z: number; height: number }[] = [];
   let flightScanT = 0;
   const flightFloorAt = (x: number, z: number, approach: number | null = null) =>
-    safeFloor(x, z, flightObstacles
-      .map((b) => ({ dist: Math.hypot(b.x - x, b.z - z), height: b.height }))
-      .filter((b) => b.dist < 1300), approach);
+    safeFloorAt(x, z, flightObstacles, approach);
   const scanFlightObstacles = () => {
     if (gameplayTime < flightScanT) return;
     flightScanT = gameplayTime + 1.1;
@@ -34971,6 +35045,10 @@ export function createGame(
     const deck = !roof && !!surface.seg && surface.y > 4;
     disposeGroup(s.group);
     parachuteState = null;
+    // Street fog again (Manus round 3): the landing cleared the
+    // canopy but left the aerial haze distances standing over the
+    // sidewalk. The instructor's departing plane keeps its own cleanup.
+    if (scene.fog instanceof THREE.Fog) { scene.fog.near = 150; scene.fog.far = LOAD_RADIUS + 190; }
     pos.x = s.x; pos.z = s.z; pos.y = 0; vy = 0;
     facing = s.heading;
     player.root.visible = true;
@@ -35183,9 +35261,16 @@ export function createGame(
     achievement("New York from Above");
     emitProgress();
     say(`Touchdown at ${airport.name}, rollout, mixture lean. “Same time next week?”`, 5.5);
-    void teleport(airport.x, airport.z, undefined, airport.name).then((ok) => {
-      if (!ok) placePlayer(airport.x, airport.z);
-    }).catch(() => placePlayer(airport.x, airport.z));
+    const trip = teleport(airport.x, airport.z, undefined, airport.name);
+    const generation = teleportGeneration;
+    // The fallback belongs to this trip only (Manus round 3): a newer
+    // address trip, a setback or disposal owns the player now, and a
+    // late airport answer must not move them back.
+    void trip.then((ok) => {
+      if (!ok && !disposed && generation === teleportGeneration) placePlayer(airport.x, airport.z);
+    }).catch(() => {
+      if (!disposed && generation === teleportGeneration) placePlayer(airport.x, airport.z);
+    });
   };
   const updateFlight = (dt: number) => {
     const f = flightState;
@@ -35789,8 +35874,22 @@ export function createGame(
       // stepping out on arrival.
       const setback0 = setbackT;
       const driving0 = !!driving;
-      const invalidated = () => !restore &&
-        (progress.wanted >= 1 || setbackT > setback0 + 0.01 || (!!driving && !driving0));
+      let invalidatedOnce = false;
+      const invalidated = () => {
+        if (restore || !(progress.wanted >= 1 || setbackT > setback0 + 0.01 ||
+            (!!driving && !driving0))) return false;
+        // Cancellation is not load failure (Manus round 3): both used
+        // to answer false, so a caller's spawn/airport fallback could
+        // still move a player whose setback, wanted level or car had
+        // cancelled the trip. Retiring this trip's generation makes
+        // every generation-guarded fallback stand down, exactly as a
+        // superseding trip does.
+        if (!invalidatedOnce) {
+          invalidatedOnce = true;
+          if (generation === teleportGeneration) teleportGeneration++;
+        }
+        return true;
+      };
       seatState = null; handholdState = null; roofRide = null;
       const key = tileKey(t.tx, t.tz);
       if (!tiles.has(key)) {
@@ -37144,7 +37243,7 @@ export function createGame(
         for (const group of aerialTiles.values()) group.visible = !under;
         sky.visible = !under; river.visible = !under; ground.visible = !under;
         if (under) stars.visible = false;
-        for (const mesh of Object.values(pedParts)) mesh.visible = !under;
+        for (const mesh of pedPartMeshes) mesh.visible = !under;
         trafficRender.group.visible = !under;
         effects.group.visible = !under;
         for (const car of dynamicCars) car.group.visible = !under;
@@ -37261,6 +37360,7 @@ export function createGame(
       // holding their seats.
       for (const tile of [...tiles.values()]) unloadTile(tile);
       for (const key of [...aerialTiles.keys()]) removeAerialTile(key);
+      endFlightClean(); // the active plane too, not only the canopy (Manus)
       endParachuteClean();
       audio.close();
       renderer.dispose();

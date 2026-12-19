@@ -7,9 +7,15 @@
 // complaint types, never people in distress; collisions are counts,
 // never a spectacle.
 
+import { USER_AGENT } from "./guards";
+
 const ORIGIN = { lat: 40.758, lon: -73.9855 };
 const METERS_PER_LAT = 111_320;
 const METERS_PER_LON = 111_320 * Math.cos((ORIGIN.lat * Math.PI) / 180);
+
+/** The 600 m cache cell's own half-size: 300 m an axis, 425 m to a
+ * corner. Query windows carry it on top of their named radius. */
+export const CELL_COVERAGE = { axis: 300, corner: 425 };
 
 type Row = Record<string, unknown>;
 const text = (row: Row, key: string): string | null =>
@@ -29,10 +35,12 @@ async function socrata(id: string, params: Record<string, string>): Promise<Row[
   try {
     const response = await fetch(
       `https://data.cityofnewyork.us/resource/${id}.json?${new URLSearchParams(params)}`,
-      { signal: controller.signal, headers: { accept: "application/json", "user-agent": "RealWorldNYC/1.0" } },
+      { signal: controller.signal, headers: { accept: "application/json", "user-agent": USER_AGENT } },
     );
     if (!response.ok) throw new Error(`${response.status} ${id}`);
-    return (await response.json()) as Row[];
+    const rows = await response.json();
+    if (!Array.isArray(rows)) throw new Error(`${id} answered without rows`);
+    return rows.filter((r) => !!r && typeof r === "object") as Row[];
   } finally {
     clearTimeout(timer);
   }
@@ -59,15 +67,25 @@ const STREET_311 = new Set([
 export async function getNearbyFeeds(x: number, z: number, today: string, daysAgo: (n: number) => string) {
   const lat = ORIGIN.lat - z / METERS_PER_LAT;
   const lon = ORIGIN.lon + x / METERS_PER_LON;
+  // The caller queries the centre of a 600 m cache cell, and a player
+  // can stand 300 m from that centre on each axis (424 m at a corner).
+  // Every window below therefore carries the cell's own half-size on
+  // top of its named radius (Manus round 3): a record inside the
+  // radius of any player in the cell is inside the query. Counts are
+  // the cell's neighborhood, which is what the panel always showed;
+  // points are still placed and distanced by their real coordinates.
+  const circle = (field: string, metres: number) =>
+    `within_circle(${field},${lat},${lon},${metres + CELL_COVERAGE.corner})`;
   const box = (metres: number) => {
-    const dLat = metres / METERS_PER_LAT, dLon = metres / METERS_PER_LON;
+    const reach = metres + CELL_COVERAGE.axis;
+    const dLat = reach / METERS_PER_LAT, dLon = reach / METERS_PER_LON;
     return `latitude between ${lat - dLat} and ${lat + dLat} AND longitude between ${lon - dLon} and ${lon + dLon}`;
   };
 
   const ratsPromise = soft(async () => {
     const rows = await socrata("p937-wjvj", {
       "$limit": "400", "$order": "inspection_date DESC",
-      "$where": `within_circle(location,${lat},${lon},1300) AND inspection_date > '${daysAgo(365)}T00:00:00'`,
+      "$where": `${circle("location", 1300)} AND inspection_date > '${daysAgo(365)}T00:00:00'`,
       "$select": "inspection_date,result,latitude,longitude",
     });
     const points = rows.flatMap((row) => {
@@ -89,7 +107,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
   const callsPromise = soft(async () => {
     const rows = await socrata("erm2-nwe9", {
       "$limit": "300", "$order": "created_date DESC",
-      "$where": `within_circle(location,${lat},${lon},900) AND created_date > '${daysAgo(7)}T00:00:00'`,
+      "$where": `${circle("location", 900)} AND created_date > '${daysAgo(7)}T00:00:00'`,
       "$select": "created_date,complaint_type,descriptor,incident_address,latitude,longitude,status",
     });
     const kept = rows.filter((r) => STREET_311.has(text(r, "complaint_type") ?? ""));
@@ -171,7 +189,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
         asOf: text(row, "data_as_of"), dist: Math.hypot(p.x - x, p.z - z) }];
     }).sort((a, b) => a.dist - b.dist);
     const seenLinks = new Set<string>();
-    const near = links.filter((l) => l.dist < 3000 && !seenLinks.has(l.name) && seenLinks.add(l.name)).slice(0, 12);
+    const near = links.filter((l) => l.dist < 3425 && !seenLinks.has(l.name) && seenLinks.add(l.name)).slice(0, 12);
     if (!near.length) return null;
     return {
       asOf: near[0]?.asOf ?? null,
@@ -183,7 +201,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
   const crashesPromise = soft(async () => {
     const rows = await socrata("h9gi-nx95", {
       "$limit": "400", "$order": "crash_date DESC",
-      "$where": `within_circle(location,${lat},${lon},1600) AND crash_date > '${daysAgo(30)}T00:00:00'`,
+      "$where": `${circle("location", 1600)} AND crash_date > '${daysAgo(30)}T00:00:00'`,
       "$select": "crash_date,number_of_persons_injured,number_of_persons_killed",
     });
     return {
@@ -314,7 +332,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
   const pavementPromise = soft(async () => {
     const rows = await socrata("6yyb-pb25", {
       "$limit": "1500",
-      "$where": `within_circle(the_geom,${lat},${lon},800)`,
+      "$where": `${circle("the_geom", 800)}`,
       "$select": "onstreetna,systemrating,inspection,road_type",
     });
     const rated = rows.flatMap((r) => {
@@ -346,7 +364,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
 
   const linkPromise = soft(async () => {
     const rows = await socrata("n6c5-95xh", {
-      "$limit": "200", "$where": `within_circle(geocoded_column,${lat},${lon},900)`,
+      "$limit": "200", "$where": `${circle("geocoded_column", 900)}`,
       "$select": "status,wifi_status,latitude,longitude,address,generated_on",
     });
     const points = rows.flatMap((r) => {
@@ -490,7 +508,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
   const openStreetsPromise = soft(async () => {
     const rows = await socrata("uiay-nctu", {
       "$limit": "200",
-      "$where": `within_circle(the_geom,${lat},${lon},1600)`,
+      "$where": `${circle("the_geom", 1600)}`,
       "$select": "appronstre,apprfromst,apprtostre,orgname,reviewstat,apprdayswe",
     });
     const seenStreets = new Set<string>();
@@ -539,7 +557,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
       if (la == null || lo == null || !code || !name) return [];
       const p = gameXY(la, lo);
       const dist = Math.hypot(p.x - x, p.z - z);
-      return dist < 1700 ? [{ r, code, name, ...p, dist }] : [];
+      return dist < 2125 ? [{ r, code, name, ...p, dist }] : [];
     }).sort((a, b) => a.dist - b.dist).slice(0, 30);
     if (!near.length) return [];
     const buildings = [...new Set(near.map((n) => text(n.r, "primary_building_code")).filter(Boolean) as string[])].slice(0, 14);

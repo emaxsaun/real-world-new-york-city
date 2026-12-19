@@ -8,6 +8,7 @@ import {
   createSaveQueue,
   sanitizeTileData,
   shallowWaterArea,
+  ringSelfIntersects,
   waterClass,
 } from "../client/src/guards";
 import { fireEscapeChance, fireEscapeOffer } from "../client/src/climb";
@@ -20,20 +21,24 @@ import {
   createPullSlot,
   createSerialCache,
   openWaterMustDrop,
+  rescueSections,
   ringIsOpen,
   seamHostFor,
 } from "../server/src/guards";
-import { closureDetours, congestionZones, fareFor, routeClosure, scenicScore, trafficFactor, tunnelLike, type NyClock } from "../server/src/rides";
+import { closureDetours, congestionZones, fareFor, routeClosure, scenicScore, trafficFactor, tunnelLike, type NyClock, validOsrmRoutes } from "../server/src/rides";
 import { chooseDodgeOffset, chooseLaneChangeOffset, dodgeCandidates, dodgeCorridorClear, dodgeOffsetAt, laneChangeGoals, laneMirrorClear, queuePatienceS, type DodgeCircle, type DodgeSample } from "../client/src/rideDodge";
-import { AIRPORTS, approachFloor, runwayFrame, safeFloor, stepFlight, stickClimb } from "../client/src/flight";
+import { AIRPORTS, approachFloor, runwayFrame, safeFloor, safeFloorAt, stepFlight, stickClimb } from "../client/src/flight";
 import { streetFoodOdds } from "../client/src/combat";
 import {
-  aerialLodWanted, altitudeShadowBudget, flightViewBudget, streamEvictionScore,
+  aerialFitsBudget, aerialLodWanted, altitudeShadowBudget, flightViewBudget, streamEvictionScore,
   tileYieldsBudget, TRAM_NEAR,
 } from "../client/src/altitudeView";
 import {
   deployParachute, keepParachuteOut, parachuteEligibility, stepParachute,
 } from "../client/src/parachute";
+import { buildingCacheKey } from "../server/src/building";
+import { CELL_COVERAGE } from "../server/src/nearby";
+import { z } from "zod";
 
 let checks = 0;
 function check(name: string, condition: unknown): void {
@@ -602,6 +607,133 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   for (let i = 0; i < 60; i++) stepParachute(turn, Math.PI / 2, 0.05, 0);
   check("the stick steers the canopy where it points",
     turn.heading > 1.2 && turn.vx > 5);
+}
+
+// ---- audit round 3 (Claude + Manus, 2026-12-18) -------------------------
+{
+  const w = (name: string, m2: number) => waterClass({ kind: "water", name, sub: null }, m2, false);
+  check("a small pool named for a river is a pool, not the river",
+    w("Riverbank State Park Pool", 900) === "inland" && w("Riverside Reflecting Pool", 600) === "inland");
+  check("a fountain whose name starts with 'Bay' is not the bay",
+    w("Bayard Fountain", 40) === "inland");
+  check("a small 'Soundview' basin is not Long Island Sound",
+    w("Soundview Basin", 3000) === "inland");
+  check("the real rivers, bays and sounds are still open water",
+    waterClass({ kind: "water", name: "Harlem River", sub: null }, 9e6, true) === "open" &&
+    waterClass({ kind: "water", name: "Flushing Bay", sub: null }, 9e6, true) === "open" &&
+    waterClass({ kind: "water", name: "Long Island Sound", sub: null }, 9e6, true) === "open" &&
+    waterClass({ kind: "water", name: "Arthur Kill", sub: null }, 9e6, true) === "open" &&
+    waterClass({ kind: "water", name: "Gowanus Canal", sub: null }, 9e5, true) === "open");
+
+  const plane = { x: 0, z: 0, y: 400, heading: 0, speed: 40, vy: 0, bank: 0 };
+  stepFlight(plane, { bank: 0, climb: 0, throttle: 0 }, Number.NaN, () => ({ floor: 205, zone: null }));
+  check("a NaN frame time does not poison the plane",
+    [plane.x, plane.y, plane.z, plane.heading, plane.speed].every(Number.isFinite));
+  const jumper = { x: 0, z: 0, y: 500, vx: 0, vz: 0, vy: 0, heading: 0, phase: "freefall" as const, t: 0, canopyT: 0 };
+  for (let i = 0; i < 3000; i++) stepParachute(jumper, null, 1 / 60, Number.NaN);
+  check("a non-finite ground height still opens the canopy above the ground",
+    (jumper as { phase: string }).phase === "canopy" && jumper.y > -50);
+  const nanDt = { ...jumper, phase: "freefall" as const, y: 500, vy: 0, t: 0, canopyT: 0 };
+  stepParachute(nanDt, null, Number.NaN, 0);
+  check("a NaN frame time does not poison the jumper", [nanDt.x, nanDt.y, nanDt.vy].every(Number.isFinite));
+
+  // Bank sense, in geography rather than heading arithmetic (Manus
+  // read the sign backwards): heading is atan2(dx, dz) with z south,
+  // so facing south a right turn is toward the west and the heading
+  // number FALLS. Inverting the mapping on the audit's say-so would
+  // have reversed controls the player has flown.
+  const fly = (bank: number) => {
+    const f = { x: 0, z: 0, y: 600, heading: 0, speed: 45, vy: 0, bank: 0 };
+    for (let i = 0; i < 120; i++) stepFlight(f, { bank, climb: 0, throttle: 0 }, 0.05, () => ({ floor: 205, zone: null }));
+    return f;
+  };
+  const right = fly(1), left = fly(-1);
+  check("right stick facing south turns west, left turns east",
+    right.x < -40 && right.heading < -0.3 && left.x > 40 && left.heading > 0.3);
+
+  const obstacles = Array.from({ length: 80 }, (_, i) => ({
+    x: (i * 173) % 2400 - 1200, z: (i * 389) % 2400 - 1200, height: 30 + (i * 37) % 300,
+  }));
+  check("the allocation-free flight floor is the old floor exactly",
+    [[0, 0], [400, -700], [-900, 300]].every(([x, z]) => {
+      const a = safeFloorAt(x as number, z as number, obstacles);
+      const b = safeFloor(x as number, z as number, obstacles
+        .map((q) => ({ dist: Math.hypot(q.x - (x as number), q.z - (z as number)), height: q.height }))
+        .filter((q) => q.dist < 1300));
+      return a.floor === b.floor;
+    }));
+
+  check("a non-adjacent endpoint on an edge is a bad roof outline",
+    ringSelfIntersects([[0,0],[20,0],[20,20],[10,20],[10,0],[0,20]]));
+  check("a collinear overlap is a bad roof outline",
+    ringSelfIntersects([[0,0],[20,0],[20,10],[15,10],[15,0],[5,0],[5,10],[0,10]]));
+  check("a real notched footprint keeps its roof",
+    !ringSelfIntersects([[0,0],[20,0],[20,10],[10,10],[10,20],[0,20]]));
+
+  const { tileAnswerCache, dropTileAnswer, tileAnswerKey } = await import("../server/src/tileAnswers");
+  tileAnswerCache.set(tileAnswerKey(2, -1), { at: Date.now(), gz: new Uint8Array(1) });
+  dropTileAnswer(2, -1);
+  check("replacing a tile drops its cached gzip answer", !tileAnswerCache.has(tileAnswerKey(2, -1)));
+
+  // The OSRM lane's shape: a burst of distinct keys is capped, identical keys share one call.
+  const lane = createSerialCache<number>({ spacingMs: 1, ttlMs: 1000, maxPending: 6, maxEntries: 60 });
+  let upstream = 0;
+  const burst = await Promise.allSettled(Array.from({ length: 12 }, (_, i) =>
+    lane(`route-${i}`, async () => { upstream++; return i; })));
+  check("a burst of distinct quotes is capped instead of queueing without limit",
+    burst.filter((r) => r.status === "rejected").length === 6 && upstream === 6);
+  upstream = 0;
+  await Promise.all(Array.from({ length: 5 }, () => lane("same-route", async () => { upstream++; return 1; })));
+  check("identical concurrent quotes share one upstream call", upstream === 1);
+
+  const goodRoute = {
+    distance: 2400, duration: 600,
+    geometry: { coordinates: [[-73.99, 40.75], [-73.98, 40.76], [-73.97, 40.77]] },
+    legs: [{ steps: [{ distance: 2400, name: "Broadway", maneuver: { type: "depart" } }] }],
+  };
+  check("a malformed OSRM route never enters the cache, a good one beside it stands",
+    validOsrmRoutes({ code: "Ok", routes: [{ distance: 1, duration: 1 }, goodRoute], waypoints: [{ distance: 4 }, { distance: 9 }] })?.routes.length === 1 &&
+    validOsrmRoutes({ code: "Ok", routes: [{ ...goodRoute, legs: [] }] }) === null &&
+    validOsrmRoutes({ code: "Ok", routes: [{ ...goodRoute, distance: Number.NaN }] }) === null &&
+    validOsrmRoutes({ code: "Ok", routes: [{ ...goodRoute, geometry: { coordinates: [[-73.99, 40.75], [null, 40.76]] } }] }) === null &&
+    validOsrmRoutes({ code: "NoRoute", routes: [goodRoute] }) === null);
+
+  check("building cache keys cannot collide across a hint boundary",
+    buildingCacheKey(0, 0, { address: "a:b", name: "c" }) !==
+    buildingCacheKey(0, 0, { address: "a", name: "b:c" }));
+  check("heights that pick different HPD floors pick different keys",
+    buildingCacheKey(0, 0, { height: 32.5 }) !== buildingCacheKey(0, 0, { height: 32.6 }));
+
+  check("the feed coverage envelope reaches a cell corner",
+    CELL_COVERAGE.corner >= Math.hypot(CELL_COVERAGE.axis, CELL_COVERAGE.axis) &&
+    CELL_COVERAGE.axis === 300);
+
+  // One wrong-typed record costs its row, never the whole city.
+  const citySchema = z.object({
+    weather: z.object({ temperature: z.number() }).nullable(),
+    docks: z.array(z.object({ name: z.string(), bikes: z.number() })),
+    nearby: z.object({
+      rats: z.object({ active: z.number() }).nullable(),
+      markets: z.array(z.object({ name: z.string() })),
+    }),
+    season: z.string(),
+  });
+  const rescued = citySchema.parse(rescueSections(
+    citySchema as never,
+    { weather: { temperature: 41 },
+      docks: [{ name: "A", bikes: 3 }, { name: null, bikes: "many" }, { name: "B", bikes: 1 }],
+      nearby: { rats: { active: "lots" }, markets: [{ name: "Greenmarket" }, { name: 7 }] },
+      season: "winter" },
+    { season: "" }));
+  check("a malformed feed record drops its row and keeps the healthy city",
+    rescued.weather?.temperature === 41 && rescued.docks.length === 2 &&
+    rescued.nearby.rats === null && rescued.nearby.markets.length === 1 &&
+    rescued.season === "winter");
+  check("aerial massing counts against a combined mobile ceiling",
+    aerialFitsBudget(2350, 0, 2940, 2350) &&        // one dense massing beside a full phone budget
+    !aerialFitsBudget(2350, 2940 * 0.12, 2940, 2350) && // a second dense one waits
+    !aerialFitsBudget(2940, 0, 1200, 2350) &&       // overran ground gets no scenery
+    aerialFitsBudget(900, 0, 1200, 2350));
 }
 
 console.log(`guards.check: ${checks} checks passed`);

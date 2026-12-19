@@ -21,6 +21,14 @@ export interface RawElement {
   open?: boolean;
 }
 
+/** One descriptive agent with a contact for every upstream (Claude
+ * round 3): OSM, Nominatim, Wikimedia, OSRM and the city feeds all ask
+ * who is calling, and unidentifiable high-volume clients are the ones
+ * that get blocked. building.ts had this right; the rest said only
+ * "RealWorldNYC/1.0". */
+export const USER_AGENT =
+  "RealWorldNYC/1.0 (https://github.com/emaxsaun/real-world-new-york-city; browser game, cached open-data)";
+
 export const isFiniteNumber = (v: unknown): v is number =>
   typeof v === "number" && Number.isFinite(v);
 
@@ -470,3 +478,46 @@ export function ringIsOpen(
  * an endpoint chord. Closed water and dry areas keep their existing path. */
 export const openWaterMustDrop = (kind: string | null | undefined, open: boolean) =>
   open && kind === "water";
+
+/** A response rescued section by section against its own schema
+ * (Manus round 3): sanitizeLiveCity only knew bad numbers, so one
+ * parseable-but-wrong-typed record (a string where a feed used to send
+ * a number, a null name) still failed the WHOLE live-city schema and
+ * weather, tide and Citi Bike vanished with it. A field that parses is
+ * kept exactly; an array keeps its good rows; a nested object is
+ * rescued field by field; anything else takes the caller's fallback
+ * (null or empty — the same honest shape as a feed that did not
+ * answer, never an invented current value). Structural typing keeps
+ * this pure and testable without importing the schema library. */
+export interface RescueSchema {
+  safeParse(value: unknown): { success: boolean; data?: unknown };
+  shape?: Record<string, RescueSchema>;
+  element?: RescueSchema;
+}
+export function rescueSections(
+  schema: RescueSchema, data: unknown, fallbacks: Record<string, unknown> = {},
+): unknown {
+  const whole = schema.safeParse(data);
+  if (whole.success) return whole.data;
+  if (!schema.shape || !isRecord(data)) return data;
+  const out: Record<string, unknown> = {};
+  for (const [key, field] of Object.entries(schema.shape)) {
+    const value = data[key];
+    const parsed = field.safeParse(value);
+    if (parsed.success) { out[key] = parsed.data; continue; }
+    if (field.element && Array.isArray(value)) {
+      out[key] = value.flatMap((row) => {
+        const r = field.element?.safeParse(row);
+        return r?.success ? [r.data] : [];
+      });
+      continue;
+    }
+    if (field.shape && isRecord(value)) {
+      const nested = rescueSections(field, value, fallbacks);
+      out[key] = field.safeParse(nested).success ? nested : (fallbacks[key] ?? null);
+      continue;
+    }
+    out[key] = key in fallbacks ? fallbacks[key] : field.element || Array.isArray(value) ? [] : null;
+  }
+  return out;
+}

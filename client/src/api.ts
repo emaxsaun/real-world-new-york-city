@@ -30,7 +30,12 @@ async function call(action: string, args: unknown): Promise<unknown> {
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; controller.abort(); },
     DEADLINE_MS[action] ?? 20_000);
+  // The deadline covers the BODY, not just the headers (Manus round
+  // 3): clearing the timer when fetch() resolved left response.json()
+  // unbounded, so a stalled body held a tile slot or a loading card
+  // for the whole session.
   let response: Response;
+  let data: { error?: string } | null;
   try {
     response = await fetch("/actions", {
       method: "POST",
@@ -38,15 +43,16 @@ async function call(action: string, args: unknown): Promise<unknown> {
       body: JSON.stringify({ action, args }),
       signal: controller.signal,
     });
+    data = (await response.json().catch((error: unknown) => {
+      if (timedOut) throw error;
+      return null;
+    })) as { error?: string } | null;
   } catch (error) {
     if (timedOut) throw new Error("The city took too long to answer. Try again in a minute.");
     throw error;
   } finally {
     clearTimeout(timer);
   }
-  const data = (await response.json().catch(() => null)) as
-    | { error?: string }
-    | null;
   if (!response.ok) {
     throw new Error(data?.error ?? "The city did not answer. Try again in a minute.");
   }
@@ -63,7 +69,7 @@ export const api = new Proxy({} as ActionClient, {
  * should send it the ordinary way. Same action endpoint and envelope
  * the typed client posts; the save queue decides when this may run, so
  * ordering is never this function's to break. */
-export function saveProgressKeepalive(progress: unknown, epoch = 0): Promise<void> | null {
+export function saveProgressKeepalive(progress: unknown, epoch = 0): Promise<{ stale: boolean }> | null {
   const body = JSON.stringify({ action: "saveProgress", args: { progress, epoch } });
   if (body.length >= 60_000) return null;
   return fetch("/actions", {
@@ -71,7 +77,11 @@ export function saveProgressKeepalive(progress: unknown, epoch = 0): Promise<voi
     headers: { "content-type": "application/json" },
     body,
     keepalive: true,
-  }).then((response) => {
+  }).then(async (response) => {
     if (!response.ok) throw new Error(`save answered ${response.status}`);
+    // A refused pre-reset save answers 200 with {stale:true}; ignoring
+    // it left this tab believing it still owned the game (Manus).
+    const data = await response.json().catch(() => null) as { stale?: boolean } | null;
+    return { stale: !!data?.stale };
   });
 }

@@ -25,6 +25,8 @@
 // is not used. Every section is isolated: a feed that does not answer
 // returns null and the interior is built from what did.
 
+import { createSingleFlight, USER_AGENT } from "./guards";
+
 const ORIGIN = { lat: 40.758, lon: -73.9855 };
 const METERS_PER_LAT = 111_320;
 const METERS_PER_LON = 111_320 * Math.cos((ORIGIN.lat * Math.PI) / 180);
@@ -43,10 +45,12 @@ async function socrata(dataset: string, params: Record<string, string>): Promise
   try {
     const response = await fetch(
       `https://data.cityofnewyork.us/resource/${dataset}.json?${new URLSearchParams(params)}`,
-      { signal: controller.signal, headers: { accept: "application/json", "user-agent": "RealWorldNYC/1.0" } },
+      { signal: controller.signal, headers: { accept: "application/json", "user-agent": USER_AGENT } },
     );
     if (!response.ok) throw new Error(`${response.status} ${dataset}`);
-    return (await response.json()) as Row[];
+    const rows = await response.json();
+    if (!Array.isArray(rows)) throw new Error(`${dataset} answered without rows`);
+    return rows.filter((r) => !!r && typeof r === "object") as Row[];
   } finally {
     clearTimeout(timer);
   }
@@ -65,7 +69,7 @@ async function fetchBoundedJson<T>(url: string, ms: number): Promise<T> {
   try {
     const response = await fetch(url, {
       signal: controller.signal,
-      headers: { accept: "application/json", "user-agent": "RealWorldNYC/1.0 (https://github.com/emaxsaun/real-world-new-york-city; open-data building record)" },
+      headers: { accept: "application/json", "user-agent": USER_AGENT },
     });
     if (!response.ok) { await response.body?.cancel().catch(() => undefined); throw new Error(`${response.status} ${url.slice(0, 60)}`); }
     return await response.json() as T;
@@ -78,7 +82,7 @@ async function fetchBoundedBytes(url: string, ms: number, cap: number): Promise<
   const timer = setTimeout(() => controller.abort(), ms);
   try {
     const response = await fetch(url, { signal: controller.signal,
-      headers: { "user-agent": "RealWorldNYC/1.0 (https://github.com/emaxsaun/real-world-new-york-city; open-data building record)" } });
+      headers: { "user-agent": USER_AGENT } });
     if (!response.ok || !response.body) { await response.body?.cancel().catch(() => undefined); return null; }
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = []; let total = 0;
@@ -280,6 +284,22 @@ export interface BuildingRecord {
 }
 
 const cache = new Map<string, { at: number; value: BuildingRecord }>();
+const buildingFlight = createSingleFlight<BuildingRecord>();
+
+/** A building lookup's identity, structured (Manus round 3): the old
+ * colon-joined key let distinct hint tuples read the same ("1:2" in
+ * an address against a boundary), and it rounded height to whole
+ * metres while HPD selection spends the derived floor count, so two
+ * heights that pick different buildings could share a record. */
+export function buildingCacheKey(x: number, z: number,
+  hint?: { name?: string | null; address?: string | null; height?: number | null }): string {
+  return JSON.stringify([
+    Math.round(x / 10), Math.round(z / 10),
+    (hint?.address ?? "").toLowerCase().trim(),
+    (hint?.name ?? "").toLowerCase().trim(),
+    hint?.height ? Math.max(1, Math.round(hint.height / 3.1)) : null,
+  ]);
+}
 
 /** x/z are game metres at the building's centre. PLUTO lots are points,
  * so the nearest lot within 85 m wins, preferring a lot the city records
@@ -296,10 +316,18 @@ export async function getBuildingRecord(x: number, z: number,
   hint?: { name?: string | null; address?: string | null; height?: number | null }): Promise<BuildingRecord> {
   // Hints change the answer (which HPD building, which photograph), so
   // they are part of the identity — two buildings at one rounded point
-  // no longer share a record for six hours.
-  const key = [Math.round(x / 10), Math.round(z / 10),
-    (hint?.address ?? "").toLowerCase().trim(), (hint?.name ?? "").toLowerCase().trim(),
-    hint?.height == null ? "" : Math.round(hint.height)].join(":");
+  // no longer share a record for six hours. Identical concurrent
+  // misses share one PLUTO/HPD/DOB/ACRIS/Commons walk instead of
+  // each starting their own (Manus round 3).
+  const key = buildingCacheKey(x, z, hint);
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < 6 * 60 * 60_000) return hit.value;
+  return buildingFlight(key, () => loadBuildingRecord(x, z, hint, key));
+}
+
+async function loadBuildingRecord(x: number, z: number,
+  hint: { name?: string | null; address?: string | null; height?: number | null } | undefined,
+  key: string): Promise<BuildingRecord> {
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < 6 * 60 * 60_000) return hit.value;
 

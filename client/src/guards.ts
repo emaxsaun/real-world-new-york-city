@@ -65,7 +65,17 @@ const segCross = (a: [number,number], b: [number,number], c: [number,number], d:
   const o = (p: [number,number], q: [number,number], r: [number,number]) =>
     (q[0]-p[0])*(r[1]-p[1]) - (q[1]-p[1])*(r[0]-p[0]);
   const d1=o(c,d,a), d2=o(c,d,b), d3=o(a,b,c), d4=o(a,b,d);
-  return ((d1>0)!==(d2>0)) && ((d3>0)!==(d4>0)) && d1!==0 && d2!==0 && d3!==0 && d4!==0;
+  if (((d1>0)!==(d2>0)) && ((d3>0)!==(d4>0)) && d1!==0 && d2!==0 && d3!==0 && d4!==0) return true;
+  // Inclusive cases the proper-crossing test missed (Manus round 3):
+  // a non-adjacent endpoint exactly on an edge, and collinear overlap.
+  // Exact zeros only — mapped coordinates are exact, and a tolerance
+  // here would start flagging real notched footprints that merely
+  // come close. Adjacent edges never reach this (the caller skips them).
+  const on = (p: [number,number], q: [number,number], r: [number,number]) =>
+    p[0] >= Math.min(q[0], r[0]) && p[0] <= Math.max(q[0], r[0]) &&
+    p[1] >= Math.min(q[1], r[1]) && p[1] <= Math.max(q[1], r[1]);
+  return (d1 === 0 && on(a, c, d)) || (d2 === 0 && on(b, c, d)) ||
+    (d3 === 0 && on(c, a, b)) || (d4 === 0 && on(d, a, b));
 };
 /** Non-adjacent edges crossing: Three.js returns a partial roof without
  * throwing, so the malformed footprint is named here and its roof is
@@ -561,7 +571,10 @@ export function waterClass(
   }
   if (/^(lake|pond|reservoir|lagoon)$/.test(sub)) return "inland";
   if (/\blake\b|\bpond\b|reservoir|conservatory water|\blagoon\b/.test(name)) return "inland";
-  if (/river|bay|harbor|channel|creek|inlet|sound|atlantic|narrows|kill\b|canal/.test(name)) return "open";
+  // Whole words only (Claude round 3): "Riverbank State Park Pool",
+  // "Bayard Fountain" and "Soundview Basin" are small enclosed water,
+  // not the river, bay or sound they are named for.
+  if (/\b(river|bay|harbou?r|channel|creek|inlet|sound|atlantic|narrows|kill|canal)\b/.test(name)) return "open";
   if (!touchesTileEdge && areaM2 < 260_000) return "inland";
   return "open";
 }

@@ -198,6 +198,27 @@ export function safeFloor(
   return { floor: approach == null ? floor : Math.min(floor, approach), zone: zone.zone };
 }
 
+/** The same floor straight from the obstacle scan, no per-query
+ * arrays (Manus round 3): one flight step asks several times, and
+ * mapping and filtering up to 420 records into fresh objects for
+ * each ask was pure garbage. Identical arithmetic to safeFloor over
+ * the obstacles within 1,300 m — checked against it in the suite. */
+export function safeFloorAt(
+  x: number, z: number,
+  obstacles: readonly { x: number; z: number; height: number }[],
+  approach: number | null = null,
+): { floor: number; zone: AirspaceZone | null } {
+  const zone = zoneFloor(x, z);
+  let floor = zone.floor;
+  for (const b of obstacles) {
+    const dist = Math.hypot(b.x - x, b.z - z);
+    if (dist >= 1300) continue;
+    const t = smooth(1 - Math.max(0, dist - 260) / 900);
+    floor = Math.max(floor, (b.height + 72) * t);
+  }
+  return { floor: approach == null ? floor : Math.min(floor, approach), zone: zone.zone };
+}
+
 export interface FlightStateLike {
   x: number; z: number; y: number;
   heading: number; speed: number; vy: number; bank: number;
@@ -225,7 +246,10 @@ export function stepFlight(
   dt: number,
   floorAt: (x: number, z: number) => { floor: number; zone: AirspaceZone | null },
 ): { protectedBy: string | null; restricted: boolean } {
-  const step = clamp(dt, 0, 0.05);
+  // A NaN dt (a stalled clock, a first frame) used to poison every
+  // field of the plane for the rest of the flight (Claude round 3,
+  // reproduced); it is a zero-length step instead.
+  const step = Number.isFinite(dt) ? clamp(dt, 0, 0.05) : 0;
   // Speed: a small high-wing trainer, 54-120 knots, stall protected.
   const wantSpeed = clamp(f.speed + input.throttle * 7 * step, 27, 62);
   f.speed += clamp(wantSpeed - f.speed, -4.5 * step, 3.2 * step);
