@@ -21,7 +21,7 @@
 // invented.
 
 import { computedHoliday } from "./live";
-import { createSerialCache, USER_AGENT } from "./guards";
+import { createSerialCache, USER_AGENT, type FetchFn } from "./guards";
 
 const ORIGIN = { lat: 40.758, lon: -73.9855 };
 const METERS_PER_LAT = 111_320;
@@ -289,33 +289,51 @@ export function validOsrmRoutes(data: unknown): { routes: OsrmRoute[]; snaps: nu
  * behind minutes of its own requests — and the demo server's own
  * policy is the thing that would then block this one. Past the cap a
  * quote fails fast with the existing "routing did not answer" note. */
-const osrmLane = createSerialCache<{ routes: OsrmRoute[]; snaps: number[] }>({
-  spacingMs: 1100, ttlMs: 10 * 60_000, maxPending: 6, maxEntries: 60,
-});
+/** The network seam (Claude round 4): a quoter owns its lane and
+ * takes its fetch, so offline tests drive the real quote path —
+ * cache, coalescing, validation, honest failure — with a stub that
+ * answers slowly, answers garbage, or answers 500, at test spacing
+ * instead of the demo server's one-per-second politeness. */
+export interface RideQuoteDeps {
+  fetchFn?: FetchFn;
+  /** Per-request OSRM deadline; production keeps 20 s. */
+  timeoutMs?: number;
+  /** Lane spacing between upstream calls; production keeps 1.1 s. */
+  spacingMs?: number;
+}
+type OsrmFn = (
+  from: { lat: number; lon: number }, to: { lat: number; lon: number },
+  via?: { lat: number; lon: number },
+) => Promise<{ routes: OsrmRoute[]; snaps: number[] }>;
 
-async function osrm(from: { lat: number; lon: number }, to: { lat: number; lon: number },
-    via?: { lat: number; lon: number }) {
-  const waypoints = via ? [from, via, to] : [from, to];
-  const key = waypoints.map((q) => `${q.lon.toFixed(4)},${q.lat.toFixed(4)}`).join(";");
-  return osrmLane(key, async () => {
-    const url = `https://router.project-osrm.org/route/v1/driving/` +
-      waypoints.map((q) => `${q.lon},${q.lat}`).join(";") +
-      `?alternatives=${via ? 1 : 3}&steps=true&geometries=geojson&overview=full`;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 20_000);
-    try {
-      const response = await fetch(url, {
-        signal: controller.signal,
-        headers: { accept: "application/json", "user-agent": USER_AGENT },
-      });
-      if (!response.ok) throw new Error(`OSRM ${response.status}`);
-      const valid = validOsrmRoutes(await response.json());
-      if (!valid) throw new Error("OSRM answered without a usable route");
-      return valid;
-    } finally {
-      clearTimeout(timer);
-    }
+function createOsrm(deps: RideQuoteDeps): OsrmFn {
+  const fetchFn = deps.fetchFn ?? fetch;
+  const lane = createSerialCache<{ routes: OsrmRoute[]; snaps: number[] }>({
+    spacingMs: deps.spacingMs ?? 1100, ttlMs: 10 * 60_000, maxPending: 6, maxEntries: 60,
   });
+  return (from, to, via) => {
+    const waypoints = via ? [from, via, to] : [from, to];
+    const key = waypoints.map((q) => `${q.lon.toFixed(4)},${q.lat.toFixed(4)}`).join(";");
+    return lane(key, async () => {
+      const url = `https://router.project-osrm.org/route/v1/driving/` +
+        waypoints.map((q) => `${q.lon},${q.lat}`).join(";") +
+        `?alternatives=${via ? 1 : 3}&steps=true&geometries=geojson&overview=full`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), deps.timeoutMs ?? 20_000);
+      try {
+        const response = await fetchFn(url, {
+          signal: controller.signal,
+          headers: { accept: "application/json", "user-agent": USER_AGENT },
+        });
+        if (!response.ok) throw new Error(`OSRM ${response.status}`);
+        const valid = validOsrmRoutes(await response.json());
+        if (!valid) throw new Error("OSRM answered without a usable route");
+        return valid;
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+  };
 }
 
 /** Does this route's own geometry drive through a closure? Segment
@@ -344,7 +362,19 @@ export function closureDetours(points: { x: number; z: number }[], c: RideClosur
   const nx = (b.z - a.z) / len, nz = -(b.x - a.x) / len;
   return [300, -300, 520, -520].map((d) => ({ x: c.x + nx * d, z: c.z + nz * d }));
 }
-export async function rideQuote(
+export function createRideQuoter(deps: RideQuoteDeps = {}) {
+  const osrm = createOsrm(deps);
+  return (
+    mode: RideMode, from: { x: number; z: number }, to: { x: number; z: number },
+    avoid: RideClosure[] = [],
+  ): Promise<RideQuote> => quoteWithOsrm(osrm, mode, from, to, avoid);
+}
+
+/** The one production quoter: one shared lane for the whole app. */
+export const rideQuote = createRideQuoter();
+
+async function quoteWithOsrm(
+  osrm: OsrmFn,
   mode: RideMode, from: { x: number; z: number }, to: { x: number; z: number },
   avoid: RideClosure[] = [],
 ): Promise<RideQuote> {

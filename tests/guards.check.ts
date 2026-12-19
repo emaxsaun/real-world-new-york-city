@@ -1,7 +1,9 @@
-// Offline adversarial checks for the pure guards the game actually ships.
-// No network, renderer, database or invented city data: small geometry and
-// concurrency fixtures aimed at the regressions found by the external
-// audits and the 2026-12-18 play pass.
+// Offline adversarial checks for the guards and network orchestration
+// the game actually ships. No real network, renderer, database or
+// invented city data: small geometry and concurrency fixtures, plus
+// stub-fetch integration driving the real ensureTile/rideQuote paths,
+// aimed at the regressions found by the external audits and the
+// 2026-12-18 play pass.
 
 import {
   addressedFrontageEligible,
@@ -25,7 +27,8 @@ import {
   ringIsOpen,
   seamHostFor,
 } from "../server/src/guards";
-import { closureDetours, congestionZones, fareFor, routeClosure, scenicScore, trafficFactor, tunnelLike, type NyClock, validOsrmRoutes } from "../server/src/rides";
+import { closureDetours, congestionZones, createRideQuoter, fareFor, routeClosure, scenicScore, trafficFactor, tunnelLike, type NyClock, validOsrmRoutes } from "../server/src/rides";
+import { ensureTile } from "../server/src/actions";
 import { chooseDodgeOffset, chooseLaneChangeOffset, dodgeCandidates, dodgeCorridorClear, dodgeOffsetAt, laneChangeGoals, laneMirrorClear, queuePatienceS, type DodgeCircle, type DodgeSample } from "../client/src/rideDodge";
 import { AIRPORTS, approachFloor, runwayFrame, safeFloor, safeFloorAt, stepFlight, stickClimb } from "../client/src/flight";
 import { streetFoodOdds } from "../client/src/combat";
@@ -734,6 +737,327 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     !aerialFitsBudget(2350, 2940 * 0.12, 2940, 2350) && // a second dense one waits
     !aerialFitsBudget(2940, 0, 1200, 2350) &&       // overran ground gets no scenery
     aerialFitsBudget(900, 0, 1200, 2350));
+}
+
+// ---- audit round 4 (Claude, 2026-12-18) --------------------------------
+// rescueSections schema-shaped fallback, and stub-fetch integration
+// for the network orchestration (ensureTile, rideQuote): answering
+// slowly, answering garbage, answering 500.
+{
+  // A schema shaped like the live city: nullable sections, lists, and
+  // a required nearby whose own sections are nullable or lists.
+  const city4 = z.object({
+    fetchedAt: z.string(),
+    weather: z.object({
+      description: z.string(), temperature: z.number().nullable(),
+      alerts: z.array(z.string()),
+    }).nullable(),
+    tide: z.object({ feet: z.number() }).nullable(),
+    citibike: z.array(z.object({ name: z.string(), bikes: z.number() })),
+    citibikeAsOf: z.string().nullable(),
+    nearby: z.object({
+      rats: z.object({ active: z.number() }).nullable(),
+      markets: z.array(z.object({ name: z.string() })),
+      meters: z.object({ count: z.number() }).nullable(),
+    }),
+    holiday: z.string().nullable(),
+    season: z.string(),
+  });
+  const fallbacks4 = { fetchedAt: "2026-12-18T00:00:00.000Z", season: "winter" };
+  const valid4 = {
+    fetchedAt: "2026-12-18T01:00:00.000Z",
+    weather: { description: "clear", temperature: 41, alerts: [] as string[] },
+    tide: { feet: 3.2 },
+    citibike: [{ name: "A", bikes: 3 }],
+    citibikeAsOf: "2026-12-18T01:00:00.000Z",
+    nearby: { rats: { active: 2 }, markets: [{ name: "Greenmarket" }], meters: { count: 9 } },
+    holiday: null as string | null,
+    season: "winter",
+  };
+  const rescue4 = (data: unknown) =>
+    city4.parse(rescueSections(city4 as never, data, fallbacks4));
+
+  check("a valid live city is returned unchanged",
+    equal(rescue4(valid4), valid4));
+  const arrayed = rescue4({ ...valid4, weather: [1, 2], tide: [1], citibikeAsOf: ["x"], holiday: [] });
+  check("an array into a nullable field absents the section, never the city",
+    arrayed.weather === null && arrayed.tide === null &&
+    arrayed.citibikeAsOf === null && arrayed.holiday === null &&
+    arrayed.citibike.length === 1 && arrayed.nearby.rats?.active === 2);
+  const noNearby = rescue4({ ...valid4, nearby: undefined });
+  const garbageNearby = rescue4({ ...valid4, nearby: "nope" });
+  const arrayNearby = rescue4({ ...valid4, nearby: [1, 2] });
+  const emptyNearby = { rats: null, markets: [], meters: null };
+  check("a missing or garbage required nearby is rebuilt from empty sections",
+    equal(noNearby.nearby, emptyNearby) && equal(garbageNearby.nearby, emptyNearby) &&
+    equal(arrayNearby.nearby, emptyNearby) && noNearby.weather?.temperature === 41);
+  const rowDropped = rescue4({
+    ...valid4,
+    citibike: [{ name: "A", bikes: 3 }, { name: null, bikes: "many" }, "junk"],
+    nearby: { rats: [7], markets: [{ name: "Greenmarket" }, { name: 7 }], meters: "many" },
+  });
+  check("wrong-typed rows drop and wrong-typed sections absent, healthy rows stand",
+    rowDropped.citibike.length === 1 && rowDropped.nearby.rats === null &&
+    rowDropped.nearby.markets.length === 1 && rowDropped.nearby.meters === null);
+  const partialWeather = rescue4({
+    ...valid4,
+    weather: { description: "clear", temperature: "hot", alerts: ["wind", 7] },
+  });
+  check("a partly bad nullable section keeps its good fields",
+    partialWeather.weather?.description === "clear" &&
+    partialWeather.weather?.temperature === null &&
+    equal(partialWeather.weather?.alerts, ["wind"]));
+  // Claude's fuzz, deterministically: every field corrupted with every
+  // garbage shape, one at a time and all at once, must still parse.
+  const garbage: unknown[] = [null, 7, "x", [1, 2], { bad: 1 }, true, Number.NaN, undefined];
+  let fuzzOk = true;
+  for (const key of Object.keys(valid4)) {
+    for (const bad of garbage) {
+      try { rescue4({ ...valid4, [key]: bad }); } catch { fuzzOk = false; }
+    }
+  }
+  for (const key of Object.keys(valid4.nearby)) {
+    for (const bad of garbage) {
+      try { rescue4({ ...valid4, nearby: { ...valid4.nearby, [key]: bad } }); }
+      catch { fuzzOk = false; }
+    }
+  }
+  for (const bad of garbage) {
+    try { rescue4(bad); } catch { fuzzOk = false; }
+    try {
+      rescue4(Object.fromEntries(Object.keys(valid4).map((k) => [k, bad])));
+    } catch { fuzzOk = false; }
+  }
+  check("no corrupted live-city payload can fail the whole response", fuzzOk);
+
+  // --- rideQuote against a stub OSRM ----------------------------------
+  const goodOsrm = {
+    code: "Ok",
+    waypoints: [{ distance: 4 }, { distance: 9 }],
+    routes: [{
+      distance: 2400, duration: 600,
+      geometry: { coordinates: [[-73.9855, 40.758], [-73.98, 40.756], [-73.975, 40.754], [-73.97, 40.752]] },
+      legs: [{ steps: [
+        { distance: 2300, name: "Broadway", maneuver: { type: "depart" } },
+        { distance: 100, name: "", maneuver: { type: "arrive" } },
+      ] }],
+    }],
+  };
+  const jsonResponse = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  type Stub = (url: string, init?: { signal?: AbortSignal }) => Promise<Response>;
+  const rideFrom = { x: 0, z: 0 }, rideTo = { x: 1500, z: 500 };
+
+  { // Slow but answering; identical concurrent quotes share one call.
+    let calls = 0;
+    const slow: Stub = async () => { calls++; await sleep(40); return jsonResponse(goodOsrm); };
+    const quote = createRideQuoter({ fetchFn: slow as never, spacingMs: 0 });
+    const [a, b] = await Promise.all([
+      quote("taxi", rideFrom, rideTo), quote("taxi", rideFrom, rideTo)]);
+    check("a slow OSRM still quotes, and identical quotes share one upstream call",
+      a.options.length >= 1 && a.note === null && (a.options[0]?.fare?.total ?? 0) > 0 &&
+      b.options.length >= 1 && calls === 1);
+    const cached = await quote("taxi", rideFrom, rideTo);
+    check("a good route is served from the lane cache", cached.options.length >= 1 && calls === 1);
+  }
+  { // Garbage, then good on the same lane and route: nothing poisoned.
+    let calls = 0;
+    const stub: Stub = async () => {
+      calls++;
+      return calls === 1
+        ? new Response("{{{ not json", { status: 200 })
+        : jsonResponse(goodOsrm);
+    };
+    const quote = createRideQuoter({ fetchFn: stub as never, spacingMs: 0 });
+    const bad = await quote("taxi", rideFrom, rideTo);
+    const good = await quote("taxi", rideFrom, rideTo);
+    check("garbage from OSRM is an honest no-route and never enters the cache",
+      bad.options.length === 0 && /did not answer/.test(bad.note ?? "") &&
+      good.options.length >= 1 && calls === 2);
+  }
+  { // Malformed shape (valid JSON, unusable route), then 500, then good.
+    let calls = 0;
+    const stub: Stub = async () => {
+      calls++;
+      if (calls === 1) return jsonResponse({ code: "Ok", routes: [{ distance: "far" }] });
+      if (calls === 2) return jsonResponse({ error: "boom" }, 500);
+      return jsonResponse(goodOsrm);
+    };
+    const quote = createRideQuoter({ fetchFn: stub as never, spacingMs: 0 });
+    const malformed = await quote("rideshare", rideFrom, rideTo);
+    const fiveHundred = await quote("rideshare", rideFrom, rideTo);
+    const good = await quote("rideshare", rideFrom, rideTo);
+    check("a malformed route and a 500 both fail honestly and cache nothing",
+      malformed.options.length === 0 && fiveHundred.options.length === 0 &&
+      good.options.length >= 1 && calls === 3);
+  }
+  { // Hung upstream: the deadline answers, and the lane recovers.
+    let hang = true;
+    const stub: Stub = (_url, init) => hang
+      ? new Promise<Response>((_resolve, reject) =>
+          init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))))
+      : Promise.resolve(jsonResponse(goodOsrm));
+    const quote = createRideQuoter({ fetchFn: stub as never, spacingMs: 0, timeoutMs: 50 });
+    const started = Date.now();
+    const timedOut = await quote("own", rideFrom, rideTo);
+    hang = false;
+    const recovered = await quote("own", rideFrom, rideTo);
+    check("a hung OSRM hits the deadline and the lane recovers after it",
+      timedOut.options.length === 0 && Date.now() - started < 3000 &&
+      recovered.options.length >= 1);
+  }
+
+  // --- ensureTile against stub upstreams ------------------------------
+  const MPLAT = 111_320, MPLON = 111_320 * Math.cos((40.758 * Math.PI) / 180);
+  const latLon = (x: number, z: number) => ({
+    lat: 40.758 - z / MPLAT, lon: -73.9855 + x / MPLON,
+  });
+  // One building and one road at a tile's centre, in OSM API shape.
+  const osmFixture = (tx: number, tz: number) => {
+    const cx = -300 + tx * 600 + 300, cz = -300 + tz * 600 + 300;
+    const corners = [[-20, -15], [20, -15], [20, 15], [-20, 15], [-20, -15]]
+      .map(([dx, dz], i) => ({ type: "node", id: i + 1, ...latLon(cx + (dx ?? 0), cz + (dz ?? 0)) }));
+    return { elements: [
+      ...corners,
+      { type: "way", id: 10, nodes: [1, 2, 3, 4, 5],
+        tags: { building: "yes", name: "Test House", "building:levels": "4" } },
+      { type: "node", id: 20, ...latLon(cx - 200, cz + 60) },
+      { type: "node", id: 21, ...latLon(cx + 200, cz + 60) },
+      { type: "way", id: 22, nodes: [20, 21],
+        tags: { highway: "residential", name: "Test Street" } },
+    ] };
+  };
+  const overpassFixture = (tx: number, tz: number) => {
+    const cx = -300 + tx * 600 + 300, cz = -300 + tz * 600 + 300;
+    const ring = [[-20, -15], [20, -15], [20, 15], [-20, 15], [-20, -15]]
+      .map(([dx, dz]) => latLon(cx + (dx ?? 0), cz + (dz ?? 0)));
+    return { osm3s: { timestamp_osm_base: "2026-12-18T00:00:00Z" }, elements: [
+      { type: "way", id: 10, geometry: ring,
+        tags: { building: "yes", name: "Test House", "building:levels": "4" } },
+    ] };
+  };
+  interface SavedRow { areaId: string; payload: string; source: string;
+    osmTimestamp: string | null; fetchedAt: Date }
+  const fakeCtx = (stored?: SavedRow) => {
+    const saved: SavedRow[] = [];
+    const db = {
+      select: () => ({ from: () => ({ where: async () => (stored ? [stored] : []) }) }),
+      insert: () => ({ values: (row: SavedRow) => ({
+        onConflictDoUpdate: async () => { saved.push(row); },
+      }) }),
+    };
+    return { ctx: { db: () => db } as never, saved };
+  };
+  const hostOf = (url: string) => new URL(url).hostname;
+  const tileDeps = (fetchFn: Stub) =>
+    ({ fetchFn: fetchFn as never, retryDelayMs: 1, deadlineMs: 5000 });
+
+  { // Slow but answering: one pull, shared by concurrent callers, saved.
+    const counts = { osm: 0, pluto: 0, overpass: 0 };
+    const slow: Stub = async (url) => {
+      await sleep(40);
+      const host = hostOf(url);
+      if (host === "api.openstreetmap.org") { counts.osm++; return jsonResponse(osmFixture(3, 3)); }
+      if (host === "data.cityofnewyork.us") { counts.pluto++; return jsonResponse([]); }
+      if (host.includes("overpass")) { counts.overpass++; return jsonResponse(overpassFixture(3, 3)); }
+      return jsonResponse({});
+    };
+    const { ctx, saved } = fakeCtx();
+    const [a, b] = await Promise.all([
+      ensureTile(ctx, 3, 3, tileDeps(slow)), ensureTile(ctx, 3, 3, tileDeps(slow))]);
+    const payload = JSON.parse(a?.payload ?? "{}") as { buildings?: unknown[] };
+    check("a slow tile pull is shared by concurrent callers and saved once",
+      a?.source === "osm-api" && b?.payload === a?.payload &&
+      (payload.buildings?.length ?? 0) >= 1 && saved.length === 1 &&
+      counts.osm === 1 && counts.overpass === 0);
+    // The saved tile at the current recipe serves with no upstream call.
+    let calls = 0;
+    const counting: Stub = async () => { calls++; return jsonResponse({}, 500); };
+    const again = fakeCtx(saved[0]);
+    const served = await ensureTile(again.ctx, 3, 3, tileDeps(counting));
+    check("a current stored tile serves without touching the network",
+      served?.payload === a?.payload && calls === 0 && again.saved.length === 0);
+  }
+  { // Garbage from both map sources: reject, save nothing.
+    const counts = { osm: 0, overpass: 0 };
+    const garbageStub: Stub = async (url) => {
+      const host = hostOf(url);
+      if (host === "api.openstreetmap.org") { counts.osm++; return jsonResponse({ hello: "world" }); }
+      if (host.includes("overpass")) { counts.overpass++; return jsonResponse({ elements: "nope" }); }
+      if (host === "data.cityofnewyork.us") return jsonResponse([]);
+      return jsonResponse({});
+    };
+    const { ctx, saved } = fakeCtx();
+    let rejected = false;
+    try { await ensureTile(ctx, 4, 3, tileDeps(garbageStub)); } catch { rejected = true; }
+    check("garbage map answers reject after the retry and Overpass, saving no hole",
+      rejected && saved.length === 0 && counts.osm === 2 && counts.overpass === 1);
+  }
+  { // OSM 500s, Overpass answers: the fallback tile stands.
+    const stub: Stub = async (url) => {
+      const host = hostOf(url);
+      if (host === "api.openstreetmap.org") return jsonResponse({ error: "boom" }, 500);
+      if (host.includes("overpass")) return jsonResponse(overpassFixture(5, 3));
+      if (host === "data.cityofnewyork.us") return jsonResponse([]);
+      return jsonResponse({});
+    };
+    const { ctx, saved } = fakeCtx();
+    const tile = await ensureTile(ctx, 5, 3, tileDeps(stub));
+    check("an OSM 500 falls back to Overpass and saves that tile",
+      tile?.source === "overpass" && saved.length === 1 &&
+      tile?.osmTimestamp === "2026-12-18T00:00:00Z");
+  }
+  { // Everything 500s with a stale stored tile: stored serves, and the
+    // failure is remembered instead of re-pulled on the next approach.
+    let calls = 0;
+    const stub: Stub = async () => { calls++; return jsonResponse({ error: "boom" }, 500); };
+    const stale: SavedRow = {
+      areaId: "tile:6,3", payload: "{\"v\":1,\"old\":true}", source: "osm-api",
+      osmTimestamp: null, fetchedAt: new Date(Date.now() - 86_400_000),
+    };
+    const { ctx, saved } = fakeCtx(stale);
+    const served = await ensureTile(ctx, 6, 3, tileDeps(stub));
+    const callsAfterFirst = calls;
+    const servedAgain = await ensureTile(ctx, 6, 3, tileDeps(stub));
+    check("a failed re-pull serves the stored tile and does not stampede the outage",
+      served?.payload === stale.payload && servedAgain?.payload === stale.payload &&
+      saved.length === 0 && callsAfterFirst > 0 && calls === callsAfterFirst);
+  }
+  { // Everything 500s with nothing stored: reject, save nothing.
+    const stub: Stub = async () => jsonResponse({ error: "boom" }, 500);
+    const { ctx, saved } = fakeCtx();
+    let rejected = false;
+    try { await ensureTile(ctx, 7, 3, tileDeps(stub)); } catch { rejected = true; }
+    check("a first pull into a total outage rejects and saves nothing",
+      rejected && saved.length === 0);
+  }
+  { // PLUTO garbage degrades the tile; the OSM city still stands, saved
+    // already stale so the rotation re-pulls it first.
+    const stub: Stub = async (url) => {
+      const host = hostOf(url);
+      if (host === "api.openstreetmap.org") return jsonResponse(osmFixture(8, 3));
+      if (host === "data.cityofnewyork.us") return jsonResponse({ not: "an array" });
+      return jsonResponse({});
+    };
+    const { ctx, saved } = fakeCtx();
+    const tile = await ensureTile(ctx, 8, 3, tileDeps(stub));
+    check("a garbage PLUTO answer degrades the tile instead of blocking it",
+      tile?.source === "osm-api" && saved.length === 1 &&
+      Date.now() - (saved[0]?.fetchedAt.getTime() ?? 0) > 20 * 3_600_000);
+  }
+  { // Hung upstreams: the pull deadline answers, nothing is saved.
+    const hang: Stub = (_url, init) => new Promise<Response>((_resolve, reject) =>
+      init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+    const { ctx, saved } = fakeCtx();
+    const started = Date.now();
+    let rejected = false;
+    try {
+      await ensureTile(ctx, 9, 3,
+        { fetchFn: hang as never, retryDelayMs: 1, deadlineMs: 60 });
+    } catch { rejected = true; }
+    check("a hung tile pull hits its deadline instead of holding the slot",
+      rejected && saved.length === 0 && Date.now() - started < 3000);
+  }
 }
 
 console.log(`guards.check: ${checks} checks passed`);

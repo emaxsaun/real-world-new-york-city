@@ -32,6 +32,12 @@ export const USER_AGENT =
 export const isFiniteNumber = (v: unknown): v is number =>
   typeof v === "number" && Number.isFinite(v);
 
+/** The network seam (Claude round 4): orchestration that talks to
+ * upstreams takes its fetch as a parameter, defaulting to the global,
+ * so offline tests can drive the real code with a stub that answers
+ * slowly, answers garbage, or answers 500. */
+export type FetchFn = typeof fetch;
+
 const clampTo = (v: unknown, min: number, max: number, fallback: number, int = false): number => {
   if (!isFiniteNumber(v)) return fallback;
   const c = Math.min(max, Math.max(min, v));
@@ -488,36 +494,77 @@ export const openWaterMustDrop = (kind: string | null | undefined, open: boolean
  * rescued field by field; anything else takes the caller's fallback
  * (null or empty — the same honest shape as a feed that did not
  * answer, never an invented current value). Structural typing keeps
- * this pure and testable without importing the schema library. */
+ * this pure and testable without importing the schema library.
+ *
+ * The fallback follows the SCHEMA's shape, never the bad value's
+ * (Claude round 4, fuzzed: 2,177 of 3,000 corrupted payloads still
+ * threw): a nullable object or string that received an array used to
+ * fall back to [] because the value was an array, and [] is neither
+ * an object nor a string. Only a field the schema declares a list
+ * falls back to []; a required object section (nearby — itself
+ * non-nullable, each section inside it nullable or a list) is
+ * rebuilt from an empty record instead of nulled. */
 export interface RescueSchema {
   safeParse(value: unknown): { success: boolean; data?: unknown };
   shape?: Record<string, RescueSchema>;
   element?: RescueSchema;
+  /** Zod's own kind tag ("nullable", "array", "object", ...). */
+  type?: string;
+  /** Zod's unwrap: the inner schema of a nullable/optional wrapper.
+   * (An array's unwrap is its element, so only wrapper kinds use it.) */
+  unwrap?: () => RescueSchema;
 }
+
+/** The schema under a nullable/optional wrapper, else the field itself. */
+const unwrapped = (field: RescueSchema): RescueSchema =>
+  (field.type === "nullable" || field.type === "optional") && field.unwrap
+    ? field.unwrap()
+    : field;
+
 export function rescueSections(
   schema: RescueSchema, data: unknown, fallbacks: Record<string, unknown> = {},
 ): unknown {
   const whole = schema.safeParse(data);
   if (whole.success) return whole.data;
-  if (!schema.shape || !isRecord(data)) return data;
+  if (!schema.shape) return data;
+  // A missing or garbage top level rescues like an empty record: the
+  // caller's fallbacks carry the required scalars, lists empty out,
+  // nullable sections absent themselves, required objects rebuild.
+  const record: Record<string, unknown> = isRecord(data) ? data : {};
+
+  const fallbackFor = (key: string, field: RescueSchema): unknown => {
+    if (key in fallbacks && field.safeParse(fallbacks[key]).success)
+      return fallbacks[key];
+    const inner = unwrapped(field);
+    if (inner.element || inner.type === "array") return [];
+    if (field.shape) {
+      // Required object: rebuild from {} so its own nullable/list
+      // sections take their honest absent shapes.
+      const rebuilt = rescueSections(field, {}, fallbacks);
+      if (field.safeParse(rebuilt).success) return rebuilt;
+    }
+    return field.type === "optional" ? undefined : null;
+  };
+
   const out: Record<string, unknown> = {};
   for (const [key, field] of Object.entries(schema.shape)) {
-    const value = data[key];
+    const value = record[key];
     const parsed = field.safeParse(value);
     if (parsed.success) { out[key] = parsed.data; continue; }
-    if (field.element && Array.isArray(value)) {
+    const inner = unwrapped(field);
+    if (inner.element && Array.isArray(value)) {
       out[key] = value.flatMap((row) => {
-        const r = field.element?.safeParse(row);
+        const r = inner.element?.safeParse(row);
         return r?.success ? [r.data] : [];
       });
       continue;
     }
-    if (field.shape && isRecord(value)) {
-      const nested = rescueSections(field, value, fallbacks);
-      out[key] = field.safeParse(nested).success ? nested : (fallbacks[key] ?? null);
+    if (inner.shape && isRecord(value)) {
+      const nested = rescueSections(inner, value, fallbacks);
+      out[key] = field.safeParse(nested).success ? nested : fallbackFor(key, field);
       continue;
     }
-    out[key] = key in fallbacks ? fallbacks[key] : field.element || Array.isArray(value) ? [] : null;
+    out[key] = fallbackFor(key, field);
   }
   return out;
 }

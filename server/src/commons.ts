@@ -15,7 +15,7 @@
 // facts. Every network section is bounded and fail-soft: a Commons
 // outage leaves an ordinary OSM/PLUTO tile.
 
-import { USER_AGENT } from "./guards";
+import { USER_AGENT, type FetchFn } from "./guards";
 
 export interface WikiTags { q?: string; c?: string; i?: string }
 export interface CommonsEvidence {
@@ -36,14 +36,15 @@ const MPLAT = 111_320;
 const MPLON = 111_320 * Math.cos((ORIGIN.lat * Math.PI) / 180);
 const UA = USER_AGENT;
 
-async function getJson<T>(url: string, ms = 7000, signal?: AbortSignal): Promise<T | null> {
+async function getJson<T>(url: string, ms = 7000, signal?: AbortSignal,
+    fetchFn: FetchFn = fetch): Promise<T | null> {
   if (signal?.aborted) return null;
   const ctl = new AbortController();
   const onAbort = () => ctl.abort();
   signal?.addEventListener("abort", onAbort, { once: true });
   const timer = setTimeout(() => ctl.abort(), ms);
   try {
-    const r = await fetch(url, { signal: ctl.signal, headers: { accept: "application/json", "user-agent": UA } });
+    const r = await fetchFn(url, { signal: ctl.signal, headers: { accept: "application/json", "user-agent": UA } });
     return r.ok ? await r.json() as T : null;
   } catch { return null; } finally { clearTimeout(timer); signal?.removeEventListener("abort", onAbort); }
 }
@@ -155,12 +156,12 @@ const claimIds = (e: Entity, p: string) => (e.claims?.[p] ?? [])
   .map((c) => (c.mainsnak?.datavalue?.value as { id?: string } | undefined)?.id)
   .filter((v): v is string => !!v);
 
-async function wikidata(ids: string[], props: string, signal?: AbortSignal): Promise<Record<string, Entity>> {
+async function wikidata(ids: string[], props: string, signal?: AbortSignal, fetchFn: FetchFn = fetch): Promise<Record<string, Entity>> {
   const out: Record<string, Entity> = {};
   for (let i = 0; i < ids.length; i += 50) {
     const r = await getJson<{ entities?: Record<string, Entity> }>(api("www.wikidata.org", {
       action: "wbgetentities", ids: ids.slice(i, i + 50).join("|"), props, languages: "en",
-    }), 9000, signal);
+    }), 9000, signal, fetchFn);
     signal?.throwIfAborted();
     Object.assign(out, r?.entities ?? {});
   }
@@ -216,7 +217,7 @@ export interface CommonsStats { checked: number; matched: number; traits: number
  * 16 category listings and four geosearch quadrants, all fail-soft. */
 export async function enrichWithCommons(buildings: CommonsBuilding[],
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number },
-  signal?: AbortSignal): Promise<CommonsStats> {
+  signal?: AbortSignal, fetchFn: FetchFn = fetch): Promise<CommonsStats> {
   const outlines = buildings.filter((b) => !b.part);
   const candidates = new Map<CommonsBuilding, Candidate>();
   const traits = new Map<CommonsBuilding, Traits>();
@@ -230,11 +231,11 @@ export async function enrichWithCommons(buildings: CommonsBuilding[],
   }
 
   const qids = [...new Set(outlines.map((b) => b.wiki?.q).filter((q): q is string => !!q))];
-  const entities = qids.length ? await wikidata(qids, "claims", signal) : {};
+  const entities = qids.length ? await wikidata(qids, "claims", signal, fetchFn) : {};
   const labelIds = new Set<string>();
   for (const e of Object.values(entities))
     for (const p of ["P186","P149","P462"]) claimIds(e, p).forEach((id) => labelIds.add(id));
-  const labels = labelIds.size ? await wikidata([...labelIds], "labels", signal) : {};
+  const labels = labelIds.size ? await wikidata([...labelIds], "labels", signal, fetchFn) : {};
   const label = (e: Entity, p: string) => {
     const id = claimIds(e, p)[0];
     return id ? labels[id]?.labels?.en?.value?.toLowerCase().slice(0, 60) : undefined;
@@ -268,7 +269,7 @@ export async function enrichWithCommons(buildings: CommonsBuilding[],
   await Promise.all(catList.map(async ([b, cat]) => {
     const r = await getJson<{ query?: { categorymembers?: { title: string }[] } }>(
       api("commons.wikimedia.org", { action: "query", list: "categorymembers",
-        cmtitle: `Category:${cat.name}`, cmtype: "file", cmlimit: "60" }), 7000, signal);
+        cmtitle: `Category:${cat.name}`, cmtype: "file", cmlimit: "60" }), 7000, signal, fetchFn);
     const files = (r?.query?.categorymembers ?? []).map((m) => m.title).filter((f) => exteriorFile(f));
     // Prefer a file whose title also proves the building; category
     // membership itself is the proof when titles are camera filenames.
@@ -289,7 +290,7 @@ export async function enrichWithCommons(buildings: CommonsBuilding[],
       const ll = toLatLon(c.x, c.z);
       const r = await getJson<{ query?: { geosearch?: { title: string; lat: number; lon: number }[] } }>(
         api("commons.wikimedia.org", { action: "query", list: "geosearch",
-          gscoord: `${ll.lat}|${ll.lon}`, gsradius: "340", gslimit: "250", gsnamespace: "6" }), 9000, signal);
+          gscoord: `${ll.lat}|${ll.lon}`, gsradius: "340", gslimit: "250", gsnamespace: "6" }), 9000, signal, fetchFn);
       for (const f of r?.query?.geosearch ?? []) if (exteriorFile(f.title)) found.set(f.title, f);
     }));
     type Hit = { b: CommonsBuilding; file: string; method: "geosearch-name" | "geosearch-address"; d: number };
@@ -325,7 +326,7 @@ export async function enrichWithCommons(buildings: CommonsBuilding[],
     const r = await getJson<{ query?: { pages?: { title: string; imageinfo?: Info[];
       categories?: { title: string }[] }[] } }>(api("commons.wikimedia.org", {
       action: "query", titles: files.slice(i, i + 40).join("|"), prop: "imageinfo|categories",
-      iiprop: "url|size|mime|extmetadata", cllimit: "50" }), 9000, signal);
+      iiprop: "url|size|mime|extmetadata", cllimit: "50" }), 9000, signal, fetchFn);
     signal?.throwIfAborted();
     for (const page of r?.query?.pages ?? []) {
       const info = page.imageinfo?.[0];

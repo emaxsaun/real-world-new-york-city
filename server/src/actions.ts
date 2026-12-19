@@ -45,6 +45,7 @@ withTimeout,
 type LatLon,
 USER_AGENT,
 type RawElement,
+type FetchFn,
 type RescueSchema,
 } from "./guards";
 import { knownPlace, nearestKnownPlaces, type KnownPlace } from "./places";
@@ -513,9 +514,16 @@ export const Actions = {
       // One NaN — or one wrong-typed record — in one feed absents that
       // row or section, never the whole city (Manus round 3).
       const data = sanitizeLiveCity(await getLiveCityData(args.x, args.z));
-      return liveCitySchema.parse(rescueSections(
+      // No explicit parse here (Claude round 4): the action runtime
+      // validates the return against liveCitySchema, and parsing the
+      // largest answer the server builds twice per request was pure
+      // waste. rescueSections guarantees the shape; that one parse
+      // is the check.
+      return rescueSections(
         liveCitySchema as unknown as RescueSchema, data,
-        { fetchedAt: new Date().toISOString(), season: data.season ?? "" }));
+        { fetchedAt: new Date().toISOString(),
+          season: typeof data.season === "string" ? data.season : "" },
+      ) as z.infer<typeof liveCitySchema>;
     },
   }),
 
@@ -653,11 +661,28 @@ const claimTileWrite = (tx: number, tz: number) => {
 };
 const tileWriteCurrent = (tx: number, tz: number, g: number) =>
   tileWriterGen.get(tileId(tx, tz)) === g;
-function ensureTile(ctx: Ctx, tx: number, tz: number): Promise<TileRow | null> {
-  return tileFlight(tileId(tx, tz), () => ensureTileOnce(ctx, tx, tz));
+/** The network seam (Claude round 4): a tile pull takes its fetch
+ * (and, for tests, its deadline and retry pause) as parameters,
+ * defaulting to production values, so offline tests drive the real
+ * ensureTile orchestration — single-flight, stored-copy fallback,
+ * writer generations, save — with a stub upstream that answers
+ * slowly, answers garbage, or answers 500. */
+export interface TileFetchDeps {
+  fetchFn?: FetchFn;
+  /** Overall pull deadline; production keeps 40 s stored / 90 s first. */
+  deadlineMs?: number;
+  /** Pause before the one OSM/PLUTO retry; production keeps ~1 s. */
+  retryDelayMs?: number;
+}
+export function ensureTile(
+  ctx: Ctx, tx: number, tz: number, deps: TileFetchDeps = {},
+): Promise<TileRow | null> {
+  return tileFlight(tileId(tx, tz), () => ensureTileOnce(ctx, tx, tz, deps));
 }
 
-async function ensureTileOnce(ctx: Ctx, tx: number, tz: number): Promise<TileRow | null> {
+async function ensureTileOnce(
+  ctx: Ctx, tx: number, tz: number, deps: TileFetchDeps,
+): Promise<TileRow | null> {
   const db = ctx.db<typeof schema>();
   const [row] = await db
     .select()
@@ -691,7 +716,9 @@ async function ensureTileOnce(ctx: Ctx, tx: number, tz: number): Promise<TileRow
     // exists to fall back on, 90 s for a first-ever pull. The client
     // deadline for getTile sits just above the longer one.
     snapshot = await withPullSlot(() =>
-      fetchTile(tx, tz, withTimeout(new AbortController().signal, row ? 40_000 : 90_000)));
+      fetchTile(tx, tz,
+        withTimeout(new AbortController().signal, deps.deadlineMs ?? (row ? 40_000 : 90_000)),
+        deps));
   } catch (error) {
     if (!row) throw error;
     staleRetryAt.set(tileId(tx, tz), Date.now() + 5 * 60_000);
@@ -755,7 +782,7 @@ interface PlutoLot {
   x: number; z: number; cls: string | null; year: number | null;
   floors: number | null; hist: boolean;
 }
-async function fetchPlutoLots(core: Bounds, signal: AbortSignal): Promise<PlutoLot[]> {
+async function fetchPlutoLots(core: Bounds, signal: AbortSignal, deps: TileFetchDeps = {}): Promise<PlutoLot[]> {
   const b = bboxFor({
     minX: core.minX - 45, maxX: core.maxX + 45,
     minZ: core.minZ - 45, maxZ: core.maxZ + 45,
@@ -770,7 +797,7 @@ async function fetchPlutoLots(core: Bounds, signal: AbortSignal): Promise<PlutoL
   // without rather than holding the player's only fetch slot.
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const response = await fetch(
+      const response = await (deps.fetchFn ?? fetch)(
         `https://data.cityofnewyork.us/resource/64uk-42ks.json?${params}`,
         { signal: withTimeout(signal, 14_000),
           headers: { accept: "application/json", "user-agent": USER_AGENT } },
@@ -797,7 +824,7 @@ async function fetchPlutoLots(core: Bounds, signal: AbortSignal): Promise<PlutoL
     } catch (error) {
       signal.throwIfAborted();
       if (attempt === 1) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 1200));
+      await new Promise((resolve) => setTimeout(resolve, deps.retryDelayMs ?? 1200));
     }
   }
   return [];
@@ -889,7 +916,7 @@ function enrichWithPluto(
 
 /** One tile, live. The OSM API answers a 600 m tile in a few seconds, which
  * is what streaming needs; Overpass is the slower fallback. */
-async function fetchTile(tx: number, tz: number, signal: AbortSignal): Promise<Snapshot> {
+async function fetchTile(tx: number, tz: number, signal: AbortSignal, deps: TileFetchDeps = {}): Promise<Snapshot> {
   const core = tileBounds(tx, tz);
   const bbox = bboxFor({
     minX: core.minX - TILE_FETCH_HALO,
@@ -910,14 +937,14 @@ async function fetchTile(tx: number, tz: number, signal: AbortSignal): Promise<S
   // OSM wait already covers. A failed feed answers no lots and the tile
   // stands on OSM alone, exactly as v15 did.
   let degraded = false;
-  const plutoLots = fetchPlutoLots(core, signal).catch(() => { degraded = true; return []; });
+  const plutoLots = fetchPlutoLots(core, signal, deps).catch(() => { degraded = true; return []; });
   let elements: RawElement[] | null = null;
   let source = "osm-api";
   let osmTimestamp: string | null = null;
   let osmError = "no answer";
   for (let attempt = 0; attempt < 2 && !elements; attempt++) {
     try {
-      elements = await fetchOsmApi(bbox, signal);
+      elements = await fetchOsmApi(bbox, signal, deps.fetchFn);
     } catch (error) {
       signal.throwIfAborted();
       osmError = error instanceof Error ? error.message : String(error);
@@ -925,12 +952,12 @@ async function fetchTile(tx: number, tz: number, signal: AbortSignal): Promise<S
       // fail identically again, so go straight to Overpass.
       const status = (error as { status?: number })?.status;
       if (status === 400 || status === 404) break;
-      if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 900));
+      if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, deps.retryDelayMs ?? 900));
     }
   }
   if (!elements) {
     try {
-      const result = await fetchOverpass(overpassBbox, signal);
+      const result = await fetchOverpass(overpassBbox, signal, deps.fetchFn);
       elements = result.elements;
       osmTimestamp = result.osmTimestamp;
       source = "overpass";
@@ -948,7 +975,7 @@ async function fetchTile(tx: number, tz: number, signal: AbortSignal): Promise<S
   // Cosmetic traits only, so Commons gets 15 s of the tile's own
   // deadline and the caller's signal through every stage — never an
   // unbounded tail past a refresh that was told to stop.
-  await enrichWithCommons(world.buildings, core, withTimeout(signal, 15_000))
+  await enrichWithCommons(world.buildings, core, withTimeout(signal, 15_000), deps.fetchFn)
     .catch(() => { if (!signal.aborted) degraded = true; return null; });
   signal.throwIfAborted();
   // An empty tile is real geography, not a failure: the region's
@@ -1165,6 +1192,7 @@ const relationMemberSuppressed = (
 async function fetchOverpass(
   bbox: Bbox,
   signal: AbortSignal,
+  fetchFn: FetchFn = fetch,
 ): Promise<{ elements: RawElement[]; osmTimestamp: string | null }> {
   const b = `${bbox.south},${bbox.west},${bbox.north},${bbox.east}`;
   const query =
@@ -1211,7 +1239,7 @@ async function fetchOverpass(
     `);out geom;`;
   const url =
     "https://lz4.overpass-api.de/api/interpreter?data=" + encodeURIComponent(query);
-  const res = await fetch(url, {
+  const res = await fetchFn(url, {
     headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
     signal: withTimeout(signal, 60_000),
   });
@@ -1228,7 +1256,7 @@ async function fetchOverpass(
       members?: { type: string; ref: number; role: string; geometry?: LatLon[] }[];
     }[];
   };
-  if (!data.elements) throw new Error("Overpass returned a malformed answer");
+  if (!Array.isArray(data.elements)) throw new Error("Overpass returned a malformed answer");
   return {
     osmTimestamp: data.osm3s?.timestamp_osm_base ?? null,
     elements: (() => {
@@ -1273,11 +1301,11 @@ type OsmApiElement = {
  * run sequentially: the daily rotation already runs four tiles at
  * once, and sixteen simultaneous /map calls would be rude to a free
  * service and a memory spike on a small server. */
-async function fetchOsmApiRaw(bbox: Bbox, signal: AbortSignal, depth = 0): Promise<OsmApiElement[]> {
+async function fetchOsmApiRaw(bbox: Bbox, signal: AbortSignal, depth = 0, fetchFn: FetchFn = fetch): Promise<OsmApiElement[]> {
   const url =
     `https://api.openstreetmap.org/api/0.6/map.json?bbox=` +
     `${bbox.west},${bbox.south},${bbox.east},${bbox.north}`;
-  const res = await fetch(url, {
+  const res = await fetchFn(url, {
     headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
     signal: withTimeout(signal, 32_000),
   });
@@ -1292,7 +1320,7 @@ async function fetchOsmApiRaw(bbox: Bbox, signal: AbortSignal, depth = 0): Promi
       { south: midLat, west: bbox.west, north: bbox.north, east: midLon },
       { south: midLat, west: midLon, north: bbox.north, east: bbox.east },
     ]) {
-      for (const e of await fetchOsmApiRaw(quadrant, signal, depth + 1)) {
+      for (const e of await fetchOsmApiRaw(quadrant, signal, depth + 1, fetchFn)) {
         merged.set(`${e.type}:${e.id}`, e);
       }
     }
@@ -1300,11 +1328,17 @@ async function fetchOsmApiRaw(bbox: Bbox, signal: AbortSignal, depth = 0): Promi
   }
   if (!res.ok) throw Object.assign(new Error(`OpenStreetMap answered ${res.status}`), { status: res.status });
   const data = (await res.json()) as { elements?: OsmApiElement[] };
-  return data.elements ?? [];
+  // A parseable answer with no element list is garbage, not an empty
+  // tile (Claude round 4 integration seam): returning [] saved a
+  // hole in the city as if the map had said "nothing here". Throwing
+  // sends the pull to its retry and then to Overpass, like a 500.
+  if (!Array.isArray(data.elements))
+    throw new Error("OpenStreetMap returned a malformed answer");
+  return data.elements;
 }
 
-async function fetchOsmApi(bbox: Bbox, signal: AbortSignal): Promise<RawElement[]> {
-  const elements = await fetchOsmApiRaw(bbox, signal);
+async function fetchOsmApi(bbox: Bbox, signal: AbortSignal, fetchFn: FetchFn = fetch): Promise<RawElement[]> {
+  const elements = await fetchOsmApiRaw(bbox, signal, 0, fetchFn);
   const nodes = new Map<number, LatLon>();
   for (const e of elements) {
     if (e.type === "node" && e.lat != null && e.lon != null) {
