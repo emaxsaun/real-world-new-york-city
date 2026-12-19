@@ -17,6 +17,32 @@ const METERS_PER_LON = 111_320 * Math.cos((ORIGIN.lat * Math.PI) / 180);
  * corner. Query windows carry it on top of their named radius. */
 export const CELL_COVERAGE = { axis: 300, corner: 425 };
 
+/** Sanitation answers for a 25 m cell, queried at its centre: cache
+ * identity matches query scope, and the schedule is never the one
+ * from wherever a 600 m neighbourhood anchor last fired. A boundary
+ * inside the cell can still put the centre on the other side, which
+ * is the honest limit of a 25 m answer; the cell is small enough
+ * that the wrong schedule lasts a few steps, not a neighbourhood. */
+export const SANITATION_CELL_M = 25;
+export const sanitationCell = (x: number, z: number) => ({
+  x: Number.isFinite(x) ? Math.round(x / SANITATION_CELL_M) * SANITATION_CELL_M : 0,
+  z: Number.isFinite(z) ? Math.round(z / SANITATION_CELL_M) * SANITATION_CELL_M : 0,
+});
+
+/** Nearest first, then the cap: a point feed sliced in upstream order
+ * kept whichever rows the database happened to return first and
+ * could drop the one beside the player. Non-finite points sort last
+ * rather than poisoning the comparison with NaN. */
+export function nearestFirst<T extends { x: number; z: number }>(
+  points: readonly T[], x: number, z: number, cap: number,
+): T[] {
+  const dist = (p: T) => {
+    const d = Math.hypot(p.x - x, p.z - z);
+    return Number.isFinite(d) ? d : Infinity;
+  };
+  return [...points].sort((a, b) => dist(a) - dist(b)).slice(0, Math.max(0, cap));
+}
+
 type Row = Record<string, unknown>;
 const text = (row: Row, key: string): string | null =>
   typeof row[key] === "string" && row[key] ? (row[key] as string) : null;
@@ -74,6 +100,11 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
   // radius of any player in the cell is inside the query. Counts are
   // the cell's neighborhood, which is what the panel always showed;
   // points are still placed and distanced by their real coordinates.
+  // The wider windows carry wider row limits to match: a limit a
+  // dense cell can exhaust cuts the nearest rows before they reach
+  // the player, and a count cut by its limit is not a count. Point
+  // lists are sliced nearest-first (nearestFirst) after any
+  // date-ordered dedupe, never in upstream return order.
   const circle = (field: string, metres: number) =>
     `within_circle(${field},${lat},${lon},${metres + CELL_COVERAGE.corner})`;
   const box = (metres: number) => {
@@ -84,7 +115,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
 
   const ratsPromise = soft(async () => {
     const rows = await socrata("p937-wjvj", {
-      "$limit": "400", "$order": "inspection_date DESC",
+      "$limit": "1200", "$order": "inspection_date DESC",
       "$where": `${circle("location", 1300)} AND inspection_date > '${daysAgo(365)}T00:00:00'`,
       "$select": "inspection_date,result,latitude,longitude",
     });
@@ -100,13 +131,13 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
     return {
       inspections: rows.length,
       active: points.filter((p) => p.activity === 2).length,
-      points: points.slice(0, 160),
+      points: nearestFirst(points, x, z, 160),
     };
   });
 
   const callsPromise = soft(async () => {
     const rows = await socrata("erm2-nwe9", {
-      "$limit": "300", "$order": "created_date DESC",
+      "$limit": "1000", "$order": "created_date DESC",
       "$where": `${circle("location", 900)} AND created_date > '${daysAgo(7)}T00:00:00'`,
       "$select": "created_date,complaint_type,descriptor,incident_address,latitude,longitude,status",
     });
@@ -134,12 +165,12 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
 
   const foodPromise = soft(async () => {
     const rows = await socrata("43nn-pn8j", {
-      "$limit": "500", "$order": "inspection_date DESC",
+      "$limit": "1500", "$order": "inspection_date DESC",
       "$where": `grade IN ('A','B','C') AND ${box(950)}`,
       "$select": "camis,dba,grade,score,inspection_date,latitude,longitude,cuisine_description",
     });
     const seen = new Set<string>();
-    return rows.flatMap((row) => {
+    const graded = rows.flatMap((row) => {
       const camis = text(row, "camis") ?? "";
       const la = num(row, "latitude"), lo = num(row, "longitude");
       if (!camis || seen.has(camis) || la == null || lo == null || !text(row, "dba")) return [];
@@ -151,12 +182,15 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
         date: (text(row, "inspection_date") ?? "").slice(0, 10),
         ...gameXY(la, lo),
       }];
-    }).slice(0, 48);
+    });
+    // Dedupe kept the latest inspection per restaurant (date order);
+    // only then does distance decide which 48 stand nearby.
+    return nearestFirst(graded, x, z, 48);
   });
 
   const treesPromise = soft(async () => {
     const rows = await socrata("uvpi-gqnh", {
-      "$limit": "2500",
+      "$limit": "6000",
       "$where": `status='Alive' AND ${box(650)}`,
       "$select": "spc_common,health,tree_dbh,latitude,longitude",
     });
@@ -169,16 +203,16 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
       count: rows.length,
       top: [...species.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4)
         .map(([name, count]) => ({ name, count })),
-      points: rows.flatMap((r) => {
+      points: nearestFirst(rows.flatMap((r) => {
         const la = num(r, "latitude"), lo = num(r, "longitude");
         return la == null || lo == null ? [] : [{ ...gameXY(la, lo), dbh: num(r, "tree_dbh") ?? 8 }];
-      }).slice(0, 140),
+      }), x, z, 140),
     };
   });
 
   const speedsPromise = soft(async () => {
     const rows = await socrata("i4gi-tjb9", {
-      "$limit": "1200", "$select": "speed,data_as_of,link_name,borough,link_points",
+      "$limit": "5000", "$select": "speed,data_as_of,link_name,borough,link_points",
     });
     const links = rows.flatMap((row) => {
       const speed = num(row, "speed") ?? 0;
@@ -200,7 +234,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
 
   const crashesPromise = soft(async () => {
     const rows = await socrata("h9gi-nx95", {
-      "$limit": "400", "$order": "crash_date DESC",
+      "$limit": "1500", "$order": "crash_date DESC",
       "$where": `${circle("location", 1600)} AND crash_date > '${daysAgo(30)}T00:00:00'`,
       "$select": "crash_date,number_of_persons_injured,number_of_persons_killed",
     });
@@ -214,7 +248,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
 
   const countsPromise = soft(async () => {
     const sensors = await socrata("6up2-gnw8", {
-      "$limit": "600", "$select": "id,name,lat,lon,travelmodes,lastdata",
+      "$limit": "2000", "$select": "id,name,lat,lon,travelmodes,lastdata",
     });
     const near = sensors.flatMap((s) => {
       const la = num(s, "lat"), lo = num(s, "lon");
@@ -271,7 +305,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
 
   const metersPromise = soft(async () => {
     const rows = await socrata("693u-uax6", {
-      "$limit": "2500",
+      "$limit": "6000",
       "$where": `lat between ${lat - (700 + CELL_COVERAGE.axis) / METERS_PER_LAT} and ${lat + (700 + CELL_COVERAGE.axis) / METERS_PER_LAT} AND long between ${lon - (700 + CELL_COVERAGE.axis) / METERS_PER_LON} and ${lon + (700 + CELL_COVERAGE.axis) / METERS_PER_LON}`,
       "$select": "status,meter_hours,on_street",
     });
@@ -331,7 +365,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
 
   const pavementPromise = soft(async () => {
     const rows = await socrata("6yyb-pb25", {
-      "$limit": "1500",
+      "$limit": "4000",
       "$where": `${circle("the_geom", 800)}`,
       "$select": "onstreetna,systemrating,inspection,road_type",
     });
@@ -364,7 +398,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
 
   const linkPromise = soft(async () => {
     const rows = await socrata("n6c5-95xh", {
-      "$limit": "200", "$where": `${circle("geocoded_column", 900)}`,
+      "$limit": "600", "$where": `${circle("geocoded_column", 900)}`,
       "$select": "status,wifi_status,latitude,longitude,address,generated_on",
     });
     const points = rows.flatMap((r) => {
@@ -372,12 +406,12 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
       return la == null || lo == null ? [] : [{ ...gameXY(la, lo),
         wifi: text(r, "wifi_status"), status: text(r, "status") }];
     });
-    return { count: points.length, generatedOn: text(rows[0] ?? {}, "generated_on"), points: points.slice(0, 60) };
+    return { count: points.length, generatedOn: text(rows[0] ?? {}, "generated_on"), points: nearestFirst(points, x, z, 60) };
   });
 
   const marketsPromise = soft(async () => {
     const rows = await socrata("8vwk-6iz2", {
-      "$limit": "300",
+      "$limit": "1000",
       "$select": "marketname,daysoperation,hoursoperations,latitude,longitude,year,open_year_round",
     });
     return rows.flatMap((r) => {
@@ -393,7 +427,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
 
   const gardensPromise = soft(async () => {
     const rows = await socrata("p78i-pat6", {
-      "$limit": "200",
+      "$limit": "800",
       "$where": `lat between ${lat - (1400 + CELL_COVERAGE.axis) / METERS_PER_LAT} and ${lat + (1400 + CELL_COVERAGE.axis) / METERS_PER_LAT} AND lon between ${lon - (1400 + CELL_COVERAGE.axis) / METERS_PER_LON} and ${lon + (1400 + CELL_COVERAGE.axis) / METERS_PER_LON}`,
       "$select": "gardenname,status,lat,lon,address",
     });
@@ -409,7 +443,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
 
   const diningPromise = soft(async () => {
     const rows = await socrata("fpeh-f7ci", {
-      "$limit": "400", "$where": box(900),
+      "$limit": "2000", "$where": box(900),
       "$select": "assumed_name_s,license_type,license_status,latitude,longitude",
     });
     return {
@@ -421,7 +455,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
 
   const storefrontsPromise = soft(async () => {
     const rows = await socrata("92iy-9c3n", {
-      "$limit": "1500", "$order": "reporting_year DESC", "$where": `vacant_on_12_31 IS NOT NULL AND ${box(900)}`,
+      "$limit": "4000", "$order": "reporting_year DESC", "$where": `vacant_on_12_31 IS NOT NULL AND ${box(900)}`,
       "$select": "reporting_year,vacant_on_12_31,primary_business_activity",
     });
     const year = num(rows[0] ?? {}, "reporting_year");
@@ -435,7 +469,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
 
   const restroomsPromise = soft(async () => {
     const rows = await socrata("i7jb-7jku", {
-      "$limit": "200", "$where": box(2200),
+      "$limit": "600", "$where": box(2200),
       "$select": "facility_name,open,status,latitude,longitude,hours_of_operation",
     });
     return rows.flatMap((r) => {
@@ -449,7 +483,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
 
   const popsPromise = soft(async () => {
     const rows = await socrata("rvih-nhyn", {
-      "$limit": "200", "$where": box(1200),
+      "$limit": "600", "$where": box(1200),
       "$select": "building_name,public_space_type,latitude,longitude,hour_of_access_required",
     });
     const spaces = rows.flatMap((r) => {
@@ -465,8 +499,8 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
 
   const basketsPromise = soft(async () => {
     const rows = await socrata("8znf-7b2c", {
-      "$limit": "2500", "$where": box(700),
-      "$select": "baskettype,latitude,longitude,streetname1,streetname2",
+      "$limit": "10000", "$where": box(700),
+      "$select": "baskettype",
     });
     return { count: rows.length };
   });
@@ -483,7 +517,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
 
   const facilitiesPromise = soft(async () => {
     const rows = await socrata("ji82-xba5", {
-      "$limit": "2500", "$where": box(1100),
+      "$limit": "6000", "$where": box(1100),
       "$select": "facname,facgroup,facsubgrp,latitude,longitude,overagency",
     });
     const groups = new Map<string, number>();
@@ -507,7 +541,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
 
   const openStreetsPromise = soft(async () => {
     const rows = await socrata("uiay-nctu", {
-      "$limit": "200",
+      "$limit": "600",
       "$where": `${circle("the_geom", 1600)}`,
       "$select": "appronstre,apprfromst,apprtostre,orgname,reviewstat,apprdayswe",
     });
@@ -527,10 +561,11 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
   // what kind it is (2019-20 locations, the newest point file), current
   // enrollment and capacity, and the building's actual room functions.
   // No principal names, no student-level anything: counts and rooms.
-  // Sanitation is not a cell feed: the schedule belongs to the DSNY
-  // polygon the player is standing in, and a 600 m cell can straddle a
-  // boundary. getSanitation below is asked at the player's exact
-  // position by the caller; this bundle leaves the slot empty.
+  // Sanitation is not a neighbourhood-cell feed: the schedule belongs
+  // to the DSNY polygon the player is standing in, and a 600 m cell
+  // can straddle a boundary. The caller asks getSanitation at the
+  // centre of the player's 25 m cell; this bundle leaves the slot
+  // empty for it to fill.
   const sanitationPromise: Promise<Awaited<ReturnType<typeof getSanitation>>> =
     Promise.resolve(null);
 
@@ -632,25 +667,27 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
     facilities, openStreets: openStreets ?? [], schools: schools ?? [], sanitation };
 }
 
-/** DSNY collection frequencies for the polygon at this exact point
+/** DSNY collection frequencies for the polygon at this point
  * (dataset rv63-53db, tested 2026-12-16: intersects() point lookup;
  * Times Square returned MN05 refuse Mon/Wed/Fri). No polygon, no
- * claim. Asked per player position, never at a cache-cell centre: a
- * cell that crosses a service-area boundary would hand one side the
- * other side's schedule. */
+ * claim. Callers pass the centre of the player's 25 m cell
+ * (sanitationCell), never a 600 m neighbourhood anchor: that anchor
+ * only moves after ~700 m of travel, so its schedule could belong
+ * to a polygon streets away. An upstream failure throws rather
+ * than answering null: the caller's feed cache negative-caches a
+ * failure for 30 s and can serve a stale schedule, while a null
+ * success would be cached as "no polygon here" for the full TTL. */
 export async function getSanitation(x: number, z: number) {
   const lat = ORIGIN.lat - z / METERS_PER_LAT;
   const lon = ORIGIN.lon + x / METERS_PER_LON;
-  return soft(async () => {
-    const rows = await socrata("rv63-53db", {
-      "$limit": "1",
-      "$where": `intersects(multipolygon,'POINT (${lon} ${lat})')`,
-      "$select": "district,section,schedulecode,frequency,freq_refuse,freq_recycling,freq_organics,freq_bulk",
-    });
-    const r = rows[0]; if (!r) return null;
-    return { district: text(r, "district"), section: text(r, "section"),
-      schedule: text(r, "schedulecode"), refuse: text(r, "freq_refuse"),
-      recycling: text(r, "freq_recycling"), organics: text(r, "freq_organics"),
-      bulk: text(r, "freq_bulk") };
+  const rows = await socrata("rv63-53db", {
+    "$limit": "1",
+    "$where": `intersects(multipolygon,'POINT (${lon} ${lat})')`,
+    "$select": "district,section,schedulecode,frequency,freq_refuse,freq_recycling,freq_organics,freq_bulk",
   });
+  const r = rows[0]; if (!r) return null;
+  return { district: text(r, "district"), section: text(r, "section"),
+    schedule: text(r, "schedulecode"), refuse: text(r, "freq_refuse"),
+    recycling: text(r, "freq_recycling"), organics: text(r, "freq_organics"),
+    bulk: text(r, "freq_bulk") };
 }

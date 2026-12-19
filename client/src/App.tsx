@@ -408,22 +408,52 @@ function GameScreen({
     };
   }, []);
   const [liveAt, setLiveAt] = useState({ x: world.spawn.x, z: world.spawn.z });
+  // Sanitation follows the player's feet at 25 m precision, not the
+  // 600 m neighbourhood anchor above: that anchor only moves after
+  // ~700 m, so its schedule could belong to a polygon streets away.
+  // Its own small query, so crossing a 25 m cell refreshes the
+  // schedule alone and never refetches the whole live-city bundle.
+  const sanitationCellOf = (x: number, z: number) => ({
+    x: Math.round(x / 25) * 25, z: Math.round(z / 25) * 25,
+  });
+  const [sanitationAt, setSanitationAt] = useState(() =>
+    sanitationCellOf(world.spawn.x, world.spawn.z));
   const liveQuery = useQuery({
     queryKey: ["live-city", Math.round(liveAt.x / 600), Math.round(liveAt.z / 600)],
-    queryFn: () => api.getLiveCity({ x: liveAt.x, z: liveAt.z }),
+    queryFn: () => api.getLiveCity({ x: liveAt.x, z: liveAt.z, sx: sanitationAt.x, sz: sanitationAt.z }),
     refetchInterval: 180_000,
+    retry: 1,
+  });
+  const sanitationQuery = useQuery({
+    queryKey: ["sanitation", sanitationAt.x, sanitationAt.z],
+    queryFn: () => api.getSanitation({ x: sanitationAt.x, z: sanitationAt.z }),
+    staleTime: 20 * 60_000,
     retry: 1,
   });
   useEffect(() => {
     const t = window.setInterval(() => {
       const at = hudRef.current;
-      if (at) setLiveAt((prev) => Math.hypot(at.x - prev.x, at.z - prev.z) > 700 ? { x: at.x, z: at.z } : prev);
-    }, 45_000);
+      if (!at) return;
+      setLiveAt((prev) => Math.hypot(at.x - prev.x, at.z - prev.z) > 700 ? { x: at.x, z: at.z } : prev);
+      const cell = sanitationCellOf(at.x, at.z);
+      setSanitationAt((prev) => cell.x === prev.x && cell.z === prev.z ? prev : cell);
+    }, 5_000);
     return () => window.clearInterval(t);
   }, []);
+  // The freshest sanitation answer wins over the bundle's: a null
+  // from the 25 m query means no polygon here, and must not fall
+  // back to a schedule the bundle fetched streets away.
+  const liveCity = useMemo(() => liveQuery.data ? {
+    ...liveQuery.data,
+    nearby: { ...liveQuery.data.nearby,
+      sanitation: sanitationQuery.data
+        ? sanitationQuery.data.sanitation
+        : liveQuery.data.nearby.sanitation },
+  } : undefined, [liveQuery.data, sanitationQuery.data]);
+  const sanitationHere = liveCity?.nearby.sanitation ?? null;
   useEffect(() => {
-    if (liveQuery.data) gameRef.current?.setLiveCity(liveQuery.data);
-  }, [liveQuery.data]);
+    if (liveCity) gameRef.current?.setLiveCity(liveCity);
+  }, [liveCity]);
   useEffect(() => {
     // The server copy wins exactly once, whenever it lands — progress
     // the game emitted before it arrived must neither block it (the old
@@ -1346,7 +1376,7 @@ function GameScreen({
                 {liveQuery.data.sports.slice(0, 4).map((e, i) => <p key={`s${i}`}>· {e.title}{e.status ? ` (${e.status})` : ""}</p>)}
                 <p>MTA service alerts right now: {liveQuery.data.transitAlerts.length} (GTFS-Realtime, on the station boards and bus cards too)</p>
                 {liveQuery.data.transitAlerts.slice(0, 5).map((a, i) => <p key={`a${i}`}>· {a.routes.join(" ")} — {a.headline}</p>)}
-                {liveQuery.data.nearby.sanitation && <p>Sanitation here: DSNY {liveQuery.data.nearby.sanitation.district ?? ""} {liveQuery.data.nearby.sanitation.section ?? ""} · refuse {liveQuery.data.nearby.sanitation.refuse ?? "—"}{liveQuery.data.nearby.sanitation.recycling ? ` · recycling ${liveQuery.data.nearby.sanitation.recycling}` : ""}{liveQuery.data.nearby.sanitation.organics ? ` · organics ${liveQuery.data.nearby.sanitation.organics}` : ""}{liveQuery.data.nearby.sanitation.bulk ? ` · bulk ${liveQuery.data.nearby.sanitation.bulk}` : ""} (DSNY frequencies; bags come out the evening before)</p>}
+                {sanitationHere && <p>Sanitation here: DSNY {sanitationHere.district ?? ""} {sanitationHere.section ?? ""} · refuse {sanitationHere.refuse ?? "—"}{sanitationHere.recycling ? ` · recycling ${sanitationHere.recycling}` : ""}{sanitationHere.organics ? ` · organics ${sanitationHere.organics}` : ""}{sanitationHere.bulk ? ` · bulk ${sanitationHere.bulk}` : ""} (DSNY frequencies; bags come out the evening before)</p>}
                 {liveQuery.data.nearby.rats && <p>Rats: {liveQuery.data.nearby.rats.inspections} Health Department inspections within about a mile this year, {liveQuery.data.nearby.rats.active} failed for rat activity — the rats you meet stand on that record (NYC Rat Map data)</p>}
                 {liveQuery.data.nearby.calls311 && <p>311 nearby, last 7 days: {liveQuery.data.nearby.calls311.total} street-life calls · {liveQuery.data.nearby.calls311.noise} noise · {liveQuery.data.nearby.calls311.rodent} rodent{liveQuery.data.nearby.calls311.top.length ? ` · most: ${liveQuery.data.nearby.calls311.top.map((t) => `${t.type} ${t.count}`).join(", ")}` : ""}</p>}
                 {liveQuery.data.nearby.calls311?.recent.slice(0, 3).map((c, i) => <p key={`c${i}`}>· {c.date} {c.type}{c.descriptor ? ` — ${c.descriptor}` : ""}{c.address ? ` · ${c.address}` : ""}</p>)}

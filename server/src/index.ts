@@ -134,6 +134,9 @@ const LIMITS: Record<string, { max: number; windowMs: number }> = {
   geocode: { max: 120, windowMs: 60_000 },
   getTile: { max: 900, windowMs: 60_000 },
   getLiveCity: { max: 120, windowMs: 60_000 },
+  // One small cached lookup per 25 m cell crossed; generous for a
+  // sprint, still a ceiling on hammering the DSNY dataset.
+  getSanitation: { max: 240, windowMs: 60_000 },
   getBuilding: { max: 240, windowMs: 60_000 },
 };
 const DEFAULT_LIMIT = { max: 900, windowMs: 60_000 };

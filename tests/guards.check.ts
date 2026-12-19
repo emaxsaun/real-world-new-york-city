@@ -26,14 +26,16 @@ import type { WorldData } from "../client/src/game";
 import {
   createPullSlot,
   createSerialCache,
+  openDryRingKeepsCore,
   openWaterMustDrop,
   rescueSections,
   ringIsOpen,
   seamHostFor,
+  segmentIntersectsRect,
 } from "../server/src/guards";
 import { closureDetours, congestionZones, createOsrm, createRideQuoter, fareFor, routeClosure, scenicScore, trafficFactor, tunnelLike, type NyClock, validOsrmRoutes } from "../server/src/rides";
 import { Actions, ensureTile } from "../server/src/actions";
-import { cacheTileAnswer, clearTileAnswers, dropTileAnswer, tileAnswerCache, tileAnswerGeneration } from "../server/src/tileAnswers";
+import { cacheTileAnswer, clearTileAnswers, dropTileAnswer, tileAnswerCache, tileAnswerGeneration, tileAnswerKey } from "../server/src/tileAnswers";
 import { chooseDodgeOffset, chooseLaneChangeOffset, dodgeCandidates, dodgeCorridorClear, dodgeOffsetAt, laneChangeGoals, laneMirrorClear, queuePatienceS, type DodgeCircle, type DodgeSample } from "../client/src/rideDodge";
 import { AIRPORTS, approachFloor, runwayFrame, safeFloor, safeFloorAt, stepFlight, stickClimb } from "../client/src/flight";
 import { streetFoodOdds } from "../client/src/combat";
@@ -45,7 +47,7 @@ import {
   deployParachute, keepParachuteOut, parachuteEligibility, stepParachute,
 } from "../client/src/parachute";
 import { buildingCacheKey } from "../server/src/building";
-import { CELL_COVERAGE } from "../server/src/nearby";
+import { CELL_COVERAGE, nearestFirst, sanitationCell } from "../server/src/nearby";
 import { z } from "zod";
 
 let checks = 0;
@@ -1130,6 +1132,82 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   check("a lone refresh coordinate is a validation error, never a full refresh",
     !schema.safeParse({ tx: 1 }).success && !schema.safeParse({ tz: 1 }).success &&
     schema.safeParse({}).success && schema.safeParse({ tx: 1, tz: 2 }).success);
+}
+
+// --- Open dry rings: the chord decides, water always drops ---
+{
+  const core = { minX: 0, maxX: 600, minZ: 0, maxZ: 600 };
+  check("a chord north of the core misses it",
+    !segmentIntersectsRect([-900, -400], [1500, -400], core));
+  check("a chord across the core cuts it",
+    segmentIntersectsRect([-900, 300], [1500, 300], core));
+  check("a chord ending inside the core cuts it",
+    segmentIntersectsRect([-900, -400], [300, 300], core));
+  check("a chord touching the core edge counts as cutting it",
+    segmentIntersectsRect([-900, 0], [1500, 0], core));
+  check("a chord clipping only the corner still cuts it",
+    segmentIntersectsRect([-100, 500], [500, -100], core));
+  check("a chord passing beside the corner misses it",
+    !segmentIntersectsRect([-100, 50], [50, -100], core));
+  check("an unplaceable chord fails closed",
+    segmentIntersectsRect([Number.NaN, 0], [1500, 300], core));
+  // A big park relation through its middle: the ring runs around the
+  // tile and its missing far boundary leaves both endpoints beyond
+  // the core on the same side, so the invented chord stays outside.
+  const midPark: [number, number][] = [
+    [-900, -400], [-900, 1500], [1500, 1500], [1500, -400],
+  ];
+  check("an open park ring whose chord misses the core keeps its ground",
+    openDryRingKeepsCore("park", true, midPark, core));
+  check("an open park ring whose chord cuts the core still drops",
+    !openDryRingKeepsCore("park", true,
+      [[-900, 300], [-900, 1500], [1500, 1500], [1500, 300]], core));
+  check("open water drops even when its chord misses the core",
+    !openDryRingKeepsCore("water", true, midPark, core));
+  check("a closed ring never takes the open-ring path",
+    !openDryRingKeepsCore("park", false, midPark, core));
+  check("an unclassified open ring keeps nothing",
+    !openDryRingKeepsCore(null, true, midPark, core));
+}
+
+// --- Sanitation cells and nearest-first point lists ---
+{
+  check("sanitation answers at the centre of its 25 m cell",
+    equal(sanitationCell(13, -13), { x: 25, z: -25 }) &&
+    equal(sanitationCell(12, -12), { x: 0, z: 0 }) &&
+    equal(sanitationCell(Number.NaN, Infinity), { x: 0, z: 0 }));
+  const points = [
+    { x: 300, z: 0, id: "far" }, { x: 30, z: 40, id: "near" },
+    { x: Number.NaN, z: 0, id: "broken" }, { x: -120, z: 0, id: "mid" },
+  ];
+  const ordered = nearestFirst(points, 0, 0, 3);
+  check("point lists slice nearest-first, broken points last",
+    equal(ordered.map((p) => p.id), ["near", "mid", "far"]) &&
+    points[0]?.id === "far");
+  const liveSchema = (Actions.getLiveCity as { request: { safeParse: (v: unknown) => { success: boolean } } }).request;
+  check("a lone sanitation coordinate is a validation error",
+    !liveSchema.safeParse({ x: 0, z: 0, sx: 25 }).success &&
+    !liveSchema.safeParse({ x: 0, z: 0, sz: 25 }).success &&
+    liveSchema.safeParse({ x: 0, z: 0 }).success &&
+    liveSchema.safeParse({ x: 0, z: 0, sx: 25, sz: -25 }).success);
+}
+
+// --- A global clear retires every in-flight tile answer ---
+{
+  const gz = new Uint8Array(4);
+  const beforeClear = tileAnswerGeneration(41, 41); // never dropped
+  clearTileAnswers();
+  check("a global clear retires an in-flight fetch of a tile that was never dropped",
+    cacheTileAnswer(41, 41, gz, beforeClear) === false &&
+    !tileAnswerCache.has(tileAnswerKey(41, 41)));
+  check("an answer begun after the clear is cached",
+    cacheTileAnswer(41, 41, gz, tileAnswerGeneration(41, 41)) === true);
+  const beforeDrop = tileAnswerGeneration(42, 42);
+  dropTileAnswer(42, 42);
+  check("dropping one tile still retires only that tile's in-flight fetch",
+    cacheTileAnswer(42, 42, gz, beforeDrop) === false &&
+    cacheTileAnswer(41, 41, gz, tileAnswerGeneration(41, 41)) === true);
+  clearTileAnswers();
 }
 
 clearInterval(keepAlive);

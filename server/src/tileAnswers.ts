@@ -16,8 +16,14 @@
 export const tileAnswerCache = new Map<string, { at: number; gz: Uint8Array }>();
 export const tileAnswerKey = (tx: number, tz: number) => `${tx},${tz}`;
 const tileAnswerGen = new Map<string, number>();
+/** Bumped by every global clear. The per-tile counter only exists for
+ * tiles dropped at least once, so incrementing every key in the map
+ * left a never-dropped tile at generation 0 across a clear: a fetch
+ * that began before a region refresh finished after it, still looked
+ * current, and refilled the cache the refresh had just emptied. */
+let clearEpoch = 0;
 export const tileAnswerGeneration = (tx: number, tz: number) =>
-  tileAnswerGen.get(tileAnswerKey(tx, tz)) ?? 0;
+  (tileAnswerGen.get(tileAnswerKey(tx, tz)) ?? 0) + clearEpoch;
 export const cacheTileAnswer = (
   tx: number, tz: number, gz: Uint8Array, generation: number,
 ): boolean => {
@@ -32,6 +38,5 @@ export const dropTileAnswer = (tx: number, tz: number) => {
 };
 export const clearTileAnswers = () => {
   tileAnswerCache.clear();
-  for (const key of tileAnswerGen.keys())
-    tileAnswerGen.set(key, (tileAnswerGen.get(key) ?? 0) + 1);
+  clearEpoch++; // retires every outstanding generation, dropped before or not
 };

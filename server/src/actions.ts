@@ -34,6 +34,7 @@ coerceProgress,
 createSerialCache,
 createPullSlot,
 createSingleFlight,
+openDryRingKeepsCore,
 osmLevels,
 rescueSections,
 ringIsOpen,
@@ -49,7 +50,7 @@ type RescueSchema,
 } from "./guards";
 import { knownPlace, nearestKnownPlaces, type KnownPlace } from "./places";
 import * as schema from "./schema";
-import { getLiveCityData } from "./live";
+import { getLiveCityData, getSanitationAt } from "./live";
 import { rideQuote } from "./rides";
 import { dropTileAnswer } from "./tileAnswers";
 import { getBuildingRecord } from "./building";
@@ -111,7 +112,7 @@ function regionTiles(): { tx: number; tz: number }[] {
  * margin elevation needs, bridge pylons no longer extruded as office
  * buildings across their own decks, pier/boardwalk ways at grade, and the
  * unnamed footway connectors that land bridge walkways. */
-const TILE_VERSION = 18; // v17 Commons evidence as traits only: category material/style/colour beside Wikidata, no photograph ever mapped onto a facade (unaligned street scenes flickered and looked crazy, 2026-12-17); curated rectified fronts and PLUTO unchanged
+const TILE_VERSION = 19; // v19 an open dry ring whose closing chord misses the tile core keeps its ground (a big park relation's mid-park tiles), open water still drops whole; v18 Commons evidence as traits only, no photograph ever mapped onto a facade
 /** Where the player steps in: the Broadway pedestrian plaza. */
 const SPAWN = { lat: 40.7587, lon: -73.98535 };
 const SPAWN_TILE = { tx: 0, tz: 0 };
@@ -230,6 +231,7 @@ const defaultProgress = () => ({
   inventory: {} as Record<string, number>, heldItem: null as string | null,
   stats: {} as Record<string, number>,
 });
+const sanitationSchema = z.object({ district: z.string().nullable(), section: z.string().nullable(), schedule: z.string().nullable(), refuse: z.string().nullable(), recycling: z.string().nullable(), organics: z.string().nullable(), bulk: z.string().nullable() }).nullable();
 const liveCitySchema = z.object({
   fetchedAt: z.string(),
   weather: z.object({
@@ -317,7 +319,7 @@ const liveCitySchema = z.object({
         auditorium: z.number(), cafeteria: z.number(), nurse: z.number(), guidance: z.number(),
         early: z.number(), culinary: z.number(), shop: z.number(), dance: z.number() }).nullable(),
     })),
-    sanitation: z.object({ district: z.string().nullable(), section: z.string().nullable(), schedule: z.string().nullable(), refuse: z.string().nullable(), recycling: z.string().nullable(), organics: z.string().nullable(), bulk: z.string().nullable() }).nullable(),
+    sanitation: sanitationSchema,
   }),
   holiday: z.string().nullable(),
   season: z.string(),
@@ -542,13 +544,23 @@ export const Actions = {
   }),
 
   getLiveCity: defineAction({
-    description: "Returns current New York weather, air quality, sunrise and sunset, Battery tide, nearby Citi Bike availability, construction permits, permitted events, film shoots and New York sports, with failed feeds omitted rather than simulated.",
-    request: z.object({ x: z.number().min(-40000).max(40000), z: z.number().min(-40000).max(40000) }),
+    description: "Returns current New York weather, air quality, sunrise and sunset, Battery tide, nearby Citi Bike availability, construction permits, permitted events, film shoots, New York sports and the DSNY sanitation schedule at the current position (sx,sz) when given, with failed feeds omitted rather than simulated.",
+    // x,z anchor the 600 m neighbourhood cell; sx,sz are the player's
+    // current position, used only for the sanitation polygon under
+    // their feet. The cell anchor moves every ~700 m, so answering
+    // sanitation from it handed back a schedule up to 700 m stale.
+    request: z.object({
+      x: z.number().min(-40000).max(40000), z: z.number().min(-40000).max(40000),
+      sx: z.number().min(-40000).max(40000).optional(),
+      sz: z.number().min(-40000).max(40000).optional(),
+    }).refine((args) => (args.sx == null) === (args.sz == null), {
+      message: "sx and sz must be given together",
+    }),
     response: liveCitySchema,
     async handler(_ctx, args) {
       // One NaN — or one wrong-typed record — in one feed absents that
       // row or section, never the whole city.
-      const data = sanitizeLiveCity(await getLiveCityData(args.x, args.z));
+      const data = sanitizeLiveCity(await getLiveCityData(args.x, args.z, args.sx, args.sz));
       // No explicit parse here: the action runtime
       // validates the return against liveCitySchema, and parsing the
       // largest answer the server builds twice per request was pure
@@ -559,6 +571,17 @@ export const Actions = {
         { fetchedAt: new Date().toISOString(),
           season: typeof data.season === "string" ? data.season : "" },
       ) as z.infer<typeof liveCitySchema>;
+    },
+  }),
+
+  getSanitation: defineAction({
+    description: "Returns the DSNY collection schedule for the sanitation polygon at a game position, answered at the centre of its 25 m cell, or null where no polygon covers it.",
+    request: z.object({ x: z.number().min(-40000).max(40000), z: z.number().min(-40000).max(40000) }),
+    response: z.object({ sanitation: sanitationSchema }),
+    async handler(_ctx, args) {
+      // Its own small action so crossing a 25 m cell refreshes the
+      // schedule alone, never the whole live-city bundle.
+      return { sanitation: await getSanitationAt(args.x, args.z) };
     },
   }),
 
@@ -1755,6 +1778,8 @@ function enrichWithOverture(
 }
 
 function transform(tx: number, tz: number, rawElements: RawElement[]) {
+  const droppedOpenDry: string[] = [];
+  const keptOpenDry: string[] = [];
   const core = tileBounds(tx, tz);
   const wide: Bounds = {
     minX: core.minX - TILE_MARGIN,
@@ -2007,12 +2032,27 @@ function transform(tx: number, tz: number, rawElements: RawElement[]) {
       // it with an invented chord across whatever island, lawn or
       // city block lies between its endpoints — the Roosevelt Island
       // flood, and the same invention for an open park or lawn edge.
-      // Every open area is dropped whole; unclaimed ground is water
-      // by default on the client, and bridge places claim no land, so
-      // the river stays a river without the chord. Closed lakes,
-      // ponds, parks and lawns keep their real rings.
+      // Open water drops whole (unclaimed ground is water by default
+      // on the client, so the river stays a river without the chord),
+      // and so does an open dry ring whose chord cuts this tile. But
+      // a big park relation whose far boundary fell outside the
+      // request box assembles open in every mid-park tile, and
+      // dropping it there left its lawns to read as harbor. When the
+      // chord misses the tile core entirely it cannot change which
+      // core ground is inside the polygon, so that ring keeps its
+      // ground. Closed lakes, ponds, parks and lawns keep real rings.
       const openRing = ringIsOpen(e.pts, METERS_PER_LAT, METERS_PER_LON, e.open);
-      if (openRing) continue;
+      if (openRing) {
+        const kind = areaKind(t);
+        if (!openDryRingKeepsCore(kind, openRing, e.pts.map(project), core)) {
+          // Open water is expected (rivers, the harbor) and stays
+          // silent. A dropped dry area is named in the log below, so
+          // a missing park is found there instead of in a play-test.
+          if (kind !== "water") droppedOpenDry.push(`${t.name ?? kind} (${e.pts.length} pts)`);
+          continue;
+        }
+        keptOpenDry.push(`${t.name ?? kind} (${e.pts.length} pts)`);
+      }
       const clipped = clipPolygon(e.pts.map(project), core);
       if (clipped.length >= 3 && polygonArea(clipped) >= 1) {
         areas.push({ kind: areaKind(t) ?? "park", name: t.name ?? null, sub: (t.water ?? t.sport ?? t.leisure ?? t.landuse ?? t.natural ?? t.tourism ?? t.amenity ?? null)?.slice(0, 40) ?? null, pts: flat(clipped) });
@@ -2171,6 +2211,11 @@ function transform(tx: number, tz: number, rawElements: RawElement[]) {
 
   enrichWithOverture(places, tx, tz);
   const [spawnX = 0, spawnZ = 0] = project(SPAWN);
+  if (droppedOpenDry.length) {
+    console.warn(`[tile ${tx},${tz}] dropped ${droppedOpenDry.length} open dry area(s): ${droppedOpenDry.slice(0, 6).join("; ")}${keptOpenDry.length ? `; kept ${keptOpenDry.length} whose chord misses the core: ${keptOpenDry.slice(0, 6).join("; ")}` : ""}`);
+  } else if (keptOpenDry.length) {
+    console.log(`[tile ${tx},${tz}] kept ${keptOpenDry.length} open dry area(s) whose chord misses the core: ${keptOpenDry.slice(0, 6).join("; ")}`);
+  }
   return {
     v: TILE_VERSION,
     areaId: tileId(tx, tz),

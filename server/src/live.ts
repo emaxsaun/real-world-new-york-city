@@ -7,7 +7,7 @@
 // public (unofficial) scoreboard, and the rest are NOAA, Citi Bike, the
 // MTA and NYC Open Data.
 
-import { CELL_COVERAGE, getNearbyFeeds, getSanitation } from "./nearby";
+import { CELL_COVERAGE, getNearbyFeeds, getSanitation, sanitationCell } from "./nearby";
 import { createFeedCache, geoJsonLines, USER_AGENT } from "./guards";
 
 const ORIGIN = { lat: 40.758, lon: -73.9855 };
@@ -143,7 +143,18 @@ interface EspnEvent {
   }[];
 }
 
-export async function getLiveCityData(x: number, z: number) {
+/** The sanitation schedule for the 25 m cell containing (x, z),
+ * queried at the cell centre so the cache key names exactly the
+ * ground the answer describes. */
+export async function getSanitationAt(x: number, z: number) {
+  const cell = sanitationCell(x, z);
+  return cached(`sanitation:${cell.x}:${cell.z}`, 20 * 60_000,
+    () => getSanitation(cell.x, cell.z));
+}
+
+export async function getLiveCityData(
+  x: number, z: number, sx?: number, sz?: number,
+) {
   const today = nyDate();
   const areaKey = `${Math.round(x / 600)}:${Math.round(z / 600)}`;
   // Cache identity matches query scope:
@@ -219,6 +230,7 @@ export async function getLiveCityData(x: number, z: number) {
       const s = byId.get(station.station_id);
       if (!s || Math.hypot(sx - cell600.x, sz - cell600.z) > 3650 + CELL_COVERAGE.corner) return [];
       return [{
+        dist: Math.hypot(sx - cell600.x, sz - cell600.z),
         name: station.name,
         bikes: s.num_bikes_available,
         ebikes: s.num_ebikes_available ?? 0,
@@ -227,19 +239,21 @@ export async function getLiveCityData(x: number, z: number) {
         returning: s.is_returning === true || s.is_returning === 1,
       }];
     });
+    // Nearest dock first; the count is every dock in reach either way.
+    docks.sort((a, b) => a.dist - b.dist);
     return {
-      docks,
+      docks: docks.map(({ dist: _dist, ...dock }) => dock),
       asOf: status.last_updated ? new Date(status.last_updated * 1000).toISOString() : new Date().toISOString(),
     };
   });
 
   const constructionPromise = cached(`construction:${areaKey}:${today}`, 60 * 60_000, async () => {
     const params = new URLSearchParams({
-      "$limit": "140",
+      "$limit": "400",
       "$where": `within_circle(the_geom,${lat600},${lon600},${1550 + CELL_COVERAGE.corner}) AND work_start_date <= '${today}T00:00:00' AND work_end_date >= '${today}T00:00:00'`,
     });
     const rows = await fetchJson<SocrataRow[]>(`https://data.cityofnewyork.us/resource/i6b5-j7bu.json?${params}`);
-    return rows.flatMap((row) => {
+    const permits = rows.flatMap((row) => {
       // Lines stay lines: a MultiLineString permit must not acquire a
       // fictional segment between two separate streets. The record
       // also stays one permit, so the nearby-permit count stays true.
@@ -259,6 +273,17 @@ export async function getLiveCityData(x: number, z: number) {
         lines,
       }];
     });
+    // The window widened with the cache cell, so the fetch is wider
+    // than the answer: the 140 permits nearest the cell centre stand,
+    // not whichever 140 the database returned first.
+    const nearest = (permit: (typeof permits)[number]) => permit.lines
+      .flatMap((line) => line.map(([px, pz]) => Math.hypot(px - cell600.x, pz - cell600.z)))
+      .reduce((best, d) => Math.min(best, d), Infinity);
+    return permits
+      .map((permit) => ({ permit, dist: nearest(permit) }))
+      .sort((a, b) => a.dist - b.dist)
+      .slice(0, 140)
+      .map(({ permit }) => permit);
   });
 
   const eventsPromise = cached(`events:${today}`, 60 * 60_000, async () => {
@@ -387,12 +412,12 @@ export async function getLiveCityData(x: number, z: number) {
 
   const nearbyPromise = cached(`nearby:${areaKey}:${today}`, 20 * 60_000,
     () => getNearbyFeeds(cell600.x, cell600.z, today, (n) => nyDate(-n)));
-  // The one feed that may not share the cell: the DSNY polygon under
-  // the player's own feet, cached at metre precision so two players
-  // either side of a boundary never share a schedule.
-  const sanitationPromise = cached(
-    `sanitation:${Math.round(x)}:${Math.round(z)}`, 20 * 60_000,
-    () => getSanitation(x, z));
+  // The one feed that may not share the neighbourhood cell: the DSNY
+  // polygon under the player's own feet. It answers for the current
+  // position (sx, sz) at 25 m precision, not the cell anchor (x, z),
+  // which only moves after ~700 m of travel. Callers that give no
+  // current position get the anchor's own cell, as before.
+  const sanitationPromise = getSanitationAt(sx ?? x, sz ?? z);
   const [weather, tide, citi, construction, events, filmShoots, sports, transitAlerts, nearby, sanitation] = await Promise.all([
     weatherPromise, tidePromise, citiPromise, constructionPromise,
     eventsPromise, filmPromise, sportsPromise, alertsPromise, nearbyPromise, sanitationPromise,

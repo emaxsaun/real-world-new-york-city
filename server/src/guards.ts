@@ -479,9 +479,54 @@ export function ringIsOpen(
 }
 
 /** Open water must never enter polygon clipping: the clipper would invent
- * an endpoint chord. Closed water and dry areas keep their existing path. */
+ * an endpoint chord across the harbor. Closed water keeps its real ring. */
 export const openWaterMustDrop = (kind: string | null | undefined, open: boolean) =>
   open && kind === "water";
+
+export interface RectBounds { minX: number; maxX: number; minZ: number; maxZ: number }
+
+/** Whether segment a-b touches the closed rectangle (Liang-Barsky).
+ * Non-finite input answers true: a chord that cannot be placed is
+ * treated as cutting the tile, so the caller drops rather than invents. */
+export function segmentIntersectsRect(
+  a: readonly [number, number], b: readonly [number, number], r: RectBounds,
+): boolean {
+  const dx = b[0] - a[0], dz = b[1] - a[1];
+  if (![a[0], a[1], b[0], b[1], r.minX, r.maxX, r.minZ, r.maxZ].every(Number.isFinite))
+    return true;
+  let t0 = 0, t1 = 1;
+  // Each edge is p*t <= q; p=0 means parallel, and then q<0 is outside.
+  const edges: [number, number][] = [
+    [-dx, a[0] - r.minX], [dx, r.maxX - a[0]],
+    [-dz, a[1] - r.minZ], [dz, r.maxZ - a[1]],
+  ];
+  for (const [p, q] of edges) {
+    if (p === 0) { if (q < 0) return false; continue; }
+    const t = q / p;
+    if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; }
+    else { if (t < t0) return false; if (t < t1) t1 = t; }
+  }
+  return true;
+}
+
+/** An open DRY ring may still claim this tile when its closing chord
+ * (last point back to first) misses the tile core entirely: clipping
+ * invents that chord, but a chord outside the core cannot change
+ * which core ground is inside the polygon, so a big park relation
+ * whose far boundary fell outside the request box keeps its lawns in
+ * the tiles through its middle. A chord cutting the core (an island
+ * shoreline, a lawn edge) drops as before, and open water always
+ * drops: unclaimed ground is harbor on the client, which is what
+ * keeps a river a river. */
+export function openDryRingKeepsCore(
+  kind: string | null | undefined, open: boolean,
+  pts: readonly (readonly [number, number])[], core: RectBounds,
+): boolean {
+  if (!open || !kind || kind === "water" || pts.length < 2) return false;
+  const first = pts[0], last = pts[pts.length - 1];
+  if (!first || !last) return false;
+  return !segmentIntersectsRect(last, first, core);
+}
 
 /** A response rescued section by section against its own schema:
  * sanitizeLiveCity only knew bad numbers, so one
