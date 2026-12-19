@@ -34,7 +34,6 @@ coerceProgress,
 createSerialCache,
 createPullSlot,
 createSingleFlight,
-openWaterMustDrop,
 osmLevels,
 rescueSections,
 ringIsOpen,
@@ -194,6 +193,36 @@ async function progressEpoch(ctx: Ctx): Promise<number> {
   let n = 0;
   try { n = row ? Number(JSON.parse(row.payload)) : 0; } catch { n = 0; }
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+/** One reset, serialized, with its epoch allocated by the database.
+ * Reading the epoch and incrementing it in application code let two
+ * overlapping resets both commit N+1; a delayed save carrying the
+ * first reset's epoch then satisfied the save fence after the second
+ * reset and resurrected the old game. The increment is a single
+ * upsert that returns the value it committed, so every reset owns a
+ * distinct epoch, and the in-process chain keeps the deletes from
+ * interleaving with another reset's. Per player, like the progress
+ * and discoveries it fences. */
+let resetChain: Promise<unknown> = Promise.resolve();
+export function resetProgress(ctx: Ctx): Promise<number> {
+  const run = resetChain.then(async () => {
+    const db = ctx.db<typeof schema>();
+    const epochId = `${ctx.playerId}-epoch`;
+    const row = await db.get(sql`INSERT INTO player_progress (id, payload, updated_at)
+      VALUES (${epochId}, ${"1"}, ${Date.now()})
+      ON CONFLICT(id) DO UPDATE SET
+        payload = CAST(CAST(player_progress.payload AS INTEGER) + 1 AS TEXT),
+        updated_at = excluded.updated_at
+      RETURNING CAST(payload AS INTEGER) AS epoch`) as { epoch: number } | undefined;
+    const epoch = row?.epoch ?? (await progressEpoch(ctx));
+    db.transaction((tx) => {
+      tx.delete(schema.playerProgress).where(eq(schema.playerProgress.id, ctx.playerId)).run();
+      tx.delete(schema.discoveries).where(eq(schema.discoveries.playerId, ctx.playerId)).run();
+    });
+    return epoch;
+  });
+  resetChain = run.catch(() => undefined);
+  return run;
 }
 const defaultProgress = () => ({
   health: 100, lives: 3, score: 0, cash: 80, wanted: 0,
@@ -365,10 +394,16 @@ export const Actions = {
   refreshWorld: defineAction({
     description:
       "Re-pulls live OpenStreetMap data and replaces the stored snapshots: only the tile at tx,tz plus its immediate neighbors when a center is given (the manual in-game re-pull), otherwise the oldest stored tiles in a bounded daily rotation (unvisited tiles are always fetched live on approach); a tile whose pull fails keeps its previous snapshot and is reported.",
+    // Both coordinates or neither, in the schema: a lone tx or tz
+    // used to read as no centre at all and start a full-region
+    // refresh, and the handler's refusal of it surfaced as a 500.
+    // A client-input error belongs in validation, where it is a 400.
     request: z.object({
       force: z.boolean().optional(),
       tx: z.number().int().min(-70).max(70).optional(),
       tz: z.number().int().min(-70).max(70).optional(),
+    }).refine((args) => (args.tx == null) === (args.tz == null), {
+      message: "A neighborhood re-pull needs both tile coordinates.",
     }),
     response: z.object({
       status: refreshStatusSchema,
@@ -595,17 +630,7 @@ export const Actions = {
     request: z.object({}),
     response: z.object({ progress: progressSchema, discoveries: z.array(z.string()), epoch: z.number() }),
     async handler(ctx) {
-      const db = ctx.db<typeof schema>();
-      const epoch = (await progressEpoch(ctx)) + 1;
-      const fence = { id: `${ctx.playerId}-epoch`, payload: JSON.stringify(epoch), updatedAt: new Date() };
-      // One atomic batch: progress, discoveries and the epoch fence that
-      // keeps a stale tab's delayed save from undoing this reset.
-      db.transaction((tx) => {
-        tx.delete(schema.playerProgress).where(eq(schema.playerProgress.id, ctx.playerId)).run();
-        tx.delete(schema.discoveries).where(eq(schema.discoveries.playerId, ctx.playerId)).run();
-        tx.insert(schema.playerProgress).values(fence)
-          .onConflictDoUpdate({ target: schema.playerProgress.id, set: fence }).run();
-      });
+      const epoch = await resetProgress(ctx);
       ctx.invalidateQueries();
       return { progress: defaultProgress(), discoveries: [], epoch };
     },
@@ -732,7 +757,21 @@ async function ensureTileOnce(
     };
   }
   staleRetryAt.delete(tileId(tx, tz));
-  if (tileWriteCurrent(tx, tz, gen)) await saveTile(ctx, tx, tz, snapshot);
+  if (!tileWriteCurrent(tx, tz, gen)) {
+    // A newer writer owns this tile: the snapshot just fetched is
+    // already history, and returning it would let a compressed-answer
+    // cache refill with stale streets after a refresh cleared it.
+    // Answer with the committed tile instead.
+    const [committed] = await db.select().from(schema.worldSnapshots)
+      .where(eq(schema.worldSnapshots.areaId, tileId(tx, tz)));
+    if (committed) return {
+      areaId: committed.areaId, tx, tz, payload: committed.payload,
+      source: committed.source, osmTimestamp: committed.osmTimestamp,
+      fetchedAt: committed.fetchedAt.toISOString(),
+    };
+  } else {
+    await saveTile(ctx, tx, tz, snapshot);
+  }
   return {
     areaId: tileId(tx, tz),
     tx,
@@ -1328,7 +1367,7 @@ async function fetchOsmApiRaw(bbox: Bbox, signal: AbortSignal, depth = 0, fetchF
   if (!res.ok) throw Object.assign(new Error(`OpenStreetMap answered ${res.status}`), { status: res.status });
   const data = (await res.json()) as { elements?: OsmApiElement[] };
   // A parseable answer with no element list is garbage, not an empty
-  // tile (integration seam): returning [] saved a
+  // tile: returning [] saved a
   // hole in the city as if the map had said "nothing here". Throwing
   // sends the pull to its retry and then to Overpass, like a 500.
   if (!Array.isArray(data.elements))
@@ -1964,15 +2003,16 @@ function transform(tx: number, tz: number, rawElements: RawElement[]) {
         placeCandidates.push({ host: hostIndex, place: { id: e.id, name: t.name, kind: wayKind, sub: poiSubtype(t), address: osmAddress(t), brand: t.brand ?? t.operator ?? null, localName: osmLocalName(t), traits: osmTraits(t), x: cx, z: cz } });
       }
     } else if (e.kind === "way" && areaKind(t) && e.pts.length >= 4) {
-      // An open shoreline is not a polygon: Sutherland-Hodgman
-      // would close it with an invented chord across whatever island
-      // or lawn lies between its endpoints — the Roosevelt Island
-      // flood. Open water is dropped whole; unclaimed ground is water
+      // An open way is not a polygon: Sutherland-Hodgman would close
+      // it with an invented chord across whatever island, lawn or
+      // city block lies between its endpoints — the Roosevelt Island
+      // flood, and the same invention for an open park or lawn edge.
+      // Every open area is dropped whole; unclaimed ground is water
       // by default on the client, and bridge places claim no land, so
       // the river stays a river without the chord. Closed lakes,
-      // ponds and reservoirs keep their real rings.
+      // ponds, parks and lawns keep their real rings.
       const openRing = ringIsOpen(e.pts, METERS_PER_LAT, METERS_PER_LON, e.open);
-      if (openWaterMustDrop(areaKind(t), openRing)) continue;
+      if (openRing) continue;
       const clipped = clipPolygon(e.pts.map(project), core);
       if (clipped.length >= 3 && polygonArea(clipped) >= 1) {
         areas.push({ kind: areaKind(t) ?? "park", name: t.name ?? null, sub: (t.water ?? t.sport ?? t.leisure ?? t.landuse ?? t.natural ?? t.tourism ?? t.amenity ?? null)?.slice(0, 40) ?? null, pts: flat(clipped) });

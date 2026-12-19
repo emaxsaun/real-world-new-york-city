@@ -379,6 +379,9 @@ export interface HudUpdate {
   y: number;
   heading: number;
   street: string | null;
+  /** Nearest named neighborhood, so the plate never claims Times
+   * Square from a runway in Queens. */
+  area: string;
   nearest: { name: string; kind: string; dist: number } | null;
   atEdge: boolean;
   /** A car close enough to get into: parked, in traffic, or stopping for you. */
@@ -452,6 +455,11 @@ export interface Landmark {
   kind: string;
   x: number;
   z: number;
+  /** How close counts as found, in metres from (x, z). A theatre
+   * front is a doorway; Central Park is a landscape. One fixed
+   * radius found the Palace from the spawn point and made the park
+   * a centroid nobody could stand on. */
+  radius: number;
 }
 
 interface Poly {
@@ -2223,9 +2231,41 @@ const LANDMARK_WISHES = [
 const normalizeName = (name: string) =>
   name.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
-/** Landmarks from every tile loaded so far. The hunt grows with the city:
- * drive east and Grand Central joins the list the moment its tile lands,
- * but only ever under the name OpenStreetMap actually maps. */
+/** One hunt, one name per place. The wish list carries spelling
+ * variants because the map does ("Vessel" / "THE VESSEL", the two
+ * Cloisters, Palace Theater/Theatre); the hunt counts each place
+ * once, under one canonical name, and the denominator is this fixed
+ * list — never however many tiles happen to have streamed in. */
+const LANDMARK_ALIASES: Record<string, string> = {
+  "vessel": "Vessel",
+  "the vessel": "Vessel",
+  "the cloisters": "The Cloisters",
+  "met cloisters": "The Cloisters",
+  "palace theater": "Palace Theatre",
+  "palace theatre": "Palace Theatre",
+};
+const canonicalWish = (wish: string) =>
+  LANDMARK_ALIASES[normalizeName(wish)] ?? wish;
+export const LANDMARK_TOTAL = new Set(LANDMARK_WISHES.map(canonicalWish)).size;
+/** A stored discovery name, read back as the canonical place it
+ * found: exact wish, alias spelling, or the long mapped name a
+ * fuzzy match once stored ("New York Public Library - Stephen A.
+ * Schwarzman Building"). Null for anything not on the hunt. */
+export function canonicalLandmarkName(name: string): string | null {
+  const n = normalizeName(name);
+  if (LANDMARK_ALIASES[n]) return LANDMARK_ALIASES[n];
+  for (const wish of LANDMARK_WISHES) {
+    const want = normalizeName(wish);
+    if (n === want || n.startsWith(`${want} `)) return canonicalWish(wish);
+  }
+  return null;
+}
+
+/** Landmarks from every tile loaded so far. The hunt is the fixed
+ * wish list above; a place joins the mapped list the moment its tile
+ * streams in, under its canonical name, and nothing else joins at
+ * all — a sparse tile used to pad the list with its tallest named
+ * buildings, which is how a wine shop became a landmark. */
 export function pickLandmarks(
   world: WorldData | WorldData[],
   streetPoint: (x: number, z: number) => { x: number; z: number },
@@ -2233,67 +2273,68 @@ export function pickLandmarks(
   const tiles = Array.isArray(world) ? world : [world];
   const found: Landmark[] = [];
   const used = new Set<string>();
-  const add = (name: string, kind: string, x: number, z: number) => {
-    if (used.has(normalizeName(name)) || found.length >= 180) return;
-    used.add(normalizeName(name));
-    const p = streetPoint(x, z);
-    found.push({ name, kind, x: p.x, z: p.z });
-  };
   const centroid = (flat: number[]) => {
     const pts = pairs(flat);
-    return {
-      x: pts.reduce((sum, q) => sum + q[0], 0) / Math.max(1, pts.length),
-      z: pts.reduce((sum, q) => sum + q[1], 0) / Math.max(1, pts.length),
-    };
+    const x = pts.reduce((sum, q) => sum + q[0], 0) / Math.max(1, pts.length);
+    const z = pts.reduce((sum, q) => sum + q[1], 0) / Math.max(1, pts.length);
+    const reach = pts.reduce((m, q) => Math.max(m, Math.hypot(q[0] - x, q[1] - z)), 0);
+    return { x, z, reach };
   };
+  const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
   for (const wish of LANDMARK_WISHES) {
+    const canonical = canonicalWish(wish);
+    if (used.has(canonical)) continue;
     const want = normalizeName(wish);
     // Exact names first, across buildings, places and parks; then a
     // careful contains-match ("New York Public Library - Stephen A.
-    // Schwarzman Building" is still the library).
-    let hit: { name: string; kind: string; x: number; z: number } | null = null;
+    // Schwarzman Building" is still the library). A tenant that merely
+    // mentions the place ("... at Empire State Building") is not it.
+    let hit: { kind: string; x: number; z: number; radius: number; onStreet: boolean } | null = null;
     for (const fuzzy of [false, true]) {
       if (hit) break;
       const matches = (name: string | null) => {
         if (!name) return false;
         const n = normalizeName(name);
-        return fuzzy ? n.startsWith(want) || n.includes(` ${want}`) : n === want;
+        if (!fuzzy) return n === want;
+        return n.startsWith(`${want} `) ||
+          (n.includes(` ${want}`) && n.length <= want.length + 18);
       };
       for (const tile of tiles) {
         const building = tile.buildings.find((b) => matches(b.name));
         if (building?.name) {
-          hit = { name: building.name, kind: building.kind === "yes" ? "landmark" : building.kind, ...centroid(building.pts) };
+          const c = centroid(building.pts);
+          hit = { kind: building.kind === "yes" ? "landmark" : building.kind,
+            x: c.x, z: c.z, radius: clamp(c.reach * 0.55 + 18, 30, 75), onStreet: true };
           break;
         }
         const place = tile.places.find((q) => matches(q.name));
         if (place) {
-          hit = { name: place.name, kind: place.kind, x: place.x, z: place.z };
+          hit = { kind: place.kind, x: place.x, z: place.z, radius: 34, onStreet: true };
           break;
         }
         const area = (tile.areas ?? []).find((a) => matches(a.name));
         if (area?.name) {
-          hit = { name: area.name, kind: area.kind, ...centroid(area.pts) };
+          const c = centroid(area.pts);
+          // The point stays the middle of the landscape and the radius
+          // carries its size: standing anywhere in the park finds it,
+          // and the panel distance reads to its edge, not its heart.
+          hit = { kind: area.kind, x: c.x, z: c.z,
+            radius: clamp(c.reach * 0.8, 45, 1200), onStreet: false };
           break;
         }
         const road = tile.roads.find((r) => matches(r.name) && (r.bridge || (r.layer ?? 0) > 0));
         if (road?.name) {
-          hit = { name: road.name, kind: "bridge", ...centroid(road.pts) };
+          const c = centroid(road.pts);
+          hit = { kind: "bridge", x: c.x, z: c.z,
+            radius: clamp(c.reach * 0.4, 60, 420), onStreet: false };
           break;
         }
       }
     }
-    if (hit) add(hit.name, hit.kind, hit.x, hit.z);
-  }
-  if (found.length < 6) {
-    const tall = tiles
-      .flatMap((tile) => tile.buildings)
-      .filter((b) => b.name && !b.estimated)
-      .sort((a, b) => b.height - a.height);
-    for (const b of tall) {
-      if (!b.name) continue;
-      const c = centroid(b.pts);
-      add(b.name, b.kind === "yes" ? "tower" : b.kind, c.x, c.z);
-      if (found.length >= 6) break;
+    if (hit && found.length < 180) {
+      used.add(canonical);
+      const at = hit.onStreet ? streetPoint(hit.x, hit.z) : hit;
+      found.push({ name: canonical, kind: hit.kind, x: at.x, z: at.z, radius: hit.radius });
     }
   }
   return found;
@@ -4828,6 +4869,11 @@ export function createGame(
   let driving: DynamicCar | null = null;
   let rideState: RideState | null = null;
   let flightState: FlightRuntime | null = null;
+  /** A flight being set up: the airport tile is still loading and no
+   * plane exists yet, but the player is spoken for. Every other mode
+   * start honors this, so a cab, train or interior cannot begin
+   * underneath the wait and receive a plane on top of it. */
+  let flightPending = false;
   let parachuteState: ParachuteRuntime | null = null;
   /** The instructor flying the plane home after a bail-out. Independent
    * of the canopy, so the plane keeps going after the player lands. */
@@ -4934,8 +4980,8 @@ export function createGame(
       if (hit && (!best || hit.dist < best.dist)) best = hit;
     }
     return best
-      ? { x: best.x, z: best.z, dist: best.dist, name: best.seg.name }
-      : { x, z, dist: Infinity, name: null };
+      ? { x: best.x, z: best.z, dist: best.dist, name: best.seg.name, seg: best.seg as Segment | null }
+      : { x, z, dist: Infinity, name: null, seg: null as Segment | null };
   };
   /** A point's street-side twin: step toward the nearest street until clear
    * of the building it sits in. Signs and landmark targets live here. */
@@ -5478,6 +5524,8 @@ export function createGame(
     const dense = (phone || lowPower) && (data.buildings.length > 480 || data.places.length > 220 ||
       (data.props?.length ?? 0) > 420 || (data.areas?.length ?? 0) > 40); // Washington Square is dense by props/areas, not just buildings
     const group = new THREE.Group();
+    const partial: PartialBuild = { key, group, photoFronts: [], ownedMats: [] };
+    partialBuilds.add(partial);
     const roadLines: RoadLine[] = data.roads
       .filter((r) => !r.area)
       .map((r) => {
@@ -5642,6 +5690,8 @@ export function createGame(
     const photoMats: THREE.MeshBasicMaterial[] = [];
     const photoFronts: PhotoFrontRuntime[] = [];
     const ownedMats: THREE.Material[] = [];
+    partial.photoFronts = photoFronts;
+    partial.ownedMats = ownedMats;
     const solid = new GeoBatch();
     const glowSolid = new GeoBatch();
     const trim = new QuadBatch();
@@ -10516,9 +10566,19 @@ export function createGame(
           const len = hit ? Math.hypot(hit.seg.bx-hit.seg.ax,hit.seg.bz-hit.seg.az)||1 : 1;
           bench(p.x,p.z,hit ? (hit.seg.bx-hit.seg.ax)/len : 0,hit ? (hit.seg.bz-hit.seg.az)/len : 1,1); mappedBenches++;
         } else if (p.kind === "picnic_table" && laneClear(p.x,p.z,0)) {
-          solid.box(p.x,0.76,p.z,1.9,0.1,1.0,C(0x7a5c40),seed*Math.PI);
-          solid.box(p.x,0.46,p.z+0.85,1.9,0.08,0.32,C(0x7a5c40),seed*Math.PI);
-          solid.box(p.x,0.46,p.z-0.85,1.9,0.08,0.32,C(0x7a5c40),seed*Math.PI);
+          const rot = seed * Math.PI, rc = Math.cos(rot), rs = Math.sin(rot);
+          const at = (lx: number, lz: number): [number, number] =>
+            [p.x + lx * rc + lz * rs, p.z - lx * rs + lz * rc];
+          solid.box(p.x,0.76,p.z,1.9,0.1,1.0,C(0x7a5c40),rot);
+          for (const side of [-1, 1]) {
+            const [bx, bz] = at(0, side * 0.85);
+            solid.box(bx,0.46,bz,1.9,0.08,0.32,C(0x7a5c40),rot);
+          }
+          // A-frame legs under table and benches alike.
+          for (const lx of [-0.75, 0.75]) for (const lz of [-0.85, 0, 0.85]) {
+            const [gx, gz] = at(lx, lz);
+            solid.box(gx, lz === 0 ? 0.36 : 0.22, gz, 0.12, lz === 0 ? 0.72 : 0.44, 0.12, C(0x5a4230), rot);
+          }
           colliders.push({x:p.x,z:p.z,r:1.0,y:0,h:1});
         } else if (p.kind === "drinking_water") {
           solid.cyl(p.x,0.5,p.z,0.22,1.0,C(0x39424a),10);
@@ -11399,6 +11459,7 @@ export function createGame(
     const parkedGrid = makeGrid(parked, 20, (c) => [c.x, c.z, c.x, c.z]);
     const railingGrid = makeGrid(railings, 20, (r) => [Math.min(r.ax, r.bx) - 1, Math.min(r.az, r.bz) - 1, Math.max(r.ax, r.bx) + 1, Math.max(r.az, r.bz) + 1]);
     const signalGrid = makeGrid(trafficSignals, 40, (q) => [q.ix, q.iz, q.ix, q.iz]);
+    partialBuilds.delete(partial);
     return {
       key, tx, tz, data, group, polys, segments, roadLines, colliders,
       knockables, parked, parkedCars, pedRoutes, pedSamples, trafficRoutes,
@@ -11412,6 +11473,19 @@ export function createGame(
 
   // --- streaming: the city arrives before you do ------------------------------
   const tileCache = new Map<string, WorldData>();
+  /** Builds in progress, reachable by the stream manager. A generator
+   * that throws or is cancelled never returns its TileRuntime, and
+   * dropping the reference does not release WebGL allocations: the
+   * half-built group and its owned resources stay registered here so
+   * failure and cancellation can dispose them explicitly. A build
+   * that completes removes its own entry before returning. */
+  interface PartialBuild {
+    key: string;
+    group: THREE.Group;
+    photoFronts: PhotoFrontRuntime[];
+    ownedMats: THREE.Material[];
+  }
+  const partialBuilds = new Set<PartialBuild>();
   const fetchQueue: { tx: number; tz: number; key: string }[] = [];
   const fetching = new Set<string>();
   const buildQueue: WorldData[] = [];
@@ -11489,6 +11563,49 @@ export function createGame(
    * uses. Runs on unload, and after a failed or abandoned tile build,
    * whose half-built canvases and cache entries otherwise stayed
    * until the next unload happened to sweep them. */
+  /** Dispose every uninstalled build for a tile key: the private
+   * geometry and build-owned materials of a failed or cancelled
+   * build, under the same ownership rules as unloadTile. Shared
+   * brand/facade materials and cached photo/subway textures that
+   * installed tiles still wear are left for the sweep to judge. */
+  const disposePartialBuilds = (key: string) => {
+    for (const partial of [...partialBuilds]) {
+      if (partial.key !== key) continue;
+      partialBuilds.delete(partial);
+      for (const front of partial.photoFronts) {
+        front.alive = false;
+        activePhotoFronts.delete(front);
+      }
+      scene.remove(partial.group);
+      const cachedTextures = new Set([...photoTextures.values(), ...subwayTextures.values()]);
+      const freedMats = new Set<THREE.Material>();
+      partial.group.traverse((o) => {
+        if (o instanceof THREE.InstancedMesh) o.dispose();
+        if (o instanceof THREE.Sprite) {
+          o.material.map?.dispose();
+          o.material.dispose();
+          return;
+        }
+        const mesh = o as THREE.Mesh;
+        if (mesh.geometry && !mesh.geometry.userData.shared) mesh.geometry.dispose();
+        const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
+        for (const m of mats) {
+          const map = (m as THREE.MeshBasicMaterial).map;
+          if (map?.userData.owned && !freedMats.has(m)) { freedMats.add(m); map.dispose(); m.dispose(); }
+        }
+        if (o instanceof THREE.Points) {
+          const mat = o.material as THREE.PointsMaterial;
+          mat.map?.dispose();
+          mat.dispose();
+        }
+      });
+      for (const mat of partial.ownedMats) {
+        const map = (mat as THREE.MeshBasicMaterial).map;
+        if (map && !cachedTextures.has(map)) map.dispose();
+        mat.dispose();
+      }
+    }
+  };
   const sweepSharedCaches = () => {
     // A suspended sliced build references cached subway/brand assets
     // no installed tile shows yet; pruning waits for completion,
@@ -11559,6 +11676,7 @@ export function createGame(
     tileCache.delete(key);
     replacements.delete(key);
     console.warn(`[stream] tile ${key} failed to build (strike ${strikes})`, error);
+    disposePartialBuilds(key);
     sweepSharedCaches();
   };
   /** Abandon a half-built streamer tile for real: close its generator and
@@ -11567,8 +11685,10 @@ export function createGame(
    * resumed building the place the player had just left. */
   const cancelStreamerBuild = () => {
     if (!building) return;
+    const key = building.key;
     try { building.gen.return(undefined as never); } catch { /* already closed */ }
     building = null;
+    disposePartialBuilds(key);
     sweepSharedCaches();
   };
   const unloadTile = (tile: TileRuntime) => {
@@ -11783,11 +11903,15 @@ export function createGame(
   // it removes is the hole — a fetched, budget-blocked Washington Square
   // tile used to be water and fog until its whole street detail could be
   // afforded, then arrive all at once in plain sight.
-  const aerialTiles = new Map<string, THREE.Group>();
+  // The measured cost rides with the group: recomputing it from the
+  // tile cache counted an evicted source as free while its massing
+  // still held GPU memory, and the budget waved more in on top.
+  const aerialTiles = new Map<string, { group: THREE.Group; cost: number }>();
   const aerialFailed = new Set<string>();
   const removeAerialTile = (key: string) => {
-    const group = aerialTiles.get(key);
-    if (!group) return;
+    const held = aerialTiles.get(key);
+    if (!held) return;
+    const { group } = held;
     aerialTiles.delete(key);
     scene.remove(group);
     group.traverse((o) => {
@@ -11951,18 +12075,25 @@ export function createGame(
    * dense arrival can never hitch the frame it was meant to steady. */
   const updateAerialTiles = () => {
     const altitude = flightState?.y ?? parachuteState?.y ?? 0;
-    if (altitude < AERIAL_LOD_DROP_ALTITUDE) {
-      for (const key of [...aerialTiles.keys()]) removeAerialTile(key);
-      return;
-    }
+    const aloft = altitude >= AERIAL_LOD_DROP_ALTITUDE;
+    // On the ground the same massing is the land itself: a desired,
+    // cached, not-yet-built tile near the player stands as claimed
+    // ground, roads and building mass instead of the water plane or
+    // black void showing through where streets have not streamed.
+    // Nearest two only, same combined budget, gone the frame the
+    // full tile installs.
     for (const key of [...aerialTiles.keys()]) {
-      if (tiles.has(key) || !desiredKeys.has(key)) removeAerialTile(key);
+      if (tiles.has(key) || !desiredKeys.has(key) ||
+          (!aloft && (desiredDist.get(key) ?? Infinity) > 380))
+        removeAerialTile(key);
     }
     if (aerialTiles.size >= MAX_TILES) return;
+    if (!aloft && aerialTiles.size >= 2) return;
     const next = [...desiredKeys]
-      .filter((key) => !aerialTiles.has(key) && !aerialFailed.has(key) && aerialLodWanted({
-        altitude, desired: true, built: tiles.has(key), cached: tileCache.has(key),
-      }))
+      .filter((key) => !aerialTiles.has(key) && !aerialFailed.has(key) &&
+        (aloft
+          ? aerialLodWanted({ altitude, desired: true, built: tiles.has(key), cached: tileCache.has(key) })
+          : !tiles.has(key) && tileCache.has(key) && (desiredDist.get(key) ?? Infinity) < 300))
       .sort((a, b) => (desiredDist.get(a) ?? 0) - (desiredDist.get(b) ?? 0))[0];
     if (!next) return;
     const data = tileCache.get(next);
@@ -11970,14 +12101,11 @@ export function createGame(
     // Combined ceiling (see altitudeView.ts): full streets
     // plus massing at its fraction, never massing on top of a budget
     // the ground underfoot already overran.
-    const aerialHeld = [...aerialTiles.keys()].reduce((n, key) => {
-      const held = tileCache.get(key);
-      return n + (held ? tileCost(held) * AERIAL_COST_FRACTION : 0);
-    }, 0);
+    const aerialHeld = [...aerialTiles.values()].reduce((n, held) => n + held.cost, 0);
     if (!aerialFitsBudget(builtCost(), aerialHeld, tileCost(data), PHONE_TILE_BUDGET)) return;
     try {
       const group = buildAerialTile(data);
-      aerialTiles.set(next, group);
+      aerialTiles.set(next, { group, cost: tileCost(data) * AERIAL_COST_FRACTION });
       scene.add(group);
     } catch {
       // Massing is scenery: one malformed outline must never take the
@@ -12223,8 +12351,20 @@ export function createGame(
       }
     }
   };
-  const streamingCount = () =>
-    fetching.size + fetchQueue.length + buildQueue.length + (building ? 1 : 0);
+  // "To go" means work that will actually happen: a far tile waiting
+  // on the memory budget while the player stands still is not a
+  // promise the counter should keep making for minutes.
+  const streamingCount = () => {
+    let n = building ? 1 : 0;
+    for (const key of fetching) if (desiredKeys.has(key)) n++;
+    for (const q of fetchQueue) if (desiredKeys.has(q.key)) n++;
+    for (const data of buildQueue) {
+      const key = tileKey(data.tx ?? 0, data.tz ?? 0);
+      if (!desiredKeys.has(key)) continue;
+      if (replacements.has(key) || (desiredDist.get(key) ?? Infinity) < 140) n++;
+    }
+    return n;
+  };
 
   // The spawn tile, built whole before the first frame. If its build
   // throws, the game still opens on flat ground and the streamer retries
@@ -12244,6 +12384,32 @@ export function createGame(
     spawn.z = clear.z;
     pos.x = spawn.x;
     pos.z = spawn.z;
+    // "Any car is yours to drive" should be true at the spawn corner:
+    // if the tile parked nothing within reach, one cab waits at the
+    // curb nearby — enterable like any other, chaos included.
+    const parkedNearSpawn = [...tiles.values()].some((tile) =>
+      tile.parked.some((q) => !q.extracted && Math.hypot(q.x - spawn.x, q.z - spawn.z) < 50));
+    if (!parkedNearSpawn) {
+      const road = nearestRoadGlobal(spawn.x, spawn.z);
+      if (road.seg && road.dist < 80) {
+        const dx = road.seg.bx - road.seg.ax, dz = road.seg.bz - road.seg.az;
+        const len = Math.hypot(dx, dz) || 1;
+        const rot = Math.atan2(dx / len, dz / len);
+        const x = road.x + (dz / len) * Math.min(3.2, road.seg.width / 2 - 1.2);
+        const z = road.z - (dx / len) * Math.min(3.2, road.seg.width / 2 - 1.2);
+        if (!buildingAt(x, z) && validSurface(x, z, 0, true)) {
+          const render = buildCars([{ x, z, rot, color: new THREE.Color(0xf2b705), suv: false, taxi: true }], false, true);
+          scene.add(render.group);
+          dynamicCars.push({
+            kind: "dynamic", id: "spawn-cab", color: new THREE.Color(0xf2b705),
+            render, group: render.group, x, z, rot,
+            y: surfaceAt(x, z, 0, true)?.y ?? 0,
+            vx: 0, vz: 0, angVel: 0, mass: 1.05, suv: false, taxi: true,
+            damage: freshDamage(), pitch: 0, roll: 0, pitchV: 0, rollV: 0, smokeT: 0,
+          });
+        }
+      }
+    }
   }
 
   // --- traffic: a pool of cabs that lives where the player is ------------------
@@ -16836,8 +17002,13 @@ export function createGame(
       let nx = d.x + d.vx * dt, nz = d.z + d.vz * dt;
       // A dog needs dry ground too: buildings alone
       // let one flee or wander onto the river beside a pier.
+      // Elevated is not exempt: a dog on a bridge deck needs deck
+      // under it at its own level, not a blanket pass that walks it
+      // off the edge or across a missing tile.
       const dogCanStand = (x: number, z: number) =>
-        d.y >= 4 || (!buildingAt(x, z) && !!validSurface(x, z, d.y));
+        !buildingAt(x, z) && (d.y >= 4
+          ? !!sameLevelSurface(x, z, d.y, false, 1.6)
+          : !!validSurface(x, z, d.y));
       if (!dogCanStand(nx, nz)) {
         if (dogCanStand(nx, d.z)) nz = d.z;
         else if (dogCanStand(d.x, nz)) nx = d.x;
@@ -16858,9 +17029,21 @@ export function createGame(
       }
       // A recycled or teleported owner never drags a dog across the city.
       if (Math.hypot(owner.rx - d.x, owner.rz - d.z) > 60) {
-        d.x = owner.rx + 1.2; d.z = owner.rz; d.vx = 0; d.vz = 0; d.dropped = false;
+        // Beside the owner, on ground that proves itself at the
+        // owner's level; nowhere supported, the dog stays where it
+        // last validly stood rather than materializing in air.
+        for (const [ox, oz] of [[1.2, 0], [-1.2, 0], [0, 1.2], [0, -1.2], [0, 0]] as const) {
+          const cx = owner.rx + ox, cz = owner.rz + oz;
+          if (!buildingAt(cx, cz) && sameLevelSurface(cx, cz, owner.y, false, 1.6)) {
+            d.x = cx; d.z = cz; d.y = owner.y; d.vx = 0; d.vz = 0; d.dropped = false;
+            break;
+          }
+        }
       }
-      d.y = surfaceAt(d.x, d.z, owner.y)?.y ?? owner.y;
+      // Height from proven support at this level, else the last
+      // height the dog actually stood at.
+      d.y = sameLevelSurface(d.x, d.z, d.y, false, 1.6)?.y ??
+        sameLevelSurface(d.x, d.z, owner.y, false, 1.6)?.y ?? d.y;
       const moving = Math.hypot(d.vx, d.vz);
       const wantYaw = d.eatT > 0 || d.happyT > 0
         ? Math.atan2(pos.x - d.x, pos.z - d.z)
@@ -18707,6 +18890,7 @@ export function createGame(
   };
   const freeServicesDone = new Set<string>();
   const enterInterior = (s: Omit<InteriorState, "u" | "v" | "enteredAt">) => {
+    if (flightPending) return;
     mergeStaticBoxes(s.group);
     if (interiorState) disposeGroup(interiorState.group);
     interiorState = { ...s, u: 0, v: s.d / 2 - 1.35, enteredAt: gameplayTime };
@@ -19010,7 +19194,7 @@ export function createGame(
     let restSeat = { seatU: 0, seatV: 3.55, mealU: 0, mealV: 2.2 };
     const lname = place.name.toLowerCase();
     const cuisine = `${place.sub ?? ""} ${traitValue(place, "cuisine") ?? ""} ${rest?.grade?.cuisine ?? ""} ${traitValue(place, "overture_kind") ?? ""}`.toLowerCase();
-    const booth=(x:number,z:number,c=0x6e2f35)=>{for(const s of[-1,1]){tBox(g,x+s*1.05,0.62,z,0.55,0.75,1.7,c);tBox(g,x+s*1.35,1.05,z,0.16,1.6,1.7,c);addRoomSeat(g,"booth",x+s*1.05,z,-s,0);}tBox(g,x,0.82,z,1.35,0.1,1.5,0xe4d6c2);solidRect(x,z,1.45,0.9);};
+    const booth=(x:number,z:number,c=0x6e2f35)=>{for(const s of[-1,1]){tBox(g,x+s*1.05,0.62,z,0.55,0.75,1.7,c);tBox(g,x+s*1.35,1.05,z,0.16,1.6,1.7,c);addRoomSeat(g,"booth",x+s*1.05,z,-s,0);}tBox(g,x,0.82,z,1.35,0.1,1.5,0xe4d6c2);tBox(g,x,0.4,z,0.22,0.78,0.9,0x39424a);solidRect(x,z,1.45,0.9);};
     const stools=(z:number,n=7,c=0xc43a32)=>{for(let i=0;i<n;i++){const x=-4.5+i*(9/Math.max(1,n-1));const q=new THREE.Group();q.position.set(x,0.12,z);g.add(q);const seat=new THREE.Mesh(new THREE.CylinderGeometry(0.34,0.34,0.14,16),transitMat(c));seat.position.y=0.66;q.add(seat);tBox(q,0,0.32,0,0.1,0.64,0.1,0x9aa1ab);const ob={u:x,v:z,r:0.24};obstacles.push(ob);const prop:ChaosProp={item:"stool",label:"stool",g:q,u:x,v:z,obstacle:ob};chaosOf(g).props.push(prop);addRoomSeat(g,"stool",x,z,0,-1,prop);}};
     const inChinatown = Math.hypot(place.x + 906, place.z - 4621) < 650 || Math.hypot(place.x - 13118, place.z + 181) < 700;
     const chineseFood = food && (/chinese|cantonese|dim_sum|dim sum|sichuan|shanghai|taiwanese|hotpot|hot_pot/.test(cuisine) ||
@@ -19515,7 +19699,7 @@ export function createGame(
     } else if (kind==="laundry") {
       counter("WASH & FOLD");
       for(const side of[-1,1])for(let i=0;i<6;i++){const z=-3.5+i*1.25;tBox(g,side*6.7,0.75,z,1.1,1.5,1.05,0xdde3e8);const door=new THREE.Mesh(new THREE.CylinderGeometry(0.38,0.38,0.08,20),transitMat(0x31556b));door.rotation.z=Math.PI/2;door.position.set(side*6.05,0.78,z);g.add(door);tBox(g,side*6.05,1.35,z,0.06,0.18,0.7,0x20242c);}
-      for(const x of[-3,0,3]){tBox(g,x,0.9,1.8,2.2,0.1,1,0xd8d2c4);solid(x,1.8,1);}
+      for(const x of[-3,0,3]){tBox(g,x,0.9,1.8,2.2,0.1,1,0xd8d2c4);for(const a of[-0.95,0.95])for(const b of[-0.38,0.38])tBox(g,x+a,0.43,1.8+b,0.09,0.86,0.09,0x6b7c84);solid(x,1.8,1);}
     } else if (["fitness_centre","sports_centre"].includes(kind)) {
       const courtGym = kind === "sports_centre" || /ymca|recreation|basketball|gymnasium|sports|athletic|field house|fieldhouse/.test(lname);
       if (courtGym) {
@@ -19558,7 +19742,7 @@ export function createGame(
     } else if (kind==="bank") {
       counter("TELLERS",0,-4.4,0x39424a);for(const x of[-4,0,4])tBox(g,x,1.8,-4.4,2.4,1.3,0.07,0x9fc0d4);
       for(const x of[-5,5]){tBox(g,x,1.1,1,1.2,2.2,0.7,0x24507a);tBox(g,x,1.55,0.6,0.8,0.65,0.08,0x9fd4e8);solid(x,1,0.8);}
-      for(const x of[-2.5,2.5]){tBox(g,x,0.8,2.8,2.4,0.1,1,0xd8d2c4);chair(x,3.8);solid(x,2.8,1);}
+      for(const x of[-2.5,2.5]){tBox(g,x,0.8,2.8,2.4,0.1,1,0xd8d2c4);for(const a of[-1.05,1.05])for(const b of[-0.38,0.38])tBox(g,x+a,0.38,2.8+b,0.09,0.76,0.09,0x39424a);chair(x,3.8);solid(x,2.8,1);}
     } else if (["hotel","hostel"].includes(kind)) {
       counter("RECEPTION",0,-6,0x4a3220);actionV=-4.4;
       tBox(g,0,0.16,1,8,0.08,6,0x6e2f35);
@@ -21033,7 +21217,18 @@ export function createGame(
       for (const x of [-27, -13, 13, 27]) for (const z of [-14, 10]) {
         tBox(g, x, 0.55, z, 7, 0.18, 0.9, 0x5a4634);
         tBox(g, x, 1.02, z - 0.5, 7, 0.8, 0.16, 0x4a3826);
+        for (const dx of [-3.1, 0, 3.1]) tBox(g, x + dx, 0.24, z, 0.22, 0.48, 0.7, 0x2f3338);
         obstacles.push({ u: x, v: z, r: 1.6 });
+      }
+      // The great arched windows, glowing down both long walls.
+      for (const sx of [-1, 1]) for (const z of [-24, -8, 8, 24]) {
+        const win = new THREE.Mesh(new THREE.PlaneGeometry(9, 13),
+          new THREE.MeshBasicMaterial({ color: 0xf2e3bc }));
+        win.position.set(sx * (w / 2 - 0.42), 10.5, z);
+        win.rotation.y = sx < 0 ? Math.PI / 2 : -Math.PI / 2;
+        g.add(win);
+        for (const dz of [-3, 0, 3]) tBox(g, sx * (w / 2 - 0.5), 10.5, z + dz, 0.12, 13, 0.18, 0x8a7a5c);
+        tBox(g, sx * (w / 2 - 0.5), 10.5, z, 0.12, 0.18, 9, 0x8a7a5c);
       }
       for (const x of [-28, -9, 9]) {
         tBox(g, x, 0.7, -d / 2 + 4.2, 11, 1.2, 1.3, 0x6a5638);
@@ -21068,10 +21263,24 @@ export function createGame(
       for (let x = 22.5; x <= 32; x += 1.6) {
         const stool = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.12, 12), transitMat(0x6e2f35));
         stool.position.set(x, 0.82, -d / 2 + 6.4); g.add(stool);
+        tBox(g, x, 0.4, -d / 2 + 6.4, 0.1, 0.76, 0.1, 0x39424a);
+        const base = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.3, 0.06, 12), transitMat(0x39424a));
+        base.position.set(x, 0.2, -d / 2 + 6.4); g.add(base);
       }
       obstacles.push({ u: 27, v: -d / 2 + 5, r: 3 });
       actionU = 27; actionV = -d / 2 + 8.5;
     } else if (door.kind === "penn") {
+      // Not marble and not Grand Central: dark concourse floor, low
+      // steel beams, and the track gates the whole room serves.
+      tBox(g, 0, 0.2, 0, w - 2, 0.06, d - 2, 0x3d434c);
+      for (let z = -28; z <= 28; z += 8) tBox(g, 0, h - 1.1, z, w - 4, 0.55, 0.7, 0x2b2f37);
+      const gates = textSign(["TRACKS 1–21", "Down the escalators · simulated board"], 20, 2.2, "#101820", "#ffb020");
+      gates.position.set(0, 4.6, d / 2 - 1); gates.rotation.y = Math.PI; g.add(gates);
+      for (let x = -27; x <= 27; x += 6) {
+        tBox(g, x, 1.15, d / 2 - 4.5, 4.6, 0.3, 3.2, 0x39424a);
+        tBox(g, x, 2.0, d / 2 - 3.1, 4.6, 0.5, 0.25, 0xf6c90e);
+        obstacles.push({ u: x, v: d / 2 - 4.5, r: 1.8 });
+      }
       for (const x of [-30, -18, 18, 30]) for (let z = -22; z <= 22; z += 11) {
         const col = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.95, h - 1, 12), transitMat(0xb9c0c8));
         col.position.set(x, h / 2, z); g.add(col); obstacles.push({ u: x, v: z, r: 1 });
@@ -21087,6 +21296,7 @@ export function createGame(
       for (let x = -24; x <= 24; x += 8) for (const z of [-6, 4, 14]) {
         tBox(g, x, 0.55, z, 5.5, 0.18, 0.8, 0x31556b);
         tBox(g, x, 1, z - 0.45, 5.5, 0.8, 0.15, 0x274156);
+        for (const dx of [-2.4, 0, 2.4]) tBox(g, x + dx, 0.24, z, 0.2, 0.48, 0.62, 0x2f3338);
         obstacles.push({ u: x, v: z, r: 1.4 });
       }
       for (const z of [-18, -2, 14]) {
@@ -21146,6 +21356,7 @@ export function createGame(
       for (const x of [-16, 16]) {
         tBox(g, x, 0.55, 10, 6.5, 0.18, 0.9, 0x5a4634);
         tBox(g, x, 1.0, 9.5, 6.5, 0.75, 0.16, 0x4a3826);
+        for (const dx of [-2.9, 0, 2.9]) tBox(g, x + dx, 0.24, 10, 0.22, 0.48, 0.7, 0x2f3338);
         obstacles.push({ u: x, v: 10, r: 1.5 });
       }
       for (let x = -20; x <= 20; x += 10) for (const z of [-14, 0, 14]) tBox(g, x, h - 0.5, z, 3.2, 0.12, 0.8, 0xffe2b0);
@@ -21176,9 +21387,12 @@ export function createGame(
         const starGeo = new THREE.BufferGeometry();
         starGeo.setAttribute("position", new THREE.BufferAttribute(starPts, 3));
         g.add(new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xcfe0ee, size: 0.16 })));
-        for (let row = 0; row < 4; row++) for (let x = -12; x <= 12; x += 2.4) {
-          tBox(g, x, 0.55 + row * 0.35, 8 + row * 2.2, 1.7, 0.22, 1.0, 0x24344e);
-          tBox(g, x, 1.05 + row * 0.35, 8.6 + row * 2.2, 1.7, 0.9, 0.18, 0x1b283e);
+        for (let row = 0; row < 4; row++) {
+          tBox(g, 0, 0.2 + row * 0.175, 8.3 + row * 2.2, 27, 0.4 + row * 0.35, 2.0, 0x2b2f37);
+          for (let x = -12; x <= 12; x += 2.4) {
+            tBox(g, x, 0.55 + row * 0.35, 8 + row * 2.2, 1.7, 0.22, 1.0, 0x24344e);
+            tBox(g, x, 1.05 + row * 0.35, 8.6 + row * 2.2, 1.7, 0.9, 0.18, 0x1b283e);
+          }
         }
         obstacles.push({ u: 0, v: 11, r: 3.2 });
       } else {
@@ -22289,7 +22503,11 @@ export function createGame(
           const g = new THREE.Group();
           g.matrixAutoUpdate = false;
           const ring = new THREE.Mesh(wreathGeo, wreathMat);
-          ring.position.set(0, 4.7, 0.22); g.add(ring);
+          ring.position.set(0, 4.7, 0.17); g.add(ring);
+          // Strapped to the pole, not floating beside it.
+          const strap = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.5, 0.2),
+            new THREE.MeshStandardMaterial({ color: 0x2f3338, roughness: 0.7 }));
+          strap.position.set(0, 5.05, 0.06); g.add(strap);
           const bow = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.3, 4),
             new THREE.MeshStandardMaterial({ color: 0xb01e2e, roughness: 0.8 }));
           bow.position.set(0, 4.12, 0.3); bow.rotation.x = Math.PI; g.add(bow);
@@ -22397,7 +22615,7 @@ export function createGame(
     if (job.seconds <= 0) {
       deliveryState = null;
       deliveryBeacon.visible = false;
-      oppCache = { t: -9, value: null, target: null };
+      oppCache = { t: -9, x: 0, z: 0, value: null, target: null };
       if (job.kind === "ghost") clearGhostFigure();
       say(job.kind === "pizza" ? `Cold. The pie for ${job.label} is a loss — New York forgives, the clock does not.`
         : job.kind === "ghost" ? `The ghost keeps ${job.label}. Run it again.`
@@ -22447,10 +22665,16 @@ export function createGame(
     ring.rotation.x = Math.PI / 2; ring.position.y = 0.35; guideBeacon.add(ring);
     guideBeacon.visible = false; scene.add(guideBeacon);
   }
-  let oppCache: { t: number; value: HudUpdate["opportunity"]; target: { x:number;z:number;label:string } | null } = { t: -9, value: null, target: null };
+  let oppCache: { t: number; x: number; z: number; value: HudUpdate["opportunity"]; target: { x:number;z:number;label:string } | null } = { t: -9, x: 0, z: 0, value: null, target: null };
   const nearestOpportunity = (): HudUpdate["opportunity"] => {
     if (!started || interiorState || transitState || swimming || fareState || deliveryState) return null;
-    if (gameplayTime - oppCache.t < 1.6 && oppCache.value) {
+    // Fresh in gameplay time is not fresh in space: a teleport pauses
+    // the clock, so the cached corner could be kilometers behind the
+    // player and still "recent". Moved far, or the target now is,
+    // and the opportunity is chosen again from here.
+    if (gameplayTime - oppCache.t < 1.6 && oppCache.value &&
+        Math.hypot(oppCache.x - pos.x, oppCache.z - pos.z) < 120 &&
+        (!oppCache.target || Math.hypot(oppCache.target.x - pos.x, oppCache.target.z - pos.z) < 360)) {
       return { ...oppCache.value, dist: oppCache.target ? Math.hypot(oppCache.target.x - pos.x, oppCache.target.z - pos.z) : 0 };
     }
     let value: HudUpdate["opportunity"] = null;
@@ -22486,7 +22710,7 @@ export function createGame(
         value = { label: gameplayTime >= buskCooldown ? "Busk right here" : "Landmark dash", dist: 0, action: gameplayTime >= buskCooldown ? "earn:busk" : "earn:challenge" };
       }
     }
-    oppCache = { t: gameplayTime, value, target };
+    oppCache = { t: gameplayTime, x: pos.x, z: pos.z, value, target };
     return value;
   };
   const buskHere = () => {
@@ -22524,7 +22748,7 @@ export function createGame(
         if (fareState.seconds <= 0) {
           say(fareState.phase === "pickup" ? "Taxi fare failed — they took the subway." : "Taxi fare failed — the passenger got out and walked.", 4.5);
           clearFare();
-          oppCache = { t: -9, value: null, target: null };
+          oppCache = { t: -9, x: 0, z: 0, value: null, target: null };
           emitProgress();
         }
       } else fareBeacon.visible = false;
@@ -27651,7 +27875,7 @@ export function createGame(
     for (const side of [-1, 1]) {
       const c = side * (plat0 + plat1) / 2, w = plat1 - plat0;
       tBox(group, c, P - 0.35, 0, w, 0.7, 112, 0x777c86);
-      texPlane(group, stationFloorTexture(), w, 112, c, P + 0.02, 0, 0, -Math.PI / 2, 6.5);
+      texPlane(group, stationFloorTexture(), w, 112, c, P + 0.02, 0, 0, -Math.PI / 2, 3.2);
       for (const edge of typology === "island" ? [plat0, plat1] : [plat0]) {
         tBox(group, side * (edge + (edge === plat0 ? 0.32 : -0.32)), P + 0.06, 0, 0.62, 0.07, 112, 0xf6c90e);
       }
@@ -27660,7 +27884,7 @@ export function createGame(
       texPlane(group, typology === "island" ? tunnelWallTexture() : subwayTileTexture(), 148, 7.2,
         side * (wallV - 0.38), P + 2.8, 0, side > 0 ? -Math.PI / 2 : Math.PI / 2, 0, typology === "island" ? 11 : 3.2);
       if (typology === "side") {
-        tBox(group, side * (wallV - 0.42), P + 4.95, 0, 0.1, 0.5, 150, accent);
+        tBox(group, side * (wallV - 0.42), P + 4.95, 0, 0.1, 0.5, 146, accent);
         for (const z of [-52, -8, 48]) texPlane(group, mosaic, 9, 1.7, side * (wallV - 0.56), P + 3.6, z, side > 0 ? -Math.PI / 2 : Math.PI / 2);
         [-40, 4, 56].forEach((z, i) => {
           tBox(group, side * (wallV - 0.48), P + 1.8, z, 0.12, 2.3, 3.4, 0x22262e);
@@ -27669,6 +27893,8 @@ export function createGame(
         for (const z of [-42, -18, 6, 44]) {
           tBox(group, side * 9.75, P + 0.55, z, 0.75, 0.16, 4.6, 0x6b4a30);
           tBox(group, side * 10.1, P + 1.05, z, 0.14, 0.9, 4.6, 0x5a3d28);
+          for (const dz of [-1.9, 1.9])
+            tBox(group, side * 9.75, P + 0.24, z + dz, 0.6, 0.48, 0.14, 0x2f3338);
         }
       }
       for (let z = -56; z <= 56; z += 14) {
@@ -27708,7 +27934,7 @@ export function createGame(
     }
     // Mezzanine above the tracks: booth, turnstiles, stairs to each side
     tBox(group, 0, M - 0.35, -14, 18.4, 0.55, 62, 0x8a8578);
-    texPlane(group, stationFloorTexture(), 18.4, 62, 0, M - 0.06, -14, 0, -Math.PI / 2, 6.5);
+    texPlane(group, stationFloorTexture(), 18.4, 62, 0, M - 0.06, -14, 0, -Math.PI / 2, 3.2);
     tBox(group, 0, M + 4.95, -14, 19.4, 0.5, 66, 0x3a3f47);
     texPlane(group, stationCeilingTexture(), 19.4, 66, 0, M + 4.68, -14, 0, Math.PI / 2, 11);
     for (let z = -44; z <= 10; z += 6) tBox(group, 0, M + 4.55, z, 18.6, 0.26, 0.4, 0x1f3a3a);
@@ -27772,9 +27998,9 @@ export function createGame(
       group.add(rotor);
       for (let i = 0; i < 3; i++) {
         const a = (i / 3) * Math.PI * 2;
-        const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.55, 8), transitMat(0xc7ccd3));
+        const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.28, 8), transitMat(0xc7ccd3));
         arm.rotation.z = Math.PI / 2;
-        arm.position.set(0, Math.sin(a) * 0.42, Math.cos(a) * 0.42);
+        arm.position.set(0, Math.sin(a) * 0.38, Math.cos(a) * 0.38);
         rotor.add(arm);
       }
       const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.3, 10), transitMat(0x39424a));
@@ -27833,6 +28059,18 @@ export function createGame(
         group.add(paint.build(new THREE.MeshStandardMaterial({
           vertexColors: true, roughness: 0.92, metalness: 0, side: THREE.DoubleSide,
         }), false, true));
+        // The flight is a solid, not floating treads: stepped mass
+        // under every step down to the lower floor.
+        const mass = new GeoBatch();
+        const floorY = Math.min(y0, y1) - 0.08;
+        for (let i = 0; i < n; i++) {
+          const t = (i + 0.5) / n;
+          const top = y0 + (y1 - y0) * t, zc = z0 + (z1 - z0) * t;
+          if (top - 0.06 <= floorY) continue;
+          mass.box(v, (floorY + top - 0.06) / 2, zc, w - 0.1,
+            top - 0.06 - floorY, Math.abs(z1 - z0) / n + 0.02, C(0x4a4c4e));
+        }
+        group.add(mass.build(shared.solid, false, true));
       }
       {
         const steel = new GeoBatch();
@@ -27885,10 +28123,16 @@ export function createGame(
         }
         const tile = new QuadBatch();
         const ix = wv - side * (slim ? 0.145 : 0.24);
-        const a: [number, number, number] = [ix, floorY, z0], b: [number, number, number] = [ix, floorY, z1];
-        const c: [number, number, number] = [ix, y1 + 3.6, z1], d2: [number, number, number] = [ix, y0 + 3.6, z0];
-        if (side > 0) tile.quad(b, a, d2, c, 0, 0, Math.abs(z1 - z0) / 3.2, 2.6, C(0xffffff));
-        else tile.quad(a, b, c, d2, 0, 0, Math.abs(z1 - z0) / 3.2, 2.6, C(0xffffff));
+        // One quad per stepped segment, UVs following the steps: a
+        // single sloped quad sheared the tile courses into chevrons.
+        for (let i = 0; i < segs; i++) {
+          const za = z0 + (z1 - z0) * i / segs, zb = z0 + (z1 - z0) * (i + 1) / segs;
+          const top = Math.max(y0 + (y1 - y0) * i / segs, y0 + (y1 - y0) * (i + 1) / segs) + 3.62;
+          const u0 = Math.abs(za - z0) / 3.2, u1 = Math.abs(zb - z0) / 3.2;
+          const v1 = (top - floorY) / 3.2;
+          if (side > 0) tile.quad([ix, floorY, zb], [ix, floorY, za], [ix, top, za], [ix, top, zb], u0, 0, u1, v1, C(0xffffff));
+          else tile.quad([ix, floorY, za], [ix, floorY, zb], [ix, top, zb], [ix, top, za], u0, 0, u1, v1, C(0xffffff));
+        }
         group.add(tile.build(new THREE.MeshStandardMaterial({
           map: subwayTileTexture(), vertexColors: true, roughness: 0.85, side: THREE.DoubleSide,
         }), false, true));
@@ -27938,15 +28182,18 @@ export function createGame(
       const first = slot.services[0] as StationService;
       const kindLabel = slot.kind === "all" ? "" : slot.kind === "local" ? "Local · " : "Express · ";
       // Over the stair to this platform: direction is architecture
-      const dirSign = textSign([`${kindLabel}${names} to ${first.dir.headsign}`, heads], 6.7, 1.1, "#101114", "#ffffff",
+      const dirSign = textSign([`${kindLabel}${names} to ${first.dir.headsign}`, heads], 5.6, 1.1, "#101114", "#ffffff",
         { text: first.route.name, color: first.route.color, textColor: first.route.textColor });
       // Geometry inside the mezzanine, not merely text inside the canvas:
-      // centered on the stair, this sign used to run 2.6 m into the wall.
-      dirSign.position.set(slot.side * 4.85, slot.kind === "express" ? M + 3.95 : M + 2.75, slot.kind === "express" ? 10.8 : 13.2);
+      // centered on the stair, this sign used to run 2.6 m into the wall,
+      // and at local height it hung at head level where the camera lived
+      // inside it. One height for every kind, bottom clear of heads,
+      // span clear of the mezzanine columns and the wall.
+      dirSign.position.set(slot.side * 5.3, M + 3.55, 12.6);
       dirSign.rotation.y = Math.PI; group.add(dirSign);
-      tBox(group, slot.side * 4.85, (slot.kind === "express" ? M + 3.95 : M + 2.75) + 0.72, slot.kind === "express" ? 10.8 : 13.2, 0.12, 0.45, 0.12, 0x22262e);
+      tBox(group, slot.side * 5.3, M + 4.4, 12.6, 0.12, 0.62, 0.12, 0x22262e);
       const platC = slot.side * (plat0 + plat1) / 2;
-      for (const z of slot.kind === "express" ? [-40, -6, 50] : [-28, 4, 44]) {
+      for (const z of [-35, -7, 49]) {
         const sign = textSign([station.name, `${kindLabel}${names} · ${first.dir.headsign}`], 4.15, 1.15, "#101114", "#ffffff",
           { text: first.route.name, color: first.route.color, textColor: first.route.textColor });
         sign.position.set(platC, P + 4.7, z); group.add(sign);
@@ -27956,7 +28203,7 @@ export function createGame(
       const canvas = document.createElement("canvas"); canvas.width = 1024; canvas.height = 220;
       const texture = new THREE.CanvasTexture(canvas); texture.colorSpace = THREE.SRGBColorSpace;
       const mat = new THREE.MeshBasicMaterial({ map: texture });
-      const bz = slot.kind === "local" ? -14 : 8;
+      const bz = slot.kind === "local" ? -21 : 7;
       tBox(group, platC, P + 4.75, bz, 4.15, 1.65, 0.16, 0x14161c);
       for (const face of [1, -1]) {
         const board = new THREE.Mesh(new THREE.PlaneGeometry(4.0, 1.5), mat);
@@ -27969,14 +28216,15 @@ export function createGame(
     });
     for (const side of [-1, 1]) {
       const exit = textSign(["Exit", "Mezzanine · Turnstiles · Street"], 4.15, 1.0, "#101114", "#ffffff");
-      exit.position.set(side * (plat0 + plat1) / 2, P + 4.7, 38); group.add(exit);
+      exit.position.set(side * (plat0 + plat1) / 2, P + 4.7, -49); group.add(exit);
+      tBox(group, side * (plat0 + plat1) / 2, P + 5.45, -49, 0.14, 0.7, 0.14, 0x22262e);
     }
     // Transfer passage to the other physical stations of the complex —
     // one signed branch per station, never a doorway per line.
     const transfers: StationVisual["transfers"] = [];
     if (hasTransfer) {
       tBox(group, 11.9, M - 0.35, -5, 6.2, 0.55, 28, 0x8a8578);
-      texPlane(group, stationFloorTexture(), 6.2, 28, 11.9, M - 0.06, -5, 0, -Math.PI / 2, 6.5);
+      texPlane(group, stationFloorTexture(), 6.2, 28, 11.9, M - 0.06, -5, 0, -Math.PI / 2, 3.2);
       tBox(group, 11.9, M + 4.95, -5, 7, 0.5, 30, 0x2b2f37);
       tBox(group, 15.1, M + 2.1, -5, 0.6, 5.4, 28, 0xd8d2c4);
       texPlane(group, subwayTileTexture(), 28, 5.4, 14.76, M + 2.1, -5, -Math.PI / 2, 0, 3.2);
@@ -28122,6 +28370,7 @@ export function createGame(
     state.u = -20; state.v = 0;
   };
   const enterStation = (id: string, local: { u: number; v: number; y?: number } = { u: -55.5, v: 1.05 }, lineId?: string, direction?: number, train: TransitVehicle | null = null) => {
+    if (flightPending && !train) return;
     const complex = stationComplex(id);
     const lines = linesAtComplex(complex);
     const state: StationState = {
@@ -28304,16 +28553,16 @@ export function createGame(
       visual.slots.forEach((slot, slotIndex) => {
         if (boarded) return;
         const train = state.trains[slotIndex];
-        if (!train || train.atStop == null || (train.doorOpen ?? 0) < 0.65) return;
+        if (!train || train.atStop == null || (train.doorOpen ?? 0) < 0.5) return;
         const stopIndex = train.dir.stops.findIndex((x) => x.id === state.stationId);
         if (train.atStop !== stopIndex || stopIndex >= train.dir.stops.length - 1) return;
         const toward = Math.sign(slot.trackV - slot.edgeV);
         // The walkable platform stops short of the drop, so boarding is
         // stepping toward an open door from the edge, not crossing it.
-        const crossing = !mezzSide(state.y ?? stationLevels().P) && (state.v - slot.edgeV) * toward >= -0.66 &&
-          (state.v - slot.edgeV) * toward <= 0.05 && dv * toward > 0.004 &&
-          Math.abs(dv) >= Math.abs(du) * 0.55;
-        if (crossing && STATION_DOOR_US.some((d) => Math.abs(candU - d) < 0.85)) {
+        const crossing = !mezzSide(state.y ?? stationLevels().P) && (state.v - slot.edgeV) * toward >= -1.1 &&
+          (state.v - slot.edgeV) * toward <= 0.05 && dv * toward > 0.002 &&
+          Math.abs(dv) >= Math.abs(du) * 0.35;
+        if (crossing && STATION_DOOR_US.some((d) => Math.abs(candU - d) < 1.0)) {
           boarded = true;
           boardTrain(train, candU);
         }
@@ -28673,7 +28922,7 @@ export function createGame(
     if (id === "cancel-cyclone-wait") { cycloneWaiting = false; return; }
     if (id === "exit-cyclone") { endCyclone(); return; }
     if (id === "ride-wheel") {
-      if (Math.hypot(pos.x - WHEEL.x, pos.z - (WHEEL.z + 5.2)) > 20 || driving || transitState || interiorState) return;
+      if (flightPending || Math.hypot(pos.x - WHEEL.x, pos.z - (WHEEL.z + 5.2)) > 20 || driving || transitState || interiorState) return;
       wheelBoarding = true; wheelBoardingT = 0; wheelCooldown = 0; wheelHold = 0;
       say("Next swinging car coming around to the platform — bar down in a moment.", 3.5);
       return;
@@ -28749,7 +28998,24 @@ export function createGame(
       selectStationService(transitState, transitState.lineId, Number(id.slice(4)));
       syncStationPlayer(); return;
     }
-    if (id === "board-train") { say("Walk through an open door to board.", 3); return; }
+    if (id === "board-train" || id.startsWith("board-train:")) {
+      if (transitState?.kind === "station" && stationVisual) {
+        const slotIndex = id.includes(":") ? Number(id.slice(12)) : -1;
+        const slot = stationVisual.slots[slotIndex];
+        const train = transitState.trains[slotIndex];
+        if (slot && train && train.atStop != null && (train.doorOpen ?? 0) >= 0.5 &&
+            Math.sign(transitState.v) === slot.side &&
+            Math.abs(transitState.v - slot.edgeV) <= 3.2) {
+          const playerU = transitState.u;
+          const doorU = STATION_DOOR_US.reduce((a, b) =>
+            Math.abs(b - playerU) < Math.abs(a - playerU) ? b : a, 7.85);
+          boardTrain(train, doorU);
+          return;
+        }
+      }
+      say("Walk through an open door to board.", 3);
+      return;
+    }
     if (id === "alight-train" && transitState?.kind === "train") {
       if (transitState.vehicle.atStop != null && (transitState.vehicle.doorOpen ?? 0) >= 0.65) alightTrain(transitState.vehicle);
       else say("The doors are closed.", 2.5);
@@ -29491,9 +29757,22 @@ export function createGame(
     // The Mister Softee truck, parked where a plaza gives it a line:
     // white and blue, serving window, menu boards, the cone on the
     // roof, and the music box carrying three blocks.
-    const spot = plazaPts.find((a) => !buildingAt(a.x - 7, a.z - 5) && isDry(a.x - 7, a.z - 5));
-    if (spot && sceneHour > 10 && sceneHour < 20) {
-      const x = spot.x - 7, z = spot.z - 5, y = validSurface(x, z, 0)?.y ?? 0;
+    // Parked clear of other vehicles: spawning interpenetrated with a
+    // station wagon is not cab chaos, it is a placement bug.
+    const truckSpot = (() => {
+      for (const a of plazaPts) for (const [ox, oz] of [[-7, -5], [7, -5], [-7, 6], [8, 7], [0, -11]] as const) {
+        const x = a.x + ox, z = a.z + oz;
+        if (buildingAt(x, z) || !isDry(x, z) || !validSurface(x, z, 0)) continue;
+        const occupied = dynamicCars.some((o) => Math.hypot(o.x - x, o.z - z) < 7) ||
+          trafficCars.some((o) => Math.hypot(o.x - x, o.z - z) < 7) ||
+          tilesNear(x, z, 30).some((tile) => parkedNear(tile, x, z)
+            .some((q) => !q.extracted && Math.hypot(q.x - x, q.z - z) < 7));
+        if (!occupied) return { x, z };
+      }
+      return null;
+    })();
+    if (truckSpot && sceneHour > 10 && sceneHour < 20) {
+      const x = truckSpot.x, z = truckSpot.z, y = validSurface(x, z, 0)?.y ?? 0;
       const rot = Math.round(seeded(Math.round(x)) * 4) * Math.PI / 2 + 0.3;
       const g = new THREE.Group(); g.position.set(x, y, z); g.rotation.y = rot;
       tBox(g, 0, 1.55, -0.6, 2.15, 2.3, 4.6, 0xf2f0e8);
@@ -29987,18 +30266,25 @@ export function createGame(
         updateTrainDoors(train, dt);
         placeTrain(train);
         const stopDist = train.path.stopDists[stopIndex] ?? 0;
-        if ((train.dist > stopDist + 430 && train.atStop == null) || train.nextStop >= train.dir.stops.length) {
+        if ((train.dist > stopDist + 115 && train.atStop == null) || train.nextStop >= train.dir.stops.length) {
           spawnStationTrain(state, slotIndex);
         }
         const active = state.trains[slotIndex] as TransitVehicle;
         const aStop = Math.max(0, active.dir.stops.findIndex((x) => x.id === state.stationId));
-        const eta = active.atStop === aStop ? 0 : Math.max(4, Math.round(((active.path.stopDists[aStop] ?? 0) - active.dist) / 10.5));
+        // From the train's own motion, braking included — a fixed
+        // divisor with a 4-second floor sat at "4 sec" for minutes
+        // after the train had already left.
+        const remain = (active.path.stopDists[aStop] ?? 0) - active.dist;
+        const eta = active.atStop === aStop ? 0
+          : remain < -2 ? -1
+          : Math.max(1, Math.round(remain / Math.min(11, Math.max(2.5, active.speed * 0.72 + 2.2))));
         const liveAlert = alertForRoute("subway", active.route.id, active.route.name);
         const showAlert = liveAlert && active.atStop !== aStop && Math.floor(transitTime / 6) % 2 === 1;
         drawBoard(slotIndex, showAlert
           ? `MTA service alert\n${liveAlert.headline}`
           : active.atStop === aStop
           ? `${active.dir.headsign}\n${(active.doorOpen ?? 0) >= 0.65 ? "Doors open" : "Train in station"}`
+          : eta < 0 ? `${active.dir.headsign}\nDeparting  ·  next train soon`
           : `${active.dir.headsign}\n${eta < 60 ? `${eta} sec` : `${Math.ceil(eta / 60)} min`}  ·  next train${liveAlert ? "  ·  alert" : ""}`, active.route);
         void slot;
       });
@@ -30264,16 +30550,35 @@ export function createGame(
         if (near?.train) {
           const t = near.train;
           const stopIndex = t.dir.stops.findIndex((x) => x.id === state.stationId);
-          const eta = Math.max(4, Math.round(((t.path.stopDists[stopIndex] ?? 0) - t.dist) / 10.5));
+          const remain = (t.path.stopDists[stopIndex] ?? 0) - t.dist;
+          const eta = remain < -2 ? -1
+            : Math.max(1, Math.round(remain / Math.min(11, Math.max(2.5, t.speed * 0.72 + 2.2))));
           const kind = near.slot.kind === "all" ? "" : `${near.slot.kind} · `;
           detail = t.atStop === stopIndex
-            ? (t.doorOpen ?? 0) >= 0.65 ? `${kind}${t.route.name} to ${t.dir.headsign} · doors open, walk through a doorway` : `${kind}${t.route.name} to ${t.dir.headsign} · doors closing`
+            ? (t.doorOpen ?? 0) >= 0.5 ? `${kind}${t.route.name} to ${t.dir.headsign} · doors open — walk through a doorway, or board from the card` : `${kind}${t.route.name} to ${t.dir.headsign} · doors closing`
+            : eta < 0 ? `${kind}${t.route.name} to ${t.dir.headsign} · departing · next train soon`
             : `${kind}${t.route.name} to ${t.dir.headsign} · next train ${eta < 60 ? `${eta} sec` : `${Math.ceil(eta / 60)} min`}`;
           const liveAlert = alertForRoute("subway", t.route.id, t.route.name);
           if (liveAlert) detail += ` · MTA now: ${liveAlert.headline}`;
         }
       }
-      return { title: station?.name ?? "Subway station", detail, actions: transitPropActions() };
+      // Boarding from the card as well as through the doorway: tap
+      // movement could stand beside open doors and never cross.
+      const boardActions: { id: string; label: string }[] = [];
+      if (visual && !mezzSide(y, visual)) {
+        visual.slots.forEach((slot, slotIndex) => {
+          const train = state.trains[slotIndex];
+          if (!train || train.atStop == null || (train.doorOpen ?? 0) < 0.5) return;
+          const stopIndex = train.dir.stops.findIndex((x) => x.id === state.stationId);
+          if (train.atStop !== stopIndex || stopIndex >= train.dir.stops.length - 1) return;
+          if (Math.sign(state.v) !== slot.side || Math.abs(state.v - slot.edgeV) > 3.2) return;
+          if (!STATION_DOOR_US.some((d) => Math.abs(state.u - d) < 16)) return;
+          boardActions.push({ id: `board-train:${slotIndex}`,
+            label: `Board the ${train.route.name} to ${train.dir.headsign}` });
+        });
+      }
+      return { title: station?.name ?? "Subway station", detail,
+        actions: [...boardActions, ...transitPropActions()] };
     }
     if (transitState?.kind === "train") {
       const train = transitState.vehicle;
@@ -32597,7 +32902,7 @@ export function createGame(
       for (const spot of parkedNear(tile, pos.x, pos.z)) {
         if (spot.extracted || groundY > 4) continue;
         const dist = Math.hypot(spot.x - pos.x, spot.z - pos.z);
-        if (dist < 4.8 && (!best || dist < best.dist)) {
+        if (dist < 6.2 && (!best || dist < best.dist)) {
           best = { kind: "parked", tile, spot, taxi: spot.taxi, dist };
         }
       }
@@ -32605,7 +32910,7 @@ export function createGame(
     for (const car of dynamicCars) {
       if (car.waterT != null || car.damage.dead || !sameLevel(car.y, groundY) || Math.hypot(car.vx, car.vz) > 3) continue;
       const dist = Math.hypot(car.x - pos.x, car.z - pos.z);
-      if (dist < (car.bus ? 8.5 : 4.8) && (!best || dist < best.dist)) {
+      if (dist < (car.bus ? 8.5 : 6.2) && (!best || dist < best.dist)) {
         best = { kind: "dynamic", car, taxi: car.taxi, dist };
       }
     }
@@ -33859,7 +34164,7 @@ export function createGame(
     return true;
   };
   const startCyclone = () => {
-    if (cycloneRide || driving || transitState || interiorState) return false;
+    if (flightPending || cycloneRide || driving || transitState || interiorState) return false;
     if (boardCyclone()) return true;
     if (!cycloneWaiting) {
       cycloneWaiting = true;
@@ -33909,6 +34214,10 @@ export function createGame(
      * nudge a fallen bike eventually gets on a street with no room. */
     blockedT: number;
     nudge: { bike: DynamicCar; t: number; pushT: number } | null;
+    /** Pickup watchdog: seconds without progress toward the curb,
+     * the best route distance reached, and whether the one retry
+     * from a nearer clear point has been spent. */
+    arriveT: number; arriveBest: number; arriveRetried: boolean;
   }
   /** The car the ride is steering right now, if any. A manual GPS car
    * belongs to the physics and the player, exactly like any other. */
@@ -33981,6 +34290,7 @@ export function createGame(
     emitProgress();
   };
   const startRide = (plan: RidePlan): boolean => {
+    if (flightPending) { say("You are walking the ramp — the plane is waiting, not a cab.", 4); return false; }
     if (rideState || interiorState || transitState || cycloneRide || wheelRide) {
       say("Finish the ride you are in first.", 3.5); return false;
     }
@@ -34071,6 +34381,7 @@ export function createGame(
       waitT: 0, driver, plate, carLabel, heldT: 0, boardT: 0, paid: false,
       dodge: null, dodgeCheckT: 0, dodgeSayT: 0, blockedT: 0, nudge: null,
       queueT: 0, laneCoolT: 0, laneHold: null, closureAhead: null, rerouteT: 0, rerouting: false, closureCheckT: 0,
+      arriveT: 0, arriveBest: -Infinity, arriveRetried: false,
     };
     if (plan.mode !== "own") {
       // The car comes down the street like a car, from as far back as
@@ -34078,7 +34389,9 @@ export function createGame(
       let back = 0;
       for (const d of [70, 50, 34, 20]) {
         const p = rideSample(rideState, -d);
-        if (loadedAt(p.x, p.z) && surfaceAt(p.x, p.z, groundY, true) && !buildingAt(p.x, p.z)) { back = d; break; }
+        const occupied = dynamicCars.some((o) => o !== car && Math.hypot(o.x - p.x, o.z - p.z) < 6) ||
+          trafficCars.some((o) => Math.hypot(o.x - p.x, o.z - p.z) < 6);
+        if (!occupied && loadedAt(p.x, p.z) && surfaceAt(p.x, p.z, groundY, true) && !buildingAt(p.x, p.z)) { back = d; break; }
       }
       rideState.dist = -back;
       if (plan.mode === "taxi") {
@@ -34518,6 +34831,37 @@ export function createGame(
       }
       return;
     }
+    if (r.phase === "arriving") {
+      // A pickup that makes no progress is not a pickup: one retry
+      // from a nearer clear point on the route, then an honest
+      // cancel with no charge — never four silent minutes.
+      if (r.dist > r.arriveBest + 2) { r.arriveBest = r.dist; r.arriveT = 0; }
+      else r.arriveT += dt;
+      if (r.arriveT > 45) {
+        if (!r.arriveRetried) {
+          r.arriveRetried = true; r.arriveT = 0;
+          let placed = false;
+          for (const d of [26, 18, 12]) {
+            const p = rideSample(r, -d);
+            const occupied = dynamicCars.some((o) => o !== car && Math.hypot(o.x - p.x, o.z - p.z) < 6) ||
+              trafficCars.some((o) => Math.hypot(o.x - p.x, o.z - p.z) < 6);
+            if (!occupied && loadedAt(p.x, p.z) && surfaceAt(p.x, p.z, groundY, true) && !buildingAt(p.x, p.z)) {
+              r.dist = -d; r.arriveBest = -d; r.speed = 0; r.dodge = null; r.blockedT = 0;
+              placed = true;
+              break;
+            }
+          }
+          say(placed
+            ? "Your driver got held up and is coming around again — watch the curb."
+            : "Your driver is stuck in it and rerouting to your curb.", 4.5);
+          if (!placed) { r.dist = Math.max(r.dist, -14); r.arriveBest = r.dist; }
+        } else {
+          r.phase = "leaving"; r.waitT = 0; beacon.visible = false;
+          say("Your driver could not get through and cancelled — no charge. Hail another.", 5);
+          return;
+        }
+      }
+    }
     // Where this phase is trying to get to, and how fast the road allows.
     const goal = r.phase === "arriving" ? 0
       : r.phase === "leaving" ? r.total + 160 : r.total - 3;
@@ -34786,7 +35130,12 @@ export function createGame(
       return {
         title: r.plan.mode === "taxi" ? "Yellow cab" : `${r.driver} · ${r.carLabel} · ${r.plate}`,
         detail: r.phase === "arriving"
-          ? `Coming down the street to you · then ${r.plan.label}`
+          ? (() => {
+              const away = Math.max(0, -r.dist);
+              const pickup = r.pts[0] as { x: number; z: number };
+              const fromPickup = Math.hypot(pickup.x - pos.x, pickup.z - pos.z);
+              return `Coming to your curb · about ${Math.round(away)} m out${fromPickup > 60 ? ` · head back to the pickup point, ${Math.round(fromPickup)} m away` : ""} · then ${r.plan.label}`;
+            })()
           : `At the curb — walk to the car to get in · ${r.plan.label}`,
         actions: [{ id: "ride-cancel", label: "Cancel ride" }],
         selected: 0,
@@ -35204,7 +35553,7 @@ export function createGame(
     }
   };
   const startFlight = async (airport: Airport) => {
-    if (flightState || parachuteState || driving || transitState || interiorState || rideState) return;
+    if (flightPending || flightState || parachuteState || driving || transitState || interiorState || rideState) return;
     if (progress.wanted >= 1) { say("No flight school in New York is renting you a plane with the police looking for you.", 5); return; }
     if (gameplayTime < flightSuspendedUntil) {
       say("The instructor has your name in a notebook. Not today — come back when the lesson has sunk in.", 5); return;
@@ -35214,10 +35563,18 @@ export function createGame(
     const frame = runwayFrame(runway, airport.departure.from);
     const start = { x: frame.start.x + frame.dx * 90, z: frame.start.z + frame.dz * 90 };
     say(`Walking the ramp at ${airport.name} — preflight, instructor, runway ${runway.id}…`, 4);
-    const loaded = await teleport(start.x, start.z, undefined, airport.name).catch(() => false);
-    if (!loaded && !loadedAt(start.x, start.z)) { say("The airfield would not load just now. Try again in a moment.", 4.5); return; }
-    if (flightState || parachuteState || driving || progress.wanted >= 1 || progress.cash < 40) return;
-    progress.cash -= 40; audio.cash();
+    // Reserve the player before the first wait; released on every
+    // exit below, by which point flightState itself is the guard.
+    flightPending = true;
+    try {
+      const loaded = await teleport(start.x, start.z, undefined, airport.name).catch(() => false);
+      if (!loaded && !loadedAt(start.x, start.z)) { say("The airfield would not load just now. Try again in a moment.", 4.5); return; }
+      // Recheck everything, not just the flying states: a mode that
+      // somehow began during the load owns the player, and no fee is
+      // charged for a plane that never leaves.
+      if (flightState || parachuteState || driving || transitState || interiorState ||
+          rideState || cycloneRide || wheelRide || progress.wanted >= 1 || progress.cash < 40) return;
+      progress.cash -= 40; audio.cash();
     const { group, prop } = buildScenicPlane();
     scene.add(group);
     flightState = {
@@ -35229,8 +35586,11 @@ export function createGame(
     pos.x = start.x; pos.z = start.z; pos.y = 0; vy = 0; groundY = 0;
     facing = frame.heading; camYaw = frame.heading + Math.PI; camPitch = 0.22;
     player.root.visible = false; blob.visible = false;
-    say(`“${airport.id} tower, Cessna 172NY, runway ${runway.id}, scenic departure.” Cleared for takeoff. The instructor has the roll — the sky is yours at altitude, and the envelope is not negotiable.`, 6.5);
-    emitProgress();
+      say(`“${airport.id} tower, Cessna 172NY, runway ${runway.id}, scenic departure.” Cleared for takeoff. The instructor has the roll — the sky is yours at altitude, and the envelope is not negotiable.`, 6.5);
+      emitProgress();
+    } finally {
+      flightPending = false;
+    }
   };
   const flightAutopilot = (f: FlightRuntime, tx: number, tz: number, ty: number, cruise = 48) => {
     const desired = Math.atan2(tx - f.x, tz - f.z);
@@ -35440,11 +35800,11 @@ export function createGame(
       detail: `${phase} · ${ft} ft · ${kt} kt · heading ${String(hdg).padStart(3, "0")}°${f.warnings ? ` · ${f.warnings} airspace warning${f.warnings > 1 ? "s" : ""}` : ""}`,
       actions: f.phase === "free" ? [
         { id: "flight-scenic", label: "Scenic tour autopilot" },
-        { id: "flight-parachute", label: "Parachute out" },
+        { id: "flight-parachute", label: `Parachute out · $${Math.min(progress.cash, 75)} fine` },
         { id: "flight-land", label: "Land at the nearest airport" },
       ] : f.phase === "scenic" ? [
         { id: "flight-manual", label: "Take the controls" },
-        { id: "flight-parachute", label: "Parachute out" },
+        { id: "flight-parachute", label: `Parachute out · $${Math.min(progress.cash, 75)} fine` },
         { id: "flight-land", label: "Land at the nearest airport" },
       ] : [],
       selected: 0,
@@ -35475,7 +35835,7 @@ export function createGame(
     return id.startsWith("flight-");
   };
   const toggleCar = () => {
-    if (!started || transitState || cycloneRide || flightState || parachuteState) return;
+    if (!started || flightPending || transitState || cycloneRide || flightState || parachuteState) return;
     if (rideState?.phase === "riding") { endRide("early"); return; }
     if (!driving && Math.hypot(pos.x-657,pos.z-20420)<42 && groundY<4) { startCyclone(); return; }
     if (driving?.vehicleType==="citibike" && nearDock(8)) { useCitiBike(); return; }
@@ -35483,10 +35843,18 @@ export function createGame(
     if (!driving && nearDock(5.5)) { useCitiBike(); return; }
     if (!driving) {
       // A ridden bike, scooter or motorcycle can be taken too — the rider
-      // comes off with the same protest as a car driver.
+      // comes off with the same protest as a car driver. But F means
+      // the car when a car is at hand: reaching past a taxi to mount a
+      // passing cyclist (and eat the carjacking heat) was never the
+      // intent. The bike wins only when it is right against you or
+      // clearly nearer than any car.
       const moto=motoTraffic.findIndex(m=>Math.hypot(m.g.position.x-pos.x,m.g.position.z-pos.z)<4.6);
       const cyc=moto<0?cyclists.findIndex(c=>Math.hypot(c.g.position.x-pos.x,c.g.position.z-pos.z)<4.6):-1;
-      const taken=moto>=0?motoTraffic[moto]:cyc>=0?cyclists[cyc]:undefined;
+      const candidate=moto>=0?motoTraffic[moto]:cyc>=0?cyclists[cyc]:undefined;
+      const bikeDist=candidate?Math.hypot(candidate.g.position.x-pos.x,candidate.g.position.z-pos.z):Infinity;
+      const carAtHand=nearestCar();
+      const taken=candidate && (bikeDist<2.9 || !carAtHand || bikeDist+1.5<carAtHand.dist)
+        ? candidate : undefined;
       if(taken){
         const {x,y,z}=taken.g.position; const rot=taken.g.rotation.y;
         if(moto>=0) motoTraffic.splice(moto,1); else cyclists.splice(cyc,1);
@@ -35539,6 +35907,10 @@ export function createGame(
     player.root.visible = true; player.root.rotation.set(0, facing, 0);
     player.torso.rotation.set(0, 0, 0); player.head.rotation.set(0, 0, 0);
     pos.x = x; pos.z = z; pos.y = 0; vy = 0;
+    // The corner you left is not this corner: the Earn chip and its
+    // beacon re-choose from where the player actually arrived.
+    oppCache = { t: -9, x: 0, z: 0, value: null, target: null };
+    guideTarget = null; guideBeacon.visible = false;
     clampRegion(pos, 4);
     groundY = knownY ?? surfaceAt(pos.x, pos.z, 0)?.y ?? 0;
     if (nextCamYaw != null) camYaw = nextCamYaw;
@@ -35907,7 +36279,14 @@ export function createGame(
           }
         }
         if (superseded()) return false;
-        if (!data) { say("Couldn't load that neighborhood — try again in a moment."); return false; }
+        if (!data) {
+          // Failure after a lifecycle change is cancellation, not a
+          // load failure: retire the generation so spawn/airport
+          // fallbacks stand down. A genuine failure keeps it current,
+          // and the fallback still puts the player somewhere sane.
+          if (!invalidated()) say("Couldn't load that neighborhood — try again in a moment.");
+          return false;
+        }
         if (invalidated()) return false;
         tileCache.set(key, data);
         fetchStrikes.delete(key);
@@ -35955,8 +36334,14 @@ export function createGame(
           for (;;) {
             const step = advanceBuild(gen, stepGen, phone ? 8 : 20);
             if (step.done) {
-              if (superseded()) return false; // a newer trip owns the city now
+              if (superseded()) {
+                // A newer trip owns the city; the finished-but-uninstalled
+                // streets are disposed, not leaked.
+                unloadTile(step.value);
+                return false;
+              }
               if (!tiles.has(key)) installTile(step.value);
+              else unloadTile(step.value); // duplicate of an installed tile
               badTiles.delete(key);
               break;
             }
@@ -35970,6 +36355,7 @@ export function createGame(
               // closed down and their caches reclaimed, not left for the
               // next unload to notice.
               try { gen.return(undefined as never); } catch { /* already closed */ }
+              disposePartialBuilds(key);
               sweepSharedCaches();
               return false;
             }
@@ -35978,7 +36364,8 @@ export function createGame(
           // The destination tile is malformed: nobody moves, the tile is
           // struck, and the render loop is released by the finally below.
           strikeBadTile(key, error);
-          if (!superseded()) say("Couldn't load that neighborhood — try again in a moment.");
+          if (!superseded() && !invalidated())
+            say("Couldn't load that neighborhood — try again in a moment.");
           return false;
         } finally {
           travelingBuilds = Math.max(0, travelingBuilds - 1);
@@ -36383,9 +36770,14 @@ export function createGame(
       }
     }
     const near = driving ? null : nearestCar();
+    const area = flightState ? flightState.airport.name
+      : PASSPORT_HOODS.reduce((best, h) =>
+          Math.hypot(h.x - pos.x, h.z - pos.z) < Math.hypot(best.x - pos.x, best.z - pos.z) ? h : best,
+        PASSPORT_HOODS[0] as typeof PASSPORT_HOODS[number]).name;
     onHud({
       x: pos.x, z: pos.z, y: groundY, heading: camYaw,
       street: road.dist < 42 ? road.name : null,
+      area,
       nearest: nearest && nearest.dist < 160 ? nearest : null,
       atEdge,
       nearCar: takeover
@@ -37029,13 +37421,35 @@ export function createGame(
         const onStair = st.u >= 14.5 && st.u <= 35.5 && Math.abs(Math.abs(st.v) - stairV) < 1.35 && Math.abs(groundY - M) > 0.25 && Math.abs(groundY - P) > 0.05;
         const box = st.u < -40.5 && Math.abs(st.v) <= 2.4 ? { u0: -59, u1: -39, v0: -1.65, v1: 1.65, y1: groundY + 2.7 }
           : onStair ? { u0: 13, u1: 38, v0: Math.sign(st.v || 1) * stairV - 0.72, v1: Math.sign(st.v || 1) * stairV + 0.72, y1: groundY + 2.7 }
-          : mezzSide(groundY, vis) && st.v > 9 ? { u0: -19, u1: 9, v0: 8.6, v1: 14.4, y1: M + 4.3 }
-          : mezzSide(groundY, vis) ? { u0: -45, u1: 18, v0: -8.6, v1: 8.6, y1: M + 4.3 }
-          : { u0: -63, u1: 63, v0: island ? -13.2 : -10.2, v1: island ? 13.2 : 10.2, y1: P + 5.6 };
+          : mezzSide(groundY, vis) && st.v > 9 ? { u0: -19, u1: 9, v0: 8.6, v1: 14.4, y1: M + 2.9 }
+          : mezzSide(groundY, vis) ? { u0: -45, u1: 18, v0: -8.6, v1: 8.6, y1: M + 2.9 }
+          : { u0: -63, u1: 63, v0: island ? -13.2 : -10.2, v1: island ? 13.2 : 10.2, y1: P + 4.0 };
         let cu = (camera.position.x - vis.cx) * vis.tx + (camera.position.z - vis.cz) * vis.tz;
         let cv = (camera.position.x - vis.cx) * vis.tz - (camera.position.z - vis.cz) * vis.tx;
         cu = THREE.MathUtils.clamp(cu, box.u0, box.u1);
         cv = THREE.MathUtils.clamp(cv, box.v0, box.v1);
+        // Columns are solid to the camera too: push out of the
+        // platform and mezzanine column rows instead of sitting
+        // inside one with the sign beyond it.
+        {
+          const cols: [number, number][] = [];
+          if (mezzSide(groundY, vis)) {
+            for (const z of [-40, -18, -4, 10]) for (const v of [-4.5, 4.5]) cols.push([z, v]);
+          } else if (!onStair) {
+            const platC = island ? 7.3 : 8.0;
+            for (let z = -56; z <= 56; z += 14) {
+              if (z >= 14 && z <= 36) continue;
+              cols.push([z, platC], [z, -platC]);
+            }
+          }
+          for (const [z, v] of cols) {
+            const du = cu - z, dv = cv - v, d = Math.hypot(du, dv);
+            if (d < 0.62 && d > 0.001) { cu = z + du / d * 0.62; cv = v + dv / d * 0.62; }
+            else if (d <= 0.001) cu = z + 0.62;
+          }
+          cu = THREE.MathUtils.clamp(cu, box.u0, box.u1);
+          cv = THREE.MathUtils.clamp(cv, box.v0, box.v1);
+        }
         camera.position.x = vis.cx + vis.tx * cu + vis.tz * cv;
         camera.position.z = vis.cz + vis.tz * cu - vis.tx * cv;
         camera.position.y = THREE.MathUtils.clamp(camera.position.y, groundY + 1.2, Math.max(groundY + 1.6, box.y1));
@@ -37240,7 +37654,7 @@ export function createGame(
         const under = (transitState?.kind === "station" && !stationVisual?.elevated) || (transitState?.kind === "train" && trainRideY < -1) || !!interiorState;
         renderer.setClearColor(under ? 0x191611 : 0x000000);
         for (const tile of tiles.values()) tile.group.visible = !under;
-        for (const group of aerialTiles.values()) group.visible = !under;
+        for (const held of aerialTiles.values()) held.group.visible = !under;
         sky.visible = !under; river.visible = !under; ground.visible = !under;
         if (under) stars.visible = false;
         for (const mesh of pedPartMeshes) mesh.visible = !under;

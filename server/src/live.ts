@@ -7,7 +7,7 @@
 // public (unofficial) scoreboard, and the rest are NOAA, Citi Bike, the
 // MTA and NYC Open Data.
 
-import { getNearbyFeeds } from "./nearby";
+import { CELL_COVERAGE, getNearbyFeeds, getSanitation } from "./nearby";
 import { createFeedCache, geoJsonLines, USER_AGENT } from "./guards";
 
 const ORIGIN = { lat: 40.758, lon: -73.9855 };
@@ -217,7 +217,7 @@ export async function getLiveCityData(x: number, z: number) {
       const sx = (station.lon - ORIGIN.lon) * METERS_PER_LON;
       const sz = -(station.lat - ORIGIN.lat) * METERS_PER_LAT;
       const s = byId.get(station.station_id);
-      if (!s || Math.hypot(sx - cell600.x, sz - cell600.z) > 3650) return [];
+      if (!s || Math.hypot(sx - cell600.x, sz - cell600.z) > 3650 + CELL_COVERAGE.corner) return [];
       return [{
         name: station.name,
         bikes: s.num_bikes_available,
@@ -235,8 +235,8 @@ export async function getLiveCityData(x: number, z: number) {
 
   const constructionPromise = cached(`construction:${areaKey}:${today}`, 60 * 60_000, async () => {
     const params = new URLSearchParams({
-      "$limit": "90",
-      "$where": `within_circle(the_geom,${lat600},${lon600},1550) AND work_start_date <= '${today}T00:00:00' AND work_end_date >= '${today}T00:00:00'`,
+      "$limit": "140",
+      "$where": `within_circle(the_geom,${lat600},${lon600},${1550 + CELL_COVERAGE.corner}) AND work_start_date <= '${today}T00:00:00' AND work_end_date >= '${today}T00:00:00'`,
     });
     const rows = await fetchJson<SocrataRow[]>(`https://data.cityofnewyork.us/resource/i6b5-j7bu.json?${params}`);
     return rows.flatMap((row) => {
@@ -387,10 +387,17 @@ export async function getLiveCityData(x: number, z: number) {
 
   const nearbyPromise = cached(`nearby:${areaKey}:${today}`, 20 * 60_000,
     () => getNearbyFeeds(cell600.x, cell600.z, today, (n) => nyDate(-n)));
-  const [weather, tide, citi, construction, events, filmShoots, sports, transitAlerts, nearby] = await Promise.all([
+  // The one feed that may not share the cell: the DSNY polygon under
+  // the player's own feet, cached at metre precision so two players
+  // either side of a boundary never share a schedule.
+  const sanitationPromise = cached(
+    `sanitation:${Math.round(x)}:${Math.round(z)}`, 20 * 60_000,
+    () => getSanitation(x, z));
+  const [weather, tide, citi, construction, events, filmShoots, sports, transitAlerts, nearby, sanitation] = await Promise.all([
     weatherPromise, tidePromise, citiPromise, constructionPromise,
-    eventsPromise, filmPromise, sportsPromise, alertsPromise, nearbyPromise,
+    eventsPromise, filmPromise, sportsPromise, alertsPromise, nearbyPromise, sanitationPromise,
   ]);
+  if (nearby) nearby.sanitation = sanitation ?? null;
 
   return {
     fetchedAt: new Date().toISOString(),

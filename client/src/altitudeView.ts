@@ -41,7 +41,13 @@ export function flightViewBudget(
   altitude: number,
   cameraDistance: number,
 ): FlightViewBudget {
-  const alt = Math.max(0, altitude);
+  // Max(1250, NaN) is NaN, and a NaN far plane (or fog distance) is a NaN
+  // projection matrix: a black canvas with nothing to recover it. These
+  // three come from the flight state, the quality step and the zoom, so
+  // one non-finite value is held to a sane default instead.
+  if (!Number.isFinite(loadRadius)) loadRadius = 600;
+  if (!Number.isFinite(cameraDistance)) cameraDistance = 12;
+  const alt = Number.isFinite(altitude) ? Math.max(0, altitude) : 0;
   const lift = clamp(alt / 220, 0, 1);
   // Horizontal metres: clear city, then haze, then nothing. Full fog
   // sits just past what the streamer can actually hold built (the load

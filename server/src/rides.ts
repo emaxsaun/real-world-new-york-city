@@ -253,7 +253,9 @@ function instruction(step: OsrmStep): string {
  * legs or a non-finite distance threw during quote transformation —
  * and the malformed route was already cached for ten minutes. A bad
  * route costs only itself; no good route is a no-route answer. */
-export function validOsrmRoutes(data: unknown): { routes: OsrmRoute[]; snaps: number[] } | null {
+export function validOsrmRoutes(
+  data: unknown, expectedWaypoints = 2,
+): { routes: OsrmRoute[]; snaps: number[] } | null {
   if (!data || typeof data !== "object") return null;
   const d = data as { code?: unknown; routes?: unknown; waypoints?: unknown };
   if (d.code !== "Ok" || !Array.isArray(d.routes)) return null;
@@ -267,17 +269,33 @@ export function validOsrmRoutes(data: unknown): { routes: OsrmRoute[]; snaps: nu
         !coords.every((c) => Array.isArray(c) && finite(c[0]) && finite(c[1]) &&
           Math.abs(c[0]) <= 180 && Math.abs(c[1]) <= 90)) return false;
     return Array.isArray(r.legs) && r.legs.length > 0 && r.legs.every((leg) =>
-      Array.isArray(leg?.steps) && leg.steps.every((step) =>
-        !!step && finite(step.distance) && step.distance >= 0 &&
-        typeof step.maneuver?.type === "string"));
+      Array.isArray(leg?.steps) && leg.steps.every((step) => {
+        if (!step || !finite(step.distance) || step.distance < 0 ||
+            typeof step.maneuver?.type !== "string") return false;
+        // Step text is trimmed downstream: a numeric or object name/ref
+        // (or maneuver modifier) threw during quote construction, and
+        // the poisoned answer was already in the cache.
+        const s = step as { name?: unknown; ref?: unknown;
+          maneuver?: { type?: unknown; modifier?: unknown } };
+        return (s.name == null || typeof s.name === "string") &&
+          (s.ref == null || typeof s.ref === "string") &&
+          (s.maneuver?.modifier == null || typeof s.maneuver.modifier === "string");
+      }));
   });
   if (!routes.length) return null;
-  const snaps = Array.isArray(d.waypoints)
-    ? d.waypoints.map((w) => {
-        const v = (w as { distance?: unknown } | null)?.distance;
-        return finite(v) && v >= 0 ? v : 0;
-      })
-    : [];
+  // The snap distances are the too-far-from-a-road check. A missing or
+  // malformed waypoint list used to become empty/zero snaps, which
+  // reads as "right on the street" and waves the route through. The
+  // answer is unusable instead: one finite, nonnegative snap per
+  // waypoint actually asked for.
+  if (!Array.isArray(d.waypoints) || d.waypoints.length !== expectedWaypoints)
+    return null;
+  const snaps: number[] = [];
+  for (const w of d.waypoints) {
+    const v = (w as { distance?: unknown } | null)?.distance;
+    if (!finite(v) || v < 0) return null;
+    snaps.push(v);
+  }
   return { routes, snaps };
 }
 
@@ -305,7 +323,7 @@ type OsrmFn = (
   via?: { lat: number; lon: number },
 ) => Promise<{ routes: OsrmRoute[]; snaps: number[] }>;
 
-function createOsrm(deps: RideQuoteDeps): OsrmFn {
+export function createOsrm(deps: RideQuoteDeps): OsrmFn {
   const fetchFn = deps.fetchFn ?? fetch;
   const lane = createSerialCache<{ routes: OsrmRoute[]; snaps: number[] }>({
     spacingMs: deps.spacingMs ?? 1100, ttlMs: 10 * 60_000, maxPending: 6, maxEntries: 60,
@@ -313,25 +331,41 @@ function createOsrm(deps: RideQuoteDeps): OsrmFn {
   return (from, to, via) => {
     const waypoints = via ? [from, via, to] : [from, to];
     const key = waypoints.map((q) => `${q.lon.toFixed(4)},${q.lat.toFixed(4)}`).join(";");
-    return lane(key, async () => {
+    // The deadline starts at the lane door, not at the network: queue
+    // wait is part of what the player waits, so it is part of the
+    // budget. The controller is armed now; if the queue eats the whole
+    // budget the loader never touches the upstream, and a caller who
+    // joined a coalesced request still fails on its own clock.
+    const timeoutMs = deps.timeoutMs ?? 20_000;
+    const controller = new AbortController();
+    let rejectDeadline: (error: Error) => void = () => {};
+    const deadline = new Promise<never>((_resolve, reject) => { rejectDeadline = reject; });
+    let started = false;
+    const timer = setTimeout(() => {
+      controller.abort();
+      // Still queued: fail this caller now. Already fetching: the
+      // abort rejects the loader itself, which clears the lane's
+      // in-flight entry before the caller hears about it, so an
+      // immediate retry is a fresh request rather than joining the
+      // corpse of this one.
+      if (!started) rejectDeadline(new Error("OSRM did not answer in time"));
+    }, timeoutMs);
+    const task = lane(key, async () => {
+      started = true;
+      if (controller.signal.aborted) throw new Error("OSRM did not answer in time");
       const url = `https://router.project-osrm.org/route/v1/driving/` +
         waypoints.map((q) => `${q.lon},${q.lat}`).join(";") +
         `?alternatives=${via ? 1 : 3}&steps=true&geometries=geojson&overview=full`;
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), deps.timeoutMs ?? 20_000);
-      try {
-        const response = await fetchFn(url, {
-          signal: controller.signal,
-          headers: { accept: "application/json", "user-agent": USER_AGENT },
-        });
-        if (!response.ok) throw new Error(`OSRM ${response.status}`);
-        const valid = validOsrmRoutes(await response.json());
-        if (!valid) throw new Error("OSRM answered without a usable route");
-        return valid;
-      } finally {
-        clearTimeout(timer);
-      }
+      const response = await fetchFn(url, {
+        signal: controller.signal,
+        headers: { accept: "application/json", "user-agent": USER_AGENT },
+      });
+      if (!response.ok) throw new Error(`OSRM ${response.status}`);
+      const valid = validOsrmRoutes(await response.json(), waypoints.length);
+      if (!valid) throw new Error("OSRM answered without a usable route");
+      return valid;
     });
+    return Promise.race([task, deadline]).finally(() => clearTimeout(timer));
   };
 }
 

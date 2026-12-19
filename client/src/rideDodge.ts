@@ -131,7 +131,9 @@ export function chooseDodgeOffset(
  * their life, not a longer stare at a bumper. */
 export function queuePatienceS(mode: "taxi" | "rideshare" | "own", mult: number): number {
   const base = mode === "taxi" ? 1.7 : mode === "rideshare" ? 2.6 : 2.1;
-  return base / Math.max(1, mult);
+  // A NaN multiplier made the patience NaN, and `queued > NaN` is never
+  // true: the driver would sit in a queue and never look for a lane.
+  return base / Math.max(1, Number.isFinite(mult) ? mult : 1);
 }
 
 /** Adjacent real lane centres, expressed in the ride route's own

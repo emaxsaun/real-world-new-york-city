@@ -1,3 +1,7 @@
+// Keeps the event loop alive: AbortSignal.timeout() timers are unref'd
+// under Node, so the hung-upstream checks below exited before their
+// deadlines fired. Bun was unaffected.
+const keepAlive = setInterval(() => {}, 1_000);
 // Offline adversarial checks for the guards and network orchestration
 // the game actually ships. No real network, renderer, database or
 // invented city data: small geometry and concurrency fixtures, plus
@@ -27,8 +31,9 @@ import {
   ringIsOpen,
   seamHostFor,
 } from "../server/src/guards";
-import { closureDetours, congestionZones, createRideQuoter, fareFor, routeClosure, scenicScore, trafficFactor, tunnelLike, type NyClock, validOsrmRoutes } from "../server/src/rides";
-import { ensureTile } from "../server/src/actions";
+import { closureDetours, congestionZones, createOsrm, createRideQuoter, fareFor, routeClosure, scenicScore, trafficFactor, tunnelLike, type NyClock, validOsrmRoutes } from "../server/src/rides";
+import { Actions, ensureTile } from "../server/src/actions";
+import { cacheTileAnswer, clearTileAnswers, dropTileAnswer, tileAnswerCache, tileAnswerGeneration } from "../server/src/tileAnswers";
 import { chooseDodgeOffset, chooseLaneChangeOffset, dodgeCandidates, dodgeCorridorClear, dodgeOffsetAt, laneChangeGoals, laneMirrorClear, queuePatienceS, type DodgeCircle, type DodgeSample } from "../client/src/rideDodge";
 import { AIRPORTS, approachFloor, runwayFrame, safeFloor, safeFloorAt, stepFlight, stickClimb } from "../client/src/flight";
 import { streetFoodOdds } from "../client/src/combat";
@@ -1060,4 +1065,72 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   }
 }
 
+{
+  const finite = (o: object) => Object.values(o).every(Number.isFinite);
+  check("flight view budget stays finite for a NaN altitude, load radius or zoom (a NaN far plane blanks the canvas)",
+    finite(flightViewBudget(Number.NaN, 600, 12)) && finite(flightViewBudget(600, Number.NaN, 12)) &&
+    finite(flightViewBudget(600, 300, Number.NaN)));
+  check("flight view budget is unchanged for normal inputs",
+    finite(flightViewBudget(600, 300, 12)) && flightViewBudget(600, 0, 12).far >= 1250);
+  check("queue patience is finite for a NaN speed multiplier",
+    Number.isFinite(queuePatienceS("taxi", Number.NaN)) && queuePatienceS("taxi", 4) < queuePatienceS("taxi", 1));
+}
+
+{
+  const route = {
+    distance: 2400, duration: 600,
+    geometry: { coordinates: [[-73.99, 40.75], [-73.98, 40.76]] },
+    legs: [{ steps: [{ distance: 2400, name: "Broadway", ref: "US 9", maneuver: { type: "depart", modifier: "left" } }] }],
+  };
+  const ok = (over: object) => validOsrmRoutes({ code: "Ok", routes: [route], waypoints: [{ distance: 4 }, { distance: 9 }], ...over });
+  check("OSRM step text must be text before anything trims it",
+    ok({}) !== null &&
+    validOsrmRoutes({ code: "Ok", routes: [{ ...route, legs: [{ steps: [{ distance: 1, name: 7, maneuver: { type: "depart" } }] }] }], waypoints: [{ distance: 1 }, { distance: 1 }] }) === null &&
+    validOsrmRoutes({ code: "Ok", routes: [{ ...route, legs: [{ steps: [{ distance: 1, ref: { x: 1 }, maneuver: { type: "depart" } }] }] }], waypoints: [{ distance: 1 }, { distance: 1 }] }) === null &&
+    validOsrmRoutes({ code: "Ok", routes: [{ ...route, legs: [{ steps: [{ distance: 1, maneuver: { type: "depart", modifier: 3 } }] }] }], waypoints: [{ distance: 1 }, { distance: 1 }] }) === null);
+  check("OSRM snaps are one finite nonnegative distance per waypoint asked",
+    ok({ waypoints: undefined }) === null &&
+    ok({ waypoints: [{ distance: 4 }] }) === null &&
+    ok({ waypoints: [{ distance: 4 }, { distance: 9 }, { distance: 1 }] }) === null &&
+    ok({ waypoints: [{ distance: Number.NaN }, { distance: 9 }] }) === null &&
+    ok({ waypoints: [{ distance: -1 }, { distance: 9 }] }) === null &&
+    validOsrmRoutes({ code: "Ok", routes: [route], waypoints: [{ distance: 1 }, { distance: 2 }, { distance: 3 }] }, 3) !== null);
+  // Queue wait is charged against the deadline: the second request
+  // waits behind a slow first one and fails on its own clock without
+  // ever reaching the upstream.
+  let upstream = 0;
+  const osrm = createOsrm({
+    timeoutMs: 120, spacingMs: 0,
+    fetchFn: (async () => {
+      upstream++;
+      await sleep(200);
+      return { ok: true, json: async () => ({ code: "Ok", routes: [route], waypoints: [{ distance: 1 }, { distance: 2 }] }) };
+    }) as never,
+  });
+  const first = osrm({ lat: 40.75, lon: -73.99 }, { lat: 40.76, lon: -73.98 }).catch(() => null);
+  const second = osrm({ lat: 40.80, lon: -73.95 }, { lat: 40.81, lon: -73.94 }).catch(() => null);
+  check("OSRM deadline includes queue wait", (await second) === null && upstream === 1);
+  await first;
+}
+{
+  // A stale fetch cannot refill the compressed-answer cache after a
+  // refresh retired its generation.
+  clearTileAnswers();
+  const gen = tileAnswerGeneration(3, -2);
+  dropTileAnswer(3, -2);
+  check("a retired tile-answer generation cannot repopulate the cache",
+    cacheTileAnswer(3, -2, new Uint8Array([1]), gen) === false &&
+    !tileAnswerCache.has("3,-2") &&
+    cacheTileAnswer(3, -2, new Uint8Array([2]), tileAnswerGeneration(3, -2)) === true &&
+    tileAnswerCache.has("3,-2"));
+  clearTileAnswers();
+}
+{
+  const schema = (Actions.refreshWorld as { request: { safeParse: (v: unknown) => { success: boolean } } }).request;
+  check("a lone refresh coordinate is a validation error, never a full refresh",
+    !schema.safeParse({ tx: 1 }).success && !schema.safeParse({ tz: 1 }).success &&
+    schema.safeParse({}).success && schema.safeParse({ tx: 1, tz: 2 }).success);
+}
+
+clearInterval(keepAlive);
 console.log(`guards.check: ${checks} checks passed`);

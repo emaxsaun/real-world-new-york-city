@@ -14,6 +14,8 @@ createGame,
 kindColor,
 kindLabel,
 pickLandmarks,
+LANDMARK_TOTAL,
+canonicalLandmarkName,
 type GameHandle,
 type HudUpdate,
 type Landmark,
@@ -703,12 +705,13 @@ function GameScreen({
     return () => window.clearTimeout(t);
   }, [refresh.isPending, refreshError, refreshOutcome]);
 
-  // Within 65 m finds it: a stadium or coaster centroid is not a place a body can stand 20 m from.
+  // Each place carries its own found radius: a theatre doorway is
+  // found from its sidewalk, a park from anywhere inside it.
   useEffect(() => {
     if (!hud || !started) return;
     for (const lm of landmarks) {
-      if (discoveries.includes(lm.name) || marking.current.has(lm.name)) continue;
-      if (Math.hypot(lm.x - hud.x, lm.z - hud.z) < 65) {
+      if (foundSet.has(lm.name) || marking.current.has(lm.name)) continue;
+      if (Math.hypot(lm.x - hud.x, lm.z - hud.z) < lm.radius) {
         marking.current.add(lm.name);
         mark.mutate(lm.name);
         gameRef.current?.awardLandmark(lm.name);
@@ -920,6 +923,12 @@ function GameScreen({
     }
     setAddressError(null);
     setGoNote(null);
+    // A new address retires the old destination outright: its quote
+    // stops being actionable and a quote still in flight for it can
+    // no longer land. Nobody hails a cab to where they just replaced.
+    quoteSeq.current++;
+    setRideQuote(null);
+    setGoResults([]);
     // The box clears when the search goes out, whatever comes back —
     // a failed lookup should not leave the old address sitting there.
     const query = address.trim();
@@ -932,7 +941,13 @@ function GameScreen({
     streets: tilesData.reduce((n, t) => n + t.roads.filter((r) => r.name).length, 0),
     places: tilesData.reduce((n, t) => n + t.places.length, 0),
   };
-  const foundCount = landmarks.filter((l) => discoveries.includes(l.name)).length;
+  // Found is a fact about the player, not about which tiles are
+  // loaded: count the stored discoveries against the fixed hunt,
+  // under canonical names, whether or not that neighborhood has
+  // streamed in this session.
+  const foundSet = new Set(
+    discoveries.map(canonicalLandmarkName).filter((n): n is string => !!n));
+  const foundCount = foundSet.size;
   const targetDist = target && hud ? Math.round(Math.hypot(target.x - hud.x, target.z - hud.z)) : null;
   const cardKey = hud?.transit ? `${hud.transit.title}|${hud.transit.actions.map((a) => a.id).join("|")}` : "";
   const cardMode = cardState?.key === cardKey ? cardState.mode : "compact";
@@ -988,7 +1003,7 @@ function GameScreen({
           <div className={`${plate} max-w-full rounded-2xl px-3 py-2`}>
             <div className="flex items-center gap-2">
               <div className={`font-display min-w-0 truncate leading-tight font-extrabold tracking-tight ${compactHud ? "text-[15px]" : "text-[17px]"}`}>
-                {hud?.street ?? "New York City"}
+                {hud?.street ?? hud?.area ?? "New York City"}
               </div>
               {hud && hud.streaming > 0 && (
                 <span role="status" aria-label={`Streaming New York, ${hud.loadedTiles} areas built`} className="flex shrink-0 items-center gap-1.5 text-[10px] font-bold whitespace-nowrap text-[#aab4d4]">
@@ -1008,7 +1023,7 @@ function GameScreen({
                   {Math.round(hud.nearest.dist)} m
                 </>
               ) : (
-                "Times Square"
+                hud?.area ?? "Times Square"
               )}
             </div>
             {hud?.atEdge && (
@@ -1024,7 +1039,7 @@ function GameScreen({
               >
                 Landmarks
                 <span className="rounded-full bg-[#ff2e88] px-1.5 text-[11px] font-extrabold text-white">
-                  {foundCount}/{landmarks.length}
+                  {foundCount}/{LANDMARK_TOTAL}
                 </span>
               </button>
               <button
@@ -1159,14 +1174,14 @@ function GameScreen({
               </button>
             </div>
             <p className="mt-1 text-xs leading-relaxed text-[#aab4d4]">
-              Real places from the map data, nearest first. More appear as the city streams in. Pick one and a beacon rises over it; get within 65 m to find it.
+              Real places from the map data, nearest first. The hunt is {LANDMARK_TOTAL} places; the ones below have streamed in so far, and more join the list as you explore. Pick one and a beacon rises over it; get close to find it.
             </p>
             <ul className="mt-3 space-y-1">
               {[...landmarks]
                 .sort((a, b) => (hud ? Math.hypot(a.x - hud.x, a.z - hud.z) - Math.hypot(b.x - hud.x, b.z - hud.z) : 0))
                 .map((lm) => {
-                const found = discoveries.includes(lm.name);
-                const dist = hud ? Math.round(Math.hypot(lm.x - hud.x, lm.z - hud.z)) : null;
+                const found = foundSet.has(lm.name);
+                const dist = hud ? Math.max(0, Math.round(Math.hypot(lm.x - hud.x, lm.z - hud.z) - lm.radius + 30)) : null;
                 return (
                   <li key={lm.name}>
                     <button
@@ -1191,9 +1206,9 @@ function GameScreen({
                 );
               })}
             </ul>
-            {foundCount === landmarks.length && landmarks.length > 0 && (
+            {foundCount === LANDMARK_TOTAL && (
               <p className="mt-3 text-sm font-bold text-[#ffd166]">
-                Everything found so far. Keep driving — the city keeps growing.
+                Every landmark found. The whole city, walked.
               </p>
             )}
             {foundCount > 0 && (

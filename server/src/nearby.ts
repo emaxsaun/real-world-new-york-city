@@ -272,7 +272,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
   const metersPromise = soft(async () => {
     const rows = await socrata("693u-uax6", {
       "$limit": "2500",
-      "$where": `lat between ${lat - 700 / METERS_PER_LAT} and ${lat + 700 / METERS_PER_LAT} AND long between ${lon - 700 / METERS_PER_LON} and ${lon + 700 / METERS_PER_LON}`,
+      "$where": `lat between ${lat - (700 + CELL_COVERAGE.axis) / METERS_PER_LAT} and ${lat + (700 + CELL_COVERAGE.axis) / METERS_PER_LAT} AND long between ${lon - (700 + CELL_COVERAGE.axis) / METERS_PER_LON} and ${lon + (700 + CELL_COVERAGE.axis) / METERS_PER_LON}`,
       "$select": "status,meter_hours,on_street",
     });
     return {
@@ -394,7 +394,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
   const gardensPromise = soft(async () => {
     const rows = await socrata("p78i-pat6", {
       "$limit": "200",
-      "$where": `lat between ${lat - 1400 / METERS_PER_LAT} and ${lat + 1400 / METERS_PER_LAT} AND lon between ${lon - 1400 / METERS_PER_LON} and ${lon + 1400 / METERS_PER_LON}`,
+      "$where": `lat between ${lat - (1400 + CELL_COVERAGE.axis) / METERS_PER_LAT} and ${lat + (1400 + CELL_COVERAGE.axis) / METERS_PER_LAT} AND lon between ${lon - (1400 + CELL_COVERAGE.axis) / METERS_PER_LON} and ${lon + (1400 + CELL_COVERAGE.axis) / METERS_PER_LON}`,
       "$select": "gardenname,status,lat,lon,address",
     });
     const gardens = rows.flatMap((r) => {
@@ -527,21 +527,12 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
   // what kind it is (2019-20 locations, the newest point file), current
   // enrollment and capacity, and the building's actual room functions.
   // No principal names, no student-level anything: counts and rooms.
-  // DSNY collection frequencies for the polygon the player is standing
-  // in (dataset rv63-53db, tested 2026-12-16: intersects() point lookup;
-  // Times Square returned MN05 refuse Mon/Wed/Fri). No polygon, no claim.
-  const sanitationPromise = soft(async () => {
-    const rows = await socrata("rv63-53db", {
-      "$limit": "1",
-      "$where": `intersects(multipolygon,'POINT (${lon} ${lat})')`,
-      "$select": "district,section,schedulecode,frequency,freq_refuse,freq_recycling,freq_organics,freq_bulk",
-    });
-    const r = rows[0]; if (!r) return null;
-    return { district: text(r, "district"), section: text(r, "section"),
-      schedule: text(r, "schedulecode"), refuse: text(r, "freq_refuse"),
-      recycling: text(r, "freq_recycling"), organics: text(r, "freq_organics"),
-      bulk: text(r, "freq_bulk") };
-  });
+  // Sanitation is not a cell feed: the schedule belongs to the DSNY
+  // polygon the player is standing in, and a 600 m cell can straddle a
+  // boundary. getSanitation below is asked at the player's exact
+  // position by the caller; this bundle leaves the slot empty.
+  const sanitationPromise: Promise<Awaited<ReturnType<typeof getSanitation>>> =
+    Promise.resolve(null);
 
   const schoolsPromise = soft(async () => {
     if (!schoolLocationsCache || Date.now() - schoolLocationsCache.at > 12 * 3600_000) {
@@ -639,4 +630,27 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
     resurfacing: resurfacing ?? [], linkNyc, markets: markets ?? [], gardens, diningOut,
     storefronts, restrooms: restrooms ?? [], pops, litterBaskets, beach: beach ?? [],
     facilities, openStreets: openStreets ?? [], schools: schools ?? [], sanitation };
+}
+
+/** DSNY collection frequencies for the polygon at this exact point
+ * (dataset rv63-53db, tested 2026-12-16: intersects() point lookup;
+ * Times Square returned MN05 refuse Mon/Wed/Fri). No polygon, no
+ * claim. Asked per player position, never at a cache-cell centre: a
+ * cell that crosses a service-area boundary would hand one side the
+ * other side's schedule. */
+export async function getSanitation(x: number, z: number) {
+  const lat = ORIGIN.lat - z / METERS_PER_LAT;
+  const lon = ORIGIN.lon + x / METERS_PER_LON;
+  return soft(async () => {
+    const rows = await socrata("rv63-53db", {
+      "$limit": "1",
+      "$where": `intersects(multipolygon,'POINT (${lon} ${lat})')`,
+      "$select": "district,section,schedulecode,frequency,freq_refuse,freq_recycling,freq_organics,freq_bulk",
+    });
+    const r = rows[0]; if (!r) return null;
+    return { district: text(r, "district"), section: text(r, "section"),
+      schedule: text(r, "schedulecode"), refuse: text(r, "freq_refuse"),
+      recycling: text(r, "freq_recycling"), organics: text(r, "freq_organics"),
+      bulk: text(r, "freq_bulk") };
+  });
 }

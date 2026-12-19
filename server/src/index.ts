@@ -12,7 +12,7 @@ import { Actions } from "./actions";
 import { makeCtx } from "./db";
 import type { ActionDefinition } from "./runtime";
 import { startDailyRefresh } from "./scheduler";
-import { clearTileAnswers, tileAnswerCache, tileAnswerKey } from "./tileAnswers";
+import { cacheTileAnswer, clearTileAnswers, tileAnswerCache, tileAnswerGeneration, tileAnswerKey } from "./tileAnswers";
 
 const port = Number(process.env.PORT ?? 10000);
 const distDir = resolve(import.meta.dir, "../../client/dist");
@@ -73,6 +73,7 @@ function gzJson(gz: Uint8Array, extra: Record<string, string> = {}): Response {
 function actionJson(
   request: Request, name: string, args: unknown, value: unknown,
   extra: Record<string, string> = {},
+  tileGeneration?: number,
 ): Response {
   const text = JSON.stringify(value);
   const wantsGzip = (request.headers.get("accept-encoding") ?? "").includes("gzip");
@@ -83,9 +84,13 @@ function actionJson(
     });
   }
   const gz = Bun.gzipSync(new TextEncoder().encode(text));
-  if (name === "getTile") {
+  if (name === "getTile" && tileGeneration != null) {
+    // Only under the generation current when the fetch began: a
+    // refresh that landed mid-fetch retired it, and this answer —
+    // however fresh it looked when it started — must not refill the
+    // cache the refresh just cleared.
     const a = args as { tx?: number; tz?: number };
-    tileAnswerCache.set(tileAnswerKey(a.tx ?? 0, a.tz ?? 0), { at: Date.now(), gz });
+    cacheTileAnswer(a.tx ?? 0, a.tz ?? 0, gz, tileGeneration);
     while (tileAnswerCache.size > 160)
       tileAnswerCache.delete(tileAnswerCache.keys().next().value as string);
   }
@@ -227,10 +232,13 @@ async function handleAction(request: Request): Promise<Response> {
     const held = tileAnswerCache.get(tileAnswerKey(a.tx ?? 0, a.tz ?? 0));
     if (held && Date.now() - held.at < 10 * 60_000) return gzJson(held.gz, cookie);
   }
+  const tileGeneration = name === "getTile"
+    ? tileAnswerGeneration((args as { tx?: number }).tx ?? 0, (args as { tz?: number }).tz ?? 0)
+    : undefined;
   try {
     const result = await definition.handler(makeCtx(player.id), args);
     if (name === "refreshWorld") clearTileAnswers();
-    return actionJson(request, name, args, definition.response.parse(result), cookie);
+    return actionJson(request, name, args, definition.response.parse(result), cookie, tileGeneration);
   } catch (error) {
     // Includes a handler result that fails its own response schema: that
     // is our bug, reported as a 500 (and logged), never blamed on the
