@@ -612,7 +612,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     turn.heading > 1.2 && turn.vx > 5);
 }
 
-// ---- audit round 3 (Claude + Manus, 2026-12-18) -------------------------
+// ---- audit round 3 (2026-12-18) --------------------------------------
 {
   const w = (name: string, m2: number) => waterClass({ kind: "water", name, sub: null }, m2, false);
   check("a small pool named for a river is a pool, not the river",
@@ -640,8 +640,8 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   stepParachute(nanDt, null, Number.NaN, 0);
   check("a NaN frame time does not poison the jumper", [nanDt.x, nanDt.y, nanDt.vy].every(Number.isFinite));
 
-  // Bank sense, in geography rather than heading arithmetic (Manus
-  // read the sign backwards): heading is atan2(dx, dz) with z south,
+  // Bank sense, in geography rather than heading arithmetic (the sign
+  // was read backwards): heading is atan2(dx, dz) with z south,
   // so facing south a right turn is toward the west and the heading
   // number FALLS. Inverting the mapping on the audit's say-so would
   // have reversed controls the player has flown.
@@ -739,7 +739,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     aerialFitsBudget(900, 0, 1200, 2350));
 }
 
-// ---- audit round 4 (Claude, 2026-12-18) --------------------------------
+// ---- audit round 4 (2026-12-18) --------------------------------------
 // rescueSections schema-shaped fallback, and stub-fetch integration
 // for the network orchestration (ensureTile, rideQuote): answering
 // slowly, answering garbage, answering 500.
@@ -807,7 +807,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     partialWeather.weather?.description === "clear" &&
     partialWeather.weather?.temperature === null &&
     equal(partialWeather.weather?.alerts, ["wind"]));
-  // Claude's fuzz, deterministically: every field corrupted with every
+  // Deterministic fuzz: every field corrupted with every
   // garbage shape, one at a time and all at once, must still parse.
   const garbage: unknown[] = [null, 7, "x", [1, 2], { bad: 1 }, true, Number.NaN, undefined];
   let fuzzOk = true;

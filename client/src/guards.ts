@@ -39,8 +39,7 @@ function polygonArea(pts: [number, number][]): number {
  * over levels), min_height kept below the roof (an inverted extrusion
  * otherwise), and places, props and roads with non-finite geometry
  * left out. Real records pass through untouched. */
-/** A ring with any non-finite vertex is dropped whole (Claude 2.5 /
- * Manus sanitation): skipping the bad pair invents a chord the server
+/** A ring with any non-finite vertex is dropped whole: skipping the bad pair invents a chord the server
  * already refuses, and returning the raw array let density/pizza-run
  * consumers read the invalid coordinates anyway. Repeated closing
  * vertices are canonicalized so Three.js triangulation indices line up
@@ -66,7 +65,7 @@ const segCross = (a: [number,number], b: [number,number], c: [number,number], d:
     (q[0]-p[0])*(r[1]-p[1]) - (q[1]-p[1])*(r[0]-p[0]);
   const d1=o(c,d,a), d2=o(c,d,b), d3=o(a,b,c), d4=o(a,b,d);
   if (((d1>0)!==(d2>0)) && ((d3>0)!==(d4>0)) && d1!==0 && d2!==0 && d3!==0 && d4!==0) return true;
-  // Inclusive cases the proper-crossing test missed (Manus round 3):
+  // Inclusive cases the proper-crossing test missed:
   // a non-adjacent endpoint exactly on an edge, and collinear overlap.
   // Exact zeros only — mapped coordinates are exact, and a tolerance
   // here would start flagging real notched footprints that merely
@@ -571,7 +570,7 @@ export function waterClass(
   }
   if (/^(lake|pond|reservoir|lagoon)$/.test(sub)) return "inland";
   if (/\blake\b|\bpond\b|reservoir|conservatory water|\blagoon\b/.test(name)) return "inland";
-  // Whole words only (Claude round 3): "Riverbank State Park Pool",
+  // Whole words only: "Riverbank State Park Pool",
   // "Bayard Fountain" and "Soundview Basin" are small enclosed water,
   // not the river, bay or sound they are named for.
   if (/\b(river|bay|harbou?r|channel|creek|inlet|sound|atlantic|narrows|kill|canal)\b/.test(name)) return "open";

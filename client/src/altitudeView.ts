@@ -150,7 +150,7 @@ export function tileYieldsBudget(
   return !heldDesired || heldScore > newScore + (flying ? 40 : 12);
 }
 
-/** Massing is not free (Manus round 3): merged footprint walls and
+/** Massing is not free: merged footprint walls and
  * roofs are a fraction of a full tile — no colliders, canvases, shops
  * or signs — but a phone at its full-tile ceiling plus unbounded
  * massing is exactly the memory the ceiling exists to prevent. Aerial

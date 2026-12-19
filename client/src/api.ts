@@ -30,8 +30,7 @@ async function call(action: string, args: unknown): Promise<unknown> {
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; controller.abort(); },
     DEADLINE_MS[action] ?? 20_000);
-  // The deadline covers the BODY, not just the headers (Manus round
-  // 3): clearing the timer when fetch() resolved left response.json()
+  // The deadline covers the BODY, not just the headers: clearing the timer when fetch() resolved left response.json()
   // unbounded, so a stalled body held a tile slot or a loading card
   // for the whole session.
   let response: Response;
@@ -80,7 +79,7 @@ export function saveProgressKeepalive(progress: unknown, epoch = 0): Promise<{ s
   }).then(async (response) => {
     if (!response.ok) throw new Error(`save answered ${response.status}`);
     // A refused pre-reset save answers 200 with {stale:true}; ignoring
-    // it left this tab believing it still owned the game (Manus).
+    // it left this tab believing it still owned the game.
     const data = await response.json().catch(() => null) as { stale?: boolean } | null;
     return { stale: !!data?.stale };
   });

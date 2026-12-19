@@ -329,8 +329,8 @@ function GameScreen({
   const uiHoldRef = useRef(false);
   const placeSavedAt = useRef(0);
   const travelSeq = useRef(0);
-  // Only the newest address search / ride quote may touch the panel
-  // (Manus round 3): a slow earlier answer used to replace newer
+  // Only the newest address search / ride quote may touch the panel:
+  // a slow earlier answer used to replace newer
   // results, or offer a fare for a destination already abandoned.
   const searchSeq = useRef(0);
   const quoteSeq = useRef(0);
@@ -593,7 +593,7 @@ function GameScreen({
           saveQueue.current.queue(progress);
         },
         onSquareOne: () => {
-          // One atomic reset through the save queue (Manus): a separate
+          // One atomic reset through the save queue: a separate
           // discovery delete plus a debounced save could half-land, and
           // a setback before hydration was dropped and then overwritten
           // by the late query. Hydration is claimed first, so the old

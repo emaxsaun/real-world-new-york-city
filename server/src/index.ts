@@ -124,7 +124,7 @@ const LIMITS: Record<string, { max: number; windowMs: number }> = {
   refreshWorld: { max: 20, windowMs: 3_600_000 },
   // Every uncached quote is a call on the shared public OSRM demo
   // server, one per 1.1 s for the whole app: the default 900/min per
-  // IP could back that lane up for every other player (Claude).
+  // IP could back that lane up for every other player.
   getRideQuote: { max: 12, windowMs: 60_000 },
   geocode: { max: 120, windowMs: 60_000 },
   getTile: { max: 900, windowMs: 60_000 },

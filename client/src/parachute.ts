@@ -107,7 +107,7 @@ export function stepParachute(
 ): { deployed: boolean; automatic: boolean } {
   const step = Number.isFinite(dt) ? clamp(dt, 0, 0.05) : 0;
   // A non-finite ground height never satisfied the auto-deploy test,
-  // so the jumper fell past the world (Claude round 3, reproduced);
+  // so the jumper fell past the world (reproduced);
   // treat it as sea level.
   if (!Number.isFinite(surfaceY)) surfaceY = 0;
   s.t += step;

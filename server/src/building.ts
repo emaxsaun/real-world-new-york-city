@@ -63,7 +63,7 @@ const soft = async <T,>(load: () => Promise<T>): Promise<T | null> => {
  * door closed, so every section past PLUTO gets seconds, not minutes. */
 async function fetchBoundedJson<T>(url: string, ms: number): Promise<T> {
   // The timer covers the BODY, not just headers: a stalled .json() used
-  // to hold a building lookup far past its deadline (Manus).
+  // to hold a building lookup far past its deadline.
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
   try {
@@ -286,7 +286,7 @@ export interface BuildingRecord {
 const cache = new Map<string, { at: number; value: BuildingRecord }>();
 const buildingFlight = createSingleFlight<BuildingRecord>();
 
-/** A building lookup's identity, structured (Manus round 3): the old
+/** A building lookup's identity, structured: the old
  * colon-joined key let distinct hint tuples read the same ("1:2" in
  * an address against a boundary), and it rounded height to whole
  * metres while HPD selection spends the derived floor count, so two
@@ -318,7 +318,7 @@ export async function getBuildingRecord(x: number, z: number,
   // they are part of the identity — two buildings at one rounded point
   // no longer share a record for six hours. Identical concurrent
   // misses share one PLUTO/HPD/DOB/ACRIS/Commons walk instead of
-  // each starting their own (Manus round 3).
+  // each starting their own.
   const key = buildingCacheKey(x, z, hint);
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < 6 * 60 * 60_000) return hit.value;

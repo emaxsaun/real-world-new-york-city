@@ -248,7 +248,7 @@ function instruction(step: OsrmStep): string {
 }
 
 /** A successful OSRM answer, runtime-checked before it may enter the
- * cache (Manus round 3): the payload was a compile-time cast accepted
+ * cache: the payload was a compile-time cast accepted
  * on its code and a non-empty route list, so missing geometry, empty
  * legs or a non-finite distance threw during quote transformation —
  * and the malformed route was already cached for ten minutes. A bad
@@ -283,13 +283,12 @@ export function validOsrmRoutes(data: unknown): { routes: OsrmRoute[]; snaps: nu
 
 /** One shared lane to the public OSRM demo server: under one request
  * a second for the whole app, answers cached ten minutes, identical
- * in-flight asks shared, and at most six waiting (Claude + Manus
- * round 3). The hand-rolled queue had no ceiling, so one client
+ * in-flight asks shared, and at most six waiting. The hand-rolled queue had no ceiling, so one client
  * posting distinct routes could hold every other player's quote
  * behind minutes of its own requests — and the demo server's own
  * policy is the thing that would then block this one. Past the cap a
  * quote fails fast with the existing "routing did not answer" note. */
-/** The network seam (Claude round 4): a quoter owns its lane and
+/** The network seam: a quoter owns its lane and
  * takes its fetch, so offline tests drive the real quote path —
  * cache, coalescing, validation, honest failure — with a stub that
  * answers slowly, answers garbage, or answers 500, at test spacing

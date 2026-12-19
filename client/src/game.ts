@@ -357,7 +357,7 @@ function nearRegionEdge(x: number, z: number): boolean {
   });
 }
 /** Numeric spatial-grid key: collision asks hundreds of times a frame,
- * and template strings per cell were pure allocation (Claude 3.1). */
+ * and template strings per cell were pure allocation. */
 export const gridKey = (gx: number, gz: number) => (gx + 32768) * 65536 + (gz + 32768);
 function tileAt(x: number, z: number): { tx: number; tz: number } {
   return {
@@ -4215,7 +4215,7 @@ export function createGame(
     return step;
   };
   // Desktop pixels are budgeted by area, not a flat cap: a flat 1.5 on a
-  // DPR-2 MacBook left the smaller Muse pane visibly jaggier than the
+  // DPR-2 MacBook left the smaller embedded pane visibly jaggier than the
   // browser, though the pane has far fewer pixels to fill. About 4.2 M
   // backing pixels is the ceiling either way, so a pane can run native
   // 2.0 while a full-screen window stays near where it was; the governor
@@ -4867,7 +4867,7 @@ export function createGame(
     const out: TileRuntime[] = [];
     for (const tile of tiles.values()) {
       if (rectDist(x, z, tile.data.bounds) > margin) continue;
-      // Claude 3.1: numeric grid keys removed the per-cell string
+      // Numeric grid keys removed the per-cell string
       // allocation. Solid-bounds pruning stays unshipped until a phone
       // profile along a seam proves the iteration costs anything —
       // callers use margins for different radii, and narrowing this
@@ -7165,7 +7165,7 @@ export function createGame(
             // Unknown colour word: keep the shingles.
           }
         }
-        // One validity flag before every roof branch (Manus round 3):
+        // One validity flag before every roof branch:
         // a self-intersecting outline used to lose only its flat cap
         // and still grow a pitched roof across the crossing.
         if (!b.roofSkip && pitched && edges.length >= 3) {
@@ -11494,7 +11494,7 @@ export function createGame(
     // no installed tile shows yet; pruning waits for completion,
     // failure or cancellation (all of which sweep again).
     if (building || travelingBuilds > 0) return;
-    // A cancelled or failed build strands no fronts (Manus round 3):
+    // A cancelled or failed build strands no fronts:
     // with nothing building, a registered front no installed tile
     // owns is an orphan whose texture this sweep would otherwise
     // call active forever. Retire it before counting what is in use.
@@ -11967,7 +11967,7 @@ export function createGame(
     if (!next) return;
     const data = tileCache.get(next);
     if (!data) return;
-    // Combined ceiling (Manus round 3, altitudeView.ts): full streets
+    // Combined ceiling (see altitudeView.ts): full streets
     // plus massing at its fraction, never massing on top of a budget
     // the ground underfoot already overran.
     const aerialHeld = [...aerialTiles.keys()].reduce((n, key) => {
@@ -12964,7 +12964,7 @@ export function createGame(
   })();
 
   // The mesh list once, not Object.values per downed pedestrian per
-  // frame (Manus round 3).
+  // frame.
   const pedPartMeshes = Object.values(pedParts);
   let pedTimer = 0;
   interface Vehicle { x: number; z: number; y: number; dx: number; dz: number; speed: number; player?: boolean }
@@ -13057,7 +13057,7 @@ export function createGame(
         // bridge walker used to check only buildings, leave the deck,
         // and keep its height beside the railing.
         const canStand = (x: number, z: number) =>
-          // At grade too (Manus round 3): buildings alone let a
+          // At grade too: buildings alone let a
           // fleeing walker cross the shoreline and keep running on
           // the river, or over a tile that has not arrived.
           ped.y > 4 ? !!sameLevelSurface(x, z, ped.y, false, 1.6)
@@ -13711,7 +13711,7 @@ export function createGame(
       return;
     }
     if (v.nextStop >= v.dir.stops.length) {
-      // A visible bus never pops to its route origin (Manus): it lays
+      // A visible bus never pops to its route origin: it lays
       // over at the terminus and only reseeds once safely out of view.
       if (loop && Math.hypot(v.group.position.x - pos.x, v.group.position.z - pos.z) > 420) {
         v.dist = 0; v.nextStop = 0; v.speed = 0;
@@ -16123,7 +16123,7 @@ export function createGame(
       const trip = teleport(place.x, place.z);
       const generation = teleportGeneration;
       void trip.then((ok) => {
-        // A superseded square-one trip moves nobody (Manus).
+        // A superseded square-one trip moves nobody.
         if (disposed || generation !== teleportGeneration) return;
         if (!ok) placePlayer(spawn.x, spawn.z, 0);
         say(`Back to square one in ${place.name} — score 0 and the same $80 starting stake as a reset.`, 5);
@@ -16834,7 +16834,7 @@ export function createGame(
       const blend = 1 - Math.exp(-dt * 5);
       d.vx += (wvx - d.vx) * blend; d.vz += (wvz - d.vz) * blend;
       let nx = d.x + d.vx * dt, nz = d.z + d.vz * dt;
-      // A dog needs dry ground too (Manus round 3): buildings alone
+      // A dog needs dry ground too: buildings alone
       // let one flee or wander onto the river beside a pier.
       const dogCanStand = (x: number, z: number) =>
         d.y >= 4 || (!buildingAt(x, z) && !!validSurface(x, z, d.y));
@@ -25935,7 +25935,7 @@ export function createGame(
         say(`${owner.identity.name}: ${lines[Math.abs(d.seed + Math.floor(gameplayTime / 30)) % lines.length]}`, 5);
         rememberMe(pedMemoryKey(owner), owner.identity.name, "person", 1, `Asked about ${d.name}`, true);
         // The conversation is always there; the points are not a
-        // faucet (Manus round 3) — one award per dog per two minutes,
+        // faucet — one award per dog per two minutes,
         // like petting.
         if (gameplayTime > d.talkAt) { d.talkAt = gameplayTime + 120; addScore(18, "dogTalks"); }
         emitProgress();
@@ -29681,7 +29681,7 @@ export function createGame(
         c.fleeT -= dt;
         const ax = c.x - pos.x, az = c.z - pos.z, al = Math.hypot(ax, az) || 1;
         const nx = c.x + ax / al * 5.5 * dt, nz = c.z + az / al * 5.5 * dt;
-        // Dry ground or stay (Manus round 3): a missing surface used
+        // Dry ground or stay: a missing surface used
         // to read as grade, and the cat fled across the water.
         const catCanStand = (x: number, z: number) => !buildingAt(x, z) && !!validSurface(x, z, 0);
         if (catCanStand(nx, nz)) { c.x = nx; c.z = nz; }
@@ -29783,7 +29783,7 @@ export function createGame(
     buildRealNy(tilesHere, plazaPts);
   };
   const updateStreetLife=(dt:number)=>{
-    // Tile generations, not the count (Manus round 3): a tile replaced
+    // Tile generations, not the count: a tile replaced
     // in place kept the count and left the old cats, solids and
     // performers standing on streets that had changed under them.
     const key=`${Math.round(pos.x/220)}:${Math.round(pos.z/220)}|${sceneHour>6&&sceneHour<20.5}|${tileInstalls}:${tileUnloads}`;
@@ -33115,7 +33115,7 @@ export function createGame(
   const cyclists:{g:THREE.Group;route:PedRoute;dist:number;dir:number;type:TwoWheeler;speed:number;cruise:number;offset:number;offX?:number;offZ?:number}[]=[];
   const motoTraffic:{g:THREE.Group;route:TrafficRoute;dist:number;dir:number;lane:number;speed:number;cruise:number;type:TwoWheeler;delivery:boolean;offX?:number;offZ?:number;endT?:number}[]=[];
   // Both rider pools, named once: per-car traffic work used to spread
-  // them into a fresh array for every car, every frame (Manus round 3).
+  // them into a fresh array for every car, every frame.
   const riderPools = [motoTraffic, cyclists] as const;
   type RouteRider = typeof cyclists[number] | typeof motoTraffic[number];
   const inPlayerView = (x: number, z: number, maxD = 430) => {
@@ -33984,13 +33984,13 @@ export function createGame(
     if (rideState || interiorState || transitState || cycloneRide || wheelRide) {
       say("Finish the ride you are in first.", 3.5); return false;
     }
-    // No cab comes to 400 metres (Manus round 3): a quote opened
+    // No cab comes to 400 metres: a quote opened
     // before takeoff could start, and board, a ride mid-flight or
     // under a canopy.
     if (flightState || parachuteState) {
       say("You are in the air. Land first — cabs keep to the streets.", 4); return false;
     }
-    // A cab is not an escape hatch (Claude round 3): quick travel and
+    // A cab is not an escape hatch: quick travel and
     // flight school already refuse a wanted player, and no driver
     // stops for one either. A car you hopped into is still yours, and
     // the police still chase it.
@@ -34003,7 +34003,7 @@ export function createGame(
     if (pts.length < 2) { say("No drivable route came back for that.", 4); return false; }
     // rideSample() recurses on a zero-length route (its tail asks for
     // a point 24 m back, which is the same point): a route that never
-    // leaves its start overflowed the stack (Claude round 3). The
+    // leaves its start overflowed the stack. The
     // server refuses these; this keeps a malformed answer — non-finite
     // points included — from ever reaching the car.
     let routeLength = 0;
@@ -34500,7 +34500,7 @@ export function createGame(
     if (r.phase === "waiting") {
       r.waitT += dt; r.speed = 0;
       const d = Math.hypot(pos.x - car.x, pos.z - car.z);
-      // Street level, not just overhead (Manus round 3): a canopy or
+      // Street level, not just overhead: a canopy or
       // a roof directly above the cab is not boarding it.
       if (d < 8 && !driving && !flightState && !parachuteState &&
           Math.abs(groundY - car.y) < 3) {
@@ -35045,7 +35045,7 @@ export function createGame(
     const deck = !roof && !!surface.seg && surface.y > 4;
     disposeGroup(s.group);
     parachuteState = null;
-    // Street fog again (Manus round 3): the landing cleared the
+    // Street fog again: the landing cleared the
     // canopy but left the aerial haze distances standing over the
     // sidewalk. The instructor's departing plane keeps its own cleanup.
     if (scene.fog instanceof THREE.Fog) { scene.fog.near = 150; scene.fog.far = LOAD_RADIUS + 190; }
@@ -35263,7 +35263,7 @@ export function createGame(
     say(`Touchdown at ${airport.name}, rollout, mixture lean. “Same time next week?”`, 5.5);
     const trip = teleport(airport.x, airport.z, undefined, airport.name);
     const generation = teleportGeneration;
-    // The fallback belongs to this trip only (Manus round 3): a newer
+    // The fallback belongs to this trip only: a newer
     // address trip, a setback or disposal owns the player now, and a
     // late airport answer must not move them back.
     void trip.then((ok) => {
@@ -35878,7 +35878,7 @@ export function createGame(
       const invalidated = () => {
         if (restore || !(progress.wanted >= 1 || setbackT > setback0 + 0.01 ||
             (!!driving && !driving0))) return false;
-        // Cancellation is not load failure (Manus round 3): both used
+        // Cancellation is not load failure: both used
         // to answer false, so a caller's spawn/airport fallback could
         // still move a player whose setback, wanted level or car had
         // cancelled the trip. Retiring this trip's generation makes
@@ -36033,7 +36033,7 @@ export function createGame(
 
   // --- input: every pointer tracked by its own ID --------------------------------
   const el = renderer.domElement;
-  // The canvas must be able to own the keyboard. Inside the Muse shell,
+  // The canvas must be able to own the keyboard. Inside an embedded shell,
   // clicking back into the game pane after typing in chat left focus in
   // the chat until a UI button was clicked — the canvas never asked.
   el.tabIndex = -1;
@@ -37360,7 +37360,7 @@ export function createGame(
       // holding their seats.
       for (const tile of [...tiles.values()]) unloadTile(tile);
       for (const key of [...aerialTiles.keys()]) removeAerialTile(key);
-      endFlightClean(); // the active plane too, not only the canopy (Manus)
+      endFlightClean(); // the active plane too, not only the canopy
       endParachuteClean();
       audio.close();
       renderer.dispose();

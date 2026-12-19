@@ -199,7 +199,7 @@ export function safeFloor(
 }
 
 /** The same floor straight from the obstacle scan, no per-query
- * arrays (Manus round 3): one flight step asks several times, and
+ * arrays: one flight step asks several times, and
  * mapping and filtering up to 420 records into fresh objects for
  * each ask was pure garbage. Identical arithmetic to safeFloor over
  * the obstacles within 1,300 m — checked against it in the suite. */
@@ -247,8 +247,7 @@ export function stepFlight(
   floorAt: (x: number, z: number) => { floor: number; zone: AirspaceZone | null },
 ): { protectedBy: string | null; restricted: boolean } {
   // A NaN dt (a stalled clock, a first frame) used to poison every
-  // field of the plane for the rest of the flight (Claude round 3,
-  // reproduced); it is a zero-length step instead.
+  // field of the plane for the rest of the flight (reproduced); it is a zero-length step instead.
   const step = Number.isFinite(dt) ? clamp(dt, 0, 0.05) : 0;
   // Speed: a small high-wing trainer, 54-120 knots, stall protected.
   const wantSpeed = clamp(f.speed + input.throttle * 7 * step, 27, 62);

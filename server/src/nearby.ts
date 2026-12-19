@@ -70,7 +70,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
   // The caller queries the centre of a 600 m cache cell, and a player
   // can stand 300 m from that centre on each axis (424 m at a corner).
   // Every window below therefore carries the cell's own half-size on
-  // top of its named radius (Manus round 3): a record inside the
+  // top of its named radius: a record inside the
   // radius of any player in the cell is inside the query. Counts are
   // the cell's neighborhood, which is what the panel always showed;
   // points are still placed and distanced by their real coordinates.

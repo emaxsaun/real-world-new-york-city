@@ -146,7 +146,7 @@ interface EspnEvent {
 export async function getLiveCityData(x: number, z: number) {
   const today = nyDate();
   const areaKey = `${Math.round(x / 600)}:${Math.round(z / 600)}`;
-  // Cache identity matches query scope (Claude 2.3 / Manus live feeds):
+  // Cache identity matches query scope:
   // every point-dependent loader queries the deterministic centre of
   // the cell its key names, never the first caller's precise point.
   // Weather does not vary at 600 m, so its cell is 3 km; radius feeds

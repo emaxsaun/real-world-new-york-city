@@ -21,8 +21,7 @@ export interface RawElement {
   open?: boolean;
 }
 
-/** One descriptive agent with a contact for every upstream (Claude
- * round 3): OSM, Nominatim, Wikimedia, OSRM and the city feeds all ask
+/** One descriptive agent with a contact for every upstream: OSM, Nominatim, Wikimedia, OSRM and the city feeds all ask
  * who is calling, and unidentifiable high-volume clients are the ones
  * that get blocked. building.ts had this right; the rest said only
  * "RealWorldNYC/1.0". */
@@ -32,7 +31,7 @@ export const USER_AGENT =
 export const isFiniteNumber = (v: unknown): v is number =>
   typeof v === "number" && Number.isFinite(v);
 
-/** The network seam (Claude round 4): orchestration that talks to
+/** The network seam: orchestration that talks to
  * upstreams takes its fetch as a parameter, defaulting to the global,
  * so offline tests can drive the real code with a stub that answers
  * slowly, answers garbage, or answers 500. */
@@ -304,8 +303,7 @@ export function createSerialCache<T>(opts: {
   return async (key: string, load: () => Promise<T>): Promise<T> => {
     const hit = cache.get(key);
     if (hit && Date.now() - hit.at < opts.ttlMs) return hit.value;
-    // Identical concurrent misses share one upstream call (Claude 2.4 /
-    // Manus Nominatim): three players typing the same address spent
+    // Identical concurrent misses share one upstream call: three players typing the same address spent
     // three seconds of the one-per-second budget on one answer.
     const flying = inflight.get(key);
     if (flying) return flying;
@@ -485,8 +483,8 @@ export function ringIsOpen(
 export const openWaterMustDrop = (kind: string | null | undefined, open: boolean) =>
   open && kind === "water";
 
-/** A response rescued section by section against its own schema
- * (Manus round 3): sanitizeLiveCity only knew bad numbers, so one
+/** A response rescued section by section against its own schema:
+ * sanitizeLiveCity only knew bad numbers, so one
  * parseable-but-wrong-typed record (a string where a feed used to send
  * a number, a null name) still failed the WHOLE live-city schema and
  * weather, tide and Citi Bike vanished with it. A field that parses is
@@ -497,7 +495,7 @@ export const openWaterMustDrop = (kind: string | null | undefined, open: boolean
  * this pure and testable without importing the schema library.
  *
  * The fallback follows the SCHEMA's shape, never the bad value's
- * (Claude round 4, fuzzed: 2,177 of 3,000 corrupted payloads still
+ * (fuzzed: 2,177 of 3,000 corrupted payloads still
  * threw): a nullable object or string that received an array used to
  * fall back to [] because the value was an array, and [] is neither
  * an object nor a string. Only a field the schema declares a list

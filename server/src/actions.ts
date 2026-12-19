@@ -186,7 +186,7 @@ const progressSchema = z.object({
   })).optional(),
 });
 /** Monotonic reset fence, in its own row so deleting progress never
- * erases it (Manus cross-tab race). */
+ * erases it (cross-tab race). */
 async function progressEpoch(ctx: Ctx): Promise<number> {
   const db = ctx.db<typeof schema>();
   const [row] = await db.select().from(schema.playerProgress)
@@ -381,7 +381,7 @@ export const Actions = {
       tiles: z.array(z.object({ tx: z.number(), tz: z.number() })),
     }),
     async handler(ctx, args) {
-      // Both coordinates or neither (Manus round 3): a lone tx or tz
+      // Both coordinates or neither: a lone tx or tz
       // used to read as no centre at all and start a full-region
       // refresh — on a clean database, a large unnecessary import.
       if ((args.tx == null) !== (args.tz == null))
@@ -464,7 +464,7 @@ export const Actions = {
       })),
     }),
     async handler(_ctx, args) {
-      // Rides run inside the mapped city (Claude round 3). Any point
+      // Rides run inside the mapped city. Any point
       // within +/-40 km was accepted, so an Atlantic or New Jersey
       // destination asked OSRM for a long route and shipped back (and
       // priced) a multi-thousand-point line, occupying the shared lane.
@@ -512,9 +512,9 @@ export const Actions = {
     response: liveCitySchema,
     async handler(_ctx, args) {
       // One NaN — or one wrong-typed record — in one feed absents that
-      // row or section, never the whole city (Manus round 3).
+      // row or section, never the whole city.
       const data = sanitizeLiveCity(await getLiveCityData(args.x, args.z));
-      // No explicit parse here (Claude round 4): the action runtime
+      // No explicit parse here: the action runtime
       // validates the return against liveCitySchema, and parsing the
       // largest answer the server builds twice per request was pure
       // waste. rescueSections guarantees the shape; that one parse
@@ -573,8 +573,7 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       // A delayed save from another tab must not resurrect a reset
-      // game, and the check and the write are one statement (Manus
-      // round 3): the upsert only lands while the stored reset epoch
+      // game, and the check and the write are one statement: the upsert only lands while the stored reset epoch
       // is still the one this tab hydrated under, so no interleaving
       // — another process included — can pass the check, pause, and
       // recreate progress after a reset commits.
@@ -623,7 +622,7 @@ interface Snapshot {
   osmTimestamp: string | null;
   buildings: number;
   /** PLUTO or Commons failed: the tile stands, but is saved already
-   * stale so the next rotation re-pulls it first (Claude 3.2). */
+   * stale so the next rotation re-pulls it first. */
   degraded?: boolean;
 }
 
@@ -642,7 +641,7 @@ interface TileRow {
  * to make a player wait at a border. One live pull per tile no matter how
  * many players walk toward it at once. */
 const tileFlight = createSingleFlight<TileRow | null>();
-/** At most four player-triggered heavy pulls at once (Claude 2.1): a
+/** At most four player-triggered heavy pulls at once: a
  * recipe bump makes every stored tile stale, and N players x M tiles
  * against free IP-rate-limited services can throttle the server for
  * everyone. Refresh workers are already four. */
@@ -651,7 +650,7 @@ const withPullSlot = createPullSlot(4);
  * stored copy serves meanwhile instead of every client retry launching
  * another pull into the same outage. */
 const staleRetryAt = new Map<string, number>();
-/** Per-tile writer generations (Manus): a lazy pull that started before
+/** Per-tile writer generations: a lazy pull that started before
  * a forced refresh may not save over it by finishing last. Only the
  * newest generation to START may persist. */
 const tileWriterGen = new Map<string, number>();
@@ -661,7 +660,7 @@ const claimTileWrite = (tx: number, tz: number) => {
 };
 const tileWriteCurrent = (tx: number, tz: number, g: number) =>
   tileWriterGen.get(tileId(tx, tz)) === g;
-/** The network seam (Claude round 4): a tile pull takes its fetch
+/** The network seam: a tile pull takes its fetch
  * (and, for tests, its deadline and retry pause) as parameters,
  * defaulting to production values, so offline tests drive the real
  * ensureTile orchestration — single-flight, stored-copy fallback,
@@ -1138,7 +1137,7 @@ function bboxFor(b: Bounds): Bbox {
   };
 }
 
-// The shared descriptive agent lives in guards.ts (Claude round 3).
+// The shared descriptive agent lives in guards.ts.
 
 function latLonInRing(p: LatLon, ring: LatLon[]): boolean {
   let inside = false;
@@ -1329,7 +1328,7 @@ async function fetchOsmApiRaw(bbox: Bbox, signal: AbortSignal, depth = 0, fetchF
   if (!res.ok) throw Object.assign(new Error(`OpenStreetMap answered ${res.status}`), { status: res.status });
   const data = (await res.json()) as { elements?: OsmApiElement[] };
   // A parseable answer with no element list is garbage, not an empty
-  // tile (Claude round 4 integration seam): returning [] saved a
+  // tile (integration seam): returning [] saved a
   // hole in the city as if the map had said "nothing here". Throwing
   // sends the pull to its retry and then to Overpass, like a 500.
   if (!Array.isArray(data.elements))
@@ -1965,7 +1964,7 @@ function transform(tx: number, tz: number, rawElements: RawElement[]) {
         placeCandidates.push({ host: hostIndex, place: { id: e.id, name: t.name, kind: wayKind, sub: poiSubtype(t), address: osmAddress(t), brand: t.brand ?? t.operator ?? null, localName: osmLocalName(t), traits: osmTraits(t), x: cx, z: cz } });
       }
     } else if (e.kind === "way" && areaKind(t) && e.pts.length >= 4) {
-      // An open shoreline is not a polygon (Manus): Sutherland-Hodgman
+      // An open shoreline is not a polygon: Sutherland-Hodgman
       // would close it with an invented chord across whatever island
       // or lawn lies between its endpoints — the Roosevelt Island
       // flood. Open water is dropped whole; unclaimed ground is water
