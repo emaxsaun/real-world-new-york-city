@@ -31,13 +31,13 @@ import * as THREE from "three";
 import { PHOTO_BUILDINGS, PHOTO_FACADES, PHOTO_HOST_BUILDINGS } from "./landmarks";
 import { fitPhotoFront, furnitureCoversPhotoFront, photoPixelsLookReal, planTimesSquareScreen, screenCoversPhotoFront, shutterForKind, squareTextureCrop } from "./fronts";
 import {
-  isVehicleBody,
-  sameLevel,
-  segmentSupportsBody,
-  surfaceMargin,
-  surfaceReachable,
-  vehicleExitOffsets,
-  type SurfaceBody,
+isVehicleBody,
+sameLevel,
+segmentSupportsBody,
+surfaceMargin,
+surfaceReachable,
+vehicleExitOffsets,
+type SurfaceBody,
 } from "./surfaces";
 import { ISLAND_RING } from "./island";
 import { CITI_DOCKS } from "./citibike";
@@ -46,115 +46,117 @@ import { SUBWAY_LINES, SUBWAY_STATIONS, type TransitDirection, type TransitRoute
 import { BUS_ROUTES } from "./buses";
 import { KNOWN_PLACES } from "../../server/src/places";
 import {
-  addressNumber as frontageAddressNumber,
-  BACKING_FACE_IN,
-  FRONTAGE_PLANE_OUT,
-  solveStorefronts,
-  storefrontBacking,
-  streetKey as frontageStreetKey,
-  type FrontageCandidate,
-  type FrontageRequest,
+addressNumber as frontageAddressNumber,
+BACKING_FACE_IN,
+FRONTAGE_PLANE_OUT,
+solveStorefronts,
+storefrontBacking,
+streetKey as frontageStreetKey,
+type FrontageCandidate,
+type FrontageRequest,
 } from "./storefronts";
 import {
-  advanceClimbDist,
-  bestFireEscapeOffer,
-  buildClimbPath,
-  climbActionId,
-  climbFinished,
-  climbPose,
-  fireEscapeChance,
-  fireEscapeOffer,
-  parseClimbAction,
-  type ClimbKind,
-  type FireEscape,
-  type FireEscapeOffer,
+advanceClimbDist,
+bestFireEscapeOffer,
+buildClimbPath,
+climbActionId,
+climbFinished,
+climbPose,
+fireEscapeChance,
+fireEscapeOffer,
+parseClimbAction,
+type ClimbKind,
+type FireEscape,
+type FireEscapeOffer,
 } from "./climb";
 import {
-  advanceZoomDistance,
-  CAMERA_DEFAULT_DISTANCE,
-  clampCameraDistance,
-  climbFramingDistance,
-  newWheelZoomState,
-  pinchCameraDistance,
-  rayBlockerDistance,
-  stepCameraDistance,
-  stableExteriorDistance,
-  vehicleCameraDistance,
-  stableRoomCamera,
-  wheelCameraDistance,
-  type ExteriorCameraState,
+advanceZoomDistance,
+CAMERA_DEFAULT_DISTANCE,
+clampCameraDistance,
+climbFramingDistance,
+newWheelZoomState,
+pinchCameraDistance,
+rayBlockerDistance,
+stepCameraDistance,
+stableExteriorDistance,
+vehicleCameraDistance,
+stableRoomCamera,
+wheelCameraDistance,
+type ExteriorCameraState,
 } from "./cameraStability";
 import {
-  informationForm,
-  informationLabel,
-  isInformationBoard,
-  placeInformationBoard,
+informationForm,
+informationLabel,
+isInformationBoard,
+placeInformationBoard,
 } from "./information";
 import {
-  advanceMelee,
-  meleePose,
-  newMeleeState,
-  projectileHitsBody,
-  streetFoodOdds,
-  type MeleeState,
+advanceMelee,
+meleePose,
+newMeleeState,
+projectileHitsBody,
+streetFoodOdds,
+type MeleeState,
 } from "./combat";
 import {
-  CROSSWALK_HALF_LENGTH,
-  LANE_PAINT_LIFT,
-  crosswalkPlaneY,
-  paintRectsOverlap,
-  segmentHitsPaintRect,
-  type PaintRect,
+CROSSWALK_HALF_LENGTH,
+LANE_PAINT_LIFT,
+crosswalkPlaneY,
+paintRectsOverlap,
+segmentHitsPaintRect,
+type PaintRect,
 } from "./groundPaint";
 import { groundCovered, rollWheelSpin, TWO_WHEELER_WHEEL_RADIUS } from "./wheels";
 import {
-  AERIAL_COST_FRACTION, AERIAL_LOD_DROP_ALTITUDE, aerialFitsBudget, aerialLodWanted,
-  altitudeShadowBudget, flightViewBudget,
-  streamEvictionScore, tileYieldsBudget, TRAM_NEAR,
+AERIAL_COST_FRACTION, AERIAL_LOD_DROP_ALTITUDE, aerialFitsBudget, aerialLodWanted,
+altitudeShadowBudget, flightViewBudget,
+streamEvictionScore, tileYieldsBudget, TRAM_NEAR,
 } from "./altitudeView";
 import {
-  deployParachute, parachuteEligibility, stepParachute, type ParachuteStateLike,
+deployParachute, parachuteEligibility, stepParachute, type ParachuteStateLike,
 } from "./parachute";
 import {
-  chooseDodgeOffset, chooseLaneChangeOffset, laneChangeGoals, queuePatienceS,
-  type DodgeCircle, type DodgeSample, type LaneMirrorBody,
+chooseDodgeOffset, chooseLaneChangeOffset, laneChangeGoals, queuePatienceS,
+type DodgeCircle, type DodgeSample, type LaneMirrorBody,
 } from "./rideDodge";
 import {
-  AIRPORTS, angleWrap, approachFloor, nearestAirport, runwayFrame, runwayPosition,
-  safeFloor, safeFloorAt, scenicTour, stepFlight, stickClimb, type Airport, type Runway,
+AIRPORTS, angleWrap, approachFloor, nearestAirport, runwayFrame, runwayPosition,
+safeFloor, safeFloorAt, scenicTour, stepFlight, stickClimb, type Airport, type Runway,
 } from "./flight";
 import {
-  constructionTrafficConeSpawns,
-  isTheatreBuilding,
-  planMarquee,
-  reconcileTrafficCones,
-  stepTrafficCone,
-  TRAFFIC_CONE,
-  TRAFFIC_CONE_ITEM_Y,
-  trafficConeBand,
-  trafficConeInReach,
-  trafficConeSpawnId,
-  trafficConeTiltLift,
-  type TrafficConeState,
+constructionTrafficConeSpawns,
+isTheatreBuilding,
+planMarquee,
+reconcileTrafficCones,
+stepTrafficCone,
+TRAFFIC_CONE,
+TRAFFIC_CONE_ITEM_Y,
+trafficConeBand,
+trafficConeInReach,
+trafficConeSpawnId,
+trafficConeTiltLift,
+type TrafficConeState,
 } from "./streetFurniture";
 import {
-  cameraPointerDown,
-  cameraPointerEnd,
-  cameraPointerMove,
-  cameraPrimaryDown,
-  cameraWatchdog,
-  newCameraTouch,
-  resetCameraTouch,
+cameraPointerDown,
+cameraPointerEnd,
+cameraPointerMove,
+cameraPrimaryDown,
+cameraWatchdog,
+newCameraTouch,
+resetCameraTouch,
 } from "./touchCamera";
 import { addressedFrontageEligible, advanceBuild, deckDestinationMatches, gradeDestination, pairs, retryDelayMs, sanitizeTileData, shallowWaterArea, undergroundStationOutline, waterClass, wallHeight, type TravelDestination } from "./guards";
 import { areaLabel, cabBoardDecision, landmarkFraming } from "./placeLabels";
+import { TAP_BUFFER_MS, TRAFFIC_STUCK_LIMIT_S, arrestDecision, busBlockedAction, clockStepS, crashHealthLoss, crowdTimeScale, earnCacheHolds, fareClockRuns, impactDamage, incidentDamage, interiorKindFix, landmarkFuzzyOk, landmarkScore, passportHood, streamingWorkCounts, teleportCleanupNeeded, vehicleEntryRange, fallenPropSegments, propBreakAllowed, tileReachesPoint } from "./stabilize";
+import { SHORELINE } from "./shoreline";
 import { interiorChainGroups, replacedInteriorGroups } from "./interiorStack";
 import { interactKeyDecision, orderPickerActions, outdoorVehicleAllowed, taxiDestinationDrivable } from "./hudLayers";
 import { FIRST_NAMES, buildFor, hairStyleFor, pronounsFor, scaleFor, type Presentation, type Pronouns } from "./people";
 import { MODE_SCENE_HOUR, defaultHoursState, evaluateOpeningHours, formatOpeningHours, sceneOpeningClock } from "./openingHours";
 import { findInteriorEntry } from "./interiorEntry";
 import {
-  SOFTEE_QUEUE_MAX, softeeCanServe, softeeNextCustomerDelay, softeeQueueSpot, softeeSale,
+SOFTEE_QUEUE_MAX, softeeCanServe, softeeNextCustomerDelay, softeeQueueSpot, softeeSale,
 } from "./softee";
 import {
 ATLAS_CAPACITY,
@@ -177,9 +179,9 @@ facadeDef,
 facadeMaterial,
 fireEscapeTexture,
 grassTexture,
-  sandTexture,
-  courtTexture,
-  landTexture,
+sandTexture,
+courtTexture,
+landTexture,
 liveSkyTexture,
 marqueeCabinetColor,
 marqueeTexture,
@@ -205,7 +207,7 @@ subwayTileTexture,
 trainInteriorTexture,
 trainSideTexture,
 stationCeilingTexture,
-  tunnelWallTexture,
+tunnelWallTexture,
 streetSignTexture,
 stadiumWallTexture,
 landmarkFallbackTexture,
@@ -232,7 +234,7 @@ type LightMode,
 
 export type { LightMode };
 /** What the player picks; Live resolves to real New York time continuously. */
-export type TimeMode = LightMode | "live";
+export type TimeMode = LightMode | "live" | "custom";
 
 export interface Building {
   id: number;
@@ -434,6 +436,8 @@ export interface HudUpdate {
   /** Seconds of street-food sickness left; 0 when well. On the HUD the
    * whole time — a state you can only infer from slow feet is invisible. */
   sickSeconds: number;
+  /** Visible impairment state, or null when clear-headed. */
+  buzz: string | null;
   /** 0..100. Dog poop is a points-and-shoes problem, never a health one. */
   cleanliness: number;
   /** Exactly which on-screen controls can act in the current place. The
@@ -800,6 +804,8 @@ export function normalizedPlaceKind(place: Pick<Place, "name" | "kind" | "sub">)
   const n = place.name.toLowerCase();
   const sub = (place.sub ?? "").toLowerCase();
   let kind = place.kind.toLowerCase();
+  const kindFixed = interiorKindFix(kind, place.name);
+  if (kindFixed) return kindFixed;
   if (/nail|manicure|pedicure/.test(sub)) return "nail_salon";
   if (/hair/.test(sub)) return "hairdresser";
   if (/massage|spa/.test(sub)) return "massage";
@@ -2310,20 +2316,25 @@ export function pickLandmarks(
         return n.startsWith(`${want} `) ||
           (n.includes(` ${want}`) && n.length <= want.length + 18);
       };
+      // The place, not a tenant of it: a fuzzy hit whose kind or
+      // suffix says restaurant/hostel/wine shop is not the landmark
+      // (stabilize.ts). Exact names are never second-guessed.
+      const matchesKind = (name: string | null, kind: string) =>
+        matches(name) && (!fuzzy || landmarkFuzzyOk(normalizeName(name ?? ""), kind));
       for (const tile of tiles) {
-        const building = tile.buildings.find((b) => matches(b.name));
+        const building = tile.buildings.find((b) => matchesKind(b.name, b.kind));
         if (building?.name) {
           const c = centroid(building.pts);
           hit = { kind: building.kind === "yes" ? "landmark" : building.kind,
-            x: c.x, z: c.z, radius: clamp(c.reach * 0.55 + 18, 30, 75), onStreet: true };
+            x: c.x, z: c.z, radius: clamp(c.reach * 0.55 + 24, 42, 85), onStreet: true };
           break;
         }
-        const place = tile.places.find((q) => matches(q.name));
+        const place = tile.places.find((q) => matchesKind(q.name, q.kind));
         if (place) {
-          hit = { kind: place.kind, x: place.x, z: place.z, radius: 34, onStreet: true };
+          hit = { kind: place.kind, x: place.x, z: place.z, radius: 46, onStreet: true };
           break;
         }
-        const area = (tile.areas ?? []).find((a) => matches(a.name));
+        const area = (tile.areas ?? []).find((a) => matchesKind(a.name, a.kind));
         if (area?.name) {
           const c = centroid(area.pts);
           // The point stays the middle of the landscape and the radius
@@ -3704,7 +3715,7 @@ export interface GameHandle {
   horn: () => void;
   cycleRadio: () => void;
   start: () => void;
-  setMode: (mode: TimeMode) => void;
+  setMode: (mode: TimeMode, customHour?: number) => void;
   transitAction: (id: string) => void;
   setJoystick: (x: number, y: number) => void;
   setRun: (run: boolean) => void;
@@ -4048,6 +4059,9 @@ interface TileRuntime {
   knockableGrid: Map<number, Knockable[]>;
   parkedGrid: Map<number, ParkedCar[]>;
   railingGrid: Map<number, TileRuntime["railings"][number][]>;
+  /** Drawn extent of this tile's buildings, which can run far past the
+   * core for a centroid-owned terminal or warehouse (stabilize.ts). */
+  buildingBounds: { minX: number; maxX: number; minZ: number; maxZ: number } | null;
   signalGrid: Map<number, TrafficSignal[]>;
 }
 
@@ -4425,6 +4439,37 @@ export function createGame(
   ground.position.y = -0.22;
   ground.receiveShadow = true;
   scene.add(ground);
+  // Every borough's real shoreline under everything (shoreline.ts,
+  // water excluded). Manhattan always had this and never flooded;
+  // the other boroughs stood on the harbor plane until their tile
+  // streamed, so a slow connection opened Citi Field waist-deep in
+  // the East River. Unstreamed land now reads as neutral ground
+  // waiting for its streets. Mapped tile water, land and streets
+  // all sit above this, and the rivers stay rivers.
+  const shoreGroup = new THREE.Group();
+  scene.add(shoreGroup);
+  {
+    const shoreMat = new THREE.MeshStandardMaterial({
+      map: groundTex, color: 0x8f9299, roughness: 0.98,
+      polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 6,
+    });
+    for (const ring of SHORELINE) {
+      if (ring.length < 6) continue;
+      const shape = new THREE.Shape();
+      for (let i = 0; i + 1 < ring.length; i += 2) {
+        const x = ring[i] ?? 0, z = ring[i + 1] ?? 0;
+        if (i === 0) shape.moveTo(x, -z); else shape.lineTo(x, -z);
+      }
+      shape.closePath();
+      try {
+        const mesh = new THREE.Mesh(new THREE.ShapeGeometry(shape), shoreMat);
+        mesh.rotation.x = -Math.PI / 2;
+        mesh.position.y = -0.34;
+        mesh.receiveShadow = true;
+        shoreGroup.add(mesh);
+      } catch { /* one malformed islet never takes the ground with it */ }
+    }
+  }
 
   const effects = new Effects();
   scene.add(effects.group);
@@ -4800,6 +4845,8 @@ export function createGame(
   /** Hour the scene is living: fixed for Day/Dusk, real New York for Live.
    * NPC routines and density read this one clock. */
   let sceneHour: number = MODE_SCENE_HOUR.dusk;
+  /** The player's exact chosen hour in Custom; live feeds stay live. */
+  let customHour = 12;
   let liveElevation = -4;
   // The painted street outside every entrance glass and subway portal:
   // one shared material whose map follows Day/Dusk/Live (night under a
@@ -4906,13 +4953,17 @@ export function createGame(
   /** Approximate solar position for the player's real coordinates, from
    * the UTC instant (NOAA low-precision algorithm). Game meters convert
    * back through the same Times Square origin the map was projected with. */
-  const solarPosition = () => {
+  const solarPosition = (nyHour?: number) => {
     const lat = 40.758 - pos.z / 111320;
     const lon = -73.9855 + pos.x / (111320 * Math.cos((40.758 * Math.PI) / 180));
     const d = new Date();
     const start = Date.UTC(d.getUTCFullYear(), 0, 0);
     const day = Math.floor((d.getTime() - start) / 86400000);
-    const utcHour = d.getUTCHours() + d.getUTCMinutes() / 60 + d.getUTCSeconds() / 3600;
+    const nowUtc = d.getUTCHours() + d.getUTCMinutes() / 60 + d.getUTCSeconds() / 3600;
+    // An exact New York hour today: shift by the offset the real clocks
+    // show right now, so daylight saving needs no table here.
+    const utcHour = nyHour == null ? nowUtc
+      : ((nyHour + (nowUtc - newYorkClock().hour)) % 24 + 24) % 24;
     const gamma = ((2 * Math.PI) / 365) * (day - 1 + (utcHour - 12) / 24);
     const eqTime = 229.18 * (0.000075 + 0.001868 * Math.cos(gamma) - 0.032077 * Math.sin(gamma) -
       0.014615 * Math.cos(2 * gamma) - 0.040849 * Math.sin(2 * gamma));
@@ -4994,7 +5045,7 @@ export function createGame(
       perf.seamTilesScanned++;
       // Superset by a cell diagonal: the cached answer serves the
       // whole 20 m cell, and callers grid-filter what they use.
-      if (rectDist(x, z, tile.data.bounds) > margin + 30) continue;
+      if (!tileReachesPoint(tile.data.bounds, tile.buildingBounds, x, z, margin + 30)) continue;
       out.push(tile);
     }
     if (tilesNearCache.size > 512) tilesNearCache.clear();
@@ -7110,6 +7161,16 @@ export function createGame(
             (adjusted[bi] as Building).minHeight = 0;
         });
         data = { ...data, buildings: adjusted };
+        // The collider keeps the span that is drawn. An orphan part
+        // lowered to the ground (or an outline capped at its parts)
+        // used to draw at the adjusted height while its footprint
+        // still carried the mapped min_height, so collision and
+        // arrival clearance skipped a wall standing on the sidewalk
+        // — the JFK terminal clip.
+        adjusted.forEach((b, bi) => {
+          const q = polys[bi]; if (!q) return;
+          q.height = b.height; q.minHeight = b.minHeight ?? 0;
+        });
       }
       for(let i=0;i<data.buildings.length;i++){const a=data.buildings[i] as Building,ap=polys[i];if(!ap||a.part||hiddenBuildings.has(i))continue;
         for(let j=i+1;j<data.buildings.length;j++){const b=data.buildings[j] as Building,bp=polys[j];if(!bp||b.part||hiddenBuildings.has(j))continue;
@@ -11592,6 +11653,11 @@ export function createGame(
     const railingGrid = makeGrid(railings, 20, (r) => [Math.min(r.ax, r.bx) - 1, Math.min(r.az, r.bz) - 1, Math.max(r.ax, r.bx) + 1, Math.max(r.az, r.bz) + 1]);
     const signalGrid = makeGrid(trafficSignals, 40, (q) => [q.ix, q.iz, q.ix, q.iz]);
     partialBuilds.delete(partial);
+    const drawn = polys.filter((q) => !q.hidden);
+    const buildingBounds = drawn.length ? {
+      minX: Math.min(...drawn.map((q) => q.minX)), maxX: Math.max(...drawn.map((q) => q.maxX)),
+      minZ: Math.min(...drawn.map((q) => q.minZ)), maxZ: Math.max(...drawn.map((q) => q.maxZ)),
+    } : null;
     return {
       key, tx, tz, data, group, polys, segments, roadLines, colliders,
       knockables, parked, parkedCars, pedRoutes, pedSamples, trafficRoutes,
@@ -11599,7 +11665,7 @@ export function createGame(
       lampGlow, lampPools, steam, landCells, dryPolys, subwayEntrances,
       trafficSignals, signalLamps, railings, plazas, benches: benchSeats,
       waterPolys, inlandPolys, shallowPolys, stairs: stairSurfaces, foliage, fireEscapes, courts: courtSpots,
-      polyGrid, segGrid, colliderGrid, knockableGrid, parkedGrid, railingGrid, signalGrid,
+      polyGrid, segGrid, colliderGrid, knockableGrid, parkedGrid, railingGrid, signalGrid, buildingBounds,
     };
   }
 
@@ -12500,11 +12566,16 @@ export function createGame(
   // promise the counter should keep making for minutes.
   const streamingCount = () => {
     let n = building ? 1 : 0;
+    const nowMs = performance.now();
+    const counts = (key: string) => streamingWorkCounts({
+      desired: desiredKeys.has(key), badStrikes: badTiles.get(key) ?? 0,
+      retryInMs: (retryAt.get(key) ?? 0) - nowMs,
+    });
     for (const key of fetching) if (desiredKeys.has(key)) n++;
-    for (const q of fetchQueue) if (desiredKeys.has(q.key)) n++;
+    for (const q of fetchQueue) if (counts(q.key)) n++;
     for (const data of buildQueue) {
       const key = tileKey(data.tx ?? 0, data.tz ?? 0);
-      if (!desiredKeys.has(key)) continue;
+      if (!counts(key)) continue;
       if (replacements.has(key) || (desiredDist.get(key) ?? Infinity) < 140) n++;
     }
     return n;
@@ -13810,13 +13881,8 @@ export function createGame(
       }
     }
     const urban = THREE.MathUtils.clamp(0.52 + places / 95 + tall / 90 + commercial / 70, 0.52, 1.22);
-    const hour = sceneHour;
-    const time = (hour >= 7 && hour <= 9.5) || (hour >= 16 && hour <= 19.5)
-      ? 1.16
-      : hour >= 11 && hour <= 14 ? 1.08
-      : hour < 5.5 || hour >= 23 ? 0.58
-      : hour < 7 || hour >= 21 ? 0.8 : 1.0;
-    const desiredPedLimit = Math.max(24, Math.min(pedQualityCap, Math.round(PED_COUNT * urban * time)));
+    const time = crowdTimeScale(sceneHour, seasonTheme());
+    const desiredPedLimit = Math.max(12, Math.min(pedQualityCap, Math.round(PED_COUNT * urban * time)));
     if (desiredPedLimit >= pedLimit) pedLimit = desiredPedLimit;
     else while (pedLimit > desiredPedLimit) {
       const ped = peds[pedLimit - 1];
@@ -13933,10 +13999,12 @@ export function createGame(
   // --- landmark beacon ---------------------------------------------------------------
   const beacon = new THREE.Group();
   const beaconMat = new THREE.MeshBasicMaterial({
-    color: 0x22d3ee, transparent: true, opacity: 0.32, depthWrite: false, side: THREE.DoubleSide,
+    // Through buildings and fog, like the mission beacons: a landmark
+    // beam hidden by the block in front of it was no beacon at all.
+    color: 0x22d3ee, transparent: true, opacity: 0.32, depthWrite: false, depthTest: false, fog: false, side: THREE.DoubleSide,
   });
-  const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 1.6, 90, 20, 1, true), beaconMat);
-  beam.position.y = 45;
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 1.6, 130, 20, 1, true), beaconMat);
+  beam.position.y = 65; beam.renderOrder = 40;
   beacon.add(beam);
   const ring = new THREE.Mesh(
     new THREE.RingGeometry(2.2, 3, 40),
@@ -14017,7 +14085,7 @@ export function createGame(
     group: THREE.Group; cars: THREE.Group[];
     key?: string; routeIndex?: number; doorOpen?: number;
     doors?: { mesh: THREE.Mesh; center: number; side: number }[];
-    trackOffset?: number; doorSide?: number; playerCarAlong?: number; doorChimeState?: string; slotKind?: string; honkT?: number;
+    trackOffset?: number; doorSide?: number; playerCarAlong?: number; doorChimeState?: string; slotKind?: string; honkT?: number; blockedS?: number;
     riders?: { group: THREE.Group; u: number; v: number; homeU: number; homeV: number; seated: boolean; bumpT?: number; phase?: number; panic?: number; health?: number; downT?: number; fleeT?: number; hostileT?: number; attackT?: number; driver?: boolean }[];
   }
   const advanceVehicle = (v: TransitVehicle, dt: number, maxSpeed: number, dwellTime: number, loop = false) => {
@@ -15359,6 +15427,7 @@ export function createGame(
         // It used to follow its GTFS line through the player.
         bus.honkT = Math.max(0, (bus.honkT ?? 0) - dt);
         let blocked = false;
+        let playerBlock = false;
         if (bus.atStop == null && started && !interiorState && transitState?.kind !== "station" && transitState?.kind !== "train") {
           const local = busLocal(bus, pos.x, pos.z);
           // Brake for the whole driven footprint, not its centre: a player
@@ -15381,6 +15450,7 @@ export function createGame(
             const allowed = Math.max(0, (ahead - 1.6) * 0.75);
             if (bus.speed > allowed) bus.speed = Math.max(allowed, bus.speed - 6.5 * dt);
             blocked = ahead < 3.2;
+            playerBlock = blocked;
             if (blocked && (bus.honkT ?? 0) <= 0) { audio.honk(Math.max(4, ahead + 6)); bus.honkT = 2.6; }
           }
         }
@@ -15428,7 +15498,19 @@ export function createGame(
             const local = busLocal(bus, pos.x, pos.z);
             if (local.u > 5.7 && local.u < 28 && Math.abs(local.v) < 2.3) bus.speed = Math.min(bus.speed, before + 0.4 * dt);
           }
-        } else bus.speed = 0;
+        } else {
+          // Deadlock is not chaos: after a real wait a bus creeps and
+          // takes the gap, and a bus someone is waiting for always
+          // reaches its stop. The player in the road still stops it.
+          bus.blockedS = (bus.blockedS ?? 0) + dt;
+          const stopDist = bus.path.stopDists[bus.nextStop] ?? bus.path.total;
+          if (busBlockedAction({ blockedS: bus.blockedS, mine, nearStop: stopDist - bus.dist < 70, playerBlock }) === "creep") {
+            bus.speed = 1.35;
+            bus.dist = Math.min(stopDist, bus.dist + bus.speed * dt);
+            if (stopDist - bus.dist <= 0.45) { bus.dist = stopDist; bus.speed = 0; bus.atStop = bus.nextStop; bus.dwell = mine ? 7 : 5; bus.blockedS = 0; }
+          } else bus.speed = 0;
+        }
+        if (!blocked) bus.blockedS = 0;
       }
       const p = pathPoint(bus.path, bus.dist);
       const px = p.x - p.dz * 1.35, pz = p.z + p.dx * 1.35;
@@ -15564,6 +15646,9 @@ export function createGame(
     achievements: [], unlocks: [], inventory: {}, heldItem: null, stats: {},
   };
   let gameplayTime = 0;
+  /** Real seconds for mission clocks, uncapped by the physics step. */
+  let clockDt = 0.016;
+  let lastTeleportAt = -999;
   let notice: string | null = null;
   let noticeT = 0;
   let setback: string | null = null;
@@ -16395,6 +16480,20 @@ export function createGame(
     audio.cash();
     emitProgress();
     return true;
+  };
+  /** Reset everything means the street too: every shelter, pole and
+   * can the session toppled or took stands again, in loaded tiles and
+   * in the remembered states alike. A death does not call this. */
+  const restoreStreetFurniture = () => {
+    propStates.clear();
+    for (const tile of tiles.values()) for (const prop of tile.knockables) {
+      if (prop.state === "up") continue;
+      prop.state = "up"; prop.angle = 0; prop.angVel = 0;
+      prop.slideX = 0; prop.slideZ = 0; prop.vx = 0; prop.vz = 0;
+      prop.spin = 0; prop.spinVel = 0; prop.landed = false;
+      prop.apply(propMatrix(prop));
+    }
+    shadowDirty = true;
   };
   const clearTransientEvents = () => {
     notice = null; noticeT = 0; setback = null; setbackDetail = null; setbackT = 0;
@@ -17530,7 +17629,7 @@ export function createGame(
       u.officerX += fx * 0.7; u.officerZ += fz * 0.7;
       addWanted(1.35, "hitting a police officer");
       addScore(90, "fights");
-      if (u.health <= 0) { u.downT = 9; u.health = 70; if (u.officer) startPersonReaction(u.officer,"fall",1.1,8.62); say("Officer down. Every unit in the city heard that.", 4); }
+      if (u.health <= 0) { u.downT = 9; u.health = 70; if (u.officer) startPersonReaction(u.officer,"fall",1.1,8.62); say(`Officer down. Every unit in the city heard that — heat ${progress.wanted.toFixed(1)} stars and backup coming. That officer cannot arrest you; the next ones can.`, 5); }
       else { if (u.officer) startPersonReaction(u.officer,kind==="kick"?"stagger":"flinch",1); say("The officer fights back — backup is coming.", 3); }
       emitProgress(); return;
     }
@@ -17970,7 +18069,7 @@ export function createGame(
         cop.health = (cop.health ?? 130) - def.damage;
         addWanted(1.35, `throwing a ${def.label} at a police officer`);
         addScore(90, "thrownHits");
-        if (cop.health <= 0) { cop.downT = 9; cop.health = 70; if (cop.officer) startPersonReaction(cop.officer, "fall", 1.1, 8.62); say("Officer down. Every unit in the city heard that.", 4); }
+        if (cop.health <= 0) { cop.downT = 9; cop.health = 70; if (cop.officer) startPersonReaction(cop.officer, "fall", 1.1, 8.62); say(`Officer down. Every unit in the city heard that — heat ${progress.wanted.toFixed(1)} stars and backup coming. That officer cannot arrest you; the next ones can.`, 5); }
         else { if (cop.officer) startPersonReaction(cop.officer, def.damage >= 26 ? "stagger" : "flinch", 1); say(`You threw a ${def.label} at an officer. That was a choice — backup is coming.`, 3.5); }
         return true;
       }
@@ -18472,14 +18571,23 @@ export function createGame(
         }
       }
     }
-    const closeOfficer = police.some((p) => p.officerOut && sameLevel(p.officerY, groundY, 3) &&
+    // Somebody alive has to make the arrest (stabilize.ts): a downed
+    // officer and an empty cruiser used to bust a slow player between
+    // them, which read as being arrested by nobody.
+    const closeOfficer = police.some((p) => p.officerOut && (p.downT ?? 0) <= 0 && sameLevel(p.officerY, groundY, 3) &&
       Math.hypot(p.officerX - pos.x, p.officerZ - pos.z) < 1.7);
-    const boxed = police.some((p) => sameLevel(p.y, groundY, 3) &&
+    const boxed = police.some((p) => (p.downT ?? 0) <= 0 && sameLevel(p.y, groundY, 3) &&
       Math.hypot(p.x - pos.x, p.z - pos.z) < 6.2);
-    if (!hidden && (closeOfficer || boxed) && speedNow < 2.4) {
+    const arrest = arrestDecision({
+      aliveOfficerClose: closeOfficer, boxedByCar: boxed, driving: !!driving,
+      speed: speedNow, health: progress.health, wanted: progress.wanted,
+    });
+    if (!hidden && arrest.can) {
       bustT += dt;
-      if (bustT > 0.4) say("They have you — move!", 0.8);
-      if (bustT >= 3) squareOne("Busted on a real street");
+      if (bustT > 0.4) say(progress.health < 40
+        ? "They have you — and you are too hurt to shake them off easily. Move!"
+        : arrest.why === "boxed" ? "Boxed in — move or get out and run!" : "They have you — move!", 0.8);
+      if (bustT >= arrest.seconds) squareOne("Busted on a real street");
     } else bustT = Math.max(0, bustT - dt * 1.5);
   };
   interface InteriorState {
@@ -19200,12 +19308,14 @@ export function createGame(
       hour: sceneHour,
       weekday: Math.max(0, ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].indexOf(date.weekday)),
       month: date.month, day: date.day, holiday: !!liveCity?.holiday,
-    });
+    }, customHour);
     if (raw) {
       const state = evaluateOpeningHours(raw, clock);
       if (state !== "unknown") return { state, raw: formatOpeningHours(raw) };
     }
-    if (timeMode !== "live") {
+    // Day/Dusk never block on missing data; an exact chosen hour, like
+    // Live, keeps realistic kind defaults — no bank at 11:30 PM.
+    if (timeMode === "day" || timeMode === "dusk") {
       return { state: "open", raw: raw ? formatOpeningHours(raw) : null };
     }
     const fallback = defaultHoursState(normalizedPlaceKind(place), clock);
@@ -22796,6 +22906,9 @@ export function createGame(
     passenger: THREE.Group; collisions: number; nearMisses: number; total: number;
     /** The dropoff point has settled to a drivable curb on approach. */
     curbSettled?: boolean;
+    /** Where the cab was when the fare appeared, and how long it has
+     * sat there: the pickup clock waits for the cab to roll. */
+    startX?: number; startZ?: number; waitedS?: number;
   }
   let fareState: FareState | null = null;
   let fareTimer = 2;
@@ -22958,9 +23071,11 @@ export function createGame(
     // the clock, so the cached corner could be kilometers behind the
     // player and still "recent". Moved far, or the target now is,
     // and the opportunity is chosen again from here.
-    if (gameplayTime - oppCache.t < 1.6 && oppCache.value &&
-        Math.hypot(oppCache.x - pos.x, oppCache.z - pos.z) < 120 &&
-        (!oppCache.target || Math.hypot(oppCache.target.x - pos.x, oppCache.target.z - pos.z) < 360)) {
+    if (oppCache.value && earnCacheHolds({
+        ageS: gameplayTime - oppCache.t,
+        movedM: Math.hypot(oppCache.x - pos.x, oppCache.z - pos.z),
+        targetDist: oppCache.target ? Math.hypot(oppCache.target.x - pos.x, oppCache.target.z - pos.z) : 0,
+      })) {
       return { ...oppCache.value, dist: oppCache.target ? Math.hypot(oppCache.target.x - pos.x, oppCache.target.z - pos.z) : 0 };
     }
     let value: HudUpdate["opportunity"] = null;
@@ -23054,6 +23169,7 @@ export function createGame(
       fareState = {
         phase: "pickup", label: pick.place.name, x: spot.x, z: spot.z,
         seconds: 75, passenger, collisions: 0, nearMisses: 0, total: 0,
+        startX: pos.x, startZ: pos.z, waitedS: 0,
       };
       say(`Fare waiting at ${pick.place.name}`, 4);
       audio.chirp();
@@ -23081,7 +23197,10 @@ export function createGame(
     }
     fareBeacon.visible = true;
     fareBeacon.position.set(fare.x, surfaceAt(fare.x, fare.z, 0)?.y ?? 0, fare.z);
-    fare.seconds -= dt;
+    fare.waitedS = (fare.waitedS ?? 0) + dt;
+    if (fareClockRuns({ phase: fare.phase,
+      movedM: Math.hypot(pos.x - (fare.startX ?? pos.x), pos.z - (fare.startZ ?? pos.z)),
+      waitedS: fare.waitedS })) fare.seconds -= dt;
     const d = Math.hypot(fare.x - pos.x, fare.z - pos.z);
     if (speedNow > 11 && nearMissCooldown <= 0 &&
         trafficCars.some((c) => c.route && Math.hypot(c.x - pos.x, c.z - pos.z) < 4.4)) {
@@ -23130,7 +23249,12 @@ export function createGame(
     if (!driving || impactCooldown > 0 || strength < 0.12) return;
     impactCooldown = 0.42;
     if (fareState) fareState.collisions++;
-    if (strength > 0.58) damagePlayer(Math.min(24, strength * 24), "A serious crash");
+    {
+      const loss = crashHealthLoss(strength);
+      if (loss > 0 && damagePlayer(loss, "A serious crash")) {
+        say(`Serious crash — you are hurt (-${loss} health, ${Math.max(0, Math.round(progress.health))} left) and the car took it too.`, 4);
+      }
+    }
     if (kind === "building" && !driving.vehicleType) {
       const key = `${Math.round(x / 14)},${Math.round(z / 14)},${Math.round(Math.atan2(nx, nz) * 2)}`;
       const old = buildingDamage.get(key);
@@ -23357,10 +23481,9 @@ export function createGame(
     passportTimer -= dt;
     if (passportTimer > 0 || interiorState || transitState?.kind === "station" || transitState?.kind === "train") return;
     passportTimer = 1.4;
-    const hood = PASSPORT_HOODS
-      .map((h) => ({ h, d: Math.hypot(h.x - pos.x, h.z - pos.z) }))
-      .sort((a, b) => a.d - b.d)[0];
-    if (!hood || hood.d > 900) return;
+    const found = passportHood(PASSPORT_HOODS, pos.x, pos.z);
+    if (!found) return;
+    const hood = { h: found };
     progress.passport ??= {};
     if (progress.passport[hood.h.name]) return;
     progress.passport[hood.h.name] = nyDateKey();
@@ -27226,7 +27349,8 @@ export function createGame(
       return;
     }
     radioStation = radioStation >= 2 ? -1 : radioStation + 1;
-    say(radioStation < 0 ? "Radio off" : RADIO_NAMES[radioStation] as string, 2);
+    audio.unlock(); audio.chirp();
+    say(radioStation < 0 ? "Radio off" : `Radio · ${RADIO_NAMES[radioStation] as string}`, 3.2);
   };
   let ambientTimer = 0;
   const updateAmbient = (dt: number) => {
@@ -27496,8 +27620,8 @@ export function createGame(
     // flipping tables update indoors, in transit and on the street.
     updateProjectiles(dt); updateTableFlips(dt);
     updatePolice(dt);
-    updateFare(dt);
-    updateDelivery(dt);
+    updateFare(clockDt);
+    updateDelivery(clockDt);
     if (!enclosed) for (const vendor of allVendors()) {
       vendor.hitCool = Math.max(0, (vendor.hitCool ?? 0) - dt);
       if ((vendor.closedT ?? 0) > 0) {
@@ -27896,7 +28020,7 @@ export function createGame(
   const awardLandmark = (name: string) => {
     if (progress.unlocks.includes(name)) return;
     progress.unlocks.push(name);
-    addScore(400, "landmarks");
+    addScore(landmarkScore(gameplayTime - lastTeleportAt), "landmarks");
     achievement(`Landmark — ${name}`);
     emitProgress();
   };
@@ -28703,6 +28827,12 @@ export function createGame(
     | { kind: "waitingFerry"; end: number }
     | { kind: "ferry"; boat: number; from: number; lx: number; lz: number; arrivedAt: number | null };
   let transitState: TransitState | null = null;
+  /** The actual street stair the player came in by, and its complex.
+   * Leaving without riding returns through this door, never the
+   * stair nearest the station's centre — a different corner of a
+   * different block. Boarding a train clears it: the destination
+   * station's own entrances take over. */
+  let stationEntryDoor: { x: number; z: number; nx: number; nz: number; dx: number; dz: number; complex: string[] } | null = null;
   let transitTime = 0;
   const lineById = (id: string) => SUBWAY_LINES.find((x) => x.id === id) as TransitRoute;
   type StationState = Extract<TransitState, { kind: "station" }>;
@@ -28753,6 +28883,11 @@ export function createGame(
       lineId: lineId ?? lines[0]?.id ?? "1", direction: direction ?? 1,
       u: local.u, v: local.v, y: local.y ?? (train ? (ELEVATED_STOPS.has(id) ? 8.6 : -13) : (ELEVATED_STOPS.has(id) ? 0.6 : -1)), trains: [], cycles: [],
     };
+    if (!train && transitState?.kind !== "station") {
+      const door = nearestEntrance(pos.x, pos.z, 45);
+      stationEntryDoor = door ? { x: door.x, z: door.z, nx: door.nx, nz: door.nz, dx: door.dx, dz: door.dz, complex } : null;
+    }
+    if (train) stationEntryDoor = null;
     transitState = state;
     tunnelGroup.visible = false; elGroup.visible = false; trainRideY = ELEVATED_STOPS.has(id) ? 8.6 : -13.05;
     const station = SUBWAY_STATIONS[id];
@@ -29010,7 +29145,10 @@ export function createGame(
     // underground-only stair across the complex.
     const entrances=tilesNear(x,z,260).flatMap(t=>t.subwayEntrances).map(e=>({...e,d:Math.hypot(e.x-x,e.z-z)})).filter(e=>e.d<240);
     const serves=(e:typeof entrances[number])=>!stationId||stationChoicesAt(e.x,e.z,e.desc).some(st=>st.id===stationId);
-    const door=entrances.filter(serves).sort((a,b)=>a.d-b.d)[0]??nearestEntrance(x,z,240);
+    const cameIn = stationEntryDoor && (!stationId || stationEntryDoor.complex.includes(stationId))
+      ? stationEntryDoor : null;
+    stationEntryDoor = null;
+    const door=cameIn ?? entrances.filter(serves).sort((a,b)=>a.d-b.d)[0]??nearestEntrance(x,z,240);
     if (door) {
       pos.x = door.x + door.nx * 2.6 + door.dx * 2.2;
       pos.z = door.z + door.nz * 2.6 + door.dz * 2.2;
@@ -29097,6 +29235,7 @@ export function createGame(
     return trainInterior;
   };
   const boardTrain = (vehicle: TransitVehicle, stationU = 7.85) => {
+    stationEntryDoor = null; // riding: the destination's entrances take over
     vehicle.dwell = Math.max(vehicle.dwell, 5);
     if (transitState?.kind === "station") {
       for (const t of transitState.trains) if (t && t !== vehicle) disposeGroup(t.group);
@@ -30769,7 +30908,7 @@ export function createGame(
       interiorLight.intensity = under || transitState?.kind === "train" ? 0.92 : 0;
       interiorFill.intensity = under ? 0.78 : 0;
       for (const tile of tiles.values()) tile.group.visible = !under;
-      sky.visible = !under; river.visible = !under; ground.visible = !under;
+      sky.visible = !under; river.visible = !under; ground.visible = !under; shoreGroup.visible = !under;
       if (under) stars.visible = false;
     }
     // Tram: three-minute crossing, dwell, return — red cabins passing
@@ -31466,7 +31605,18 @@ export function createGame(
       car.offZ += dz;
     }
   };
-  const damageCar = (car: CarBody, px: number, pz: number, amount: number) => {
+  const carIncidents = new WeakMap<object, { at: number; billed: number }>();
+  const damageCar = (car: CarBody, px: number, pz: number, rawAmount: number) => {
+    if (rawAmount <= 0.003) return;
+    // One crash is one crash, however many contact points, props and
+    // scrape steps report it: five full-price contacts inside a
+    // second wrecked a fresh taxi on its first hard hit. Deliberate
+    // kicks and later crashes are new incidents and bill again.
+    const nowMs = performance.now();
+    const prior = carIncidents.get(car);
+    const incident = incidentDamage(rawAmount, prior ? nowMs - prior.at : Infinity, prior?.billed ?? 0);
+    carIncidents.set(car, { at: incident.fresh ? nowMs : (prior?.at ?? nowMs), billed: incident.billed });
+    const amount = incident.allowed;
     if (amount <= 0.003) return;
     const { lx, lz } = localPoint(car, px, pz);
     const d = car.damage;
@@ -31498,8 +31648,7 @@ export function createGame(
     car.pitchV += (lz > 0 ? 1 : -1) * amount * 2.4;
     car.rollV += (lx > 0 ? -1 : 1) * amount * 1.7;
   };
-  const impactAmount = (speed: number, hardness = 1) =>
-    THREE.MathUtils.clamp((speed - 1.3) / 15, 0, 0.92) * hardness;
+  const impactAmount = (speed: number, hardness = 1) => impactDamage(speed, hardness);
   const audible = (x: number, z: number) =>
     Math.max(0, 1 - Math.hypot(x - pos.x, z - pos.z) / 38);
   const impactFeedback = (
@@ -31815,7 +31964,7 @@ export function createGame(
             const pz = col.z + nz * col.r;
             const v = pointVelocity(car, px, pz);
             const impact = -(v.x * nx + v.z * nz);
-            if (impact > prop.breakSpeed) {
+            if (impact > prop.breakSpeed && propBreakAllowed(car.kind, car === driving)) {
               // Through it, at a price: the prop goes over, the car pays
               // in speed, paint and a shake scaled to what it hit.
               knockProp(prop, v.x, v.z, Math.max(impact, Math.hypot(v.x, v.z) * 0.8));
@@ -32259,7 +32408,7 @@ export function createGame(
           Math.abs(other.y - car.y) < 4 &&
           (other.x - car.x) * car.dx + (other.z - car.z) * car.dz > 0 &&
           Math.hypot(other.x - car.x, other.z - car.z) < 70);
-        if (car.route && car.stuckT > 18 && !behindPlayerQueue && !car.damage.dead) car.route = null;
+        if (car.route && car.stuckT > TRAFFIC_STUCK_LIMIT_S && !behindPlayerQueue && !car.damage.dead) car.route = null;
         if (!car.route || d > 390 || (d > 270 && !tiles.has(car.route.tileKey))) {
           if (rehomed >= (phone ? 4 : 8)) break;
           assignTraffic(car, pos.x, pos.z, 68, 285);
@@ -33372,7 +33521,16 @@ export function createGame(
             if (groundY >= (c.y ?? 0) - 0.8 && groundY <= (c.y ?? 0) + (c.h ?? 4) && Math.abs(c.x - pos.x) < c.r + 4 && Math.abs(c.z - pos.z) < c.r + 4) push(c.x, c.z, c.r);
           }
           for (const prop of knockablesNear(tile, pos.x, pos.z)) {
-            if (pos.y >= 0.85 || prop.state !== "up" || groundY > 4 || Math.abs(prop.x - pos.x) > 18 || Math.abs(prop.z - pos.z) > 18) continue;
+            if (pos.y >= 0.85 || prop.state === "taken" || groundY > 4 || Math.abs(prop.x - pos.x) > 18 || Math.abs(prop.z - pos.z) > 18) continue;
+            if (prop.state !== "up") {
+              // Down is not gone: the fallen shelter/pole/trunk blocks
+              // feet where it lies (a real jump still clears it).
+              for (const seg of fallenPropSegments(prop)) {
+                const c = closestOnSegment(pos.x, pos.z, seg.ax, seg.az, seg.bx, seg.bz);
+                if (c.dist < seg.r + 0.38) push(c.x, c.z, seg.r);
+              }
+              continue;
+            }
             if (prop.kind === "trash" || prop.kind === "cone") {
               const dx = prop.x - pos.x, dz = prop.z - pos.z, d = Math.hypot(dx, dz);
               if (d < 0.88 && d > 0.001 && speedNow > 0.65) {
@@ -33491,7 +33649,7 @@ export function createGame(
       for (const spot of parkedNear(tile, pos.x, pos.z)) {
         if (spot.extracted || groundY > 4) continue;
         const dist = Math.hypot(spot.x - pos.x, spot.z - pos.z);
-        if (dist < 6.2 && (!best || dist < best.dist) && !throughWall(spot.x, spot.z)) {
+        if (dist < vehicleEntryRange("parked") && (!best || dist < best.dist) && !throughWall(spot.x, spot.z)) {
           best = { kind: "parked", tile, spot, taxi: spot.taxi, dist };
         }
       }
@@ -33499,7 +33657,7 @@ export function createGame(
     for (const car of dynamicCars) {
       if (car.waterT != null || car.damage.dead || !sameLevel(car.y, groundY) || Math.hypot(car.vx, car.vz) > 3) continue;
       const dist = Math.hypot(car.x - pos.x, car.z - pos.z);
-      if (dist < (car.bus ? 8.5 : 6.2) && (!best || dist < best.dist) && !throughWall(car.x, car.z)) {
+      if (dist < vehicleEntryRange(car.bus ? "bus" : "dynamic") && (!best || dist < best.dist) && !throughWall(car.x, car.z)) {
         best = { kind: "dynamic", car, taxi: car.taxi, dist };
       }
     }
@@ -33513,7 +33671,7 @@ export function createGame(
     for (const car of trafficCars) {
       if (!car.route || takeover || car.damage.dead || !sameLevel(car.y, groundY)) continue;
       const dist = Math.hypot(car.x - pos.x, car.z - pos.z);
-      if (dist < 8.5 && (!best || dist < best.dist) && !throughWall(car.x, car.z)) {
+      if (dist < vehicleEntryRange("traffic") && (!best || dist < best.dist) && !throughWall(car.x, car.z)) {
         best = { kind: "traffic", car, taxi: car.taxi, dist };
       }
     }
@@ -33543,11 +33701,18 @@ export function createGame(
     // Same level, not merely valid: on a narrow bridge walkway the old
     // 2.4 m car-door spots were over the railing and the road below
     // could answer within the continuity window.
-    const found = spots.flatMap(([x, z]) => {
+    // The curb first when one is in reach: door spots, then a step
+    // farther each side, preferring ground that is not a travel lane.
+    // Decks keep the strict door spots — a bridge railing is not a curb.
+    const curbSpots = car.y <= 4 && !car.vehicleType
+      ? [-4.6, 4.6, -3.4, 3.4].map((side) => [car.x + rx * side, car.z + rz * side] as [number, number])
+      : [];
+    const candidates = [...spots, ...curbSpots].flatMap(([x, z]) => {
       if (!loadedAt(x, z) || (car.y <= 4 && buildingAt(x, z))) return [];
       const surface = sameLevelSurface(x, z, car.y);
-      return surface ? [{ x, z, y: surface.y }] : [];
-    })[0];
+      return surface ? [{ x, z, y: surface.y, road: !!surface.seg && !PED_CLASSES.has(surface.seg.cls) }] : [];
+    });
+    const found = (car.y <= 4 ? candidates.find((c) => !c.road) : undefined) ?? candidates[0];
     pos.x = found?.x ?? car.x; pos.z = found?.z ?? car.z; pos.y = 0; vy = 0;
     groundY = found?.y ?? car.y;
     facing = car.rot;
@@ -36232,9 +36397,14 @@ export function createGame(
       if (!disposed && generation === teleportGeneration) placePlayer(airport.x, airport.z);
     });
   };
-  const updateFlight = (dt: number) => {
+  const updateFlight = (rawDt: number) => {
     const f = flightState;
     if (!f) return;
+    // Scripted phases keep near-real time on slow frames: a capped
+    // physics step made takeoff and the instructor handover take
+    // minutes on a struggling machine. Controls/envelope unchanged.
+    const dt = f.phase === "takeoff" || f.phase === "final" || f.phase === "rollout"
+      ? Math.min(0.12, Math.max(rawDt, clockDt)) : rawDt;
     scanFlightObstacles();
     f.warnT -= dt; f.sayT -= dt;
     const frame = runwayFrame(f.runway, f.from);
@@ -36518,6 +36688,37 @@ export function createGame(
     return nearestCar() != null;
   };
   const placePlayer = (x: number, z: number, nextCamYaw?: number, knownY?: number) => {
+    const farMove = teleportCleanupNeeded(Math.hypot(x - pos.x, z - pos.z));
+    if (farMove) {
+      lastTeleportAt = gameplayTime;
+      // A new neighborhood arrives clean. The fare assigned in
+      // Midtown used to still be running on the Brooklyn Bridge, a
+      // delivery beacon pointed across boroughs, and the old
+      // borough's buses, riders and traffic stood in the new streets
+      // until their pools noticed. Work ends here, plainly, with no
+      // pay and no penalty; pools far from the destination retire
+      // now and re-form around it.
+      if (fareState || deliveryState)
+        say("Quick travel ends the job in progress — no pay, no penalty. New work is all around you here.", 4);
+      clearFare();
+      if (deliveryState?.kind === "ghost") clearGhostFigure();
+      deliveryState = null; deliveryBeacon.visible = false;
+      beacon.visible = false;
+      for (let i = buses.length - 1; i >= 0; i--) {
+        const bus = buses[i] as TransitVehicle;
+        if (Math.hypot(bus.group.position.x - x, bus.group.position.z - z) > 650) {
+          disposeGroup(bus.group); buses.splice(i, 1);
+        }
+      }
+      for (const car of trafficCars)
+        if (Math.hypot(car.x - x, car.z - z) > 450) car.route = null;
+      for (const riders of [cyclists, motoTraffic])
+        for (let i = riders.length - 1; i >= 0; i--) {
+          const r = riders[i] as typeof riders[number];
+          if (Math.hypot(r.g.position.x - x, r.g.position.z - z) > 450) { disposeGroup(r.g); riders.splice(i, 1); }
+        }
+      busPoolTimer = 0; densityTimer = 9; trafficTimer = 9;
+    }
     if (pendingInterior) { window.clearTimeout(pendingInterior); pendingInterior = 0; }
     takeover = null;
     // A ride never outvotes a teleport. The Cyclone and Wonder Wheel
@@ -37109,7 +37310,7 @@ export function createGame(
     sendHud();
   };
   const GAME_KEYS = new Set([
-    "KeyW", "KeyA", "KeyS", "KeyD", "KeyF", "KeyR", "KeyJ", "KeyK", "KeyG", "KeyT", "KeyH", "KeyM", "KeyP", "Enter", "Space",
+    "KeyW", "KeyA", "KeyS", "KeyD", "KeyF", "KeyR", "KeyJ", "KeyK", "KeyG", "KeyT", "KeyH", "KeyN", "KeyP", "Enter", "Space",
     "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ShiftLeft", "ShiftRight",
   ]);
   const onKeyDown = (e: KeyboardEvent) => {
@@ -37159,16 +37360,22 @@ export function createGame(
       else if (e.code === "KeyG") useItem();
       else if (e.code === "KeyT") throwItem();
       else if (e.code === "KeyH") horn();
-      else if (e.code === "KeyM") cycleRadio();
+      else if (e.code === "KeyN") cycleRadio(); // M is the map, as the minimap hint says; the shell owns it
       else if (e.code === "KeyP") pickupNearestItem();
     }
     // Held means held. A 380 ms grace after every keydown kept the
     // player walking after the key came up, which compounded with the
     // train-camera frame into controls that felt possessed.
-    if (GAME_KEYS.has(e.code) || e.code === "KeyQ" || e.code === "KeyE") keys.add(e.code);
+    if (GAME_KEYS.has(e.code) || e.code === "KeyQ" || e.code === "KeyE") {
+      keys.add(e.code);
+      // A tap inside one slow frame still registers (stabilize.ts):
+      // keydown and keyup could both land between frames at low fps
+      // and the step never happened.
+      keyUntil.set(e.code, performance.now() + TAP_BUFFER_MS);
+    }
     if (started) audio.unlock();
   };
-  const onKeyUp = (e: KeyboardEvent) => { keys.delete(e.code); keyUntil.delete(e.code); };
+  const onKeyUp = (e: KeyboardEvent) => { keys.delete(e.code); }; // the tap buffer expires on its own
   window.addEventListener("keydown", onKeyDown);
   window.addEventListener("keyup", onKeyUp);
   /** Canvas pointers only: the joystick, buttons and panels are separate
@@ -37316,7 +37523,13 @@ export function createGame(
    * light, fog and sky, so nothing repaints canvases as minutes pass. */
   const applyLive = () => {
     sceneHour = newYorkClock().hour;
-    const { elevation, azimuth } = solarPosition();
+    applySolar();
+  };
+  /** The real sun for the scene hour — Live's now, or Custom's exact
+   * chosen time today. One lighting path, so a slider hour can never
+   * drift from what Live would have shown then. */
+  const applySolar = () => {
+    const { elevation, azimuth } = solarPosition(sceneHour);
     liveElevation = elevation;
     const lit = elevation < 7;
     const glow = THREE.MathUtils.clamp((8 - elevation) / 10, 0, 1);
@@ -37379,10 +37592,16 @@ export function createGame(
     void wet; // precipitation belongs to seasonState(), so Autumn never snows
     shadowDirty = true;
   };
-  const setMode = (next: TimeMode) => {
+  const setMode = (next: TimeMode, hour?: number) => {
     timeMode = next;
     liveTimer = 0;
     if (next === "live") { applyLive(); return; }
+    if (next === "custom") {
+      if (hour != null && Number.isFinite(hour)) customHour = ((hour % 24) + 24) % 24;
+      sceneHour = customHour;
+      applySolar();
+      return;
+    }
     sceneHour = MODE_SCENE_HOUR[next];
     liveElevation = next === "day" ? 42 : -2;
     applyMaterials(next, next === "dusk", 1);
@@ -37393,13 +37612,13 @@ export function createGame(
     stars.visible = next === "dusk";
     if (next === "dusk") {
       scene.fog = new THREE.Fog(0x353c60, 150, LOAD_RADIUS + 190);
-      hemi.color.set(0x9db1dd); hemi.groundColor.set(0x4a4152); hemi.intensity = 1.08; sun.shadow.intensity = 0.55;
+      hemi.color.set(0xaebde4); hemi.groundColor.set(0x5a5062); hemi.intensity = 1.22; sun.shadow.intensity = 0.5;
       sun.color.set(0xffb98a); sun.intensity = 1.78;
       fill.intensity = 0.27;
       groundMat.color.set(0x9aa0ab); riverMat.color.set(0x5d748c);
       shared.lampHeads.emissiveIntensity = 2.4;
-      renderer.toneMappingExposure = 1.16;
-      shared.lampPool.opacity = 0.6;
+      renderer.toneMappingExposure = 1.24;
+      shared.lampPool.opacity = 0.72;
     } else {
       scene.fog = new THREE.Fog(0xb9c9da, 220, LOAD_RADIUS + 210);
       hemi.color.set(0xcfe2f5); hemi.groundColor.set(0x8a8578); hemi.intensity = 1.32; sun.shadow.intensity = 0.38;
@@ -37481,6 +37700,10 @@ export function createGame(
       fare: fareState ? { phase: fareState.phase, label: fareState.label, seconds: Math.max(0, fareState.seconds), dist: Math.hypot(fareState.x - pos.x, fareState.z - pos.z), x: fareState.x, z: fareState.z }
         : deliveryState ? { phase: "delivery" as const, label: `${deliveryState.label} · $${deliveryState.pay}`, seconds: Math.max(0, deliveryState.seconds), dist: Math.hypot(deliveryState.x - pos.x, deliveryState.z - pos.z), x: deliveryState.x, z: deliveryState.z } : null,
       swimming, swimEnergy, sickSeconds: Math.ceil(impairment.sickT), cleanliness: cleanliness(),
+      buzz: impairmentLevel() > 0.12
+        ? impairment.weed >= impairment.alcohol && impairment.weed > 0.12 ? "High — soft edges, slow feet"
+        : impairment.alcohol > 0.12 ? "Drunk — the street sways" : "Buzzed"
+        : null,
       controls: {
         move: !downState && !climbState && ballparkMoment?.kind !== "bases" && (!driving || !!flightState) && !wheelRide && transitState?.kind !== "tram" && cycloneRide?.phase !== "riding" && cycloneRide?.phase !== "boarding",
         fight: !downState && !driving && !flightState && !parachuteState && !cycloneRide && !wheelRide,
@@ -37523,6 +37746,7 @@ export function createGame(
       if (pendingResize) applyResize(); // this frame renders, so the cleared buffer is never presented
       intervalMs = now - last;
       const dt = Math.min(0.05, Math.max(0.001, intervalMs / 1000));
+      clockDt = clockStepS(intervalMs);
       last = now;
       elapsed += dt;
       impairment.alcohol = Math.max(0, impairment.alcohol - dt / 240);
@@ -38351,7 +38575,7 @@ export function createGame(
         renderer.setClearColor(under ? 0x191611 : 0x000000);
         for (const tile of tiles.values()) tile.group.visible = !under;
         for (const held of aerialTiles.values()) held.group.visible = !under;
-        sky.visible = !under; river.visible = !under; ground.visible = !under;
+        sky.visible = !under; river.visible = !under; ground.visible = !under; shoreGroup.visible = !under;
         if (under) stars.visible = false;
         for (const mesh of pedPartMeshes) mesh.visible = !under;
         trafficRender.group.visible = !under;
@@ -38579,7 +38803,7 @@ export function createGame(
       passport: next.passport ? { ...next.passport } : undefined,
       ghosts: next.ghosts ? Object.fromEntries(Object.entries(next.ghosts).map(([k, v]) => [k, { seconds: v.seconds, path: [...v.path] }])) : undefined,
     }; restoreOutfit(); refreshHeld(); sendHud(); },
-    clearTransientEvents: () => { clearTransientEvents(); sendHud(); },
+    clearTransientEvents: () => { clearTransientEvents(); restoreStreetFurniture(); sendHud(); },
     dismissNotice: (text) => {
       // Exact match only: closing a building card must never erase a
       // newer notice the player has not seen yet.

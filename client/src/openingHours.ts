@@ -45,10 +45,14 @@ export interface OpeningClock {
  * weekday, never a holiday, with the real month/day kept so seasonal
  * hours still know what time of year it is. */
 export function sceneOpeningClock(
-  mode: "day" | "dusk" | "live",
+  mode: "day" | "dusk" | "live" | "custom",
   live: OpeningClock,
+  customHour = 12,
 ): OpeningClock {
   if (mode === "live") return live;
+  // An exact time is today at that time: real weekday, date and
+  // holiday, only the hour chosen — Sunday closures stay Sunday's.
+  if (mode === "custom") return { ...live, hour: ((customHour % 24) + 24) % 24 };
   return {
     hour: MODE_SCENE_HOUR[mode],
     weekday: MODE_WEEKDAY,

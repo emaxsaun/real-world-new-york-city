@@ -2845,10 +2845,10 @@ export type EntranceLight = "day" | "dusk" | "night";
  * hours; Live follows the real sun — day above 7 degrees, the blue
  * hour down to -3, night below that. */
 export function entranceLightMode(
-  timeMode: "day" | "dusk" | "live",
+  timeMode: "day" | "dusk" | "live" | "custom",
   liveElevation: number,
 ): EntranceLight {
-  if (timeMode !== "live") return timeMode;
+  if (timeMode === "day" || timeMode === "dusk") return timeMode;
   return liveElevation > 7 ? "day" : liveElevation > -3 ? "dusk" : "night";
 }
 

@@ -1588,5 +1588,117 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     softeeNextCustomerDelay(Number.NaN) > 0);
 }
 
+{
+  const st = await import("../client/src/stabilize");
+  const { SHORELINE } = await import("../client/src/shoreline");
+  check("far moves clean up, short hops keep work", st.teleportCleanupNeeded(5000) && !st.teleportCleanupNeeded(120));
+  check("streaming counter excludes dead and backing-off tiles",
+    st.streamingWorkCounts({ desired: true, badStrikes: 0, retryInMs: 0 }) &&
+    !st.streamingWorkCounts({ desired: true, badStrikes: 3, retryInMs: 0 }) &&
+    !st.streamingWorkCounts({ desired: true, badStrikes: 0, retryInMs: 9000 }) &&
+    !st.streamingWorkCounts({ desired: false, badStrikes: 0, retryInMs: 0 }));
+  check("every borough spawn is land, the harbor is not",
+    [[0,0],[11841,1293],[17488,12991],[0,20204],[-7980,12629],[13746,19706],[8061,-10456],[4657,-1560],[14172,-827]]
+      .every(([x=0,z=0]) => st.onMappedLand(x, z, SHORELINE)) &&
+    [[-2200,0],[-4000,10000],[12000,16000],[0,22500]].every(([x=0,z=0]) => !st.onMappedLand(x, z, SHORELINE)));
+  check("pickup clock waits for the cab, dropoff always runs",
+    !st.fareClockRuns({ phase: "pickup", movedM: 2, waitedS: 3 }) &&
+    st.fareClockRuns({ phase: "pickup", movedM: 30, waitedS: 3 }) &&
+    st.fareClockRuns({ phase: "dropoff", movedM: 0, waitedS: 0 }));
+  check("mission clocks keep real time, capped", st.clockStepS(300) === 0.3 && st.clockStepS(60000) <= 0.5);
+  const hoods = [{ name: "Midtown", x: 695, z: 591 }, { name: "Coney Island", x: -628, z: 20204 }, { name: "Harlem", x: 3376, z: -5550 }];
+  check("Times Square stamps Midtown, the Cyclone stamps Coney, open water stamps nothing",
+    st.passportHood(hoods, 0, 0)?.name === "Midtown" &&
+    st.passportHood(hoods, 657, 20420)?.name === "Coney Island" &&
+    st.passportHood(hoods, -4000, 10000) === null);
+  check("landmark fuzzy rejects tenants, keeps the place",
+    !st.landmarkFuzzyOk("bryant park restaurant", "restaurant") &&
+    !st.landmarkFuzzyOk("central park hostel", "hostel") &&
+    st.landmarkFuzzyOk("bryant park", "park"));
+  check("one landmark distance, never negative", st.landmarkEdgeDist(100, 140) === 0 && st.landmarkEdgeDist(500, 140) === 360);
+  check("teleport arrivals cannot farm landmark score", st.landmarkScore(3) < st.landmarkScore(600));
+  check("ordinary bumps survive, highway crashes hurt",
+    st.impactDamage(2.5) === 0 && st.impactDamage(6) < 0.2 && st.impactDamage(25) > 0.55);
+  {
+    let billed = 0, at = 0;
+    for (let i = 0; i < 6; i++) { const r = st.incidentDamage(0.5, i === 0 ? Infinity : 100, billed); billed = r.billed; at += r.allowed; }
+    check("one crash billed once however many contacts report it", at <= 0.58 + 1e-9 &&
+      st.incidentDamage(0.5, 5000, billed).allowed > 0.3);
+  }
+  check("crash health only for serious hits", st.crashHealthLoss(0.3) === 0 && st.crashHealthLoss(0.95) > 8);
+  check("nobody alive, no arrest; low health subdues faster",
+    !st.arrestDecision({ aliveOfficerClose: false, boxedByCar: true, driving: false, speed: 0, health: 30, wanted: 3 }).can &&
+    st.arrestDecision({ aliveOfficerClose: true, boxedByCar: false, driving: false, speed: 0, health: 100, wanted: 1 }).can &&
+    st.arrestDecision({ aliveOfficerClose: true, boxedByCar: false, driving: false, speed: 0, health: 20, wanted: 3 }).seconds <
+    st.arrestDecision({ aliveOfficerClose: true, boxedByCar: false, driving: false, speed: 0, health: 100, wanted: 1 }).seconds &&
+    !st.arrestDecision({ aliveOfficerClose: true, boxedByCar: false, driving: false, speed: 6, health: 100, wanted: 1 }).can);
+  check("buses creep out of deadlock, never through the player",
+    st.busBlockedAction({ blockedS: 20, mine: false, nearStop: false, playerBlock: false }) === "creep" &&
+    st.busBlockedAction({ blockedS: 20, mine: true, nearStop: true, playerBlock: true }) === "wait" &&
+    st.busBlockedAction({ blockedS: 2, mine: true, nearStop: true, playerBlock: false }) === "wait");
+  check("earn target holds while standing still",
+    st.earnCacheHolds({ ageS: 60, movedM: 3, targetDist: 150 }) &&
+    !st.earnCacheHolds({ ageS: 60, movedM: 300, targetDist: 150 }));
+  check("banks and laundromats are never libraries",
+    st.interiorKindFix("credit_union", "x") === "bank" && st.interiorKindFix("laundromat", "x") === "laundry");
+  check("map paints water blue, parks green, unknowns nothing",
+    !!st.mapAreaColor("water") && st.mapAreaColor("water") !== st.mapAreaColor("park") && st.mapAreaColor("mystery") === null);
+  check("2am winter is sparse, rush hour is not", st.crowdTimeScale(2, "winter") < 0.45 && st.crowdTimeScale(8, "summer") > 1);
+  check("no entering cars from across the street", st.vehicleEntryRange("traffic") < 8 && st.vehicleEntryRange("parked") < 6);
+  check("scale bar and grammar", st.mapScaleBar(20000).metres > 0 && st.countOf(1, "area", "areas") === "1 area");
+  check("the clock lives outside the pill: fixed scene hours, real live label",
+    st.sceneClockLabel("day", "9:41 AM") === "3:30 PM" &&
+    st.sceneClockLabel("dusk", "9:41 AM") === "6:42 PM" &&
+    st.sceneClockLabel("live", "9:41 AM") === "9:41 AM");
+  {
+    const core = { minX: 0, maxX: 600, minZ: 0, maxZ: 600 };
+    const terminal = { minX: 100, maxX: 1100, minZ: 200, maxZ: 420 };
+    check("a terminal past its tile core still owns its wall, open ground does not",
+      st.tileReachesPoint(core, terminal, 1000, 300, 230) &&
+      st.tileReachesPoint(core, terminal, 300, 300, 230) &&
+      !st.tileReachesPoint(core, terminal, 1000, 1200, 230) &&
+      !st.tileReachesPoint(core, null, 1000, 300, 230));
+  }
+  {
+    const shelter = { kind: "bus_stop", state: "down", height: 2.9, angle: 1.42,
+      fallX: 1, fallZ: 0, slideX: 0.5, slideZ: 0,
+      colliders: [{ x: 0, z: -2.3, r: 0.2 }, { x: 0, z: 0, r: 0.2 }, { x: 0, z: 2.3, r: 0.2 }] };
+    const segs = st.fallenPropSegments(shelter);
+    check("a downed shelter blocks feet where it lies, litter stays step-over-able",
+      segs.length === 3 && segs.every((q) => q.bx - q.ax > 2 && q.ax === 0.5) &&
+      st.fallenPropSegments({ ...shelter, state: "up" }).length === 0 &&
+      st.fallenPropSegments({ ...shelter, kind: "cone", height: 0.7 }).length === 0);
+  }
+  check("ambient traffic cannot topple furniture, the player still can",
+    !st.propBreakAllowed("traffic", false) &&
+    st.propBreakAllowed("dynamic", false) && st.propBreakAllowed("traffic", true));  check("exact time reads 12-hour, ends included, and starts where Live is",
+    st.exactTimeLabel(0) === "12:00 AM" && st.exactTimeLabel(450) === "7:30 AM" &&
+    st.exactTimeLabel(720) === "12:00 PM" && st.exactTimeLabel(1439) === "11:59 PM" &&
+    st.sceneClockLabel("custom", "9:41 AM", 1410) === "11:30 PM" &&
+    st.clockLabelMinutes("5:44 PM") === 1064 && st.clockLabelMinutes("12:05 AM") === 5);
+  {
+    const oh = await import("../client/src/openingHours");
+    const sunday = { hour: 17, weekday: 6, month: 12, day: 20, holiday: false };
+    check("custom is today at that hour; Day keeps its representative weekday",
+      oh.sceneOpeningClock("custom", sunday, 23.5).hour === 23.5 &&
+      oh.sceneOpeningClock("custom", sunday, 23.5).weekday === 6 &&
+      oh.sceneOpeningClock("day", sunday).weekday === 2 &&
+      oh.defaultHoursState("bank", oh.sceneOpeningClock("custom", sunday, 23.5)).state === "closed");
+  }
+}
+
+{
+  const { stickySectionScrollTop } = await import("../client/src/hudLayers");
+  // A section 900 px into the panel under a two-row pill header, the
+  // same section under a three-row phone header, and one near the top:
+  // the heading always lands below the pinned pills, never under them,
+  // and the panel is never asked to scroll above its own top.
+  check("section jumps land below the pinned pills however they wrap",
+    stickySectionScrollTop({ scrollTop: 0, targetTop: 1000, scrollerTop: 100, headerHeight: 140 }) === 752 &&
+    stickySectionScrollTop({ scrollTop: 0, targetTop: 1000, scrollerTop: 100, headerHeight: 178 }) === 714 &&
+    stickySectionScrollTop({ scrollTop: 600, targetTop: 300, scrollerTop: 100, headerHeight: 140 }) === 652 &&
+    stickySectionScrollTop({ scrollTop: 0, targetTop: 180, scrollerTop: 100, headerHeight: 140 }) === 0);
+}
+
 clearInterval(keepAlive);
 console.log(`guards.check: ${checks} checks passed`);

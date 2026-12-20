@@ -162,3 +162,22 @@ export function missionArrowDeg(heading: number, dx: number, dz: number): number
   const rightX = Math.cos(heading), rightZ = -Math.sin(heading);
   return Math.atan2(dx * rightX + dz * rightZ, dx * forwardX + dz * forwardZ) * 180 / Math.PI;
 }
+
+/** Where a scrolling panel must stop for a section heading to sit just
+ * below its pinned header, never underneath it. The header's real
+ * height is measured at tap time rather than guessed in CSS, because
+ * the section pills wrap to more rows on a narrow phone than on a
+ * desktop — a fixed scroll margin that clears one hides the heading
+ * under the other. The result never asks the panel to scroll above
+ * its own top; the browser clamps the far end itself. */
+export function stickySectionScrollTop(input: {
+  scrollTop: number;
+  targetTop: number;
+  scrollerTop: number;
+  headerHeight: number;
+  gap?: number;
+}): number {
+  const gap = input.gap ?? 8;
+  return Math.max(0,
+    input.scrollTop + (input.targetTop - input.scrollerTop) - input.headerHeight - gap);
+}

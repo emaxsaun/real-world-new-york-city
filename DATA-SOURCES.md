@@ -34,6 +34,13 @@ which, and who to thank. The same credits render in the game's info panel.
   (CDLA-Permissive-2.0, Apache-2.0, CC0-1.0).
 - **City map geography** (`client/src/citymap.ts`) — OpenStreetMap motorway
   through secondary roads and named parks, simplified.
+- **NYC Department of City Planning Borough Boundaries** (NYC Open Data
+  `gthc-hcne`, water areas excluded, fetched 2026-12-20) — the real
+  shoreline (`client/src/shoreline.ts`), projected into the world's meter
+  space and simplified to about 28 m, islets under two hectares dropped;
+  Liberty Island and Fort Lee keep their earlier OpenStreetMap extracts.
+  The map paints it and the 3D world lays neutral ground on it under
+  every tile, so land that has not streamed yet never reads as open water.
 
 ## Live feeds (runtime, cached, key-free)
 
