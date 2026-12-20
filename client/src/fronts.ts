@@ -195,3 +195,54 @@ export function furnitureCoversPhotoFront(
   return Math.abs(along) < front.halfWidth + width / 2 + 0.5 &&
     out > -0.5 && out < 9.5;
 }
+
+/** Times Square advertising screens: who may carry one, and how big.
+ * The 2026-12-19 Dos Caminos screenshot had a 16 m-wide, 10 m-tall
+ * screen swallowing a low brick building over a restaurant entrance —
+ * every restaurant, cafe, bar, bank and pharmacy within 190 m of the
+ * spawn qualified, on any building 15 m tall, sized to two-thirds of
+ * whatever wall was nearest and allowed to poke past the roof. Real
+ * screens belong to flagship fronts on tall walls: theatres, hotels,
+ * department stores and the like, on the building the place actually
+ * occupies, sized to a fraction of that wall, clear of the storefront
+ * below and the roofline above. A restaurant's sign is its fascia. */
+const SCREEN_KINDS = new Set([
+  "theatre", "cinema", "hotel", "attraction", "department_store",
+  "clothes", "mall", "arts_centre", "nightclub",
+]);
+
+export interface TimesSquareScreenPlan { width: number; height: number; y: number }
+
+export function planTimesSquareScreen(input: {
+  kind: string;
+  buildingHeight: number;
+  edgeLength: number;
+  /** Metres from the place's mapped point to the candidate wall. */
+  placeToWall: number;
+  /** The place's mapped point lies inside the candidate building. */
+  hostContainsPlace: boolean;
+  /** 0..1 placement seed along the wall's available height. */
+  seed: number;
+}): TimesSquareScreenPlan | null {
+  const { kind, buildingHeight, edgeLength, placeToWall, hostContainsPlace } = input;
+  if (!SCREEN_KINDS.has(kind)) return null;
+  if (![buildingHeight, edgeLength, placeToWall].every(Number.isFinite)) return null;
+  if (buildingHeight < 24 || edgeLength < 12) return null;
+  // The screen is the place's own front, not a neighbour's wall the
+  // nearest-edge search happened to find within 42 m.
+  if (!hostContainsPlace && placeToWall > 6) return null;
+  let width = Math.min(12, Math.max(6, edgeLength * 0.5), buildingHeight * 0.55);
+  let height = width * 0.56;
+  const maxHeight = buildingHeight * 0.32;
+  if (height > maxHeight) {
+    height = maxHeight;
+    width = height / 0.56;
+  }
+  if (width < 5 || height < 2.8) return null;
+  const bottom = 9; // clear of storefront, fascia and marquee
+  const top = buildingHeight - 1.5; // clear of the roofline
+  if (top - bottom < height) return null;
+  const seed = Number.isFinite(input.seed) ? Math.max(0, Math.min(1, input.seed)) : 0.5;
+  const y = bottom + height / 2 + seed * (top - bottom - height);
+  return { width, height, y };
+}

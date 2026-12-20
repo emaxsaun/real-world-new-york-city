@@ -50,7 +50,7 @@ type RescueSchema,
 } from "./guards";
 import { knownPlace, nearestKnownPlaces, type KnownPlace } from "./places";
 import * as schema from "./schema";
-import { getLiveCityData, getSanitationAt } from "./live";
+import { getLiveCityData, lookupSanitation } from "./live";
 import { rideQuote } from "./rides";
 import { dropTileAnswer } from "./tileAnswers";
 import { getBuildingRecord } from "./building";
@@ -112,7 +112,7 @@ function regionTiles(): { tx: number; tz: number }[] {
  * margin elevation needs, bridge pylons no longer extruded as office
  * buildings across their own decks, pier/boardwalk ways at grade, and the
  * unnamed footway connectors that land bridge walkways. */
-const TILE_VERSION = 19; // v19 an open dry ring whose closing chord misses the tile core keeps its ground (a big park relation's mid-park tiles), open water still drops whole; v18 Commons evidence as traits only, no photograph ever mapped onto a facade
+const TILE_VERSION = 20; // v20 aerodrome/apron/industrial/terminal ground areas claim their land (JFK, St. George read as harbor); v19 an open dry ring whose closing chord misses the tile core keeps its ground (a big park relation's mid-park tiles), open water still drops whole; v18 Commons evidence as traits only, no photograph ever mapped onto a facade
 /** Where the player steps in: the Broadway pedestrian plaza. */
 const SPAWN = { lat: 40.7587, lon: -73.98535 };
 const SPAWN_TILE = { tx: 0, tz: 0 };
@@ -581,7 +581,11 @@ export const Actions = {
     async handler(_ctx, args) {
       // Its own small action so crossing a 25 m cell refreshes the
       // schedule alone, never the whole live-city bundle.
-      return { sanitation: await getSanitationAt(args.x, args.z) };
+      // A failed lookup is an error, not a null: null means "no polygon
+      // here" and the client keeps it for 20 minutes.
+      const answer = await lookupSanitation(args.x, args.z);
+      if (!answer.ok) throw new Error("The DSNY schedule did not answer.");
+      return { sanitation: answer.value };
     },
   }),
 
@@ -1262,6 +1266,15 @@ async function fetchOverpass(
     `way["building:part"](${b});` +
     `relation["building"](${b});` +
     `relation["building:part"](${b});` +
+    // Area relations too: a big park/airfield mapped as a multipolygon
+    // (Van Cortlandt, JFK) arrived as untagged member ways when only
+    // building relations were asked for, and its ground read as harbor.
+    `relation["leisure"](${b});` +
+    `relation["landuse"](${b});` +
+    `relation["natural"](${b});` +
+    `relation["aeroway"](${b});` +
+    `relation["amenity"~"^(parking|fountain|ferry_terminal|bus_station)$"](${b});` +
+    `relation["tourism"~"^(zoo|aquarium|theme_park)$"](${b});` +
     `way["highway"~"^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|residential|living_street|pedestrian|unclassified|service|footway|cycleway|path|steps)$"](${b});` +
     `node["name"]["amenity"](${b});` +
     `node["name"]["shop"](${b});` +
@@ -1288,12 +1301,14 @@ async function fetchOverpass(
     `node["natural"~"^(rock|stone|peak|spring)$"](${b});` +
     `node["leisure"~"^(picnic_table|firepit)$"](${b});` +
     `way["leisure"~"^(park|garden|pitch|playground|recreation_ground|stadium|golf_course|nature_reserve|dog_park|swimming_pool|track|ice_rink|miniature_golf|sports_centre|water_park|beach_resort)$"](${b});` +
-    `way["landuse"~"^(grass|forest|meadow|cemetery|recreation_ground|reservoir|basin|flowerbed|village_green|orchard|vineyard)$"](${b});` +
+    `way["landuse"~"^(grass|forest|meadow|cemetery|recreation_ground|reservoir|basin|flowerbed|village_green|orchard|vineyard|industrial|commercial|retail|railway|construction|brownfield|greenfield|military|port|depot)$"](${b});` +
     `way["natural"~"^(water|wood|grassland|beach|sand|wetland|scrub|heath|bare_rock|rock|stone)$"](${b});` +
     `way["tourism"~"^(zoo|aquarium|theme_park)$"](${b});` +
     `way["amenity"="fountain"](${b});` +
     `way["amenity"="parking"](${b});` +
-    `way["aeroway"~"^(runway|taxiway)$"](${b});` +
+    `way["aeroway"~"^(runway|taxiway|aerodrome|apron|helipad)$"](${b});` +
+    `way["amenity"~"^(ferry_terminal|bus_station)$"](${b});` +
+    `way["leisure"="common"](${b});` +
     `way["name"]["tourism"](${b});` +
     `way["name"]["historic"](${b});` +
     `way["name"]["man_made"~"^(bridge|lighthouse|tower)$"](${b});` +
@@ -1586,8 +1601,17 @@ function areaKind(tags: Record<string, string>): string | null {
       tags.landuse === "village_green" || tags.natural === "grassland") return "lawn";
   if (["zoo","aquarium","theme_park"].includes(tags.tourism ?? "")) return tags.tourism ?? "park";
   if (tags.amenity === "parking" && !["underground", "multi-storey", "rooftop", "covered"].includes(tags.parking ?? "")) return "parking";
-  if (["park","recreation_ground","nature_reserve","beach_resort","sports_centre"].includes(tags.leisure ?? "") ||
+  if (["park","recreation_ground","nature_reserve","beach_resort","sports_centre","common"].includes(tags.leisure ?? "") ||
       tags.landuse === "recreation_ground" || tags.landuse === "vineyard") return "park";
+  // Ground that is plainly land but was never fetched, so the client
+  // read it as harbor: the airfield itself and its aprons (JFK's
+  // runways stood in navy water), industrial/rail/port land, and
+  // terminal grounds (St. George). Drawn as concrete ground and
+  // claimed dry like a parking field.
+  if (tags.aeroway === "aerodrome" || tags.aeroway === "apron" || tags.aeroway === "helipad") return "apron";
+  if (["industrial","commercial","retail","railway","construction","brownfield","military","port","depot"].includes(tags.landuse ?? "") ||
+      tags.amenity === "ferry_terminal" || tags.amenity === "bus_station") return "ground";
+  if (tags.landuse === "greenfield") return "lawn";
   return null;
 }
 

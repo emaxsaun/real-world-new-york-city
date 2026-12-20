@@ -146,10 +146,27 @@ interface EspnEvent {
 /** The sanitation schedule for the 25 m cell containing (x, z),
  * queried at the cell centre so the cache key names exactly the
  * ground the answer describes. */
-export async function getSanitationAt(x: number, z: number) {
+type Sanitation = Awaited<ReturnType<typeof getSanitation>>;
+const NO_POLYGON = { none: true } as const;
+/** "No polygon covers this cell" is an answer; "DSNY did not answer" is
+ * not. The feed cache hands a failure back as null, the same value as a
+ * real no-polygon result, and the client keeps any answer for 20 minutes:
+ * a 30-second DSNY hiccup hid the sanitation line for that cell for 20
+ * minutes. A sentinel keeps the two apart through the cache. */
+export async function lookupSanitation(
+  x: number, z: number, load: (x: number, z: number) => Promise<Sanitation> = getSanitation,
+): Promise<{ ok: true; value: Sanitation } | { ok: false }> {
   const cell = sanitationCell(x, z);
-  return cached(`sanitation:${cell.x}:${cell.z}`, 20 * 60_000,
-    () => getSanitation(cell.x, cell.z));
+  const found: NonNullable<Sanitation> | typeof NO_POLYGON | null =
+    await cached<NonNullable<Sanitation> | typeof NO_POLYGON>(
+    `sanitation:${cell.x}:${cell.z}`, 20 * 60_000,
+    async () => (await load(cell.x, cell.z)) ?? NO_POLYGON);
+  if (found === null) return { ok: false };
+  return { ok: true, value: "none" in found ? null : found };
+}
+export async function getSanitationAt(x: number, z: number): Promise<Sanitation> {
+  const answer = await lookupSanitation(x, z);
+  return answer.ok ? answer.value : null;
 }
 
 export async function getLiveCityData(

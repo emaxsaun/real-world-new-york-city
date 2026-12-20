@@ -227,6 +227,30 @@ export const KNOWN_PLACES: KnownPlace[] = [
   { name: "Bay Ridge", detail: "Bay Ridge, Brooklyn", x: -3180, z: 14026, aliases: ["bay ridge"] }, // node 158919378
   { name: "Arthur Avenue", detail: "Belmont, the Bronx", x: 8061, z: -10456, aliases: ["arthur avenue"] }, // way 551652380
   {
+    // Bethesda Terrace, Central Park (40.7738, -73.9708 projected):
+    // "Bethesda Terrace, Central Park" found no exact match in the
+    // 2026-12-19 playtest and offered irrelevant suggestions.
+    name: "Bethesda Terrace",
+    detail: "Central Park, Manhattan",
+    x: 1240, z: -1759,
+    aliases: ["bethesda terrace", "bethesda fountain"],
+  },
+  {
+    // JFK Terminal 4 (40.6443, -73.7822 projected): the playtest's
+    // "JFK Airport Terminal 4" missed; only the full airport name hit.
+    name: "JFK Airport Terminal 4",
+    detail: "John F. Kennedy International Airport, Queens",
+    x: 17143, z: 12657,
+    aliases: ["jfk airport terminal 4", "jfk terminal 4", "terminal 4 jfk", "jfk airport", "jfk", "kennedy airport", "john f kennedy international airport"],
+  },
+  {
+    // Van Cortlandt Park center (40.8970, -73.8860 projected).
+    name: "Van Cortlandt Park",
+    detail: "The Bronx",
+    x: 8390, z: -15473,
+    aliases: ["van cortlandt park", "van cortlandt"],
+  },
+  {
     // way 5672284, Payson Avenue along the park's edge. The park's own
     // centroid has no mapped street or named trail within 240 m — the old
     // chip dropped the player in unmarked woods.
@@ -277,7 +301,7 @@ export function knownPlace(query: string): KnownPlace | null {
   // A query with a number in it is an address ("100 Prospect Park West",
   // "30 Hudson Yards"), not a landmark name — that is the geocoder's job,
   // and the fallback below still catches it if the geocoder comes up empty.
-  if (/\d/.test(query)) return null;
+  const hasDigit = /\d/.test(query);
   // Only the name before the first comma: what follows is where it sits
   // ("Unisphere, Flushing Meadows Corona Park", "St. George, Staten
   // Island"), not a head noun making it somewhere else.
@@ -285,6 +309,10 @@ export function knownPlace(query: string): KnownPlace | null {
   let best: { place: KnownPlace; len: number } | null = null;
   for (const place of KNOWN_PLACES) {
     for (const alias of place.aliases) {
+      // A numbered address is the geocoder's job — unless the alias
+      // itself carries the number ("JFK Terminal 4" is a place name,
+      // not an address).
+      if (hasDigit && !/\d/.test(alias)) continue;
       const a = normalize(alias);
       // "st george" normalizes to "street george" on both sides, so the
       // abbreviation expansion above stays consistent.

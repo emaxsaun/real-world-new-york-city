@@ -35,11 +35,24 @@ function shade(hex: string, f: number): string {
  * facades 512 wide — which quarters the texture memory while the drawing
  * code keeps its logical coordinates. game.ts pairs this with a hard tile
  * cap, cache eviction and smaller build slices. */
+const nav = typeof navigator !== "undefined"
+  ? navigator as Navigator & { deviceMemory?: number } : null;
+/** Budget Android (Moto G class): little RAM and/or few cores behind a
+ * coarse pointer. Chrome exposes deviceMemory in coarse buckets. */
+export const BUDGET_DEVICE =
+  typeof window !== "undefined" &&
+  window.matchMedia("(pointer: coarse)").matches &&
+  ((nav?.deviceMemory ?? 8) <= 4 || (nav?.hardwareConcurrency ?? 8) <= 4);
 export const COMPACT_DEVICE =
   typeof window !== "undefined" &&
-  (/iPhone|iPod/.test(navigator.userAgent) ||
+  (/iPhone|iPod|iPad/.test(navigator.userAgent) ||
+    // iPadOS reports as Macintosh; touch points give it away. The 9th-gen
+    // iPad (810 CSS px short side) used to miss the phone budget by
+    // 210 px and reload Times Square on desktop textures and tile caps.
+    (/Macintosh/.test(navigator.userAgent) && (nav?.maxTouchPoints ?? 0) > 1) ||
+    BUDGET_DEVICE ||
     (window.matchMedia("(pointer: coarse)").matches &&
-      Math.min(window.screen.width, window.screen.height) <= 600));
+      Math.min(window.screen.width, window.screen.height) <= 820));
 const TEXTURE_SCALE = COMPACT_DEVICE ? 0.5 : 1;
 
 function canvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -55,7 +68,7 @@ function toTexture(c: HTMLCanvasElement, repeat = true): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(c);
   if (repeat) tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = COMPACT_DEVICE ? 4 : 12; // enough to steady ground speckle without making every phone texture sample at desktop cost
+  tex.anisotropy = BUDGET_DEVICE ? 2 : COMPACT_DEVICE ? 4 : 12; // enough to steady ground speckle without making every phone texture sample at desktop cost
   return tex;
 }
 
@@ -2811,6 +2824,174 @@ export function carGlassTexture(): THREE.CanvasTexture {
   g.closePath(); g.fill();
   glassTex = toTexture(c);
   return glassTex;
+}
+
+/** The street seen through a doorway: sky, the buildings across, a
+ * lamp, a tree, sidewalk and curb. Interior shells sit inside solid
+ * footprints, so an honest opening would show the building's dark
+ * inside; this painted view stands just outside the glass instead, so
+ * a restaurant door, a hotel exit and the top of the subway stairs all
+ * read as the street waiting there, never a black box.
+ *
+ * The same street at three hours, because the entrance used to glow
+ * with noon at midnight (2026-12-20): Day is the bright painting,
+ * Dusk is the blue hour with the windows and lamp coming on, Night is
+ * what Live actually looks like after dark — dark sky, lit windows,
+ * lit shop glass, the lamp pooling on the sidewalk. One seed, so it
+ * is recognizably the same block in every light. */
+export type EntranceLight = "day" | "dusk" | "night";
+
+/** Which painted street an entrance shows: Day and Dusk are their own
+ * hours; Live follows the real sun — day above 7 degrees, the blue
+ * hour down to -3, night below that. */
+export function entranceLightMode(
+  timeMode: "day" | "dusk" | "live",
+  liveElevation: number,
+): EntranceLight {
+  if (timeMode !== "live") return timeMode;
+  return liveElevation > 7 ? "day" : liveElevation > -3 ? "dusk" : "night";
+}
+
+const STREET_VIEW_PALETTES: Record<EntranceLight, {
+  sky: [string, string, string];
+  fronts: string[];
+  frontShade: number;
+  litRatio: number;
+  darkWindow: string;
+  shopGlass: string;
+  tree: [string, string];
+  trunk: string;
+  lampGlow: number;
+  sidewalk: string;
+  curb: string;
+  asphalt: string;
+  stripe: string;
+  cab: string;
+}> = {
+  day: {
+    sky: ["#8fb6d9", "#c8d9e4", "#e8e2d2"],
+    fronts: ["#8a5a44", "#a89880", "#6e4a3a", "#97a3ad"],
+    frontShade: 1, litRatio: 0.3, darkWindow: "#33424f",
+    shopGlass: "#b9d2de", tree: ["#3d6b45", "#2f5a3a"], trunk: "#4a3a2c",
+    lampGlow: 0, sidewalk: "#b8b4aa", curb: "#8d8a82",
+    asphalt: "#3c4046", stripe: "rgba(240,240,235,0.85)", cab: "#e8a812",
+  },
+  dusk: {
+    sky: ["#2e3a68", "#7a5a72", "#d98a5c"],
+    fronts: ["#5d4038", "#6e6258", "#4c342c", "#5c6672"],
+    frontShade: 0.82, litRatio: 0.62, darkWindow: "#232c3d",
+    shopGlass: "#e8b96a", tree: ["#274433", "#1d3527"], trunk: "#33281e",
+    lampGlow: 0.55, sidewalk: "#7b766c", curb: "#5f5b54",
+    asphalt: "#2b2e36", stripe: "rgba(225,220,205,0.6)", cab: "#c98f1a",
+  },
+  night: {
+    sky: ["#0b1224", "#16233d", "#24334f"],
+    fronts: ["#3a2f33", "#454049", "#32282c", "#39424e"],
+    frontShade: 0.7, litRatio: 0.55, darkWindow: "#141c2a",
+    shopGlass: "#d9a84e", tree: ["#16281e", "#101f16"], trunk: "#241b14",
+    lampGlow: 1, sidewalk: "#4c5058", curb: "#3a3e45",
+    asphalt: "#1b1e25", stripe: "rgba(200,200,195,0.4)", cab: "#a87c1e",
+  },
+};
+
+const streetViewTex = new Map<EntranceLight, THREE.CanvasTexture>();
+export function streetViewTexture(light: EntranceLight = "day"): THREE.CanvasTexture {
+  const cached = streetViewTex.get(light);
+  if (cached) return cached;
+  const pal = STREET_VIEW_PALETTES[light];
+  const [c, g] = canvas(512, 640);
+  const rand = rng(4711);
+  const sky = g.createLinearGradient(0, 0, 0, 380);
+  sky.addColorStop(0, pal.sky[0]);
+  sky.addColorStop(0.65, pal.sky[1]);
+  sky.addColorStop(1, pal.sky[2]);
+  g.fillStyle = sky;
+  g.fillRect(0, 0, 512, 640);
+  if (light === "night") {
+    g.fillStyle = "rgba(230,238,255,0.8)";
+    for (let i = 0; i < 60; i++) g.fillRect(rand() * 512, rand() * 150, 2, 2);
+  }
+  // The far side of the street: brick and limestone fronts, lit windows.
+  const fronts: [number, number, number][] = [
+    [-10, 90, 150], [132, 46, 128], [252, 118, 142], [386, 64, 140],
+  ];
+  fronts.forEach(([x, top, w], fi) => {
+    g.fillStyle = shade(pal.fronts[fi] as string, pal.frontShade);
+    g.fillRect(x, top, w, 430 - top);
+    g.fillStyle = "rgba(0,0,0,0.22)";
+    g.fillRect(x, top, w, 10);
+    for (let wy = top + 26; wy < 400; wy += 42)
+      for (let wx = x + 14; wx < x + w - 18; wx += 34) {
+        g.fillStyle = rand() < pal.litRatio ? "#ffd98a" : pal.darkWindow;
+        g.fillRect(wx, wy, 18, 27);
+        g.fillStyle = "rgba(255,255,255,0.25)";
+        g.fillRect(wx, wy, 18, 4);
+      }
+    // Awnings and shop glass at the far sidewalk: daylight reflection
+    // by day, the lit interior spilling out after dark.
+    g.fillStyle = ["#2f5a3a", "#6e2230", "#24507f", "#39424a"][Math.floor(rand() * 4)] as string;
+    g.fillRect(x + 6, 398, w - 12, 16);
+    g.fillStyle = pal.shopGlass;
+    g.fillRect(x + 10, 416, w - 20, 30);
+    if (light !== "day") {
+      g.fillStyle = "rgba(60,40,20,0.55)";
+      for (let mx = x + 26; mx < x + w - 16; mx += 30) g.fillRect(mx, 416, 4, 30);
+    }
+  });
+  // A street tree and a lamp, the two things every block has.
+  g.fillStyle = pal.trunk;
+  g.fillRect(438, 330, 9, 150);
+  for (let i = 0; i < 26; i++) {
+    g.fillStyle = i % 2 ? pal.tree[0] : pal.tree[1];
+    g.beginPath();
+    g.arc(442 + (rand() - 0.5) * 110, 285 + (rand() - 0.5) * 90, 26 + rand() * 30, 0, Math.PI * 2);
+    g.fill();
+  }
+  g.fillStyle = "#2c3138";
+  g.fillRect(64, 250, 6, 230);
+  g.fillRect(64, 244, 44, 6);
+  if (pal.lampGlow > 0) {
+    const halo = g.createRadialGradient(112, 256, 4, 112, 256, 95);
+    halo.addColorStop(0, `rgba(255,220,150,${0.75 * pal.lampGlow})`);
+    halo.addColorStop(1, "rgba(255,220,150,0)");
+    g.fillStyle = halo;
+    g.beginPath();
+    g.arc(112, 256, 95, 0, Math.PI * 2);
+    g.fill();
+  }
+  g.fillStyle = "#ffe9b0";
+  g.beginPath();
+  g.arc(112, 256, 10, 0, Math.PI * 2);
+  g.fill();
+  // Sidewalk, curb, asphalt and a crosswalk stripe in the foreground.
+  g.fillStyle = pal.sidewalk;
+  g.fillRect(0, 446, 512, 92);
+  if (pal.lampGlow > 0) {
+    const pool = g.createRadialGradient(112, 500, 8, 112, 500, 150);
+    pool.addColorStop(0, `rgba(255,214,140,${0.4 * pal.lampGlow})`);
+    pool.addColorStop(1, "rgba(255,214,140,0)");
+    g.fillStyle = pool;
+    g.fillRect(0, 446, 512, 92);
+  }
+  g.strokeStyle = "rgba(70,66,60,0.55)";
+  g.lineWidth = 3;
+  for (const y of [478, 510]) { g.beginPath(); g.moveTo(0, y); g.lineTo(512, y); g.stroke(); }
+  for (let x = 40; x < 512; x += 118) { g.beginPath(); g.moveTo(x, 446); g.lineTo(x - 26, 538); g.stroke(); }
+  g.fillStyle = pal.curb;
+  g.fillRect(0, 538, 512, 14);
+  g.fillStyle = pal.asphalt;
+  g.fillRect(0, 552, 512, 88);
+  g.fillStyle = pal.stripe;
+  for (let x = 18; x < 512; x += 92) g.fillRect(x, 578, 54, 15);
+  // A parked cab's roofline at the curb, out of focus by flatness.
+  g.fillStyle = pal.cab;
+  g.fillRect(300, 500, 150, 34);
+  g.fillRect(330, 478, 86, 26);
+  g.fillStyle = "#22384a";
+  g.fillRect(340, 484, 66, 16);
+  const tex = toTexture(c);
+  streetViewTex.set(light, tex);
+  return tex;
 }
 
 /** White subway tile, a century of it: bevelled courses, grout, grime

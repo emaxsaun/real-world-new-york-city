@@ -29,7 +29,7 @@
 
 import * as THREE from "three";
 import { PHOTO_BUILDINGS, PHOTO_FACADES, PHOTO_HOST_BUILDINGS } from "./landmarks";
-import { fitPhotoFront, furnitureCoversPhotoFront, photoPixelsLookReal, screenCoversPhotoFront, shutterForKind, squareTextureCrop } from "./fronts";
+import { fitPhotoFront, furnitureCoversPhotoFront, photoPixelsLookReal, planTimesSquareScreen, screenCoversPhotoFront, shutterForKind, squareTextureCrop } from "./fronts";
 import {
   isVehicleBody,
   sameLevel,
@@ -41,7 +41,7 @@ import {
 } from "./surfaces";
 import { ISLAND_RING } from "./island";
 import { CITI_DOCKS } from "./citibike";
-import { BRIDGE_STRUCTURES, LANDMARK_ANCHORS, namedDeckHeight } from "./structures";
+import { BRIDGE_STRUCTURES, LANDMARK_ANCHORS, namedDeckHeight, outlineCoverage, outlineFate } from "./structures";
 import { SUBWAY_LINES, SUBWAY_STATIONS, type TransitDirection, type TransitRoute, type TransitStop } from "./transit";
 import { BUS_ROUTES } from "./buses";
 import { KNOWN_PLACES } from "../../server/src/places";
@@ -147,6 +147,15 @@ import {
   resetCameraTouch,
 } from "./touchCamera";
 import { addressedFrontageEligible, advanceBuild, deckDestinationMatches, gradeDestination, pairs, retryDelayMs, sanitizeTileData, shallowWaterArea, undergroundStationOutline, waterClass, wallHeight, type TravelDestination } from "./guards";
+import { areaLabel, cabBoardDecision, landmarkFraming } from "./placeLabels";
+import { interiorChainGroups, replacedInteriorGroups } from "./interiorStack";
+import { interactKeyDecision, orderPickerActions, outdoorVehicleAllowed, taxiDestinationDrivable } from "./hudLayers";
+import { FIRST_NAMES, buildFor, hairStyleFor, pronounsFor, scaleFor, type Presentation, type Pronouns } from "./people";
+import { MODE_SCENE_HOUR, defaultHoursState, evaluateOpeningHours, formatOpeningHours, sceneOpeningClock } from "./openingHours";
+import { findInteriorEntry } from "./interiorEntry";
+import {
+  SOFTEE_QUEUE_MAX, softeeCanServe, softeeNextCustomerDelay, softeeQueueSpot, softeeSale,
+} from "./softee";
 import {
 ATLAS_CAPACITY,
 ATLAS_COLS,
@@ -190,6 +199,8 @@ storefrontAtlas,
 stationFloorTexture,
 stairTreadTexture,
 storefrontMaterial,
+entranceLightMode,
+streetViewTexture,
 subwayTileTexture,
 trainInteriorTexture,
 trainSideTexture,
@@ -411,7 +422,7 @@ export interface HudUpdate {
   /** Honest responsiveness numbers for this session, shown in the info
    * panel: the worst single frame and the worst indivisible tile-build
    * step since play started, plus the quality tier in force. */
-  perf: { worstFrameMs: number; worstBuildStepMs: number; quality: number };
+  perf: { worstFrameMs: number; worstBuildStepMs: number; quality: number; seamQueries?: number; seamTilesScanned?: number; heapMB?: number };
   progress: PlayerProgress;
   notice: string | null;
   /** The game's own busted / down / drowned presentation, briefly. */
@@ -3862,6 +3873,8 @@ interface DynamicCar extends CarBodyBase {
   fallen?: number;
   /** An MTA bus taken into the dynamic pool, riders and all. */
   bus?: boolean; busRoute?: string;
+  /** The Mister Softee truck: drivable, and its window serves. */
+  softee?: boolean;
   busRiders?: { group: THREE.Group; u: number; v: number; homeU: number; homeV: number; seated: boolean; bumpT?: number; phase?: number; panic?: number }[];
   /** Seconds afloat/flooding once real water has the vehicle. */
   waterT?: number;
@@ -4225,7 +4238,19 @@ export function createGame(
   // store is about 10 MB of 4x samples even counted naively, less on a
   // tile-based iPhone GPU, against 12-17 MB for one dense tile's shopfront
   // atlas. Tiles and peaks are the memory bill; edges are not.
-  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+  // Budget Android (Moto G Play) refused the high-performance MSAA
+  // context outright and the game never started. Fall back to a plain
+  // context before giving up: a jagged city beats an error card.
+  const renderer = (() => {
+    try {
+      return new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    } catch {
+      return new THREE.WebGLRenderer({
+        antialias: false, powerPreference: "default",
+        failIfMajorPerformanceCaveat: false,
+      });
+    }
+  })();
   const gl = renderer.getContext();
   const debugInfo = gl.getExtension("WEBGL_debug_renderer_info");
   const gpuName = debugInfo ? String(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL)) : "";
@@ -4246,7 +4271,7 @@ export function createGame(
   // tab died of it. Every device gets a ceiling now.
   let MAX_TILES = phone || lowPower ? 4 : coarse ? 7 : 9;
   /** Session responsiveness, measured not asserted (see HudUpdate.perf). */
-  const perf = { worstFrameMs: 0, worstBuildStepMs: 0, quality: 0 };
+  const perf = { worstFrameMs: 0, worstBuildStepMs: 0, quality: 0, seamQueries: 0, seamTilesScanned: 0, heapMB: 0 };
   /** One generator step, timed: the indivisible unit a frame can be
    * blocked by, so its worst case is the number that matters. */
   const stepGen = (gen: Generator<void, TileRuntime, void>) => {
@@ -4265,7 +4290,14 @@ export function createGame(
   const desktopRatio = startArea > 0
     ? Math.min(2, Math.max(1.25, Math.sqrt(4_200_000 / startArea)))
     : 1.5;
-  let pixelRatio = lowPower ? 0.7 : Math.min(window.devicePixelRatio || 1, phone ? 1.0 : coarse ? 1.4 : desktopRatio);
+  let pixelRatio = lowPower ? 0.7 : Math.min(window.devicePixelRatio || 1, phone ? 1.0 : coarse ? 1.25 : desktopRatio);
+  // Backing-store ceiling: an iPad landscape pane at ratio 1.25 is
+  // ~1.4 M pixels before MSAA; cap compact/coarse near 1.05 M so the
+  // framebuffer never becomes the memory bill that reloads the page.
+  if (phone || coarse) {
+    const area = Math.max(1, (container.clientWidth || 1) * (container.clientHeight || 1));
+    pixelRatio = Math.min(pixelRatio, Math.max(0.7, Math.sqrt(1_050_000 / area)));
+  }
   /** Where the quality governor climbs back to when frames recover. A
    * context loss lowers it for good; ordinary slowness must not. */
   let pixelRatioHome = pixelRatio;
@@ -4430,7 +4462,16 @@ export function createGame(
       map: softCircleTexture(), transparent: true, opacity: 0.42, color: 0x8a6a3e,
       depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
     }),
+    // Contact grounding for everything the static shadow map cannot
+    // reach — and for low-power GPUs where it is off entirely, which
+    // is where the playtest saw trees, benches and people floating.
+    contactBlob: new THREE.MeshBasicMaterial({
+      map: blobShadowTexture(), transparent: true, opacity: 0.55,
+      depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -18,
+    }),
   };
+  const contactBlobGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+  contactBlobGeo.userData.shared = true;
   /** One traffic cone as a mesh, ground origin, shared geometry and
    * material so disposal sweeps leave both alone. */
   const makeTrafficCone = () => {
@@ -4758,8 +4799,35 @@ export function createGame(
   let timeMode: TimeMode = "dusk";
   /** Hour the scene is living: fixed for Day/Dusk, real New York for Live.
    * NPC routines and density read this one clock. */
-  let sceneHour = 18.7;
+  let sceneHour: number = MODE_SCENE_HOUR.dusk;
   let liveElevation = -4;
+  // The painted street outside every entrance glass and subway portal:
+  // one shared material whose map follows Day/Dusk/Live (night under a
+  // live sky), so toggling the hour while standing in a doorway
+  // repaints the street outside it too. The transom over the door
+  // tints with it.
+  let entranceViewMat: THREE.MeshBasicMaterial | null = null;
+  let entranceTransomMat: THREE.MeshBasicMaterial | null = null;
+  const entranceMats = () => {
+    const light = entranceLightMode(timeMode, liveElevation);
+    if (!entranceViewMat)
+      entranceViewMat = new THREE.MeshBasicMaterial({ map: streetViewTexture(light) });
+    if (!entranceTransomMat)
+      entranceTransomMat = new THREE.MeshBasicMaterial({
+        color: light === "day" ? 0xcfe0ea : light === "dusk" ? 0xe8b98a : 0x2c3c58,
+      });
+    return { view: entranceViewMat, transom: entranceTransomMat };
+  };
+  const refreshEntranceLight = () => {
+    if (!entranceViewMat && !entranceTransomMat) return;
+    const light = entranceLightMode(timeMode, liveElevation);
+    if (entranceViewMat) {
+      entranceViewMat.map = streetViewTexture(light);
+      entranceViewMat.needsUpdate = true;
+    }
+    entranceTransomMat?.color.set(
+      light === "day" ? 0xcfe0ea : light === "dusk" ? 0xe8b98a : 0x2c3c58);
+  };
   const sunDirection = new THREE.Vector3(-240, 230, 90);
   let liveTimer = 0;
   let liveCity: LiveCityData | null = null;
@@ -4909,17 +4977,28 @@ export function createGame(
   const SEAM_REACH = 200;
   /** Loaded tiles that could hold something at a point. Buildings are owned
    * by centroid and can straddle a seam, so the margin is generous. */
+  // Seam queries run hundreds of times a frame (every car circle,
+  // ped and prop asks which tiles could hold it), nearly all for the
+  // same 20 m cell. Cache per cell+margin, invalidated by any tile
+  // install/unload, and count the work so a phone profile can see it
+  // (the round-2 SEAM_REACH cost, finally measured in perf).
+  let tilesVersion = 0;
+  const tilesNearCache = new Map<string, TileRuntime[]>();
   const tilesNear = (x: number, z: number, margin = SEAM_REACH): TileRuntime[] => {
+    perf.seamQueries++;
+    const key = `${tilesVersion}|${margin}|${Math.floor(x / 20)},${Math.floor(z / 20)}`;
+    const hit = tilesNearCache.get(key);
+    if (hit) return hit;
     const out: TileRuntime[] = [];
     for (const tile of tiles.values()) {
-      if (rectDist(x, z, tile.data.bounds) > margin) continue;
-      // Numeric grid keys removed the per-cell string
-      // allocation. Solid-bounds pruning stays unshipped until a phone
-      // profile along a seam proves the iteration costs anything —
-      // callers use margins for different radii, and narrowing this
-      // blind could break the seam ownership the reach exists for.
+      perf.seamTilesScanned++;
+      // Superset by a cell diagonal: the cached answer serves the
+      // whole 20 m cell, and callers grid-filter what they use.
+      if (rectDist(x, z, tile.data.bounds) > margin + 30) continue;
       out.push(tile);
     }
+    if (tilesNearCache.size > 512) tilesNearCache.clear();
+    tilesNearCache.set(key, out);
     return out;
   };
   const gridStamps = new WeakMap<object, number>();
@@ -6063,7 +6142,12 @@ export function createGame(
         const xs = pts.map((q) => q[0]), zs = pts.map((q) => q[1]);
         const x0 = Math.max(core.minX - CELL_M, Math.min(...xs)), x1 = Math.min(core.maxX + CELL_M, Math.max(...xs));
         const z0 = Math.max(core.minZ - CELL_M, Math.min(...zs)), z1 = Math.min(core.maxZ + CELL_M, Math.max(...zs));
-        for (let x = x0; x <= x1; x += 10) for (let z = z0; z <= z1; z += 10)
+        // A park relation's ring can carry thousands of points; testing
+        // every 10 m grid point against all of them was a single
+        // indivisible build step that stalled the streamer. Cells are
+        // 20 m, so a 20 m grid claims the same ground.
+        const grid = pts.length > 300 ? 20 : 10;
+        for (let x = x0; x <= x1; x += grid) for (let z = z0; z <= z1; z += grid)
           if (pointInPoly(x, z, pts)) { claim(land, x, z); claim(strong, x, z); }
         yield;
       }
@@ -6169,7 +6253,7 @@ export function createGame(
         const pts = pairs(area.pts);
         if (pts.length < 3) continue;
         const wcls = waterClass(area, areaM2(pts), touchesEdge(pts));
-        const batch = area.kind === "parking" ? parking : (area.kind === "water" && wcls !== "wetland") || area.kind === "pool" || area.kind === "fountain" ? water
+        const batch = ["parking", "ground", "apron"].includes(area.kind) ? parking : (area.kind === "water" && wcls !== "wetland") || area.kind === "pool" || area.kind === "fountain" ? water
           : area.kind === "sand" ? sand
           : ["playground","track","rink","dog_park","rock"].includes(area.kind) ||
             (area.kind === "pitch" && !/soccer|baseball|american_football|rugby|cricket/.test(area.sub ?? "")) ? court : grass;
@@ -6962,23 +7046,48 @@ export function createGame(
       const hiddenBuildings = new Set<number>();
       {
         const adjusted = data.buildings.map((b) => ({ ...b }));
+        const partIndexes = data.buildings.flatMap((q, qi) => (q.part && polys[qi] ? [qi] : []));
         data.buildings.forEach((b, bi) => {
           if (b.part) return;
           const poly = polys[bi]; if (!poly) return;
-          let groundedArea = 0, groundedCount = 0, elevatedArea = 0;
-          let lowestElevated = Infinity;
-          data.buildings.forEach((q, qi) => {
-            if (!q.part) return;
-            const qp = polys[qi];
-            if (!qp || qp.cx < poly.minX || qp.cx > poly.maxX || qp.cz < poly.minZ || qp.cz > poly.maxZ) return;
-            if (!pointInPoly(qp.cx, qp.cz, poly.pts)) return;
-            if ((q.minHeight ?? 0) <= 0.5) { groundedArea += qp.area; groundedCount++; }
-            else { elevatedArea += qp.area; lowestElevated = Math.min(lowestElevated, q.minHeight ?? 0); }
-          });
-          if ((groundedCount >= 2 && groundedArea > poly.area * 0.42) || groundedArea > poly.area * 0.62) {
+          // Parts whose footprints touch this outline at all — a part
+          // reaching in from the next lot covers ground here even when
+          // its center sits outside, and a part centered here may
+          // cover almost none of it. Coverage is their sampled union
+          // (structures.ts), never summed areas: overlapping parts
+          // summed past 100% at Dos Caminos and hid the outline over
+          // the corner neither part covered.
+          const grounded: number[] = [], elevated: number[] = [];
+          for (const qi of partIndexes) {
+            const q = data.buildings[qi] as Building, qp = polys[qi] as Poly;
+            if (qp.maxX < poly.minX || qp.minX > poly.maxX || qp.maxZ < poly.minZ || qp.minZ > poly.maxZ) continue;
+            ((q.minHeight ?? 0) <= 0.5 ? grounded : elevated).push(qi);
+          }
+          if (!grounded.length && !elevated.length) return;
+          const ground = outlineCoverage(poly.pts, poly.holes,
+            grounded.map((qi) => (polys[qi] as Poly).pts));
+          const fate = outlineFate({ outlineHeight: b.height,
+            coverage: ground.coverage, groundedCount: ground.contributing.length });
+          if (fate.kind === "hide") {
             hiddenBuildings.add(bi);
-          } else if (elevatedArea > poly.area * 0.12 && lowestElevated >= 3 && lowestElevated < b.height) {
-            (adjusted[bi] as Building).height = lowestElevated;
+            return;
+          }
+          if (fate.kind === "podium") {
+            // Parts cover only part of this footprint: the outline
+            // stays as podium mass so the rest is a building, not the
+            // Dos Caminos void. Drawn height and collider height move
+            // together; shared walls are deduped below.
+            (adjusted[bi] as Building).height = fate.height;
+            poly.height = fate.height;
+            return;
+          }
+          if (elevated.length) {
+            const up = outlineCoverage(poly.pts, poly.holes,
+              elevated.map((qi) => (polys[qi] as Poly).pts));
+            const lowestElevated = Math.min(...up.contributing.map(
+              (i) => (data.buildings[elevated[i] as number] as Building).minHeight ?? 0));
+            if (up.coverage > 0.12 && lowestElevated >= 3 && lowestElevated < b.height)
+              (adjusted[bi] as Building).height = lowestElevated;
           }
         });
         // Support chains: what actually stands under an elevated part's
@@ -9753,7 +9862,9 @@ export function createGame(
 
     // Times Square screens: real places near the square, on their own walls
     {
-      const wanted = new Set(["theatre", "cinema", "hotel", "attraction", "department_store", "clothes", "mall", "restaurant", "fast_food", "cafe", "bank", "pharmacy", "arts_centre", "nightclub", "bar"]);
+      // Flagship fronts only (planTimesSquareScreen): a restaurant's
+      // sign is its fascia, not a 16 m screen swallowing its building.
+      const wanted = new Set(["theatre", "cinema", "hotel", "attraction", "department_store", "clothes", "mall", "arts_centre", "nightclub"]);
       const candidates = data.places
         .filter((p) => wanted.has(p.kind) && Math.hypot(p.x - spawn.x, p.z - spawn.z) < 190)
         .sort((a, b) => Math.hypot(a.x - spawn.x, a.z - spawn.z) - Math.hypot(b.x - spawn.x, b.z - spawn.z));
@@ -9765,11 +9876,17 @@ export function createGame(
         const hit = nearestEdge(place.x, place.z, host?.index);
         if (!hit || hit.dist > 42) continue;
         const building = data.buildings[hit.building];
-        if (!building || building.height < 15 || hit.edge.len < 9) continue;
+        if (!building) continue;
         if (PHOTO_HOST_BUILDINGS.has(building.name ?? "")) continue; // no screen across any photograph
         const { edge } = hit;
-        const w = THREE.MathUtils.clamp(edge.len * 0.66, 6.5, 16);
-        const h = w * 0.64;
+        const plan = planTimesSquareScreen({
+          kind: place.kind, buildingHeight: building.height, edgeLength: edge.len,
+          placeToWall: hit.dist, hostContainsPlace: !!host && hit.building === host.index,
+          seed: seeded(place.id * 3),
+        });
+        if (!plan) continue;
+        const w = plan.width;
+        const h = plan.height;
         // Keep the screen on the wall: clamp its center inside the edge
         const along = THREE.MathUtils.clamp(
           (hit.x - edge.mx) * edge.dx + (hit.z - edge.mz) * edge.dz,
@@ -9777,13 +9894,10 @@ export function createGame(
         );
         const cx = edge.mx + edge.dx * along;
         const cz = edge.mz + edge.dz * along;
-        let y = 10.5 + seeded(place.id * 3) * 13;
-        y = Math.min(y, building.height - h / 2 - 1.2);
-        if (y - h / 2 < 7) y = 7 + h / 2;
-        if (y + h / 2 > building.height + 2) continue;
+        let y = plan.y;
         if (placed.some((p) => Math.hypot(p.x - cx, p.z - cz) < (p.w + w) * 0.42 && Math.abs(p.y - y) < h + 2)) {
           y += h + 3.5; // stack it, the way the square does
-          if (y + h / 2 > building.height + 2) continue;
+          if (y + h / 2 > building.height - 1.5) continue; // never past the roofline
           if (placed.some((p) => Math.hypot(p.x - cx, p.z - cz) < (p.w + w) * 0.42 && Math.abs(p.y - y) < h + 2)) continue;
         }
         // Geometry has the final word over host names: an unnamed
@@ -9909,6 +10023,24 @@ export function createGame(
         group.add(mesh);
         return mesh;
       });
+      // One static contact blob per prop, sized by kind: the shadow
+      // map is static, small and off on weak GPUs, and without these
+      // every tree and bench read as floating (2026-12-19 playtest).
+      {
+        const blobs = new THREE.InstancedMesh(contactBlobGeo, shared.contactBlob, spots.length);
+        const m4 = new THREE.Matrix4();
+        const q = new THREE.Quaternion();
+        spots.forEach((spot, i) => {
+          const r = spot.kind === "tree" ? 5.2 : spot.kind === "bench" ? 2.2
+            : spot.kind === "busStop" ? 3.2 : spot.kind === "trash" || spot.kind === "mailbox" ? 1.1
+            : spot.kind === "lamp" || spot.kind === "signal" ? 1.0 : 1.3;
+          m4.compose(new THREE.Vector3(spot.x, 0.035, spot.z), q,
+            new THREE.Vector3(r, 1, r * 0.82));
+          blobs.setMatrixAt(i, m4);
+        });
+        blobs.renderOrder = 1;
+        group.add(blobs);
+      }
       spots.forEach((spot, i) => {
         registerProp(spot, (m) => {
           for (const mesh of meshes) {
@@ -11550,6 +11682,7 @@ export function createGame(
     // about to wear — a frame of missing surfaces, the flickering tile
     // the phone playtest kept catching.
     tiles.set(tile.key, tile);
+    tilesVersion++; tilesNearCache.clear();
     tileInstalls++;
     scene.add(tile.group);
     // Full streets replace aerial massing in the same frame: detail
@@ -11718,7 +11851,7 @@ export function createGame(
       propStates.delete(oldest);
     }
     const current = tiles.get(tile.key);
-    if (current === tile) tiles.delete(tile.key);
+    if (current === tile) { tiles.delete(tile.key); tilesVersion++; tilesNearCache.clear(); }
     scene.remove(tile.group);
     const cachedTextures = new Set([...photoTextures.values(), ...subwayTextures.values()]);
     const freedMats = new Set<THREE.Material>();
@@ -11861,7 +11994,7 @@ export function createGame(
   /** Phone ceiling on built city. Manhattan's four tiles come to roughly
    * 1,700; dense Brooklyn reaches this in three, and the fourth waits
    * until the player is actually near it and something behind has gone. */
-  const PHONE_TILE_BUDGET = phone || lowPower ? 2350 : coarse ? 4800 : 6400; // measured: Times Square ~1,150, Sullivan/Washington Sq ~2,940 alone
+  let PHONE_TILE_BUDGET = phone || lowPower ? 2350 : coarse ? 4800 : 6400; // measured: Times Square ~1,150, Sullivan/Washington Sq ~2,940 alone
 
   /** Cars the player has touched used to live for the whole session —
    * every shoved parked car and every cab taken kept its own fresh
@@ -12043,7 +12176,7 @@ export function createGame(
       if (["water", "pool", "fountain"].includes(area.kind)) continue;
       const pts = pairs(area.pts);
       if (pts.length < 3) continue;
-      const batch = area.kind === "sand" ? sand : area.kind === "parking" ? roads : grass;
+      const batch = area.kind === "sand" ? sand : ["parking", "ground", "apron"].includes(area.kind) ? roads : grass;
       triangulate(batch, pts, area.kind === "parking" ? 0.03 : 0.015, WHITE, 14);
       const xs = pts.map((q) => q[0]), zs = pts.map((q) => q[1]);
       for (let x = Math.max(core.minX, Math.min(...xs)); x < Math.min(core.maxX, Math.max(...xs)); x += 20) {
@@ -12084,16 +12217,19 @@ export function createGame(
     // full tile installs.
     for (const key of [...aerialTiles.keys()]) {
       if (tiles.has(key) || !desiredKeys.has(key) ||
-          (!aloft && (desiredDist.get(key) ?? Infinity) > 380))
+          (!aloft && (desiredDist.get(key) ?? Infinity) > 560))
         removeAerialTile(key);
     }
     if (aerialTiles.size >= MAX_TILES) return;
-    if (!aloft && aerialTiles.size >= 2) return;
+    // Four ground stand-ins, not two: a teleport arrival whose
+    // neighbors were still fetching stood on navy water at Van
+    // Cortlandt, St. George and JFK while "1 to go" never cleared.
+    if (!aloft && aerialTiles.size >= 4) return;
     const next = [...desiredKeys]
       .filter((key) => !aerialTiles.has(key) && !aerialFailed.has(key) &&
         (aloft
           ? aerialLodWanted({ altitude, desired: true, built: tiles.has(key), cached: tileCache.has(key) })
-          : !tiles.has(key) && tileCache.has(key) && (desiredDist.get(key) ?? Infinity) < 300))
+          : !tiles.has(key) && tileCache.has(key) && (desiredDist.get(key) ?? Infinity) < 520))
       .sort((a, b) => (desiredDist.get(a) ?? 0) - (desiredDist.get(b) ?? 0))[0];
     if (!next) return;
     const data = tileCache.get(next);
@@ -12102,7 +12238,11 @@ export function createGame(
     // plus massing at its fraction, never massing on top of a budget
     // the ground underfoot already overran.
     const aerialHeld = [...aerialTiles.values()].reduce((n, held) => n + held.cost, 0);
-    if (!aerialFitsBudget(builtCost(), aerialHeld, tileCost(data), PHONE_TILE_BUDGET)) return;
+    // The nearest unbuilt ground is not scenery the budget may refuse:
+    // it is the difference between streets and the harbor plane. Only
+    // farther stand-ins yield to the ceiling.
+    const groundUrgent = !aloft && (desiredDist.get(next) ?? Infinity) < 160;
+    if (!groundUrgent && !aerialFitsBudget(builtCost(), aerialHeld, tileCost(data), PHONE_TILE_BUDGET)) return;
     try {
       const group = buildAerialTile(data);
       aerialTiles.set(next, { group, cost: tileCost(data) * AERIAL_COST_FRACTION });
@@ -12330,9 +12470,13 @@ export function createGame(
       // The slice shrinks when frames are already slow: input and drawing
       // keep the thread, the next block arrives a breath later.
       const strained = frameEma > 30;
+      // Urgent ground outranks smoothness: shrinking the slice when
+      // frames were already slow stretched one tile build across
+      // minutes of navy water on a weak GPU. A few longer frames
+      // finish the streets; scenery tiles keep the small slice.
       const budget = phone || lowPower
-        ? strained ? (urgent ? 3 : 1.5) : urgent ? 5 : 3.5
-        : urgent ? 14 : 9;
+        ? strained ? (urgent ? 6 : 1.5) : urgent ? 7 : 3.5
+        : urgent ? 18 : 9;
       const current = building;
       try {
         const step = advanceBuild(current.gen, stepGen, budget);
@@ -12674,6 +12818,8 @@ export function createGame(
      * clock, so Live time has a real morning rush and a quiet night. */
     identity: {
       name: string; role: string; shift: number;
+      /** One presentation behind the name, the pronouns and the model. */
+      presentation: Presentation; pronouns: Pronouns;
       home: { label: string; x: number; z: number } | null;
       work: { label: string; x: number; z: number } | null;
       lunch: { label: string; x: number; z: number } | null;
@@ -12811,6 +12957,10 @@ export function createGame(
     ped.y = elevationAt(ped.route.line, ped.route.ys, ped.dist) + ped.route.yOff;
   };
   for (let i = 0; i < PED_COUNT; i++) {
+    // Name, pronouns and model from one presentation (people.ts): a
+    // Priya never walks Rocky on a man's model, or the reverse.
+    const firstName = FIRST_NAMES[i % FIRST_NAMES.length] as (typeof FIRST_NAMES)[number];
+    const presentation = firstName.presentation;
     const ped: Ped = {
       route: [...tiles.values()][0]?.pedRoutes[0] as PedRoute,
       dist: 10,
@@ -12818,28 +12968,28 @@ export function createGame(
       speed: 0.92 + Math.random() * 0.95,
       baseSpeed: 0.92 + Math.random() * 0.95,
       identity: (() => {
-        const first = ["Maya", "Daniel", "Priya", "Marcus", "Elena", "James", "Aisha", "Tomás", "Grace", "Kenji", "Rosa", "David", "Nia", "Omar", "Claire", "Victor", "June", "Samir", "Lena", "Andre", "Mei", "Paul", "Fatima", "Iris"];
         const last = ["Chen", "Okafor", "Murphy", "Garcia", "Kim", "Patel", "Johnson", "Rossi", "Haddad", "Novak", "Brown", "Singh", "Lopez", "Cohen", "Williams", "Tanaka", "Ali", "Fischer", "Rivera", "O'Brien"];
         const roles = ["office", "student", "nurse", "teacher", "cook", "shopkeeper", "courier", "artist", "doorman", "retiree"];
         return {
-          name: `${first[i % first.length]} ${last[(i * 7 + 3) % last.length]}`,
+          name: `${firstName.name} ${last[(i * 7 + 3) % last.length]}`,
           role: roles[(i * 3 + 1) % roles.length] ?? "office",
           shift: ((i * 37) % 17 - 8) / 8,
+          presentation, pronouns: pronounsFor(presentation),
           home: null, work: null, lunch: null, transit: null,
         };
       })(),
       // Always the same sign: the offset is applied in the walking
       // direction, so oncoming people pass on opposite sides.
       lane: 0.25 + Math.random() * 0.7,
-      scale: 0.9 + Math.random() * 0.17,
+      scale: scaleFor(presentation, Math.random()),
       phase: Math.random() * Math.PI * 2,
       x: spawn.x,
       z: spawn.z,
       y: 0,
       facing: 0,
-      build: 0.86 + Math.random() * 0.34,
+      build: buildFor(presentation, Math.random()),
       age: Math.random(),
-      hairStyle: Math.floor(Math.random() * 6),
+      hairStyle: hairStyleFor(presentation, Math.random()),
       bag: Math.floor(Math.random() * 4),
       coatLong: Math.random() < 0.42,
       scarf: Math.random() < 0.3,
@@ -14147,6 +14297,12 @@ export function createGame(
     };
     const coatMat = paintedMat(coat, "jacket");
     const skinMat = paintedMat(skin, "skin");
+    // Feet on the ground, visibly: one soft contact blob per person.
+    const blob = new THREE.Mesh(contactBlobGeo, shared.contactBlob);
+    blob.scale.set(0.95, 1, 0.78);
+    blob.position.y = 0.025;
+    blob.renderOrder = 1;
+    group.add(blob);
     const torso = new THREE.Mesh(personGeo("new THREE.CapsuleGeometry(0.172, 0.34, 6, 14)", () => new THREE.CapsuleGeometry(0.172, 0.34, 6, 14)), coatMat);
     torso.position.y = 1.15; torso.scale.set(1.04, 1, 0.74); group.add(torso);
     const waist = new THREE.Mesh(personGeo("new THREE.CylinderGeometry(0.168, 0.178, 0.16, 14)", () => new THREE.CylinderGeometry(0.168, 0.178, 0.16, 14)), coatMat);
@@ -15413,7 +15569,7 @@ export function createGame(
   let setback: string | null = null;
   let setbackT = 0;
   let setbackDetail: string | null = null;
-  let downState: { title: string; detail: string; t: number; kind: "down" | "busted" | "drowned" } | null = null;
+  let downState: { title: string; detail: string; t: number; kind: "down" | "busted" | "drowned"; respawning?: boolean } | null = null;
   let swimming = false;
   let swimEnergy = 100;
   type RoofVehicle = { x: number; z: number; rot: number; y?: number; suv?: boolean; vehicleType?: string;
@@ -16241,7 +16397,7 @@ export function createGame(
     return true;
   };
   const clearTransientEvents = () => {
-    notice = null; noticeT = 0; setback = null; setbackT = 0;
+    notice = null; noticeT = 0; setback = null; setbackDetail = null; setbackT = 0;
     attackAnim = null; mealT = 0; showT = 0; eatT = 0; bustT = 0; evasionT = 0; seatState = null; handholdState = null;
     clearPolice(); clearProjectiles(); for (const p of looseProps) disposeGroup(p.group); looseProps.length = 0; personReactions.clear(); clearFare(); deliveryState = null; deliveryBeacon.visible = false; guideTarget = null; clearGhostFigure();
     for (const ped of peds) {
@@ -16271,30 +16427,51 @@ export function createGame(
     if (driving) { driving.vx = 0; driving.vz = 0; pos.x = driving.x + Math.cos(driving.rot) * 2.2; pos.z = driving.z - Math.sin(driving.rot) * 2.2; groundY = driving.y; driving = null; }
     player.root.visible = true;
   };
-  const finishSquareOne = (title: string, detail: string) => {
+  const finishSquareOne = () => {
     progress = {
       health: 100, lives: 3, score: 0, cash: 80, wanted: 0,
       achievements: [], unlocks: [], inventory: {}, heldItem: null, stats: {},
     };
-    swimming = false; swimEnergy = 100; roofRide = null; player.root.visible = true; blob.visible = true;
+    swimming = false; swimEnergy = 100; roofRide = null; blob.visible = true;
+    const downTitle = downState?.title ?? null;
+    const downDetail = downState?.detail ?? null;
     clearTransientEvents(); restoreOutfit();
-    if (interiorState) { disposeGroup(interiorState.group); interiorState = null; }
+    if (interiorState) { disposeInteriorChain(interiorState); interiorState = null; }
     refreshHeld();
-    setback = title; setbackDetail = detail; setbackT = 2.6; player.root.rotation.set(0, facing, 0);
+    // Respawn is atomic from the player's seat. Clearing the overlay
+    // and standing the player up here, before the async teleport
+    // built Chinatown, left them healthy and controllable on the
+    // Upper West Side where they died, then yanked them away
+    // (2026-12-19). The down beat, its overlay and its input lock
+    // now hold until arrival; only then does the player stand up,
+    // in the new neighborhood, with the overlay gone for good.
+    if (downState) { downState.respawning = true; setback = downTitle; setbackDetail = downDetail; setbackT = 0.5; }
     options.onSquareOne?.();
     emitProgress();
+    const release = () => {
+      downState = null;
+      setback = null; setbackDetail = null; setbackT = 0;
+      player.root.visible = true; blob.visible = true;
+      player.root.rotation.set(0, facing, 0);
+    };
     const pool = KNOWN_PLACES.filter((p) => !/bridge|liberty|cyclone/i.test(p.name));
     const place = pool[Math.floor(Math.random() * pool.length)] ?? KNOWN_PLACES[0];
-    if (place) {
-      const trip = teleport(place.x, place.z);
-      const generation = teleportGeneration;
-      void trip.then((ok) => {
-        // A superseded square-one trip moves nobody.
-        if (disposed || generation !== teleportGeneration) return;
-        if (!ok) placePlayer(spawn.x, spawn.z, 0);
-        say(`Back to square one in ${place.name} — score 0 and the same $80 starting stake as a reset.`, 5);
-      });
-    }
+    if (!place) { release(); return; }
+    const trip = teleport(place.x, place.z);
+    const generation = teleportGeneration;
+    void trip.then((ok) => {
+      if (disposed) return;
+      if (generation !== teleportGeneration) {
+        // Superseded or invalidated: another trip (or the city) owns
+        // the player now. Release the lock so nobody stays down
+        // forever, but move nobody ourselves.
+        if (downState?.respawning) release();
+        return;
+      }
+      if (!ok) placePlayer(spawn.x, spawn.z, 0);
+      release();
+      say(`Back to square one in ${place.name} — score 0 and the same $80 starting stake as a reset.`, 5);
+    });
   };
   const damagePlayer = (amount: number, cause: string): boolean => {
     if (downState || playerHurtCooldown > 0) return false;
@@ -16535,7 +16712,7 @@ export function createGame(
         scene.add(body); downedGroups.set(ped, body);
       }
       if (byPlayer) addScore(120, "knockdowns");
-      if (byPlayer && d < 32) say(`${ped.identity.name} is down right here — ${cause}. They will get up angry.`);
+      if (byPlayer && d < 32) say(`${ped.identity.name} is down right here — ${cause}. ${ped.identity.pronouns.subject === "she" ? "She" : "He"} will get up angry.`);
     } else if (byPlayer && d < 32 && (ped.nerve > 0.92 || /cook|driver|worker|athlete/i.test(ped.identity.role))) {
       ped.hostileT = 14; ped.fleeT = 0; ped.attackT = Math.min(ped.attackT ?? 0.5, 0.5);
       say(`${ped.identity.name}, right in front of you, fights back.`);
@@ -18321,6 +18498,12 @@ export function createGame(
       seatU: number; seatV: number; mealU: number; mealV: number };
   }
   let interiorState: InteriorState | null = null;
+  /** Dispose a whole room stack, hidden parents included. Teleports and
+   * resets leave from whatever floor the player is on; disposing only
+   * the leaf left its hidden parent in the scene forever. */
+  const disposeInteriorChain = (s: InteriorState | null) => {
+    for (const group of interiorChainGroups(s)) disposeGroup(group);
+  };
   // Go anywhere, do anything: a room's grabbable furniture, cloth
   // tables, bottle sources and kitchen door, registered as it is built
   // so chaos actions point at real geometry with real colliders.
@@ -18623,6 +18806,7 @@ export function createGame(
     if (s.kitchen && s.parent) {
       disposeGroup(s.group);
       interiorState = s.parent;
+      if (!s.parent.group.parent) scene.add(s.parent.group);
       s.parent.group.visible = true;
       const door = chaosOf(s.parent.group).kitchenDoor;
       if (door) { s.parent.u = door.u - 0.6; s.parent.v = door.v; }
@@ -18635,6 +18819,7 @@ export function createGame(
     if (s.upper && s.parent) {
       disposeGroup(s.group);
       interiorState = s.parent;
+      if (!s.parent.group.parent) scene.add(s.parent.group);
       s.parent.group.visible = true;
       const lift = s.parent.group.userData.vertical as { u: number; v: number } | undefined;
       if (lift) { s.parent.u = lift.u; s.parent.v = lift.v; }
@@ -18720,7 +18905,17 @@ export function createGame(
     syncInteriorPlayer();
     if (gameplayTime - s.enteredAt > 0.8 && s.v > s.d / 2 - 0.48 && Math.abs(s.u) < 1.8) exitInterior();
   };
-  const interiorShell = (g: THREE.Group, w: number, d: number, h: number, wall: number, floor: number) => {
+  /** The shell every room shares. The front opening is a real door,
+   * never a black box: a street entrance is glass double doors with
+   * the painted street beyond them (the shell sits inside a solid
+   * footprint, so an honest hole showed the building's dark inside
+   * and whatever street props bled through — cones and a permit sign
+   * floating in the Hyatt elevator void, 2026-12-19), an upper floor
+   * gets closed elevator doors, and a kitchen or apartment gets a
+   * wood door with warm light in its frosted glass. Walking into any
+   * of them is the exit the trigger already owned. */
+  const interiorShell = (g: THREE.Group, w: number, d: number, h: number, wall: number, floor: number,
+    entrance: "street" | "elevator" | "door" = "street") => {
     tBox(g, 0, 0.02, 0, w, 0.2, d, floor);
     texPlane(g, stationFloorTexture(), w, d, 0, 0.13, 0, 0, -Math.PI / 2, 7);
     tBox(g, 0, h, 0, w, 0.3, d, 0x3a3f48);
@@ -18730,9 +18925,74 @@ export function createGame(
     const side = (w / 2 - 1.8) / 2;
     tBox(g, -(1.8 + side), h / 2, d / 2, side * 2, h, 0.35, wall);
     tBox(g, 1.8 + side, h / 2, d / 2, side * 2, h, 0.35, wall);
-    tBox(g, 0, h - 0.65, d / 2, 3.6, 1.3, 0.35, wall);
+    // A tall lobby earns a deep header; a 2.9 m cab or apartment does
+    // not, or its door shrinks to a hatch.
+    const headerH = h > 4 ? 1.3 : 0.55;
+    tBox(g, 0, h - headerH / 2, d / 2, 3.6, headerH, 0.35, wall);
     for (let x = -w / 2 + 4; x < w / 2; x += 8) {
       tBox(g, x, h - 0.19, 0, 2.4, 0.08, 0.7, 0xfff2cf); // flush with the ceiling slab, never floating
+    }
+    // The door itself, in the 3.6 m opening under the header.
+    const openH = h - headerH;
+    const doorH = Math.min(entrance === "street" ? 3.4 : 3.1, openH - 0.12);
+    const zWall = d / 2;
+    // Frame and threshold, every kind.
+    for (const sx of [-1, 1]) tBox(g, sx * 1.74, doorH / 2, zWall, 0.14, doorH, 0.42, 0x39424a);
+    tBox(g, 0, doorH + 0.07, zWall, 3.62, 0.14, 0.42, 0x39424a);
+    tBox(g, 0, 0.16, zWall - 0.55, 3.3, 0.045, 1.15, 0x2c3138); // entry mat
+    // Whatever stands between the door head and the header is filled:
+    // a lit transom on the street, a wall panel anywhere else.
+    if (openH - doorH > 0.3) {
+      if (entrance === "street") {
+        const transom = new THREE.Mesh(new THREE.BoxGeometry(3.45, openH - doorH - 0.14, 0.08),
+          entranceMats().transom);
+        transom.position.set(0, (doorH + openH) / 2, zWall + 0.05); g.add(transom);
+        for (const mx of [-1.15, 0, 1.15]) tBox(g, mx, (doorH + openH) / 2, zWall - 0.02, 0.07, openH - doorH - 0.1, 0.1, 0x39424a);
+      } else tBox(g, 0, (doorH + openH) / 2, zWall, 3.6, openH - doorH, 0.35, wall);
+    }
+    if (entrance === "street") {
+      // The street beyond the glass, painted at the scene's own hour.
+      const view = new THREE.Mesh(new THREE.PlaneGeometry(3.6, openH),
+        entranceMats().view);
+      view.position.set(0, openH / 2, zWall + 0.55); view.rotation.y = Math.PI; g.add(view);
+      // Glass double doors: stiles, rails, push bars, daylight through.
+      const glassMat = new THREE.MeshStandardMaterial({
+        color: 0xbcd6e4, transparent: true, opacity: 0.3, roughness: 0.12, metalness: 0.1,
+        side: THREE.DoubleSide,
+      });
+      for (const sx of [-1, 1]) {
+        const leaf = new THREE.Mesh(new THREE.BoxGeometry(1.62, doorH - 0.55, 0.05), glassMat);
+        leaf.position.set(sx * 0.85, doorH / 2 + 0.18, zWall); g.add(leaf);
+        tBox(g, sx * 0.85, 0.32, zWall, 1.68, 0.5, 0.09, 0x39424a); // kick plate
+        tBox(g, sx * 1.66, doorH / 2, zWall, 0.09, doorH, 0.1, 0x39424a);
+        tBox(g, sx * 0.06, doorH / 2, zWall, 0.09, doorH, 0.1, 0x39424a);
+        tBox(g, sx * 0.85, 1.12, zWall - 0.14, 1.25, 0.07, 0.07, 0xc7ccd3); // push bar
+      }
+      const exit = textSign(["EXIT"], 1.05, 0.34, "#8e1f2f", "#ffffff");
+      exit.position.set(0, doorH + 0.42, zWall - 0.28); exit.rotation.y = Math.PI; g.add(exit);
+    } else if (entrance === "elevator") {
+      // Closed cab doors: brushed leaves, center seam, lit indicator.
+      for (const sx of [-1, 1]) {
+        tBox(g, sx * 0.85, doorH / 2, zWall, 1.66, doorH, 0.12, sx < 0 ? 0xb9c0c8 : 0xaab2ba);
+        tBox(g, sx * 0.85, doorH / 2, zWall - 0.08, 0.05, doorH - 0.4, 0.04, 0x8d959c);
+      }
+      tBox(g, 0, doorH / 2, zWall - 0.09, 0.045, doorH, 0.05, 0x39424a);
+      tBox(g, 0, doorH + 0.42, zWall - 0.16, 0.72, 0.24, 0.08, 0x101114);
+      tBox(g, 0, doorH + 0.42, zWall - 0.22, 0.3, 0.12, 0.04, 0xffb020);
+      tBox(g, 2.15, 1.25, zWall - 0.22, 0.16, 0.42, 0.07, 0x39424a); // call button plate
+      tBox(g, 2.15, 1.32, zWall - 0.27, 0.07, 0.07, 0.04, 0xffb020);
+    } else {
+      // A wood door to the hall: panels, frosted glass, warm light.
+      const glow = new THREE.Mesh(new THREE.PlaneGeometry(3.6, openH),
+        new THREE.MeshBasicMaterial({ color: 0xf2dfba }));
+      glow.position.set(0, openH / 2, zWall + 0.5); glow.rotation.y = Math.PI; g.add(glow);
+      for (const sx of [-1, 1]) {
+        tBox(g, sx * 0.85, doorH / 2, zWall, 1.66, doorH, 0.1, 0x5a4030);
+        tBox(g, sx * 0.85, doorH * 0.72, zWall - 0.07, 1.15, doorH * 0.34, 0.05, 0xd8e4ea);
+        tBox(g, sx * 0.85, doorH * 0.28, zWall - 0.07, 1.15, doorH * 0.36, 0.05, 0x4a3424);
+        const knob = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), transitMat(0xc9a45c));
+        knob.position.set(sx * 0.18, 1.05, zWall - 0.14); g.add(knob);
+      }
     }
   };
   interface InteriorPerson { g: THREE.Group; obstacle: {u:number;v:number;r:number}; health:number; downT:number; fleeT:number; hostileT:number; attackT:number; phase:number; staff:boolean; homeU:number; homeV:number; targetU?:number; targetV?:number; waitT?:number; bumpT?:number; seed:number }
@@ -18892,8 +19152,17 @@ export function createGame(
   const enterInterior = (s: Omit<InteriorState, "u" | "v" | "enteredAt">) => {
     if (flightPending) return;
     mergeStaticBoxes(s.group);
-    if (interiorState) disposeGroup(interiorState.group);
-    interiorState = { ...s, u: 0, v: s.d / 2 - 1.35, enteredAt: gameplayTime };
+    // A room stacked on the current one (a hotel floor over its lobby)
+    // hides its parent for the ride back down; disposing it here is
+    // what left the return trip standing in a void. Any other entry
+    // replaces the whole stack, hidden ancestors included.
+    for (const group of replacedInteriorGroups(interiorState, s.parent)) disposeGroup(group);
+    if (s.parent && s.parent === interiorState) s.parent.group.visible = false;
+    // Spawn clear of the furniture and reachable from the threshold:
+    // the fixed door-centre point wedged the player inside a Dos
+    // Caminos table (interiorEntry.ts solves it for every room).
+    const entry = findInteriorEntry({ w: s.w, d: s.d, obstacles: s.obstacles, actionU: s.actionU, actionV: s.actionV });
+    interiorState = { ...s, u: entry.u, v: entry.v, enteredAt: gameplayTime };
     swimming = false;
     pos.y = 0; vy = 0;
     blob.visible = false;
@@ -18916,62 +19185,31 @@ export function createGame(
   // cash by tier, never a claimed menu price.
   const traitValue = (place: Place, key: string) =>
     (place.traits ?? []).find((t) => t.startsWith(`${key}:`))?.slice(key.length + 1) ?? null;
-  /** Conservative OSM opening_hours, evaluated on the scene clock:
-   * Day is 12:36 today, Dusk 18:42 today, Live is real New York now.
-   * Unknown or unparseable is never invented as closed. */
+  /** Opening state on the scene clock (openingHours.ts): Day is
+   * 3:30 PM and Dusk 6:42 PM on a representative weekday, Live is
+   * real New York now — a Mon-Fri shop is open in Day even when the
+   * player opens the game on a Sunday. Mapped hours decide when they
+   * parse; unknown or unparseable hours are open in Day/Dusk and keep
+   * realistic kind defaults in Live, so missing data never makes a
+   * place break-in-only and a bank is not open at 3 AM. The returned
+   * raw is display text: 12-hour AM/PM. */
   const openingState = (place: Place): { state: "open" | "closed" | "unknown"; raw: string | null } => {
     const raw = traitValue(place, "opening_hours");
-    if (!raw) return { state: "unknown", raw: null };
-    const text = raw.replace(/"[^"]*"/g, " ").trim();
-    if (/^24\/7$/i.test(text)) return { state: "open", raw };
     const date = nyDate();
-    const dayNames = ["Mo","Tu","We","Th","Fr","Sa","Su"];
-    const today = Math.max(0, ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].indexOf(date.weekday));
-    const prev = (today + 6) % 7;
-    const months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
-    let parsed = false, open = false, dayOff = false, holidayOff = false, anyInterval = false;
-    for (const rule0 of text.split(";")) {
-      const rule = rule0.trim(); if (!rule) continue;
-      if (/^24\/7$/i.test(rule)) { parsed = true; open = true; continue; }
-      // Month selector, when present and readable
-      const monthHit = rule.match(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)(?:\s*-\s*(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec))?\b/);
-      if (monthHit) {
-        const a = months.indexOf(monthHit[1] as string) + 1;
-        const b = monthHit[2] ? months.indexOf(monthHit[2]) + 1 : a;
-        const inMonth = a <= b ? date.month >= a && date.month <= b : date.month >= a || date.month <= b;
-        if (!inMonth) continue;
-      }
-      const days = new Set<number>();
-      let hasDays = false;
-      for (const m of rule.matchAll(/\b(Mo|Tu|We|Th|Fr|Sa|Su)(?:\s*-\s*(Mo|Tu|We|Th|Fr|Sa|Su))?\b/g)) {
-        hasDays = true;
-        const a = dayNames.indexOf(m[1] as string), b = m[2] ? dayNames.indexOf(m[2]) : a;
-        for (let d = a; ; d = (d + 1) % 7) { days.add(d); if (d === b) break; }
-      }
-      const isPH = /\bPH\b/.test(rule);
-      const off = /\b(off|closed)\b/i.test(rule);
-      const intervals = [...rule.matchAll(/(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/g)]
-        .map((m) => [Number(m[1]) + Number(m[2]) / 60, Number(m[3]) + Number(m[4]) / 60] as [number, number]);
-      if (!off && !intervals.length) continue;
-      parsed = true;
-      if (isPH && liveCity?.holiday && off) { holidayOff = true; continue; }
-      if (isPH && !hasDays) continue;
-      const coversToday = !hasDays || days.has(today);
-      const coversPrev = !hasDays || days.has(prev);
-      if (off && coversToday) dayOff = true;
-      for (const [a, b] of intervals) {
-        if (coversToday || coversPrev) anyInterval = true;
-        if (b > a) { if (coversToday && sceneHour >= a && sceneHour < b) open = true; }
-        else {
-          if (coversToday && sceneHour >= a) open = true;
-          if (coversPrev && sceneHour < b) open = true;
-        }
-      }
+    const clock = sceneOpeningClock(timeMode, {
+      hour: sceneHour,
+      weekday: Math.max(0, ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].indexOf(date.weekday)),
+      month: date.month, day: date.day, holiday: !!liveCity?.holiday,
+    });
+    if (raw) {
+      const state = evaluateOpeningHours(raw, clock);
+      if (state !== "unknown") return { state, raw: formatOpeningHours(raw) };
     }
-    if (!parsed) return { state: "unknown", raw };
-    if (holidayOff) return { state: "closed", raw };
-    if (open) return { state: "open", raw };
-    return { state: dayOff || anyInterval || parsed ? "closed" : "unknown", raw };
+    if (timeMode !== "live") {
+      return { state: "open", raw: raw ? formatOpeningHours(raw) : null };
+    }
+    const fallback = defaultHoursState(normalizedPlaceKind(place), clock);
+    return { state: fallback.state, raw: fallback.label };
   };
   const nameTokens = (name: string) => new Set(name.toLowerCase().normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9 ]/g, " ").split(/\s+/)
@@ -19593,16 +19831,22 @@ export function createGame(
       // The solo-booth ramen room people know: partitioned counters,
       // bamboo blinds, call buttons, water taps, ticket machine.
       detail="Solo ramen booths · bamboo blinds · order at your booth"; actionV=0.5;
-      tBox(g,-6.3,1.1,4.4,1.1,2.2,0.7,0x20242c);tBox(g,-6.3,1.55,4.02,0.8,0.7,0.06,0x9fd4e8);solid(-6.3,4.4,0.8);
-      const tm=textSign(["TICKETS"],1.4,0.4,"#8a1c30","#ffffff");tm.position.set(-6.3,2.45,4.35);g.add(tm);
-      for(const z of[-3.2,0.6,4.2]){tBox(g,1.2,0.82,z,9.5,0.14,1.05,0x4a3220);tBox(g,1.2,0.42,z-0.35,9.5,0.75,0.35,0x34241a);
-        for(let i=0;i<8;i++){const x=-3.2+i*1.25;tBox(g,x-0.62,1.25,z,0.08,1.15,1.15,0x6a4a2c);
+      // Ticket machine against the left wall, clear of the door lane.
+      tBox(g,-6.9,1.1,3.1,1.1,2.2,0.7,0x20242c);tBox(g,-6.9,1.55,2.72,0.8,0.7,0.06,0x9fd4e8);solid(-6.9,3.1,0.8);
+      const tm=textSign(["TICKETS"],1.4,0.4,"#8a1c30","#ffffff");tm.position.set(-6.9,2.45,3.05);g.add(tm);
+      // The front booth row stops short of the door: entering was
+      // fixed, leaving still meant climbing a row of chairs at z=5.25
+      // across the whole exit lane (2026-12-19). The corridor
+      // u in [-1.8, 1.8] to the glass doors stays empty.
+      for(const [z,rowX,rowW,booths] of [[-3.2,1.2,9.5,8],[0.6,1.2,9.5,8],[4.2,3.65,4.6,4]] as [number,number,number,number][]){
+        tBox(g,rowX,0.82,z,rowW,0.14,1.05,0x4a3220);tBox(g,rowX,0.42,z-0.35,rowW,0.75,0.35,0x34241a);
+        for(let i=0;i<booths;i++){const x=rowX-rowW/2+0.85+i*1.25;tBox(g,x-0.62,1.25,z,0.08,1.15,1.15,0x6a4a2c);
           for(let b=0;b<7;b++)tBox(g,x-0.45+b*0.15,1.65,z-0.48,0.07,0.85,0.05,b%2?0xc9a45c:0xa87f3f);
           const bowl=new THREE.Mesh(new THREE.CylinderGeometry(0.24,0.15,0.13,16),transitMat(0x20242c));bowl.position.set(x,0.97,z+0.08);g.add(bowl);
           const broth=new THREE.Mesh(new THREE.CylinderGeometry(0.21,0.21,0.025,16),transitMat(0xd98a32));broth.position.set(x,1.05,z+0.08);g.add(broth);
           tBox(g,x+0.42,1.0,z-0.35,0.08,0.22,0.08,0x9aa1ab);tBox(g,x+0.42,0.94,z+0.3,0.16,0.06,0.16,0xc2184d);
           chair(x,z+1.05,0x34241a,Math.PI);}
-        solidRect(1.2,z,4.75,0.6);} // open aisle down the left side
+        solidRect(rowX,z,rowW/2,0.6);} // open aisle down the left, clear lane to the door
       peopleSpots=[[-1.4,-5,0],[1.5,-5,0],[-3,1.8,Math.PI],[3.5,-2,Math.PI]];
     } else if (/\bdiner\b/.test(lname) && food && rest?.tier !== "bar") {
       detail="Diner · chrome counter · booths · pie case";counter("DINER COUNTER",0,-4,0x9aa1ab);stools(-2.7,8,0xc43a32);
@@ -19747,7 +19991,13 @@ export function createGame(
       counter("RECEPTION",0,-6,0x4a3220);actionV=-4.4;
       tBox(g,0,0.16,1,8,0.08,6,0x6e2f35);
       for(const [x,z] of [[-5,0],[5,0],[-5,4],[5,4]] as [number,number][]){tBox(g,x,0.55,z,3,0.7,1.1,0x31556b);tBox(g,x,1,z+0.5,3,0.9,0.18,0x243c4f);solid(x,z,1.4);}
-      for(const x of[-8,8]){tBox(g,x,1.6,-4,1.6,3.2,0.25,0xc9a45c);tBox(g,x,1.6,-3.82,1.25,2.8,0.08,0x39424a);}
+      // Gold-framed art flanking reception, flush to the back wall.
+      // At z=-4 these stood free in mid-lobby with no collider — the
+      // floating slab a player clipped through (2026-12-19).
+      for(const x of[-8,8]){tBox(g,x,2.1,-d/2+0.28,1.7,3.1,0.16,0xc9a45c);
+        tBox(g,x,2.1,-d/2+0.38,1.38,2.78,0.06,0x31556b);
+        tBox(g,x,2.85,-d/2+0.42,1.38,0.85,0.04,0x9fc0d4);
+        tBox(g,x,1.45,-d/2+0.42,1.38,0.7,0.04,0xc47a35);}
       table(0,1.5,0.9,0xc9a45c);
     } else if (["library","books","stationery"].includes(kind)) {
       counter(kind==="library"?"CIRCULATION":"BOOKS",0,-d/2+2.2,0x4a3220);shelves([0x6e2230,0x17456e,0x14532d,0xc9a45c,0xe4d6c2]);
@@ -20779,7 +21029,7 @@ export function createGame(
       }
       if (place.address) {
         const num=textSign([place.address],2.6,0.5,"#101820","#ffd166");
-        num.position.set(0,3.15,d/2-0.22); num.rotation.y=Math.PI; g.add(num);
+        num.position.set(3.6,3.15,d/2-0.22); // on the wall segment, never over the glass doors and EXIT sign num.rotation.y=Math.PI; g.add(num);
       }
     }
     if (rest?.grade && !detail.includes("DOHMH"))
@@ -20886,7 +21136,7 @@ export function createGame(
       museum: [0xe8e2d4, 0x7a7264], theatre: [0x4a2028, 0x2a161c],
     };
     const [wall, floor] = palette[kind] ?? [0xdde0d8, 0x626a62];
-    interiorShell(g, w, d, h, wall, floor);
+    interiorShell(g, w, d, h, wall, floor, "elevator");
     const obstacles: InteriorState["obstacles"] = [];
     const rect = (u: number, v: number, hw: number, hd: number) => obstacles.push({ u, v, r: Math.max(hw, hd), hw, hd });
     const sign = (text: string, x: number, y: number, z: number, width = 5, ry = 0, bg = "#20242c") => {
@@ -20903,7 +21153,7 @@ export function createGame(
     };
     const title = titles[kind] ?? "SECOND FLOOR";
     sign(`${parent.name} · ${title}`, 0, 4.35, -d / 2 + 0.3, Math.min(11, w - 3));
-    sign("ELEVATOR ↓", 0, 3.25, d / 2 - 0.3, 3.2, Math.PI, "#101820");
+    sign("ELEVATOR ↓", 0, 4.02, d / 2 - 0.3, 3.2, Math.PI, "#101820"); // over the closed cab doors and their indicator
     let detail = `${title.toLowerCase()} · elevator behind you`;
     if (kind === "hospital") {
       detail = "Wards · nurses' station · beds · quiet corridor · elevator behind you";
@@ -22544,15 +22794,17 @@ export function createGame(
   interface FareState {
     phase: "pickup" | "dropoff"; label: string; x: number; z: number; seconds: number;
     passenger: THREE.Group; collisions: number; nearMisses: number; total: number;
+    /** The dropoff point has settled to a drivable curb on approach. */
+    curbSettled?: boolean;
   }
   let fareState: FareState | null = null;
   let fareTimer = 2;
   let nearMissCooldown = 0;
   const fareBeacon = new THREE.Group();
   {
-    const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, 55, 16, 1, true),
-      new THREE.MeshBasicMaterial({ color: 0xf2b705, transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide }));
-    beam.position.y = 27.5; fareBeacon.add(beam);
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, 110, 16, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0xf2b705, transparent: true, opacity: 0.3, depthWrite: false, depthTest: false, fog: false, side: THREE.DoubleSide }));
+    beam.position.y = 55; beam.renderOrder = 40; fareBeacon.add(beam);
     const ring = new THREE.Mesh(new THREE.TorusGeometry(3.2, 0.14, 8, 32),
       new THREE.MeshBasicMaterial({ color: 0xf2b705 }));
     ring.rotation.x = Math.PI / 2; ring.position.y = 0.35; fareBeacon.add(ring);
@@ -22561,6 +22813,40 @@ export function createGame(
   const clearFare = () => {
     if (fareState) disposeGroup(fareState.passenger);
     fareState = null; fareBeacon.visible = false; fareTimer = 4;
+  };
+  /** Walking away from a mission is always allowed: the banner's ×
+   * and the menu row end a fare or a delivery with no pay and no
+   * penalty beyond the lost work. The clock still ends missions on
+   * its own for anyone who just ignores them — cancel is an exit,
+   * not the only one. */
+  const cancelMission = () => {
+    if (fareState) {
+      const fare = fareState;
+      if (fare.phase === "dropoff") {
+        fare.passenger.position.set(pos.x + 2.4, groundY, pos.z);
+        fare.passenger.visible = true;
+        const passenger = fare.passenger;
+        window.setTimeout(() => disposeGroup(passenger), 5000);
+        fareState = null; fareBeacon.visible = false; fareTimer = 6;
+        say(`Fare to ${fare.label} cancelled — the passenger gets out here. No pay.`, 4.5);
+      } else {
+        clearFare();
+        say(`Fare at ${fare.label} cancelled — they will hail the next cab.`, 4.5);
+      }
+      oppCache = { t: -9, x: 0, z: 0, value: null, target: null };
+      emitProgress();
+      return;
+    }
+    if (deliveryState) {
+      const job = deliveryState;
+      deliveryState = null; deliveryBeacon.visible = false;
+      if (job.kind === "ghost") clearGhostFigure();
+      oppCache = { t: -9, x: 0, z: 0, value: null, target: null };
+      say(job.from === "Landmark dash"
+        ? `Landmark dash to ${job.label} cancelled. No pay; run it again anytime.`
+        : `Delivery to ${job.label} cancelled. No pay; take another run when ready.`, 4.5);
+      emitProgress();
+    }
   };
   // --- work: the other way money happens ----------------------------------
   // Cash used to arrive from taxi fares and a bank button, and neither was
@@ -22578,9 +22864,9 @@ export function createGame(
   let shiftCooldown = 0;
   const deliveryBeacon = new THREE.Group();
   {
-    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 55, 16, 1, true),
-      new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.2, depthWrite: false, side: THREE.DoubleSide }));
-    beam.position.y = 27.5; deliveryBeacon.add(beam);
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 110, 16, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.3, depthWrite: false, depthTest: false, fog: false, side: THREE.DoubleSide }));
+    beam.position.y = 55; beam.renderOrder = 40; deliveryBeacon.add(beam);
     const ring = new THREE.Mesh(new THREE.TorusGeometry(2.8, 0.13, 8, 32),
       new THREE.MeshBasicMaterial({ color: 0x22d3ee }));
     ring.rotation.x = Math.PI / 2; ring.position.y = 0.35; deliveryBeacon.add(ring);
@@ -22658,9 +22944,9 @@ export function createGame(
   let guideTarget: { x: number; z: number; label: string } | null = null;
   const guideBeacon = new THREE.Group();
   {
-    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.8, 50, 14, 1, true),
-      new THREE.MeshBasicMaterial({ color: 0x2ee06e, transparent: true, opacity: 0.18, depthWrite: false, side: THREE.DoubleSide }));
-    beam.position.y = 25; guideBeacon.add(beam);
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.8, 100, 14, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0x2ee06e, transparent: true, opacity: 0.28, depthWrite: false, depthTest: false, fog: false, side: THREE.DoubleSide }));
+    beam.position.y = 50; beam.renderOrder = 40; guideBeacon.add(beam);
     const ring = new THREE.Mesh(new THREE.TorusGeometry(2.4, 0.12, 8, 28), new THREE.MeshBasicMaterial({ color: 0x2ee06e }));
     ring.rotation.x = Math.PI / 2; ring.position.y = 0.35; guideBeacon.add(ring);
     guideBeacon.visible = false; scene.add(guideBeacon);
@@ -22773,6 +23059,26 @@ export function createGame(
       audio.chirp();
     }
     const fare = fareState;
+    // On approach, once the destination's streets are loaded, the
+    // dropoff settles from the landmark's centroid to the nearest
+    // drivable curb, and the beacon moves with it — the fare ends
+    // where a cab can stop, not inside the building or the park.
+    if (fare.phase === "dropoff" && !fare.curbSettled &&
+        Math.hypot(fare.x - pos.x, fare.z - pos.z) < 460) {
+      fare.curbSettled = true;
+      let best: { x: number; z: number; dist: number } | null = null;
+      for (const tile of tilesNear(fare.x, fare.z, 340)) for (const seg of tile.segments) {
+        if (PED_CLASSES.has(seg.cls) || Math.max(seg.ay, seg.by) > 3.2) continue;
+        const c = closestOnSegment(fare.x, fare.z, seg.ax, seg.az, seg.bx, seg.bz);
+        if (c.dist > 320 || (best && c.dist >= best.dist)) continue;
+        const len = Math.hypot(seg.bx - seg.ax, seg.bz - seg.az) || 1;
+        let nx = (seg.bz - seg.az) / len, nz = -(seg.bx - seg.ax) / len;
+        if ((fare.x - c.x) * nx + (fare.z - c.z) * nz < 0) { nx = -nx; nz = -nz; }
+        const curb = { x: c.x + nx * (seg.width / 2 + 0.85), z: c.z + nz * (seg.width / 2 + 0.85) };
+        best = { ...(buildingAt(curb.x, curb.z) ? streetPoint(curb.x, curb.z) : curb), dist: c.dist };
+      }
+      if (best) { fare.x = best.x; fare.z = best.z; }
+    }
     fareBeacon.visible = true;
     fareBeacon.position.set(fare.x, surfaceAt(fare.x, fare.z, 0)?.y ?? 0, fare.z);
     fare.seconds -= dt;
@@ -22789,7 +23095,10 @@ export function createGame(
     if (fare.phase === "pickup" && d < 8 && speedNow < 3.5) {
       const destinations = KNOWN_PLACES.filter((p) => {
         const dist = Math.hypot(p.x - pos.x, p.z - pos.z);
-        return dist > 520 && dist < 2800 && !/liberty/i.test(p.name);
+        // A cab stops at curbs: no park interiors, beaches, bridge
+        // decks or islands a car cannot reach (Bethesda Terrace and
+        // Roosevelt Island fares were impossible).
+        return dist > 520 && dist < 2800 && taxiDestinationDrivable(p.name);
       });
       const dest = destinations[Math.floor(Math.random() * destinations.length)] ?? KNOWN_PLACES[0] as typeof KNOWN_PLACES[number];
       fare.phase = "dropoff"; fare.label = dest.name; fare.x = dest.x; fare.z = dest.z;
@@ -22924,16 +23233,27 @@ export function createGame(
     return true;
   };
   // Closed shutters for the nearest mapped-hours places only: capped,
-  // rebuilt when the block or scene clock changes, visual state on the
-  // facade rather than an invisible sidewalk wall.
+  // rebuilt when the block or scene clock changes. The grille is solid,
+  // not just painted: where the host footprint is suppressed or set
+  // back, nothing else stopped the player walking through the closed
+  // shutter into the void behind the front (Dos Caminos, 2026-12-20).
+  // Colliders rebuild with the drawn shutters, so what is solid is
+  // exactly what is shown closed.
   let shutterGroup: THREE.Group | null = null;
   let shutterKey = "";
+  let shutterColliders: { x: number; z: number; r: number }[] = [];
   const updateShutters = () => {
-    if (interiorState || transitState) { if (shutterGroup) shutterGroup.visible = false; return; }
+    if (interiorState || transitState) {
+      if (shutterGroup) shutterGroup.visible = false;
+      shutterColliders = [];
+      shutterKey = "";
+      return;
+    }
     if (shutterGroup) shutterGroup.visible = true;
     const key = `${Math.round(pos.x / 70)}:${Math.round(pos.z / 70)}|${timeMode}|${Math.floor(sceneHour * 2)}|${tiles.size}`;
     if (key === shutterKey) return;
     shutterKey = key;
+    shutterColliders = [];
     if (shutterGroup) { disposeGroup(shutterGroup); shutterGroup = null; }
     const found: { place: Place; x: number; z: number; nx: number; nz: number; width?: number; d: number }[] = [];
     for (const tile of tilesNear(pos.x, pos.z, SEAM_REACH + 170)) for (const q of tile.places) {
@@ -22965,6 +23285,14 @@ export function createGame(
       for (const x of [-sw / 2, sw / 2]) tBox(g, x, 1.52, 0.02, 0.14, 3.04, 0.14, 0x39424a);
       const sign = textSign(["CLOSED"], 1.5, 0.46, "#20242c", "#ffd166");
       sign.position.set(0, 2.18, 0.07); g.add(sign);
+      // Solid across the grille: circles on the shutter plane, close
+      // enough that no shoulder fits between them.
+      for (let a = -sw / 2 + 0.3; a <= sw / 2 - 0.29; a += 0.62)
+        shutterColliders.push({
+          x: q.x - q.nx * 0.38 + q.nz * a,
+          z: q.z - q.nz * 0.38 - q.nx * a,
+          r: 0.34,
+        });
     }
   };
   const allVendors = () => [...vendors, ...fairVendors];
@@ -23740,7 +24068,7 @@ export function createGame(
     const d = stage === "floor" ? 17 : stage === "lobby" ? 15 : 12;
     const h = stage === "lobby" ? 5.4 : 4.4;
     const g = new THREE.Group(); g.position.set(o.cx, 0, o.cz); g.rotation.y = o.rot; scene.add(g);
-    interiorShell(g, w, d, h, stage === "lobby" ? 0xd8d2c4 : 0xe2e6ea, stage === "lobby" ? 0x5c564c : 0x4a5560);
+    interiorShell(g, w, d, h, stage === "lobby" ? 0xd8d2c4 : 0xe2e6ea, stage === "lobby" ? 0x5c564c : 0x4a5560, stage === "lobby" ? "street" : "elevator");
     const obstacles: InteriorState["obstacles"] = [];
     const rect = (u: number, v: number, hw: number, hd: number) => obstacles.push({ u, v, r: Math.max(hw, hd), hw, hd });
     const sign = (lines: string[], x: number, y: number, z: number, sw = 5, sh = 0.9, ry = 0) => {
@@ -24174,12 +24502,13 @@ export function createGame(
     };
     if (phone || lowPower) deferInterior(finish); else finish();
   };
-  const homeShell = (home: HomeContext, w: number, d: number, h: number, wall: number, floor: number) => {
+  const homeShell = (home: HomeContext, w: number, d: number, h: number, wall: number, floor: number,
+    entrance: "street" | "elevator" | "door" = "door") => {
     const g = new THREE.Group();
     g.position.set(home.cx, 0, home.cz);
     g.rotation.y = home.rot;
     scene.add(g);
-    interiorShell(g, w, d, h, wall, floor);
+    interiorShell(g, w, d, h, wall, floor, entrance);
     return g;
   };
   const homeEnter = (home: HomeContext, g: THREE.Group, stage: string, w: number, d: number, h: number,
@@ -24314,7 +24643,7 @@ export function createGame(
     const w = small ? 8.5 : tenement ? 10.5 : grand ? 18 : home.typology === "loft" ? 15 : 13.5;
     const d = small ? 11 : tenement ? 12.5 : 14;
     const h = grand ? 5.2 : home.typology === "loft" ? 4.6 : small ? 3.8 : 3.6;
-    const g = homeShell(home, w, d, h, st.wall, st.floor);
+    const g = homeShell(home, w, d, h, st.wall, st.floor, "street");
     const fin = homeFinishes(home);
     // The lobby floor the building type actually has: tenement hex tile,
     // classic marble or checker, postwar terrazzo, a house's own boards.
@@ -24441,7 +24770,7 @@ export function createGame(
     const st = ERA_STYLE[home.era];
     if (kind === "elevator") {
       const w = 4.6, d = 4.6, h = 2.9;
-      const g = homeShell(home, w, d, h, home.era === "new" ? 0xb9c0c8 : 0x6a5a44, 0x39424a);
+      const g = homeShell(home, w, d, h, home.era === "new" ? 0xb9c0c8 : 0x6a5a44, 0x39424a, "elevator");
       const fin = homeFinishes(home);
       dressHomeRoom(g, w, d, h, home.typology === "new" ? "marble" : "carpet", fin.floorVariant,
         home.typology === "classic" ? "panel" : home.typology === "new" ? "plaster" : "panel", fin.wallVariant);
@@ -25334,6 +25663,7 @@ export function createGame(
       if ((vendor.v.closedT ?? 0) <= 0) actions.push(
         { id: `work-vendor:${vendor.v.id}`, label: `Work the cart · +$${18 + (Math.abs(hashText(vendor.v.id)) % 13)}` },
         { id: `delivery-vendor:${vendor.v.id}`, label: deliveryState ? `Delivering to ${deliveryState.label}` : "Delivery run from the cart" },
+        ...(deliveryState ? [{ id: "mission:cancel", label: "Cancel the delivery run · no pay" }] : []),
       );
     }
     const neighbor = neighbors.map((n) => ({ n, d: Math.hypot(n.x - pos.x, n.z - pos.z) }))
@@ -25447,9 +25777,17 @@ export function createGame(
         if (!title || chess.dist < 3.4) { title = "Park chess"; detail = "Concrete board, real clock, five dollars a game. He has seen your opening before"; }
         actions.push({ id: "chess-play", label: "Play for $5" }, { id: "chess-watch", label: "Watch a game" });
       }
-      if (iceCreamTruck && Math.hypot(iceCreamTruck.x - pos.x, iceCreamTruck.z - pos.z) < 6) {
-        if (!title) { title = "Mister Softee"; detail = "You heard the jingle three blocks ago. Soft serve, cones, cups, shakes — the line forms itself"; }
-        actions.push({ id: "ice-cream-buy", label: "Soft serve · $6" });
+      if (iceCreamTruck && Math.hypot(iceCreamTruck.car.x - pos.x, iceCreamTruck.car.z - pos.z) < 7) {
+        const truck = iceCreamTruck;
+        if (!title) {
+          title = "Mister Softee";
+          detail = truck.serving ? "Your window is open and the line is forming · $6 a cone"
+            : truck.car.claimed ? "Your truck, parked and ready · open the window and serve, or F to drive"
+            : "You heard the jingle three blocks ago. Soft serve, cones, cups, shakes — or F to take the wheel and run the route yourself";
+        }
+        if (truck.car.claimed)
+          actions.push({ id: "softee-serve", label: truck.serving ? "Close the serving window" : "Serve ice cream from the window" });
+        else actions.push({ id: "ice-cream-buy", label: "Soft serve · $6" });
       }
       const flock = animals.filter((a) => a.kind === "pigeon" && a.flyT <= 0 &&
         Math.hypot(a.x - pos.x, a.z - pos.z) < 9);
@@ -25628,6 +25966,10 @@ export function createGame(
   const chaosActions = (s: InteriorState) => {
     const { c, prop, table, flipped, bottle, fixture, seat } = nearestChaos(s);
     const out: { id: string; label: string }[] = [];
+    // Standing at the kitchen door means going into the kitchen: it
+    // leads the menu, ahead of sitting or a fixture nearby.
+    if (c.kitchenDoor && Math.hypot(c.kitchenDoor.u - s.u, c.kitchenDoor.v - s.v) < 2.8)
+      out.push({ id: "interior:kitchen", label: "Go into the kitchen" });
     if (seatState?.kind === "interior") out.push({ id: "interior:stand", label: "Stand up" });
     else if (seat) out.push({ id: "interior:sit", label: `Sit on the ${seat.label}` });
     if (fixture) {
@@ -25637,8 +25979,6 @@ export function createGame(
           ? `Turn on the ${fixture.label}` : `Use the ${fixture.label}` });
       if (fixture.on) out.push({ id: "interior:fixture-off", label: `Turn off the ${fixture.label}` });
     }
-    if (c.kitchenDoor && Math.hypot(c.kitchenDoor.u - s.u, c.kitchenDoor.v - s.v) < 2.8)
-      out.push({ id: "interior:kitchen", label: "Go into the kitchen" });
     if (s.kitchen) out.push({ id: "interior:kitchen-back", label: "Back to the dining room" });
     if (c.plancha && Math.hypot(c.plancha.u - s.u, c.plancha.v - s.v) < 3.4) {
       out.push({ id: "interior:plancha-touch", label: "Touch the plancha (it is ripping hot)" });
@@ -25659,7 +25999,7 @@ export function createGame(
     const w = 14, d = 9.5, h = 4.2;
     const g = new THREE.Group();
     g.position.set(parent.cx, 0, parent.cz); g.rotation.y = parent.rot; scene.add(g);
-    interiorShell(g, w, d, h, 0xd8dde2, 0x6b7c84);
+    interiorShell(g, w, d, h, 0xd8dde2, 0x6b7c84, "door");
     const obstacles: InteriorState["obstacles"] = [];
     const rect = (u: number, v: number, hw: number, hd: number) => obstacles.push({ u, v, r: Math.max(hw, hd), hw, hd });
     const sign = textSign([`${parent.name} · KITCHEN`], 5.5, 0.7, "#20242c", "#ffffff");
@@ -25732,9 +26072,10 @@ export function createGame(
       obstacles, { w, d },
       () => ({ coat: 0xf2f0e8, pants: 0x39424a, staff: true })));
     parent.group.visible = false;
+    const kitchenEntry = findInteriorEntry({ w, d, obstacles, actionU: 0, actionV: 0 });
     interiorState = {
       ...parent, name: `${parent.name} — kitchen`, w, d, h, group: g, obstacles,
-      u: 0, v: d / 2 - 1.35, actionU: 0, actionV: 0, enteredAt: gameplayTime,
+      u: kitchenEntry.u, v: kitchenEntry.v, actionU: 0, actionV: 0, enteredAt: gameplayTime,
       detail: "The line · plancha ripping hot · pass, walk-in, dish pit · staff only, and here you are",
       kitchen: true, parent, residential: undefined, restaurant: parent.restaurant,
     };
@@ -25954,12 +26295,13 @@ export function createGame(
       { id: "interior:shift", label: `Work a shift here · +$${26 + (Math.abs(hashText(s.name)) % 19)}` },
       { id: "interior:delivery", label: deliveryState ? `Delivering to ${deliveryState.label}` : "Take a delivery run · paid on arrival" },
     );
+    if (deliveryState) actions.push({ id: "mission:cancel", label: "Cancel the delivery run · no pay" });
     return actions;
   };
   const interiorHud = (): HudUpdate["transit"] => {
     if (!interiorState) return null;
     const s = interiorState;
-    const actions = interiorActions();
+    const actions = orderPickerActions(interiorActions());
     return {
       title: s.name,
       detail: currentCourt()
@@ -26073,6 +26415,7 @@ export function createGame(
     if (id === "hold-strap") { holdHandhold("strap"); return true; }
     if (id === "hold-rail") { holdHandhold("rail"); return true; }
     if (id === "let-go-handhold") { handholdState = null; return true; }
+    if (id === "mission:cancel") { cancelMission(); return true; }
     if (id === "earn:busk") { buskHere(); return true; }
     if (id === "earn:challenge") { startChallenge(); return true; }
     if (id === "challenge:pizza") { startPizzaRun(); return true; }
@@ -26286,6 +26629,7 @@ export function createGame(
       say("Soft serve with sprinkles from the Mister Softee window, jingle still going, like every summer of your life.", 4.5);
       emitProgress(); return true;
     }
+    if (id === "softee-serve") { toggleSofteeServing(); return true; }
     if (id === "pigeons-feed") {
       const heldId = progress.heldItem;
       if (!heldId || !ITEMS[heldId]?.edible) return true;
@@ -26957,7 +27301,9 @@ export function createGame(
     noticeT -= dt; if (noticeT <= 0) notice = null;
     if (downState) {
       downState.t += dt; setbackT = Math.max(setbackT, 0.5);
-      if (downState.t >= 3.2) { const d = downState; downState = null; finishSquareOne(d.title, d.detail); }
+      // finishSquareOne keeps the down beat alive through its
+      // teleport; respawning marks that it has already fired once.
+      if (downState.t >= 3.2 && !downState.respawning) finishSquareOne();
     } else { setbackT -= dt; if (setbackT <= 0) { setback = null; setbackDetail = null; } }
     playerHurtCooldown -= dt; impactCooldown -= dt; playerHurtT = Math.max(0, playerHurtT - dt);
     if (attackAnim) { attackAnim.t -= dt; if (attackAnim.t <= 0) attackAnim = null; }
@@ -27353,6 +27699,13 @@ export function createGame(
     if (fairGroup) fairGroup.visible = streetVisible;
     if (seasonGroup) seasonGroup.visible = streetVisible;
     if (busStopGroup) busStopGroup.visible = streetVisible;
+    // Permit-event cones and signs, the stadium board and the sax
+    // corner are street dressing too: left visible, the cones and the
+    // Production Event sign floated in the Hyatt elevator void and
+    // the ground-floor exit (2026-12-19).
+    if (eventGroup) eventGroup.visible = streetVisible;
+    if (stadiumBoardGroup) stadiumBoardGroup.visible = streetVisible;
+    if (saxGroup) saxGroup.visible = streetVisible;
     landmarkDoorGroup.visible = streetVisible;
     liveConstruction.visible = streetVisible;
     for (const g of downedGroups.values()) g.visible = streetVisible;
@@ -27778,6 +28131,8 @@ export function createGame(
     const cachedMats = new Set<THREE.Material>([
       ...transitMats.values(), ...personMats.values(), ...texPlaneMats.values(),
       ...faceMats.values(), ...Object.values(shared),
+      ...(entranceViewMat ? [entranceViewMat] : []),
+      ...(entranceTransomMat ? [entranceTransomMat] : []),
     ]);
     group.traverse((o) => {
       if (o instanceof THREE.InstancedMesh) o.dispose();
@@ -27969,8 +28324,9 @@ export function createGame(
     }
     for (const z of [-40, -18, -4, 10]) for (const v of [-4.5, 4.5]) {
       if (z === -40 && v > 0) continue;
-      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 4.9, 12), transitMat(0x1f4a4a));
-      col.position.set(v, M + 2.45, z); group.add(col);
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 5.05, 12), transitMat(0x1f4a4a));
+      col.position.set(v, M + 2.42, z); group.add(col);
+      tBox(group, v, M + 0.03, z, 0.62, 0.12, 0.62, 0x173636); // plinth meets the floor
     }
     // Token booth on the unpaid side, solid, clerk inside
     tBox(group, 6.6, M + 1.5, -36.5, 3.4, 3.2, 5.5, 0x303a44);
@@ -28168,6 +28524,25 @@ export function createGame(
     };
     stairs(-58, -42, el ? 0.1 : -0.4, M, 0, 4.4); // street stairs, up to an el, down to a subway
     if (!el) tBox(group, 0, -3.2, -60.5, 5.8, 8.6, 0.6, 0xcabfa8);
+    {
+      // The top of the street stairs is a portal to daylight, not a
+      // blank beige wall under a black void (86 St, 2026-12-19): the
+      // painted street, the green railing every entrance wears, and
+      // an EXIT sign over it.
+      const topY = el ? 0.1 : -0.4;
+      const view = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 5.4),
+        entranceMats().view);
+      view.position.set(0, topY + 2.55, -60.05); group.add(view);
+      for (const sx of [-1, 1]) {
+        tBox(group, sx * 2.72, topY + 1.5, -59.6, 0.16, 3.0, 0.16, 0x1d4d33);
+        tBox(group, sx * 2.72, topY + 1.02, -58.9, 0.09, 0.09, 1.6, 0x1d4d33);
+        for (let i = 0; i < 4; i++)
+          tBox(group, sx * 2.72, topY + 0.5, -59.5 + i * 0.42, 0.06, 1.0, 0.06, 0x1d4d33);
+      }
+      tBox(group, 0, topY + 3.12, -59.6, 5.6, 0.16, 0.16, 0x1d4d33);
+      const exitSign = textSign(["EXIT", "to street"], 2.6, 0.72, "#101114", "#ffffff");
+      exitSign.position.set(0, topY + 3.62, -59.5); group.add(exitSign);
+    }
     for (const side of [-1, 1]) stairs(16, 34, M, P, side * stairV, stairW, true);
     // Signs that fit their rooms, clear of every wall
     const linesHere = [...new Map(services.map((x) => [x.route.id, x.route])).values()];
@@ -28837,6 +29212,18 @@ export function createGame(
   const cycloneEta = () => cycloneService.phase === "station" ? 0
     : Math.max(1, Math.ceil((CYCLONE_STATION_A + CYCLONE_COURSE - cycloneService.a) * 3.7));
   let wheelRide: { t: number; car: number; startAngle: number } | null = null;
+  /** An outdoor vehicle is a street verb (hudLayers.ts): indoors, in
+   * transit, swimming, climbing, airborne, on a ride, seated or on a
+   * roof, no car, motorcycle, dock or Cyclone prompt is offered and F
+   * takes nothing — the motorcycle outside the Hyatt entrance is not
+   * reachable from its guest corridor, however close in plan view. */
+  const outdoorVehicleHere = () => outdoorVehicleAllowed({
+    interior: !!interiorState, transit: !!transitState, swimming,
+    climbing: !!climbState, flying: !!flightState,
+    parachuting: !!parachuteState, cyclone: !!cycloneRide,
+    wheel: !!wheelRide, down: !!downState, seated: !!seatState,
+    roof: !!roofRide,
+  });
   let wheelCooldown = 0; let wheelBoarding = false; let wheelBoardingT = 0;
   let wheelHold = 0; let wheelSpeed = 0.065;
   const WHEEL = { x: 536, z: 20478, cy: 26, r: 22.5 };
@@ -28905,6 +29292,7 @@ export function createGame(
   };
   const transitAction = (id: string) => {
     if (flightAction(id)) return;
+    if (id === "ride-board") { boardHailedRide(); return; }
     if (id === "ride-cancel") { endRide("cancel"); return; }
     if (id === "ride-end") { endRide("early"); return; }
     if (id === "ride-take-wheel") { takeRideWheel(); return; }
@@ -29664,7 +30052,15 @@ export function createGame(
   }
   let bodegaCats: BodegaCat[] = [];
   let chessSpots: { x: number; z: number; seed: number }[] = [];
-  let iceCreamTruck: { x: number; z: number; rot: number; songT: number } | null = null;
+  interface SofteeCustomer {
+    g: THREE.Group; x: number; z: number; y: number;
+    phase: "walk" | "wait" | "serve" | "leave";
+    t: number; seed: number; cone: THREE.Group | null;
+  }
+  let iceCreamTruck: {
+    car: DynamicCar; songT: number; serving: boolean;
+    customers: SofteeCustomer[]; nextCustomerT: number; servedHere: number;
+  } | null = null;
   let shoeShine: { x: number; z: number } | null = null;
   let stoopSale: { x: number; z: number; seed: number } | null = null;
   let openHydrant: { x: number; z: number } | null = null;
@@ -29691,7 +30087,22 @@ export function createGame(
     return { g, head, tail };
   };
   const buildRealNy = (tilesHere: TileRuntime[], plazaPts: { x: number; z: number }[]) => {
-    bodegaCats = []; chessSpots = []; iceCreamTruck = null; shoeShine = null; stoopSale = null; openHydrant = null;
+    bodegaCats = []; chessSpots = []; shoeShine = null; stoopSale = null; openHydrant = null;
+    // The truck is a vehicle now, not street dressing: a rebuild of
+    // the sidewalk pool must never dispose the truck the player is
+    // driving or serving from. An unclaimed truck left far behind is
+    // retired so a fresh one can work the new neighborhood.
+    if (iceCreamTruck && (!dynamicCars.includes(iceCreamTruck.car) ||
+        (!iceCreamTruck.car.claimed && driving !== iceCreamTruck.car &&
+         Math.hypot(iceCreamTruck.car.x - pos.x, iceCreamTruck.car.z - pos.z) > 650))) {
+      for (const c of iceCreamTruck.customers) disposeGroup(c.g);
+      if (dynamicCars.includes(iceCreamTruck.car)) {
+        scene.remove(iceCreamTruck.car.group);
+        disposeGroup(iceCreamTruck.car.group);
+        dynamicCars.splice(dynamicCars.indexOf(iceCreamTruck.car), 1);
+      }
+      iceCreamTruck = null;
+    }
     // Bodega cats at the mapped delis and groceries, on a crate by the
     // door where the sun is. About half the delis; the other half's cat
     // is asleep on the bread inside.
@@ -29771,7 +30182,7 @@ export function createGame(
       }
       return null;
     })();
-    if (truckSpot && sceneHour > 10 && sceneHour < 20) {
+    if (!iceCreamTruck && truckSpot && sceneHour > 10 && sceneHour < 20) {
       const x = truckSpot.x, z = truckSpot.z, y = validSurface(x, z, 0)?.y ?? 0;
       const rot = Math.round(seeded(Math.round(x)) * 4) * Math.PI / 2 + 0.3;
       const g = new THREE.Group(); g.position.set(x, y, z); g.rotation.y = rot;
@@ -29785,8 +30196,12 @@ export function createGame(
         const sign = textSign(["MISTER SOFTEE", "soft serve · cones · cups · shakes"], 3.6, 0.95, "#ffffff", "#24507f");
         sign.position.set(sx * 1.12, 2.25, -0.6); sign.rotation.y = sx > 0 ? Math.PI / 2 : -Math.PI / 2; g.add(sign);
         for (const sz of [-1.7, 1.9]) {
+          const axle = new THREE.Group(); axle.name = "wheel";
+          axle.position.set(sx * 1.0, 0.4, sz); g.add(axle);
           const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 0.24, 14), transitMat(0x1a1c20, 0.9));
-          wheel.rotation.z = Math.PI / 2; wheel.position.set(sx * 1.0, 0.4, sz); g.add(wheel);
+          wheel.rotation.z = Math.PI / 2; axle.add(wheel);
+          const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.26, 10), transitMat(0xc7ccd3, 0.5));
+          hub.rotation.z = Math.PI / 2; axle.add(hub);
         }
       }
       tBox(g, 1.1, 1.7, -0.4, 0.08, 0.85, 1.9, 0x22384a); // serving window
@@ -29801,9 +30216,25 @@ export function createGame(
       cone.rotation.x = Math.PI; cone.position.set(0, 3.45, 1.2); g.add(cone);
       const scoop = new THREE.Mesh(new THREE.SphereGeometry(0.36, 14, 10), transitMat(0xf6f2e8, 0.6));
       scoop.position.set(0, 4.0, 1.2); g.add(scoop);
-      streetLifeGroup.add(g);
-      streetSolid(x, z, rot, y, 0, 0.05, 1.1, 2.98, 3.05, true); // the whole truck, cab to cone
-      iceCreamTruck = { x, z, rot, songT: 2 };
+      // A real vehicle in the dynamic pool, like a taken bus: F takes
+      // the wheel, physics and colliders are the car's own, and the
+      // serving window works wherever the player parks it. No static
+      // streetSolid — the truck moves.
+      scene.add(g);
+      const render = { group: g, commit: () => {},
+        setColor: () => {}, // Mister Softee livery is not a body-shop color
+        setCar: (_i: number, cx: number, cz: number, r: number,
+          opts: { y?: number; pitch?: number; roll?: number; hidden?: boolean; spin?: number } = {}) => {
+          g.visible = !opts.hidden; g.position.set(cx, opts.y ?? 0, cz);
+          g.rotation.set(opts.pitch ?? 0, r, opts.roll ?? 0, "YXZ");
+          g.children.forEach((c) => { if (c.name === "wheel" && opts.spin != null) c.rotation.x = opts.spin; });
+        } };
+      const car: DynamicCar = { kind: "dynamic", id: `softee:${Math.round(x)},${Math.round(z)}`,
+        color: C(0xf2f0e8), render: render as DynamicCar["render"], group: g,
+        x, z, rot, y, vx: 0, vz: 0, angVel: 0, mass: 2.3, suv: true, taxi: false,
+        softee: true, damage: freshDamage(), pitch: 0, roll: 0, pitchV: 0, rollV: 0, smokeT: 0 };
+      dynamicCars.push(car);
+      iceCreamTruck = { car, songT: 2, serving: false, customers: [], nextCustomerT: 0, servedHere: 0 };
     }
     // Stoop sitting: the original New York living room. Low residential
     // fronts get neighbors on the steps with coffee, full NPCs like the
@@ -29989,14 +30420,139 @@ export function createGame(
           Math.hypot(v.x - pos.x, v.z - pos.z) < 55 && Math.random() < dt * 2.4)
         effects.steam(v.x, (validSurface(v.x, v.z, 0)?.y ?? 0) + 1.5, v.z, 0.45);
     }
+    if (iceCreamTruck && !dynamicCars.includes(iceCreamTruck.car)) {
+      for (const c of iceCreamTruck.customers) disposeGroup(c.g);
+      iceCreamTruck = null;
+    }
     if (iceCreamTruck) {
-      iceCreamTruck.songT -= dt;
-      const dist = Math.hypot(iceCreamTruck.x - pos.x, iceCreamTruck.z - pos.z);
-      if (iceCreamTruck.songT <= 0 && dist < 130 && !interiorState && !transitState) {
+      const truck = iceCreamTruck, car = truck.car;
+      truck.songT -= dt;
+      const dist = Math.hypot(car.x - pos.x, car.z - pos.z);
+      const speed = Math.hypot(car.vx, car.vz);
+      if (truck.songT <= 0 && dist < 130 && !interiorState && !transitState &&
+          (sceneHour > 9 && sceneHour < 21 || truck.serving)) {
         audio.iceCreamSong(Math.max(0.12, 1 - dist / 140));
-        iceCreamTruck.songT = 16;
+        truck.songT = truck.serving ? 11 : 16;
+      }
+      // Serving closes itself the moment it stops being true: the
+      // truck rolls, the player walks away or goes indoors.
+      if (truck.serving && !softeeCanServe({ claimed: !!car.claimed, speed,
+          playerAtTruck: driving === car || dist < 9, indoors: !!interiorState || !!transitState })) {
+        truck.serving = false;
+        for (const c of truck.customers) if (c.phase !== "leave") c.phase = "leave";
+        if (speed > 0.6) say("Window closed — soft serve and moving traffic do not mix.", 3.5);
+      }
+      const rx = Math.cos(car.rot), rz = -Math.sin(car.rot);
+      const fx = Math.sin(car.rot), fz = Math.cos(car.rot);
+      const spotWorld = (side: number, along: number) => ({
+        x: car.x + rx * side + fx * along, z: car.z + rz * side + fz * along,
+      });
+      if (truck.serving) {
+        truck.nextCustomerT -= dt;
+        const inLine = truck.customers.filter((c) => c.phase !== "leave").length;
+        if (truck.nextCustomerT <= 0 && inLine < SOFTEE_QUEUE_MAX) {
+          // Demand: plazas and busy corners feed the line; a quiet
+          // residential block at night barely does.
+          const demand = (sceneHour > 10 && sceneHour < 20 ? 1 : 0.5) *
+            (tilesNear(car.x, car.z, 90).some((t) => t.plazas.length) ? 1.45 : 0.85);
+          truck.nextCustomerT = softeeNextCustomerDelay(Math.random(), demand);
+          const seed = Math.floor(Math.random() * 1e6);
+          const g = simplePerson(
+            [0xc43a32, 0x2b6cb0, 0xe4c15c, 0x2f855a, 0xe8e2d4, 0x7a3a6e][seed % 6] as number,
+            [0xe8c39a, 0xc99a78, 0x8a5c40, 0x5f3d2c][seed % 4] as number);
+          const start = spotWorld(7.5, -0.4 + (Math.random() - 0.5) * 9);
+          const y = validSurface(start.x, start.z, car.y)?.y ?? car.y;
+          g.position.set(start.x, y, start.z);
+          scene.add(g);
+          truck.customers.push({ g, x: start.x, z: start.z, y, phase: "walk", t: 0, seed, cone: null });
+        }
+      }
+      // The line itself: walk to your spot, wait your turn, get the
+      // cone, pay, walk off eating it.
+      const line = truck.customers.filter((c) => c.phase !== "leave");
+      for (let i = truck.customers.length - 1; i >= 0; i--) {
+        const c = truck.customers[i] as SofteeCustomer;
+        c.t += dt;
+        const queueIndex = line.indexOf(c);
+        let tx = c.x, tz = c.z, moving = false;
+        if (c.phase === "leave") {
+          const away = spotWorld(9, -0.4 + ((c.seed % 7) - 3) * 2.2);
+          tx = away.x; tz = away.z; moving = true;
+          if (Math.hypot(tx - c.x, tz - c.z) < 0.8 || c.t > 26) {
+            disposeGroup(c.g); truck.customers.splice(i, 1); continue;
+          }
+        } else if (queueIndex >= 0) {
+          const spot = softeeQueueSpot(queueIndex);
+          const target = spotWorld(spot.side, spot.along);
+          tx = target.x; tz = target.z;
+          const d = Math.hypot(tx - c.x, tz - c.z);
+          moving = d > 0.35;
+          if (!moving && queueIndex === 0 && truck.serving) {
+            if (c.phase !== "serve") { c.phase = "serve"; c.t = 0; }
+            else if (c.t > 1.7) {
+              const sale = softeeSale(Math.random());
+              progress.cash += sale.total;
+              progress.stats.softeeServed = (progress.stats.softeeServed ?? 0) + 1;
+              truck.servedHere++;
+              addScore(35, "softeeServed");
+              audio.cash();
+              if ((progress.stats.softeeServed ?? 0) >= 10) achievement("The Jingle Is Yours Now");
+              say(`You serve ${sale.order} from the Mister Softee window · +$${sale.total}${sale.tip ? ` (a $${sale.tip} tip)` : ""} · ${truck.servedHere} served here`, 4);
+              emitProgress();
+              const cone = new THREE.Group();
+              const wafer = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.16, 9), transitMat(0xc9a05e));
+              wafer.rotation.x = Math.PI; wafer.position.y = -0.05; cone.add(wafer);
+              const scoop = new THREE.Mesh(new THREE.SphereGeometry(0.07, 10, 8), transitMat(0xf6f2e8, 0.6));
+              scoop.position.y = 0.06; cone.add(scoop);
+              cone.position.set(0.34, 1.12, 0.3); c.g.add(cone); c.cone = cone;
+              c.phase = "leave"; c.t = 0;
+            }
+          } else if (c.phase === "walk" && !moving) c.phase = "wait";
+        }
+        if (moving) {
+          const dx = tx - c.x, dz = tz - c.z, d = Math.hypot(dx, dz) || 1;
+          const step = Math.min(d, (c.phase === "leave" ? 2.1 : 2.6) * dt);
+          const nx = c.x + dx / d * step, nz = c.z + dz / d * step;
+          if (!buildingAt(nx, nz) || c.phase === "leave") { c.x = nx; c.z = nz; }
+          c.g.rotation.y = Math.atan2(dx, dz);
+          animatePersonWalk(c.g, transitTime * 7 + c.seed, 0.75);
+        } else {
+          // Facing the window, money ready.
+          const win = spotWorld(1.1, -0.4);
+          c.g.rotation.y = Math.atan2(win.x - c.x, win.z - c.z);
+          animatePersonWalk(c.g, c.seed, 0.06);
+        }
+        c.y = validSurface(c.x, c.z, car.y)?.y ?? c.y;
+        c.g.position.set(c.x, c.y, c.z);
       }
     }
+  };
+
+  /** Open or close the serving window. Parked and claimed only; the
+   * line forms itself, the way it always has. */
+  const toggleSofteeServing = () => {
+    const truck = iceCreamTruck;
+    if (!truck) return;
+    if (truck.serving) {
+      truck.serving = false;
+      for (const c of truck.customers) if (c.phase !== "leave") c.phase = "leave";
+      say(`Window closed · ${truck.servedHere} served from this corner.`, 4);
+      truck.servedHere = 0;
+      return;
+    }
+    const car = truck.car;
+    const dist = Math.hypot(car.x - pos.x, car.z - pos.z);
+    if (!softeeCanServe({ claimed: !!car.claimed, speed: Math.hypot(car.vx, car.vz),
+        playerAtTruck: driving === car || dist < 9, indoors: !!interiorState || !!transitState })) {
+      say(car.claimed ? "Park the truck first — the window opens at a standstill."
+        : "That window is somebody else's. Take the wheel first, if you're going to.", 4);
+      return;
+    }
+    truck.serving = true;
+    truck.servedHere = 0;
+    truck.nextCustomerT = 0.4;
+    truck.songT = Math.min(truck.songT, 0.5);
+    say("Window open, jingle on. The line forms itself — $6 a cone, tips are real.", 4.5);
   };
 
   /** What a bodega cat will call food: anything edible in the hand
@@ -30028,7 +30584,7 @@ export function createGame(
   const rebuildStreetLife=()=>{
     while(streetLifeGroup.children.length) { const c=streetLifeGroup.children[0] as THREE.Group; streetLifeGroup.remove(c); disposeGroup(c); }
     animals=[];streetPerformers=[];streetLifeSolids=[];
-    const day=sceneHour>6&&sceneHour<20.5; if(!day){bodegaCats=[];chessSpots=[];iceCreamTruck=null;return;}
+    const day=sceneHour>6&&sceneHour<20.5; if(!day){bodegaCats=[];chessSpots=[];return;} // the truck is a vehicle; night parks it, never deletes it
     const tilesHere=tilesNear(pos.x,pos.z,300);
     const trees=tilesHere.flatMap(t=>t.knockables.filter(q=>q.kind==="tree"&&q.state==="up")).filter(q=>Math.hypot(q.x-pos.x,q.z-pos.z)<240);
     const benches=tilesHere.flatMap(t=>t.benches).filter(q=>Math.hypot(q.x-pos.x,q.z-pos.z)<220);
@@ -30527,6 +31083,17 @@ export function createGame(
           selected: 0,
         };
       }
+      if (!card && driving.softee && Math.hypot(driving.vx, driving.vz) < 0.6 && iceCreamTruck?.car === driving) {
+        card = {
+          title: "Mister Softee",
+          detail: iceCreamTruck.serving
+            ? `Window open · ${iceCreamTruck.servedHere} served here · the line forms itself`
+            : "Parked · open the window and serve the block, $6 a cone",
+          actions: [{ id: "softee-serve",
+            label: iceCreamTruck.serving ? "Close the serving window" : "Serve ice cream from the window" }],
+          selected: 0,
+        };
+      }
       card ??= bodyShopHud();
       if (!card) return null;
       const key = card.actions.map((a) => a.id).join("|");
@@ -30805,10 +31372,13 @@ export function createGame(
     });
     // One picker for everything in reach: Enter used to enter a nearby
     // car while the tram card was up. Now the vehicle is an option in
-    // the same list, Tab cycles, Enter confirms the highlight. A dock is
-    // checked before the empty-list exit and before nearby cars: standing
-    // at Citi Bike means the bike action is first, never a snack menu and
-    // never blocked by a parked cab.
+    // the same list, Tab cycles, Enter confirms the highlight. Order is
+    // dock, then the vehicle beside the player, then doors and stairs
+    // (orderPickerActions): standing beside a motorcycle at a hotel
+    // entrance, the motorcycle leads the menu and F takes it, instead
+    // of the building action silently outranking it. A dock is checked
+    // before the empty-list exit: standing at Citi Bike means the bike
+    // action is first, never a snack menu and never blocked by a cab.
     if (!driving && !takeover) {
       const dock = nearDock(7.5);
       if (dock) {
@@ -30821,16 +31391,17 @@ export function createGame(
       const near = nearestCar();
       if (near) {
         const vt = near.kind === "dynamic" ? near.car.vehicleType : undefined;
-        const vehicleLabel = near.kind === "dynamic" && near.car.bus ? `Drive the ${near.car.busRoute ?? ""} bus` : near.kind === "police" ? "Take the police car" : vt ? `Ride the ${vt === "citibike" ? "bike" : vt}` : near.taxi ? "Get in the taxi" : "Get in the car";
+        const vehicleLabel = near.kind === "dynamic" && near.car.softee ? "Drive the Mister Softee truck" : near.kind === "dynamic" && near.car.bus ? `Drive the ${near.car.busRoute ?? ""} bus` : near.kind === "police" ? "Take the police car" : vt ? `Ride the ${vt === "citibike" ? "bike" : vt}` : near.taxi ? "Get in the taxi" : "Get in the car";
         if (!title) { title = vt ? vt[0]?.toUpperCase() + vt.slice(1) : near.kind === "police" ? "Police car" : near.taxi ? "Taxi" : "Car"; detail = "At the curb"; }
         actions.push({ id: "vehicle", label: vehicleLabel });
       }
     }
     if (!actions.length) return null;
-    const key = actions.map((a) => a.id).join("|");
+    const ordered = orderPickerActions(actions);
+    const key = ordered.map((a) => a.id).join("|");
     if (key !== pickKey) { pickKey = key; pickIndex = 0; }
-    pickIndex = Math.min(pickIndex, actions.length - 1);
-    return { title, detail, actions, selected: pickIndex };
+    pickIndex = Math.min(pickIndex, ordered.length - 1);
+    return { title, detail, actions: ordered, selected: pickIndex };
   };
 
   // --- impact physics: the city pushes back ----------------------------------
@@ -31190,6 +31761,7 @@ export function createGame(
         // not answer to a guitar case.
         ...streetLifeSolids.filter((q) => q.vehicle && Math.abs(q.y - car.y) < 3.5),
         ...eventColliders.filter((c) => c.r >= 0.34).map((c) => ({ x: c.x, z: c.z, rot: 0, hw: c.r, hd: c.r })),
+        ...shutterColliders.map((c) => ({ x: c.x, z: c.z, rot: 0, hw: c.r, hd: c.r })),
       ];
       for (const q of solids) {
         if (Math.hypot(q.x - circle.x, q.z - circle.z) > q.hw + q.hd + circle.r + 2) continue;
@@ -31562,7 +32134,9 @@ export function createGame(
         hd: v.kind === "newsstand" ? 1.05 : 0.78,
       })) return true;
     }
-    return eventColliders.some((q) => q.r >= 0.34 && boxHitsCircle(box, q.x, q.z, q.r));
+    return eventColliders.some((q) => q.r >= 0.34 && boxHitsCircle(box, q.x, q.z, q.r)) ||
+      shutterColliders.some((q) => Math.abs(q.x - car.x) < 9 && Math.abs(q.z - car.z) < 9 &&
+        boxHitsCircle(box, q.x, q.z, q.r));
   };
 
   /** One bounded reconciliation when live furniture arrives or moves.
@@ -31989,7 +32563,7 @@ export function createGame(
     // Engine, brakes, and what is left of them after the last few corners.
     // At 100% the engine is simply gone: gas and reverse do nothing, the
     // car coasts on its momentum, and the brake pedal only brakes.
-    const vt=car.vehicleType; const topSpeed = (car.bus?17.5:vt==="bicycle"||vt==="citibike"?7.5:vt==="scooter"?15:vt==="motorcycle"?34:28.5) * (1 - dmg * 0.58);
+    const vt=car.vehicleType; const topSpeed = (car.bus?17.5:car.softee?19:vt==="bicycle"||vt==="citibike"?7.5:vt==="scooter"?15:vt==="motorcycle"?34:28.5) * (1 - dmg * 0.58);
     const power = 1 - dmg * 0.68;
     let accel = 0;
     if (car.damage.dead) {
@@ -32819,6 +33393,9 @@ export function createGame(
           for (const c of carCircles(car)) push(c.x, c.z, c.r);
         }
         if (pos.y < 0.85 && groundY < 3.2) for (const c of eventColliders) if (Math.abs(c.x-pos.x)<5&&Math.abs(c.z-pos.z)<5) push(c.x,c.z,c.r);
+        // A closed shutter is a wall you can see. Jump height clears
+        // nothing here: the grille is 3 m of steel.
+        if (groundY < 3.2) for (const c of shutterColliders) if (Math.abs(c.x-pos.x)<5&&Math.abs(c.z-pos.z)<5) push(c.x,c.z,c.r);
         for (const car of trafficCars) {
           // Body height, not four meters: traffic on the roadway below a
           // walkway may not shove the walker above it.
@@ -32897,12 +33474,24 @@ export function createGame(
     | { kind: "traffic"; car: MovingCar; taxi: boolean; dist: number }
     | { kind: "police"; unit: PoliceUnit; taxi: boolean; dist: number };
   const nearestCar = (): Enterable | null => {
+    // Street only, and not through a wall: a player inside a building
+    // footprint (or reaching across its corner) is not beside the
+    // vehicle on the other side of it. The vehicle's own endpoint may
+    // sit in a footprint — a car clipped into a wall stays recoverable
+    // from the sidewalk. Decks above street level skip the footprint
+    // test; sameLevel already keeps decks and streets apart.
+    if (!outdoorVehicleHere()) return null;
+    if (groundY < 4 && buildingAt(pos.x, pos.z)) return null;
+    const throughWall = (x: number, z: number) => groundY < 4 &&
+      (buildingAt(pos.x + (x - pos.x) / 3, pos.z + (z - pos.z) / 3) != null ||
+       buildingAt(pos.x + ((x - pos.x) * 2) / 3, pos.z + ((z - pos.z) * 2) / 3) != null) &&
+      !buildingAt(x, z);
     let best: Enterable | null = null;
     for (const tile of tilesNear(pos.x, pos.z, 25)) {
       for (const spot of parkedNear(tile, pos.x, pos.z)) {
         if (spot.extracted || groundY > 4) continue;
         const dist = Math.hypot(spot.x - pos.x, spot.z - pos.z);
-        if (dist < 6.2 && (!best || dist < best.dist)) {
+        if (dist < 6.2 && (!best || dist < best.dist) && !throughWall(spot.x, spot.z)) {
           best = { kind: "parked", tile, spot, taxi: spot.taxi, dist };
         }
       }
@@ -32910,21 +33499,21 @@ export function createGame(
     for (const car of dynamicCars) {
       if (car.waterT != null || car.damage.dead || !sameLevel(car.y, groundY) || Math.hypot(car.vx, car.vz) > 3) continue;
       const dist = Math.hypot(car.x - pos.x, car.z - pos.z);
-      if (dist < (car.bus ? 8.5 : 6.2) && (!best || dist < best.dist)) {
+      if (dist < (car.bus ? 8.5 : 6.2) && (!best || dist < best.dist) && !throughWall(car.x, car.z)) {
         best = { kind: "dynamic", car, taxi: car.taxi, dist };
       }
     }
     for (const unit of police) {
       if (!sameLevel(unit.y, groundY) || (unit.speed > 3 && !unit.officerOut)) continue;
       const dist = Math.hypot(unit.x - pos.x, unit.z - pos.z);
-      if (dist < 5.4 && (!best || dist < best.dist)) best = { kind: "police", unit, taxi: false, dist };
+      if (dist < 5.4 && (!best || dist < best.dist) && !throughWall(unit.x, unit.z)) best = { kind: "police", unit, taxi: false, dist };
     }
     // Traffic too, moving or stopped, from a little farther off: flag it
     // down and the driver brakes to a stop and hands it over.
     for (const car of trafficCars) {
       if (!car.route || takeover || car.damage.dead || !sameLevel(car.y, groundY)) continue;
       const dist = Math.hypot(car.x - pos.x, car.z - pos.z);
-      if (dist < 8.5 && (!best || dist < best.dist)) {
+      if (dist < 8.5 && (!best || dist < best.dist) && !throughWall(car.x, car.z)) {
         best = { kind: "traffic", car, taxi: car.taxi, dist };
       }
     }
@@ -33188,7 +33777,14 @@ export function createGame(
       reportEmptyVehicle(found.spot.x, found.spot.z, found.spot.taxi ? "taxi" : "car");
       return enterDynamic(extractParked(found.tile, found.spot));
     }
-    if (!found.car.claimed) {
+    if (!found.car.claimed && found.car.softee) {
+      // The Mister Softee driver was right there. Taking the truck is
+      // allowed — everything is — and the block saw it. Park it and
+      // the window is yours to serve from.
+      ejectDriver(found.car.x, found.car.z, found.car.y, found.car.rot);
+      say("You took the Mister Softee truck. The driver is protesting, the jingle is yours — park anywhere and serve from the window.", 5.5);
+      emitProgress();
+    } else if (!found.car.claimed) {
       reportEmptyVehicle(found.car.x, found.car.z, found.car.vehicleType ?? (found.car.taxi ? "taxi" : "car"));
     }
     return enterDynamic(found.car);
@@ -35137,7 +35733,11 @@ export function createGame(
               return `Coming to your curb · about ${Math.round(away)} m out${fromPickup > 60 ? ` · head back to the pickup point, ${Math.round(fromPickup)} m away` : ""} · then ${r.plan.label}`;
             })()
           : `At the curb — walk to the car to get in · ${r.plan.label}`,
-        actions: [{ id: "ride-cancel", label: "Cancel ride" }],
+        actions: r.phase === "waiting" &&
+            Math.hypot(pos.x - r.car.x, pos.z - r.car.z) <= 14
+          ? [{ id: "ride-board", label: r.plan.mode === "taxi" ? "Get in the cab" : "Get in" },
+             { id: "ride-cancel", label: "Cancel ride" }]
+          : [{ id: "ride-cancel", label: "Cancel ride" }],
         selected: 0,
       };
     }
@@ -35834,9 +36434,43 @@ export function createGame(
     if (id === "flight-land" && (f.phase === "free" || f.phase === "scenic")) { beginLanding(f); return true; }
     return id.startsWith("flight-");
   };
+  /** Board the hailed car itself — the F key and the ride card's
+   * Get in both land here, never on whatever taxi is parked nearer. */
+  const boardHailedRide = (): boolean => {
+    const r = rideState;
+    if (!r || r.phase !== "waiting" || driving) return false;
+    if (Math.hypot(pos.x - r.car.x, pos.z - r.car.z) > 14) {
+      say("Your cab is at the curb — walk to it to get in.", 3);
+      return true;
+    }
+    r.phase = "riding"; r.waitT = 0; r.boardT = 0;
+    enterDynamic(r.car);
+    say(r.plan.mode === "taxi"
+      ? `“${r.plan.label}? You got it. ${r.plan.scenic ? "Scenic way — good taste." : "Fastest way."}” The meter drops.`
+      : `“${r.plan.label}, right? I'm ${r.driver}.” Door shut, route up.`, 4.5);
+    return true;
+  };
   const toggleCar = () => {
-    if (!started || flightPending || transitState || cycloneRide || flightState || parachuteState) return;
+    if (!started || flightPending) return;
+    // Getting out is always allowed; getting in is a street verb.
+    // Indoors this used to mount the motorcycle outside the entrance
+    // through the wall, because only transit was gated here.
+    if (!driving && !outdoorVehicleHere()) return;
     if (rideState?.phase === "riding") { endRide("early"); return; }
+    {
+      const decision = cabBoardDecision({
+        ridePhase: rideState?.phase ?? null,
+        distToRideCar: rideState ? Math.hypot(pos.x - rideState.car.x, pos.z - rideState.car.z) : Infinity,
+        driving: !!driving,
+      });
+      if (decision === "board-hailed") { boardHailedRide(); return; }
+      if (decision === "wait-for-hailed") {
+        say(rideState?.phase === "waiting"
+          ? "Your cab is waiting at the curb — walk to it, that's your ride."
+          : "Your cab is on its way — F won't take a different car meanwhile.", 3);
+        return;
+      }
+    }
     if (!driving && Math.hypot(pos.x-657,pos.z-20420)<42 && groundY<4) { startCyclone(); return; }
     if (driving?.vehicleType==="citibike" && nearDock(8)) { useCitiBike(); return; }
     // F at a dock means the dock, even with a cab at the curb.
@@ -35871,6 +36505,18 @@ export function createGame(
       if (found) enterCar(found);
     }
   };
+  /** A vehicle F would take right now: the hailed cab, a dock, the
+   * nearest enterable vehicle, a ridden two-wheeler in reach, or the
+   * Cyclone gate. Outdoors only — indoors F belongs to the room. */
+  const vehicleAtHand = (): boolean => {
+    if (driving || !outdoorVehicleHere()) return false;
+    if (rideState?.phase === "arriving" || rideState?.phase === "waiting") return true;
+    if (Math.hypot(pos.x - 657, pos.z - 20420) < 42 && groundY < 4) return true;
+    if (nearDock(5.5)) return true;
+    if (motoTraffic.some((m) => Math.hypot(m.g.position.x - pos.x, m.g.position.z - pos.z) < 4.6)) return true;
+    if (cyclists.some((c) => Math.hypot(c.g.position.x - pos.x, c.g.position.z - pos.z) < 4.6)) return true;
+    return nearestCar() != null;
+  };
   const placePlayer = (x: number, z: number, nextCamYaw?: number, knownY?: number) => {
     if (pendingInterior) { window.clearTimeout(pendingInterior); pendingInterior = 0; }
     takeover = null;
@@ -35897,7 +36543,7 @@ export function createGame(
     if (transitState?.kind === "station") for (const t of transitState.trains) if (t) disposeGroup(t.group);
     if (transitState?.kind === "train") disposeGroup(transitState.vehicle.group);
     transitState = null; tunnelGroup.visible = false; elGroup.visible = false;
-    if (interiorState) { disposeGroup(interiorState.group); interiorState = null; }
+    if (interiorState) { disposeInteriorChain(interiorState); interiorState = null; }
     if (stationVisual) stationVisual.group.visible = false;
     // Exit first, reset last: leaving a water vehicle deliberately puts
     // the player in the river, and that side effect must never survive a
@@ -36063,7 +36709,9 @@ export function createGame(
       // A landmark gets a viewing ring: open dry ground at a distance that
       // frames it, camera looking at it — never inside the pedestal.
       const ringRadii: Record<string, number[]> = {
-        liberty: [88, 76, 102, 64, 56], cyclone: [72, 56, 42], parachute: [56, 42, 32],
+        // Liberty stands 93 m: the old 56–88 m ring framed pedestal
+        // and fort only. Stand back on the plaza side, camera level.
+        liberty: landmarkFraming("liberty")?.radii ?? [88], cyclone: [72, 56, 42], parachute: [56, 42, 32],
         unisphere: [60, 46, 34], vessel: [50, 38, 28],
         // The bowl wall rides at ~104 m; the old 95/75/58 ring landed the
         // player inside Yankee Stadium with the camera in the geometry.
@@ -36080,9 +36728,13 @@ export function createGame(
       if (anchor) {
         const radii = ringRadii[anchor.id] ?? [50];
         for (const r of radii) {
+          // Liberty's plaza and ferry landing are northeast of the
+          // pedestal (x east, z south): prefer that side, where the
+          // long ring is dry ground instead of harbor.
+          const prefer = anchor.id === "liberty" ? -0.7 : 0.8;
           const tries = Array.from({ length: 32 }, (_, i) => (i / 32) * Math.PI * 2)
-            .sort((a, b) => Math.abs(Math.atan2(Math.sin(a - 0.8), Math.cos(a - 0.8))) -
-              Math.abs(Math.atan2(Math.sin(b - 0.8), Math.cos(b - 0.8))));
+            .sort((a, b) => Math.abs(Math.atan2(Math.sin(a - prefer), Math.cos(a - prefer))) -
+              Math.abs(Math.atan2(Math.sin(b - prefer), Math.cos(b - prefer))));
           for (const a of tries) {
             const px = anchor.x + Math.cos(a) * r, pz = anchor.z + Math.sin(a) * r;
             if (!clear(px, pz, 0)) continue;
@@ -36093,7 +36745,9 @@ export function createGame(
             }));
             if (decked) continue;
             const look = Math.atan2(anchor.x - px, anchor.z - pz);
-            return { x: px, z: pz, y: 0, camYaw: look + Math.PI, facing: look };
+            const framing = landmarkFraming(anchor.id);
+            return { x: px, z: pz, y: 0, camYaw: look + Math.PI, facing: look,
+              pitch: framing?.pitch, dist: framing?.dist };
           }
         }
       }
@@ -36393,7 +37047,9 @@ export function createGame(
         : arrivalPoint(x, z, destination);
       placePlayer(clear.x, clear.z, clear.camYaw, clear.y); safeLanding();
       facing = clear.facing;
-      camPitch = 0.21;
+      const framed = clear as { pitch?: number; dist?: number };
+      camPitch = framed.pitch ?? 0.21;
+      if (framed.dist != null) setCameraDistance(framed.dist);
       // Arrival starts from the player's own zoom, not the last
       // street's collision memory: a blocked distance carried across
       // a teleport crept back out over the new address (2026-12-17).
@@ -36481,11 +37137,19 @@ export function createGame(
       }
     }
     if ((e.code === "KeyF" || e.code === "Enter") && !e.repeat) {
+      // F is the vehicle key, Enter is the menu key (hudLayers.ts):
+      // beside a vehicle outdoors F takes it over the building door
+      // sharing the picker; indoors F confirms the room's card (the
+      // elevator) instead of reaching through the wall for a vehicle.
       const hud = !cycloneRide ? transitHud() : null;
       const chosen = hud?.actions[hud.selected ?? 0];
-      if (driving && e.code === "Enter" && hud && chosen) { transitAction(chosen.id); sendHud(); }
-      else if (!driving && hud && chosen && hud.actions.length > 1) { transitAction(chosen.id); sendHud(); }
-      else if (hud && chosen && chosen.id !== "vehicle" && e.code === "Enter") { transitAction(chosen.id); sendHud(); }
+      const decision = interactKeyDecision({
+        key: e.code === "KeyF" ? "F" : "Enter",
+        driving: !!driving,
+        vehicleAtHand: vehicleAtHand(),
+        hasCardAction: !!chosen,
+      });
+      if (decision === "card" && chosen) { transitAction(chosen.id); sendHud(); }
       else toggleCar();
     }
     if (e.code === "KeyR" && !e.repeat && driving) resetCarToRoad();
@@ -36629,6 +37293,7 @@ export function createGame(
   const applyMaterials = (next: LightMode, lampsOn: boolean, windowGlow = 1) => {
     mode = next;
     shadowDirty = true;
+    refreshEntranceLight();
     for (const tile of tiles.values()) {
       for (const { id, mesh } of tile.facadeMeshes) {
         mesh.material = facadeMaterial(id, next);
@@ -36718,7 +37383,7 @@ export function createGame(
     timeMode = next;
     liveTimer = 0;
     if (next === "live") { applyLive(); return; }
-    sceneHour = next === "day" ? 12.6 : 18.7;
+    sceneHour = MODE_SCENE_HOUR[next];
     liveElevation = next === "day" ? 42 : -2;
     applyMaterials(next, next === "dusk", 1);
     { const th=seasonTheme(); const low=th==="winter"||th==="holiday"?0.55:th==="autumn"?0.78:th==="spring"?1:1.22;
@@ -36769,11 +37434,13 @@ export function createGame(
         if (!nearest || d < nearest.dist) nearest = { name: s.place.name, kind: s.place.kind, dist: d };
       }
     }
-    const near = driving ? null : nearestCar();
+    // While a hailed cab is coming or waiting, its card owns the
+    // boarding action; the separate nearest-car button rendered
+    // underneath that card and entered the wrong taxi.
+    const near = driving || rideState?.phase === "arriving" || rideState?.phase === "waiting"
+      ? null : nearestCar();
     const area = flightState ? flightState.airport.name
-      : PASSPORT_HOODS.reduce((best, h) =>
-          Math.hypot(h.x - pos.x, h.z - pos.z) < Math.hypot(best.x - pos.x, best.z - pos.z) ? h : best,
-        PASSPORT_HOODS[0] as typeof PASSPORT_HOODS[number]).name;
+      : areaLabel(pos.x, pos.z, PASSPORT_HOODS);
     onHud({
       x: pos.x, z: pos.z, y: groundY, heading: camYaw,
       street: road.dist < 42 ? road.name : null,
@@ -36782,9 +37449,9 @@ export function createGame(
       atEdge,
       nearCar: takeover
         ? "stopping"
-        : !driving && Math.hypot(pos.x-657,pos.z-20420)<42 && groundY<4 ? "cyclone"
+        : !driving && outdoorVehicleHere() && Math.hypot(pos.x-657,pos.z-20420)<42 && groundY<4 ? "cyclone"
         : near?.kind==="police" ? "police"
-        : !driving && nearDock(5.5) ? "dock"
+        : !driving && outdoorVehicleHere() && nearDock(5.5) ? "dock"
         : near?.kind==="dynamic" && near.car.vehicleType ? near.car.vehicleType
         : near
           ? near.kind === "traffic"
@@ -37449,6 +38116,23 @@ export function createGame(
           }
           cu = THREE.MathUtils.clamp(cu, box.u0, box.u1);
           cv = THREE.MathUtils.clamp(cv, box.v0, box.v1);
+          // Hanging signs are solid to the camera too: sitting inside
+          // the "Exit to street" board clipped its text to "…he stairs".
+          const signs: { u: number; v: number; hu: number; hv: number }[] = mezzSide(groundY, vis)
+            ? [{ u: -40, v: 0, hu: 0.45, hv: 3.4 }, { u: -14, v: -8.55, hu: 4.8, hv: 0.45 },
+               { u: 12.6, v: 5.3, hu: 0.45, hv: 3.0 }, { u: 12.6, v: -5.3, hu: 0.45, hv: 3.0 }]
+            : [-35, -7, 49, -49].flatMap((u) => [1, -1].map((side) =>
+                ({ u, v: side * 8.0, hu: 0.45, hv: 2.3 })));
+          for (const sign of signs) {
+            const du = cu - sign.u, dv = cv - sign.v;
+            if (Math.abs(du) < sign.hu && Math.abs(dv) < sign.hv) {
+              if (sign.hu - Math.abs(du) < sign.hv - Math.abs(dv))
+                cu = sign.u + Math.sign(du || 1) * sign.hu;
+              else cv = sign.v + Math.sign(dv || 1) * sign.hv;
+            }
+          }
+          cu = THREE.MathUtils.clamp(cu, box.u0, box.u1);
+          cv = THREE.MathUtils.clamp(cv, box.v0, box.v1);
         }
         camera.position.x = vis.cx + vis.tx * cu + vis.tz * cv;
         camera.position.z = vis.cz + vis.tz * cu - vis.tx * cv;
@@ -37478,6 +38162,18 @@ export function createGame(
         let cv = (camera.position.x - trainFrame.x) * trainFrame.tz - (camera.position.z - trainFrame.z) * trainFrame.tx;
         cu = THREE.MathUtils.clamp(cu, -7.0, 7.0);
         cv = THREE.MathUtils.clamp(cv, -1.02, 1.02);
+        // Seated against the wall, the clamped camera sat inside the
+        // player's head. Slide along the car until it is a real
+        // distance away, still inside the cabin box.
+        if (seatState?.kind === "train") {
+          const pu = transitState.u, pv = transitState.v;
+          if (Math.hypot(cu - pu, cv - pv) < 1.7) {
+            const dir = cu >= pu ? 1 : -1;
+            cu = THREE.MathUtils.clamp(pu + dir * 1.7, -7.0, 7.0);
+            if (Math.hypot(cu - pu, cv - pv) < 1.2)
+              cu = THREE.MathUtils.clamp(pu - dir * 1.7, -7.0, 7.0);
+          }
+        }
         camera.position.x = trainFrame.x + trainFrame.tx * cu + trainFrame.tz * cv;
         camera.position.z = trainFrame.z + trainFrame.tz * cu - trainFrame.tx * cv;
         camera.position.y = THREE.MathUtils.clamp(camera.position.y, groundY + 1.15, groundY + 2.08);
@@ -37689,6 +38385,22 @@ export function createGame(
       // the average over the line degraded quality instantly — and nothing
       // ever raised it again, so one dense block left the rest of the
       // session jagged.
+      // Heap pressure counts as slowness before it becomes a reload:
+      // Chrome/Android exposes usedJSHeapSize; iOS does not, and its
+      // frame times already speak. Sampled with the governor tick.
+      const heap = (performance as Performance & {
+        memory?: { usedJSHeapSize: number; jsHeapSizeLimit: number };
+      }).memory;
+      if (heap && heap.jsHeapSizeLimit > 0) {
+        perf.heapMB = Math.round(heap.usedJSHeapSize / 1048576);
+        if (heap.usedJSHeapSize / heap.jsHeapSizeLimit > 0.82 &&
+            PHONE_TILE_BUDGET > (phone || lowPower ? 1500 : 3000)) {
+          PHONE_TILE_BUDGET = Math.max(phone || lowPower ? 1500 : 3000,
+            Math.round(PHONE_TILE_BUDGET * 0.85));
+          perf.quality++;
+          streamTimer = 1; // streamer evicts to the new ceiling next tick
+        }
+      }
       qualityTimer = frameEma > (phone || lowPower ? 19 : 26) ? qualityTimer + dt : 0;
       if (qualityTimer > (phone || lowPower ? 1.2 : 2.2)) {
         // Sustained slowness only: one streaming hitch must not pop the

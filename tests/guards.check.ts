@@ -1210,5 +1210,383 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   clearTileAnswers();
 }
 
+// --- audit round 7: sanitation failure is not "no polygon" ---
+{
+  const { lookupSanitation } = await import("../server/src/live");
+  const row = { district: "BKN01", section: "1A", schedule: "x", refuse: "MTh", recycling: "F", organics: null, bulk: null };
+  let calls = 0;
+  const failing = async () => { calls++; throw new Error("DSNY down"); };
+  const empty = async () => { calls++; return null; };
+  const found = async () => { calls++; return row as never; };
+  const failed = await lookupSanitation(9001, 9001, failing);
+  check("a failed DSNY lookup is reported as a failure, not as 'no polygon here'", failed.ok === false);
+  calls = 0;
+  const again = await lookupSanitation(9001, 9001, found);
+  check("a just-failed cell is not hammered again within the retry window", again.ok === false && calls === 0);
+  const none = await lookupSanitation(9101, 9101, empty);
+  check("a genuine no-polygon answer is a definitive null", none.ok === true && none.value === null);
+  calls = 0;
+  const noneAgain = await lookupSanitation(9101, 9101, failing);
+  check("and it is cached like any answer", noneAgain.ok === true && noneAgain.value === null && calls === 0);
+  const hit = await lookupSanitation(9201, 9201, found);
+  check("a schedule comes through untouched", hit.ok === true && hit.value?.district === "BKN01");
+}
+
+// --- 2026-12-19 playtest: cab priority, area labels, search, framing ---
+{
+  const { areaLabel, cabBoardDecision, landmarkFraming } = await import("../client/src/placeLabels");
+  const { knownPlace } = await import("../server/src/places");
+  check("F beside a waiting hailed cab boards that cab, not the nearest taxi",
+    cabBoardDecision({ ridePhase: "waiting", distToRideCar: 5, driving: false }) === "board-hailed");
+  check("F while the cab is arriving never takes a different car",
+    cabBoardDecision({ ridePhase: "arriving", distToRideCar: 40, driving: false }) === "wait-for-hailed" &&
+    cabBoardDecision({ ridePhase: "waiting", distToRideCar: 60, driving: false }) === "wait-for-hailed");
+  check("F with no ride, or while driving, keeps the old meaning",
+    cabBoardDecision({ ridePhase: null, distToRideCar: Infinity, driving: false }) === "nearest-car" &&
+    cabBoardDecision({ ridePhase: "waiting", distToRideCar: 5, driving: true }) === "nearest-car");
+  const hoods = [
+    { name: "Forest Hills", x: 11946, z: 4073 },
+    { name: "Financial District", x: -2004, z: 5603 },
+    { name: "Midtown", x: 695, z: 591 },
+  ];
+  check("Flushing Meadows is not Forest Hills and Liberty is not the Financial District",
+    areaLabel(11841, 1293, hoods) === "Flushing Meadows Corona Park" &&
+    areaLabel(-4979, 7653, hoods) === "Liberty Island");
+  check("a real neighborhood still labels, far ground does not invent one",
+    areaLabel(700, 600, hoods) === "Midtown" &&
+    areaLabel(30000, 30000, hoods) === "New York City");
+  check("Liberty arrival stands back with a level camera",
+    (landmarkFraming("liberty")?.radii[0] ?? 0) >= 140 &&
+    (landmarkFraming("liberty")?.pitch ?? 1) <= 0.08);
+  check("search knows Bethesda Terrace, JFK Terminal 4 and Van Cortlandt",
+    knownPlace("Bethesda Terrace, Central Park")?.name === "Bethesda Terrace" &&
+    knownPlace("JFK Airport Terminal 4")?.name === "JFK Airport Terminal 4" &&
+    knownPlace("Van Cortlandt Park")?.name === "Van Cortlandt Park");
+  check("numbered addresses still belong to the geocoder",
+    knownPlace("100 Prospect Park West") === null &&
+    knownPlace("30 Hudson Yards") === null);
+}
+
+// --- 2026-12-19 Hyatt void: an elevator must not dispose its return ---
+{
+  const { interiorChainGroups, replacedInteriorGroups } = await import("../client/src/interiorStack");
+  const lobby = { group: "lobby" };
+  const guestFloor = { group: "guest-floor", parent: lobby };
+  const kitchen = { group: "kitchen", parent: lobby };
+  check("riding a hotel elevator up disposes nothing — the lobby is the way back down",
+    replacedInteriorGroups(lobby, lobby).length === 0);
+  check("a kitchen stacked on its dining room likewise keeps the parent",
+    replacedInteriorGroups(lobby, kitchen.parent).length === 0);
+  check("entering an unrelated room replaces the whole stack, hidden parent included",
+    equal(replacedInteriorGroups(guestFloor, undefined), ["guest-floor", "lobby"]));
+  check("entering from the street disposes nothing",
+    replacedInteriorGroups(null, undefined).length === 0);
+  check("teleport/reset chain disposal reaches every hidden ancestor",
+    equal(interiorChainGroups(kitchen), ["kitchen", "lobby"]));
+  const loop: { group: string; parent?: unknown } = { group: "loop" };
+  loop.parent = loop;
+  check("a cyclic parent chain terminates instead of hanging a frame",
+    equal(interiorChainGroups(loop as never), ["loop"]));
+}
+
+// --- 2026-12-19 Hyatt overlap: one owner per HUD slot, street vehicles
+// --- only on the street, F takes the vehicle beside the player --------
+{
+  const { bottomHudSlot, interactKeyDecision, orderPickerActions, outdoorVehicleAllowed, missionArrowDeg, taxiDestinationDrivable, topHudSlot } =
+    await import("../client/src/hudLayers");
+  const street = {
+    interior: false, transit: false, swimming: false, climbing: false,
+    flying: false, parachuting: false, cyclone: false, wheel: false,
+    down: false, seated: false, roof: false,
+  };
+  check("a vehicle beside the player on the street is reachable",
+    outdoorVehicleAllowed(street));
+  check("the motorcycle outside the hotel is not reachable from its guest corridor",
+    !outdoorVehicleAllowed({ ...street, interior: true }) &&
+    !outdoorVehicleAllowed({ ...street, transit: true }) &&
+    !outdoorVehicleAllowed({ ...street, swimming: true }) &&
+    !outdoorVehicleAllowed({ ...street, climbing: true }) &&
+    !outdoorVehicleAllowed({ ...street, seated: true }) &&
+    !outdoorVehicleAllowed({ ...street, roof: true }));
+  const bottom = {
+    started: true, panelOpen: false, mapOpen: false, setback: false,
+    transitCard: false, nearVehicle: false, driving: false,
+    engineDead: false, stuck: false, radio: false,
+  };
+  check("the elevator card owns the bottom slot over a vehicle pill",
+    bottomHudSlot({ ...bottom, transitCard: true, nearVehicle: true }) === "transit");
+  check("the radio yields to the card, a wedged car and a dead engine",
+    bottomHudSlot({ ...bottom, driving: true, radio: true, transitCard: true }) === "transit" &&
+    bottomHudSlot({ ...bottom, driving: true, radio: true, stuck: true }) === "stuck" &&
+    bottomHudSlot({ ...bottom, driving: true, radio: true, engineDead: true }) === "engine" &&
+    bottomHudSlot({ ...bottom, driving: true, radio: true }) === "radio");
+  check("panels, the map and a setback clear the bottom slot entirely",
+    bottomHudSlot({ ...bottom, panelOpen: true, nearVehicle: true }) === "none" &&
+    bottomHudSlot({ ...bottom, mapOpen: true, driving: true, radio: true }) === "none" &&
+    bottomHudSlot({ ...bottom, setback: true, transitCard: true }) === "none");
+  const top = {
+    gameError: false, panelOpen: false, mapOpen: false, setback: false,
+    traveling: false, refreshError: false, progressError: false,
+    longNotice: false, toast: false, notice: false, fare: false,
+  };
+  check("top notices pick one owner instead of stacking at guessed offsets",
+    topHudSlot({ ...top, toast: true, notice: true, fare: true }) === "toast" &&
+    topHudSlot({ ...top, notice: true, fare: true }) === "notice" &&
+    topHudSlot({ ...top, fare: true }) === "fare" &&
+    topHudSlot({ ...top, refreshError: true, progressError: true }) === "refreshError" &&
+    topHudSlot({ ...top, panelOpen: true, toast: true }) === "none" &&
+    topHudSlot({ ...top, panelOpen: true, gameError: true }) === "gameError");
+  check("F beside a vehicle takes the vehicle over the building door",
+    interactKeyDecision({ key: "F", driving: false, vehicleAtHand: true, hasCardAction: true }) === "toggle-car");
+  check("Enter confirms the highlighted menu row, F indoors answers the room",
+    interactKeyDecision({ key: "Enter", driving: false, vehicleAtHand: true, hasCardAction: true }) === "card" &&
+    interactKeyDecision({ key: "F", driving: false, vehicleAtHand: false, hasCardAction: true }) === "card" &&
+    interactKeyDecision({ key: "F", driving: true, vehicleAtHand: false, hasCardAction: true }) === "toggle-car");
+  const ordered = orderPickerActions([
+    { id: "enter-station:x" }, { id: "home-enter:y" }, { id: "vehicle" }, { id: "citibike" },
+  ]).map((a) => a.id);
+  check("picker order is dock, vehicle beside the player, then doors and stairs",
+    equal(ordered, ["citibike", "vehicle", "enter-station:x", "home-enter:y"]));
+  const kitchenFirst = orderPickerActions([
+    { id: "interior:sit" }, { id: "interior:eat" }, { id: "interior:kitchen" }, { id: "interior:shift" },
+  ]).map((a) => a.id);
+  check("standing at the kitchen door, going into the kitchen leads the menu",
+    equal(kitchenFirst, ["interior:kitchen", "interior:sit", "interior:eat", "interior:shift"]));
+  check("a taxi fare never asks for a park interior, beach, bridge deck or island",
+    !taxiDestinationDrivable("Bethesda Terrace") &&
+    !taxiDestinationDrivable("Roosevelt Island") &&
+    !taxiDestinationDrivable("Prospect Park") &&
+    !taxiDestinationDrivable("Brooklyn Bridge") &&
+    !taxiDestinationDrivable("Rockaway Beach, Queens") &&
+    !taxiDestinationDrivable("Statue of Liberty") &&
+    taxiDestinationDrivable("Apollo Theater") &&
+    taxiDestinationDrivable("Grand Central Terminal") &&
+    taxiDestinationDrivable("Astoria, Queens") &&
+    taxiDestinationDrivable("City Island"));
+  // Camera yaw pi looks along +z: ahead is 0, screen-right (-x) is
+  // +90, behind is 180.
+  check("the mission arrow points ahead, right and behind correctly",
+    Math.abs(missionArrowDeg(Math.PI, 0, 10)) < 0.01 &&
+    Math.abs(missionArrowDeg(Math.PI, -10, 0) - 90) < 0.01 &&
+    Math.abs(Math.abs(missionArrowDeg(Math.PI, 0, -10)) - 180) < 0.01 &&
+    Math.abs(missionArrowDeg(0, 0, -10)) < 0.01);
+}
+
+// --- 2026-12-20 Priya and Rocky: name, pronouns and model agree ------
+{
+  const { FIRST_NAMES, buildFor, hairStyleFor, presentationForName, pronounsFor, scaleFor } =
+    await import("../client/src/people");
+  check("Priya is a woman and Marcus is a man, by the name table",
+    presentationForName("Priya") === "woman" && presentationForName("Marcus") === "man" &&
+    pronounsFor("woman").subject === "she" && pronounsFor("man").subject === "he");
+  const rolls = [0, 0.2, 0.4, 0.55, 0.7, 0.85, 0.95, 0.999];
+  check("a woman's hair is long, bun, curly or short — never bald or a cap",
+    rolls.every((r) => [0, 1, 2, 3].includes(hairStyleFor("woman", r))) &&
+    hairStyleFor("woman", 0.1) === 1 && hairStyleFor("woman", 0.55) === 2);
+  check("a man's hair is short, curly, bald or a cap — never long or a bun",
+    rolls.every((r) => [0, 3, 4, 5].includes(hairStyleFor("man", r))));
+  check("build and scale ranges overlap but center on the presentation",
+    buildFor("woman", 0.5) < buildFor("man", 0.5) &&
+    scaleFor("woman", 0.5) < scaleFor("man", 0.5) &&
+    buildFor("woman", 1) > buildFor("man", 0));
+  check("the name table keeps both presentations in the crowd",
+    FIRST_NAMES.filter((n) => n.presentation === "woman").length >= 10 &&
+    FIRST_NAMES.filter((n) => n.presentation === "man").length >= 10);
+}
+
+// --- 2026-12-19 TKTS: mode clocks align with hours, unknown hours
+// --- open in Day/Dusk and realistic in Live, 12-hour display ---------
+{
+  const { MODE_SCENE_HOUR, defaultHoursState, evaluateOpeningHours, formatClock12, formatOpeningHours, sceneOpeningClock } =
+    await import("../client/src/openingHours");
+  const tkts = "Mo,We-Sa 15:00-20:00; Tu 14:00-20:00; Su 15:00-19:00";
+  const at = (hour: number, weekday = 0, month = 12, day = 21, holiday = false) =>
+    ({ hour, weekday, month, day, holiday });
+  // Jeffrey's Manhattan Eyeland, Mon-Fri 1:30-6:30 PM, wore a shutter
+  // in Day because the player opened the game on a Sunday: the fixed
+  // modes live on a representative weekday, Live keeps the real day.
+  const eyeland = "Mo-Fr 13:30-18:30; Sa 13:30-17:30";
+  const sunday = at(0.7, 6, 12, 20);
+  check("a Mon-Fri shop is open in Day and Dusk even on a Sunday, closed in Live",
+    evaluateOpeningHours(eyeland, sceneOpeningClock("day", sunday)) === "open" &&
+    evaluateOpeningHours(eyeland, sceneOpeningClock("dusk", sunday)) === "closed" &&
+    evaluateOpeningHours(eyeland, sceneOpeningClock("live", at(15.5, 6, 12, 20))) === "closed" &&
+    sceneOpeningClock("day", sunday).weekday === 2 &&
+    sceneOpeningClock("live", sunday).weekday === 6);
+  check("TKTS is open in Day and Dusk, closed late at night in Live",
+    evaluateOpeningHours(tkts, at(MODE_SCENE_HOUR.day)) === "open" &&
+    evaluateOpeningHours(tkts, at(MODE_SCENE_HOUR.day, 6)) === "open" &&
+    evaluateOpeningHours(tkts, at(MODE_SCENE_HOUR.dusk, 1)) === "open" &&
+    evaluateOpeningHours(tkts, at(23)) === "closed" &&
+    evaluateOpeningHours(tkts, at(12.6)) === "closed");
+  check("hours display in US 12-hour form with spelled-out days",
+    formatOpeningHours(tkts) === "Mon, Wed-Sat 3-8 PM; Tue 2-8 PM; Sun 3-7 PM" &&
+    formatClock12(0) === "12 AM" && formatClock12(12) === "12 PM" &&
+    formatClock12(15.5) === "3:30 PM" && formatClock12(18.7) === "6:42 PM" &&
+    formatOpeningHours("Mo-Fr 09:30-17:00; Sa 10:00-14:00") === "Mon-Fri 9:30 AM-5 PM; Sat 10 AM-2 PM");
+  check("later rules override, overnight and 24/7 parse",
+    evaluateOpeningHours("Mo-Fr 09:00-17:00; We off", at(12, 2)) === "closed" &&
+    evaluateOpeningHours("Mo-Fr 09:00-17:00; We off", at(12, 3)) === "open" &&
+    evaluateOpeningHours("Fr-Sa 18:00-02:00", at(1, 5)) === "open" &&
+    evaluateOpeningHours("Mo-Su 24/7", at(3, 6)) === "open" &&
+    evaluateOpeningHours("09:00-00:00", at(23.5)) === "open");
+  check("date and holiday rules apply only when they should",
+    evaluateOpeningHours("Mo-Su 09:00-17:00; Dec 25 off", at(12, 4, 12, 25)) === "closed" &&
+    evaluateOpeningHours("Mo-Su 09:00-17:00; Dec 25 off", at(12, 3, 12, 24)) === "open" &&
+    evaluateOpeningHours("Mo-Su 09:00-17:00; PH off", at(12, 0, 12, 21, true)) === "closed" &&
+    evaluateOpeningHours("Mo-Su 09:00-17:00; PH off", at(12)) === "open" &&
+    evaluateOpeningHours("Jun-Aug Mo-Su 09:00-17:00", at(12, 0, 12, 21)) === "closed" &&
+    evaluateOpeningHours("Jun-Aug Mo-Su 09:00-17:00", at(12, 0, 7, 21)) === "open");
+  check("unparseable hours are unknown, never invented as closed",
+    evaluateOpeningHours("sunrise-sunset", at(12)) === "open" &&
+    evaluateOpeningHours("by appointment", at(12)) === "unknown" &&
+    evaluateOpeningHours("Su[1] off", at(12, 6)) === "unknown");
+  check("Live defaults are realistic by kind, with 12-hour labels",
+    defaultHoursState("bank", at(3)).state === "closed" &&
+    defaultHoursState("bank", at(10)).state === "open" &&
+    defaultHoursState("bank", at(10, 6)).state === "closed" &&
+    defaultHoursState("bar", at(1)).state === "open" &&
+    defaultHoursState("cafe", at(23)).state === "closed" &&
+    defaultHoursState("hotel", at(3)).state === "open" &&
+    defaultHoursState("bank", at(10)).label === "typical hours Mon-Fri 9 AM-5 PM");
+}
+
+// --- 2026-12-19 Dos Caminos: no giant screen swallowing a building --
+{
+  const { planTimesSquareScreen } = await import("../client/src/fronts");
+  const base = { buildingHeight: 60, edgeLength: 30, placeToWall: 2, hostContainsPlace: true, seed: 0.5 };
+  check("a restaurant never carries a Times Square screen, however tall the wall",
+    planTimesSquareScreen({ ...base, kind: "restaurant" }) === null &&
+    planTimesSquareScreen({ ...base, kind: "cafe" }) === null &&
+    planTimesSquareScreen({ ...base, kind: "bank" }) === null);
+  check("a low building carries no screen and a neighbour's wall is not the host",
+    planTimesSquareScreen({ ...base, kind: "hotel", buildingHeight: 16 }) === null &&
+    planTimesSquareScreen({ ...base, kind: "hotel", hostContainsPlace: false, placeToWall: 30 }) === null);
+  const plan = planTimesSquareScreen({ ...base, kind: "theatre" });
+  check("a flagship screen is capped, clear of storefront and roofline",
+    !!plan && plan.width <= 12 && plan.height <= 60 * 0.32 &&
+    plan.y - plan.height / 2 >= 9 && plan.y + plan.height / 2 <= 60 - 1.5);
+  const small = planTimesSquareScreen({ ...base, kind: "hotel", buildingHeight: 24, edgeLength: 12, seed: 1 });
+  check("the smallest qualifying wall still fits its screen inside it",
+    !!small && small.width <= 12 && small.y + small.height / 2 <= 24 - 1.5 &&
+    small.y - small.height / 2 >= 9);
+}
+
+// --- 2026-12-19 Dos Caminos interior: entry spawn clear of furniture -
+{
+  const { findInteriorEntry, interiorClearance } = await import("../client/src/interiorEntry");
+  const clear = findInteriorEntry({ w: 14, d: 12, obstacles: [] });
+  check("an unfurnished room keeps the door-centre spawn",
+    clear.u === 0 && Math.abs(clear.v - (6 - 1.35)) < 0.001);
+  // A round table and chairs exactly where the old spawn stood.
+  const obstacles = [
+    { u: 0, v: 6 - 1.35, r: 1.05 },
+    { u: -1.5, v: 6 - 1.35, r: 0.42 }, { u: 1.5, v: 6 - 1.35, r: 0.42 },
+    { u: 0, v: 6 - 2.9, r: 0.42 }, { u: -3, v: 0, r: 1.05 }, { u: 3, v: 0, r: 1.05 },
+  ];
+  const entry = findInteriorEntry({ w: 14, d: 12, obstacles, actionU: 0, actionV: -3 });
+  check("a table on the spawn point moves the entry beside it, clear and inside",
+    interiorClearance(entry.u, entry.v, obstacles) >= 0.02 &&
+    Math.abs(entry.u) <= 7 - 0.7 && entry.v <= 6 - 0.9 && entry.v >= -6 + 0.7);
+  const walled = findInteriorEntry({
+    w: 10, d: 10,
+    obstacles: [{ u: 0, v: 2.5, r: 0, hw: 5, hd: 0.4 }, { u: 0, v: 5 - 1.35, r: 1.2 }],
+    actionU: 0, actionV: -3,
+  });
+  check("a counter across the room keeps the spawn on the door side of it",
+    walled.v > 2.5 && interiorClearance(walled.u, walled.v,
+      [{ u: 0, v: 2.5, r: 0, hw: 5, hd: 0.4 }, { u: 0, v: 5 - 1.35, r: 1.2 }]) >= 0.02);
+}
+
+// --- 2026-12-19/20 Dos Caminos void: partial parts keep a podium ----
+{
+  const { outlineCoverage, outlineFate } = await import("../client/src/structures");
+  const base = { outlineHeight: 60 };
+  check("parts that are the whole building still suppress the outline",
+    outlineFate({ ...base, coverage: 0.95, groundedCount: 3 }).kind === "hide" &&
+    outlineFate({ ...base, coverage: 0.92, groundedCount: 1 }).kind === "hide");
+  const podium = outlineFate({ ...base, coverage: 0.55, groundedCount: 2 });
+  check("partial coverage keeps the outline as low podium mass, not a void",
+    podium.kind === "podium" && podium.height >= 4.5 && podium.height <= 7);
+  const podiumOne = outlineFate({ ...base, coverage: 0.7, groundedCount: 1 });
+  check("one large partial part also leaves a podium, never taller than the building",
+    podiumOne.kind === "podium" && podiumOne.height < base.outlineHeight);
+  check("minor parts and no parts keep the full outline",
+    outlineFate({ ...base, coverage: 0.3, groundedCount: 2 }).kind === "keep" &&
+    outlineFate({ ...base, coverage: 0, groundedCount: 0 }).kind === "keep");
+  const low = outlineFate({ outlineHeight: 5, coverage: 0.65, groundedCount: 2 });
+  check("a low building's podium never exceeds the building",
+    low.kind === "podium" && low.height <= 5);
+  // The Dos Caminos geometry in miniature: two grounded parts overlap
+  // each other, so their areas sum past the whole outline (the first
+  // fix hid it on that sum and the void survived), while their union
+  // leaves the restaurant corner uncovered. Coverage must be the union.
+  const outline: [number, number][] = [[0, 0], [40, 0], [40, 26], [0, 26]];
+  const parts: [number, number][][] = [
+    [[12, 0], [40, 0], [40, 26], [12, 26]],   // 728 m2, the tower part
+    [[8, 4], [36, 4], [36, 26], [8, 26]],     // 616 m2, overlapping it
+  ];
+  const summed = (728 + 616) / (40 * 26);
+  const union = outlineCoverage(outline, [], parts);
+  check("overlapping parts are unioned, never summed past the outline",
+    summed > 1.2 && union.coverage > 0.65 && union.coverage < 0.85 &&
+    union.contributing.length === 2 &&
+    outlineFate({ outlineHeight: 160, coverage: union.coverage,
+      groundedCount: union.contributing.length }).kind === "podium");
+  const whole = outlineCoverage(outline, [], [[[0, 0], [40, 0], [40, 26], [0, 26]]]);
+  check("a part that is the whole footprint covers it entirely",
+    whole.coverage > 0.98 && whole.contributing.length === 1);
+  const courtyard = outlineCoverage(outline,
+    [[[15, 8], [25, 8], [25, 18], [15, 18]]],
+    [[[0, 0], [40, 0], [40, 26], [0, 26]]]);
+  check("a courtyard hole is not uncovered ground",
+    courtyard.coverage > 0.98);
+  check("no parts cover nothing",
+    outlineCoverage(outline, [], []).coverage === 0);
+}
+
+// --- 2026-12-20 entrance street follows Day/Dusk/Live ----------------
+{
+  const { entranceLightMode } = await import("../client/src/textures");
+  check("Day and Dusk entrances wear their own hour",
+    entranceLightMode("day", -20) === "day" &&
+    entranceLightMode("dusk", 40) === "dusk");
+  check("Live entrances follow the real sun down to night",
+    entranceLightMode("live", 30) === "day" &&
+    entranceLightMode("live", 0) === "dusk" &&
+    entranceLightMode("live", -12) === "night");
+}
+
+// --- Mister Softee: drive it, park it, serve from it -----------------
+{
+  const { softeeSale, softeeCanServe, softeeQueueSpot, softeeNextCustomerDelay, SOFTEE_QUEUE_MAX } =
+    await import("../client/src/softee");
+  let tips = 0, total = 0;
+  for (let i = 0; i < 200; i++) {
+    const sale = softeeSale(i / 200);
+    if (sale.price !== 6 || sale.total !== 6 + sale.tip || sale.tip < 0 || sale.tip > 3 || !sale.order)
+      throw new Error("FAILED: every cone is $6 plus at most a $3 tip, with an order");
+    if (sale.tip > 0) tips++;
+    total += sale.total;
+  }
+  check("every cone is $6 plus at most a $3 tip, with an order", true);
+  check("about a third of the line tips, and serving earns",
+    tips > 40 && tips < 95 && total > 200 * 6);
+  check("the window opens only parked, claimed, at the truck, outdoors",
+    softeeCanServe({ claimed: true, speed: 0, playerAtTruck: true, indoors: false }) &&
+    !softeeCanServe({ claimed: false, speed: 0, playerAtTruck: true, indoors: false }) &&
+    !softeeCanServe({ claimed: true, speed: 2, playerAtTruck: true, indoors: false }) &&
+    !softeeCanServe({ claimed: true, speed: 0, playerAtTruck: false, indoors: false }) &&
+    !softeeCanServe({ claimed: true, speed: 0, playerAtTruck: true, indoors: true }));
+  const spots = Array.from({ length: SOFTEE_QUEUE_MAX }, (_, i) => softeeQueueSpot(i));
+  check("the line stands off the serving flank and tails toward the rear",
+    spots.every((q) => q.side > 1.5) &&
+    spots.every((q, i) => i === 0 || q.along < (spots[i - 1]?.along ?? 0)) &&
+    softeeQueueSpot(99).along === spots[SOFTEE_QUEUE_MAX - 1]?.along);
+  check("busy corners feed the line faster than quiet ones",
+    softeeNextCustomerDelay(0.5, 1.45) < softeeNextCustomerDelay(0.5, 0.5) &&
+    softeeNextCustomerDelay(Number.NaN) > 0);
+}
+
 clearInterval(keepAlive);
 console.log(`guards.check: ${checks} checks passed`);

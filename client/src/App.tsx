@@ -30,10 +30,11 @@ import { COMPACT_DEVICE } from "./textures";
 import { CITY_LAND, CITY_PARKS, CITY_ROADS } from "./citymap";
 import { SUBWAY_LINES, SUBWAY_STATIONS } from "./transit";
 import { newWheelZoomState, wheelZoomPixels } from "./cameraStability";
+import { bottomHudSlot, missionArrowDeg, topHudSlot } from "./hudLayers";
 
 // The address field carries the server schema's own limits
 // (geocode query: 2-160 characters), so page and server agree.
-const FIELDS = { geocode: { query: { type: "text", required: true, minLength: 2, maxLength: 160 } } } as const;
+const FIELDS = { geocode: { query: { type: "text", required: true, minLength: 2, maxLength: 160}}} as const;
 /** One-tap jumps carry their own coordinates, read from OpenStreetMap and
  * shared with the server's lookup (server/src/places.ts). They used to be
  * geocoded live like a typed address — until the Vessel, the Unisphere
@@ -352,7 +353,7 @@ function GameScreen({
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
-  const noticeTop = topHud.width > 0 && topHud.width < 720 ? topHud.bottom + 8 : 136;
+  const noticeTop = topHud.width > 0 ? topHud.bottom + 8 : 136;
   // One compact HUD for every phone (either orientation) and any narrow
   // pane: the old stack — location, Landmarks, Go, streaming, stats, Earn
   // — stood ~300px tall and covered a third of a 15 Pro Max, worse on
@@ -856,6 +857,7 @@ function GameScreen({
     const seq = ++travelSeq.current;
     travelAbort.current?.abort();
     setTraveling(hit.label); travelingRef.current = true;
+    setPanel("none"); // the traveling card owns the top slot, Cancel included
     setGoNote(null);
     const controller = new AbortController();
     travelAbort.current = controller;
@@ -874,6 +876,7 @@ function GameScreen({
       setGoNote(
         `The streets around ${hit.label} took too long to load, so nothing moved. Tap it again to retry, or pick another address.`,
       );
+      setPanel("go");
       return;
     }
     if (ok) {
@@ -888,6 +891,7 @@ function GameScreen({
       setGoNote(
         `That part of the map wouldn't load just now. You're still where you were — tap ${hit.label} again to retry.`,
       );
+      setPanel("go");
     }
   };
   const search = useMutation({
@@ -985,6 +989,38 @@ function GameScreen({
   // Just clear of the thumbs that are actually on screen, not a fixed
   // 210px: JUMP ends at 92, PUNCH/KICK at 144, a held item's row at 196.
   const cardBottom = !hud?.controls.fight ? 100 : hud.progress.heldItem ? 204 : 152;
+  // One owner per HUD slot (hudLayers.ts): the interaction card, the
+  // near-vehicle pill, the dead-engine card and the radio name used to
+  // share the bottom center and paint over each other — the Hyatt
+  // guest-corridor card over "Ride the motorcycle", the radio over
+  // whatever card a car was showing. Top notices likewise stacked at
+  // guessed offsets that wrapped text overran. Now each slot picks a
+  // single winner and the rest wait their turn.
+  const topSlot = topHudSlot({
+    gameError: !!gameError, panelOpen: panel !== "none", mapOpen,
+    setback: !!hud?.setback, traveling: !!traveling,
+    refreshError: !!refreshError && !refresh.isPending,
+    progressError: progressQuery.isError,
+    longNotice: !!visibleLongNotice, toast: !!toast,
+    notice: !!hud?.notice && !isLongNotice(hud.notice),
+    fare: started && !!hud?.fare,
+  });
+  // The mission banner is persistent, not a slot winner: a landmark
+  // stamp or toast used to replace it and the player lost the fare.
+  // It stays up (compact, one line) and transient notices stack
+  // below it; only panels, the map, a setback or travel hide it.
+  const missionBanner = started && !!hud?.fare &&
+    !["gameError", "traveling", "none"].includes(topSlot);
+  const noticeStackTop = noticeTop + (missionBanner && topSlot !== "fare" ? 44 : 0);
+  const bottomSlot = bottomHudSlot({
+    // The info and Go panels are not modals: the joystick and the
+    // interaction menu stay up under them (info 2026-12-19, Go
+    // 2026-12-20). The landmarks panel still owns the bottom slot.
+    started, panelOpen: panel === "landmarks", mapOpen,
+    setback: !!hud?.setback, transitCard: !!hud?.transit,
+    nearVehicle: !!hud?.nearCar, driving,
+    engineDead: !!hud?.engineDead, stuck: !!hud?.stuck, radio: !!hud?.radio,
+  });
   const mapDate = new Date(osmTimestamp ?? fetchedAt).toLocaleDateString(undefined, {
     month: "short",
     day: "numeric",
@@ -1011,8 +1047,8 @@ function GameScreen({
       >
         <div ref={containerRef} className="absolute inset-0 select-none" aria-label="3D New York City" />
 
-        {gameError && (
-          <div className="hud-inset-top absolute inset-x-4 z-30 rounded-2xl bg-[#3a1020]/95 p-4 text-sm text-[#ffd7e4]">
+        {topSlot === "gameError" && gameError && (
+          <div className="absolute inset-x-4 z-30 rounded-2xl bg-[#3a1020]/95 p-4 text-sm text-[#ffd7e4]" style={{ top: noticeTop }}>
             <p>The 3D city could not start: {gameError}</p>
             <button
               type="button"
@@ -1196,10 +1232,10 @@ function GameScreen({
 
         {/* Panels */}
         {panel === "landmarks" && (
-          <div className={`${plate} hud-panel absolute right-3 z-30 w-[min(320px,calc(100%-24px))] overflow-y-auto rounded-3xl p-4`}>
+          <div className={`${plate} absolute right-3 z-30 w-[min(320px,calc(100%-24px))] overflow-y-auto rounded-3xl p-4`} style={{ top: noticeTop, maxHeight: `calc(100% - ${noticeTop + 12}px)` }}>
             <div className="flex items-baseline justify-between">
               <h2 className="font-display text-lg font-extrabold tracking-tight">Walk New York</h2>
-              <button type="button" aria-label="Close landmarks" onClick={() => showPanel("none")} className="px-2 text-lg text-[#aab4d4]">
+              <button type="button" aria-label="Close landmarks" onClick={() => showPanel("none")} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-lg leading-none text-[#aab4d4] transition hover:bg-white/12 hover:text-white active:scale-95">
                 ×
               </button>
             </div>
@@ -1250,10 +1286,10 @@ function GameScreen({
         )}
 
         {panel === "info" && (
-          <div className={`${plate} hud-panel absolute right-3 z-30 w-[min(330px,calc(100%-24px))] overflow-x-hidden overflow-y-auto rounded-3xl p-4 text-sm [overflow-wrap:anywhere]`}>
+          <div className={`${plate} absolute right-3 z-30 w-[min(330px,calc(100%-24px))] overflow-x-hidden overflow-y-auto rounded-3xl p-4 text-sm [overflow-wrap:anywhere]`} style={{ top: noticeTop, maxHeight: `calc(100% - ${noticeTop + 178}px)` }}>
             <div className="flex items-baseline justify-between">
               <h2 className="font-display text-lg font-extrabold tracking-tight">This city is the real one</h2>
-              <button type="button" aria-label="Close info" onClick={() => showPanel("none")} className="px-2 text-lg text-[#aab4d4]">
+              <button type="button" aria-label="Close info" onClick={() => showPanel("none")} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-lg leading-none text-[#aab4d4] transition hover:bg-white/12 hover:text-white active:scale-95">
                 ×
               </button>
             </div>
@@ -1363,11 +1399,11 @@ function GameScreen({
             <h3 className="font-display mt-5 text-sm font-extrabold tracking-wide">THE CITY RIGHT NOW</h3>
             {liveQuery.data ? (
               <div className="mt-1.5 space-y-1.5 text-xs leading-relaxed text-[#c3cbe6]">
-                <p>Fetched {new Date(liveQuery.data.fetchedAt).toLocaleTimeString()} · computed season {liveQuery.data.season}{liveQuery.data.holiday ? ` · ${liveQuery.data.holiday}` : ""}</p>
+                <p>Fetched {new Date(liveQuery.data.fetchedAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true })} · computed season {liveQuery.data.season}{liveQuery.data.holiday ? ` · ${liveQuery.data.holiday}` : ""}</p>
                 {liveQuery.data.weather && <p>Weather: {liveQuery.data.weather.description}{liveQuery.data.weather.temperature != null ? ` · ${Math.round(liveQuery.data.weather.temperature)}°${liveQuery.data.weather.unit}` : ""}{liveQuery.data.weather.airQualityIndex != null ? ` · AQI ${liveQuery.data.weather.airQualityIndex} ${liveQuery.data.weather.airQualityDescription ?? ""}` : ""}{liveQuery.data.weather.sunrise ? ` · sunrise ${liveQuery.data.weather.sunrise}` : ""}{liveQuery.data.weather.sunset ? ` · sunset ${liveQuery.data.weather.sunset}` : ""}</p>}
                 {liveQuery.data.weather?.alerts.map((a) => <p key={a} className="font-bold text-[#ffd166]">{a}</p>)}
                 {liveQuery.data.tide && <p>{liveQuery.data.tide.station} tide: {liveQuery.data.tide.feet.toFixed(2)} ft at {liveQuery.data.tide.observedAt} (NOAA)</p>}
-                <p>Citi Bike: {liveQuery.data.citibike.length} nearby docks{liveQuery.data.citibikeAsOf ? ` · as of ${new Date(liveQuery.data.citibikeAsOf).toLocaleTimeString()}` : ""} (GBFS)</p>
+                <p>Citi Bike: {liveQuery.data.citibike.length} nearby docks{liveQuery.data.citibikeAsOf ? ` · as of ${new Date(liveQuery.data.citibikeAsOf).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true })}` : ""} (GBFS)</p>
                 <p>Construction permits nearby: {liveQuery.data.construction.length} (NYC DOT; permit windows can be part-time, so cones mark work without falsely closing streets)</p>
                 {liveQuery.data.construction.slice(0, 3).map((w, i) => <p key={i}>· {w.street}{w.purpose ? ` — ${w.purpose}` : ""}</p>)}
                 <p>Permitted events: {liveQuery.data.events.length} · film shoots: {liveQuery.data.filmShoots.length} (NYC Open Data, text locations)</p>
@@ -1514,10 +1550,10 @@ function GameScreen({
               <li>Left stick or WASD / arrows — walk</li>
               <li>Drag the city — look around · Q / E turn · scroll, pinch or − / + zooms, and the distance is remembered</li>
               <li>RUN or Shift — run · JUMP or Space — jump</li>
-              <li>Walk up to any car or taxi, parked or in traffic — traffic brakes to a stop and hands it over (F on a keyboard)</li>
+              <li>Walk up to any car or taxi, parked or in traffic — traffic brakes to a stop and hands it over. F takes the vehicle beside you, even at a building door; Enter confirms the highlighted card row, Tab cycles it. Indoors, F answers the room instead — no reaching through walls for a motorcycle outside</li>
               <li>Driving: hold GAS and steer together · bikes say PEDAL, scooters and motorcycles THROTTLE · BRAKE slows</li>
               <li>Crashes count: cars shove, poles fold, hydrants spray, walls scrape</li>
-              <li>Day / Dusk / Live — Live is the real New York clock, sun and all</li>
+              <li>Day / Dusk / Live — Day is 3:30 PM and Dusk 6:42 PM on a weekday, so ticket booths, shops and dinner are open in their mode; Live is the real New York clock, sun and all, and places keep their real hours, Sunday closures included</li>
               <li>Subway stations are enterable: stairs, mezzanine, turnstiles, platform, arrival board. Ride real MTA routes, transfer inside complexes, get off anywhere</li>
               <li>Every MTA bus route runs its real stops and shape: marked stops, open doors, walk aboard and walk off. The Roosevelt Island Tram takes passengers too</li>
               <li>P — pick up the nearest trash can, traffic cone or item in reach (on touch, tap its “Pick up” button) · G sets it down, or eats/uses what you are holding · T throws it</li>
@@ -1525,7 +1561,7 @@ function GameScreen({
               <li>Walk into mapped stores and do the real thing there; carts sell physical food you can eat, splash or throw. A frozen bagel is serious</li>
               <li>Heat builds gradually from repeated or serious offenses; one minor crash is not a star. At a full star, break line of sight and get distance, lay low in a crowd or between buildings, change clothes at a clothing store, respray at a body shop, or escape by subway. Quick travel waits until you are clear</li>
               <li>Go panel: Jump, or ride for real — hail a yellow cab on the TLC meter, call a rideshare, or Scenic Route GPS free in a car you hopped into. Scenic or fastest, priced by distance, time, rush hour, holidays and congestion; speed the ride up ×2 or ×4, get out any time. Crashed bikes, wrecks and buses at their stops get driven around, not waited behind; a creeping queue gets a mirror-checked New York lane change into the open lane (cabs quickest, ×4 quicker), red lights still stop the car, and street fairs and permitted closures get a real detour instead of a clip through the tents — and in your own car Take the wheel is first on the card (Tab and Enter reach it too), with Resume GPS to hand it back from wherever you drove. Subway and buses stay manual</li>
-              <li>People walk their dogs, and the dogs are real New Yorkers: pet them, feed them what is in your hand, throw them a hot dog — or be the villain and meet the owner, the teeth, the crowd and the law. Most owners bag the poop; some keep walking — step in it for -75 points and dirty shoes (never health), bag it for karma, call the owner out, or pick it up and throw it. Neighbors hold court on the stoops (weekends one runs a sale), shoe-shine stands forgive your shoes for $7, alternate-side signs run the parked rows, carts steam, summer opens a hydrant, rain brings the doorman's umbrella. Bodega cats supervise the delis — pet them, or feed them what is in your hand and the store remembers — chess hustlers hold the plaza tables, red Nuts 4 Nuts carts steam honey-roasted peanuts, almonds and cashews into the rotation with every other cart attribute, and the Mister Softee jingle can be heard three blocks out</li>
+              <li>People walk their dogs, and the dogs are real New Yorkers: pet them, feed them what is in your hand, throw them a hot dog — or be the villain and meet the owner, the teeth, the crowd and the law. Most owners bag the poop; some keep walking — step in it for -75 points and dirty shoes (never health), bag it for karma, call the owner out, or pick it up and throw it. Neighbors hold court on the stoops (weekends one runs a sale), shoe-shine stands forgive your shoes for $7, alternate-side signs run the parked rows, carts steam, summer opens a hydrant, rain brings the doorman's umbrella. Bodega cats supervise the delis — pet them, or feed them what is in your hand and the store remembers — chess hustlers hold the plaza tables, red Nuts 4 Nuts carts steam honey-roasted peanuts, almonds and cashews into the rotation with every other cart attribute, and the Mister Softee jingle can be heard three blocks out — buy a cone at the window, or take the wheel, park anywhere and serve the block yourself for $6 a cone</li>
               <li>JFK and LaGuardia run a flight school: a $40 discovery flight in a small plane, instructor aboard, real runway takeoff and landing. Stick or WASD banks and pitches like a real flight stick (W or push forward, nose down; S or pull back, climb — walking and fighting keep W up), Shift/Space or the THR buttons work the throttle, and the card flies a scenic river tour, lands you, or opens the door: parachute out in free flight, fly the freefall with the stick, open the canopy from the card or Space (the automatic device will not let you forget), then steer for a street, park, roof or river and land soft. The instructor keeps the plane and flies it home; the school keeps up to $75, suspends you for five minutes, ATC takes the tail number and the block takes video. The plane envelope is absolute — safe altitude over every building, high and quiet over the 9/11 Memorial, stall protection, and the plane only ever comes down on an aligned runway. Push it and ATC warns, fines, ends the flight and suspends you</li>
               <li>Taxis pick up fares. Swimming has limited energy. Busted, health empty or drowned is back to square one: score 0 and the same $80 starting stake as a reset</li>
               <li>Any residential building opens: lobby, elevator or stairs, hall, homes — built from its PLUTO/HPD/DOB/ACRIS public record</li>
@@ -1573,10 +1609,10 @@ function GameScreen({
 
         {/* Go: any city address, corner or place */}
         {panel === "go" && (
-          <div className={`${plate} hud-panel absolute right-3 z-30 w-[min(340px,calc(100%-24px))] overflow-y-auto rounded-3xl p-4`}>
+          <div className={`${plate} absolute right-3 z-30 w-[min(340px,calc(100%-24px))] overflow-y-auto rounded-3xl p-4`} style={{ top: noticeTop, maxHeight: `calc(100% - ${noticeTop + 178}px)` }}>
             <div className="flex items-baseline justify-between">
               <h2 className="font-display text-lg font-extrabold tracking-tight">Go anywhere in the city</h2>
-              <button type="button" aria-label="Close address search" onClick={() => showPanel("none")} className="px-2 text-lg text-[#aab4d4]">
+              <button type="button" aria-label="Close address search" onClick={() => showPanel("none")} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-lg leading-none text-[#aab4d4] transition hover:bg-white/12 hover:text-white active:scale-95">
                 ×
               </button>
             </div>
@@ -1780,8 +1816,8 @@ function GameScreen({
         )}
 
         {/* Wedged car: the way out, offered only when it is needed */}
-        {started && driving && hud?.stuck && (
-          <div className="absolute inset-x-0 bottom-[170px] z-20 flex justify-center px-4">
+        {bottomSlot === "stuck" && (
+          <div className="absolute inset-x-0 bottom-[168px] z-20 flex justify-center px-4">
             <button
               type="button"
               onClick={() => gameRef.current?.resetCarToRoad()}
@@ -1793,7 +1829,7 @@ function GameScreen({
         )}
 
         {/* Travel in flight, wherever it started */}
-        {traveling && panel === "none" && !mapOpen && (
+        {topSlot === "traveling" && traveling && (
           <div className="absolute inset-x-0 z-30 flex justify-center px-4" style={{ top: noticeTop }}>
             <div className={`${plate} flex items-center gap-3 rounded-full px-5 py-2.5`}>
               <p className="text-xs font-bold text-[#aab4d4]">Building the streets around {traveling}…</p>
@@ -1823,8 +1859,8 @@ function GameScreen({
         )}
 
         {/* Toast */}
-        {toast && panel === "none" && !mapOpen && (
-          <div className="pointer-events-none absolute inset-x-0 z-50 flex justify-center px-4" style={{ top: noticeTop + (hud?.fare ? 72 : 0) }}>
+        {topSlot === "toast" && toast && (
+          <div className="pointer-events-none absolute inset-x-0 z-50 flex justify-center px-4" style={{ top: noticeStackTop }}>
             <div className="max-w-[min(420px,100%)] rounded-[20px] border border-[#ff2e88]/60 bg-[#0b0e1a]/90 px-5 py-2.5 text-center text-sm break-words [overflow-wrap:anywhere] font-extrabold tracking-wide text-white shadow-[0_0_36px_rgba(255,46,136,0.45)]">
               {toast}
             </div>
@@ -1833,7 +1869,7 @@ function GameScreen({
 
         {/* A save that could not load is never overwritten: play goes on,
             autosave stays off, and the player can ask again. */}
-        {progressQuery.isError && panel === "none" && (
+        {topSlot === "progressError" && (
           <div className="absolute inset-x-0 z-30 flex justify-center px-4" style={{ top: noticeTop }}>
             <div className={`${plate} w-[min(420px,100%)] rounded-3xl p-4`}>
               <p className="text-sm leading-relaxed font-bold text-[#ffd7e4]">
@@ -1853,7 +1889,7 @@ function GameScreen({
         )}
 
         {/* A failed re-pull says why, offers the retry, and never blocks play */}
-        {refreshError && !refresh.isPending && panel === "none" && (
+        {topSlot === "refreshError" && refreshError && (
           <div className="absolute inset-x-0 z-30 flex justify-center px-4" style={{ top: noticeTop }}>
             <div className={`${plate} w-[min(420px,100%)] rounded-3xl p-4`}>
               <p className="text-sm leading-relaxed font-bold break-words text-[#ffd7e4] [overflow-wrap:anywhere]">{refreshError}</p>
@@ -1877,21 +1913,37 @@ function GameScreen({
           </div>
         )}
 
-        {started && hud?.fare && panel === "none" && !mapOpen && (
-          <div className="pointer-events-none absolute inset-x-0 z-20 flex justify-center px-4" style={{ top: noticeTop - 4 }}>
-            <div className="max-w-[min(440px,100%)] rounded-2xl border border-[#ffd166]/80 bg-[#181205]/92 px-4 py-2 text-center break-words [overflow-wrap:anywhere] text-[#fff3d6] backdrop-blur-md">
-              <span className="text-[10px] font-extrabold tracking-[0.22em] text-[#ffd166]">{hud.fare.phase === "pickup" ? "FARE WAITING" : hud.fare.phase === "delivery" ? "DELIVERY" : "CRAZY TAXI"}</span>
-              <div className="text-sm font-extrabold">{hud.fare.label} · {fmtDist(hud.fare.dist)} · {Math.ceil(hud.fare.seconds)}s</div>
+        {missionBanner && hud?.fare && (
+          <div className="pointer-events-none absolute inset-x-0 z-20 flex justify-center px-4" style={{ top: noticeTop }}>
+            <div className="flex max-w-[min(440px,100%)] items-center gap-2 rounded-full border border-[#ffd166]/70 bg-[#181205]/88 py-1 pr-1 pl-3 text-[#fff3d6] backdrop-blur-md">
+              <span className="text-[9px] font-extrabold tracking-[0.18em] text-[#ffd166]">{hud.fare.phase === "pickup" ? "FARE" : hud.fare.phase === "delivery" ? "DELIVERY" : "TAXI"}</span>
+              <span
+                aria-hidden="true"
+                className={`inline-block shrink-0 text-base leading-none font-extrabold ${hud.fare.phase === "delivery" ? "text-[#22d3ee]" : "text-[#ffd166]"}`}
+                style={{ transform: `rotate(${missionArrowDeg(hud.heading, hud.fare.x - hud.x, hud.fare.z - hud.z)}deg)` }}
+              >
+                ↑
+              </span>
+              <span className="min-w-0 truncate text-[13px] font-extrabold">{hud.fare.label} · {fmtDist(hud.fare.dist)} · {Math.ceil(hud.fare.seconds)}s</span>
+              <button
+                type="button"
+                aria-label={hud.fare.phase === "delivery" ? "Cancel the delivery" : "Cancel the fare"}
+                title="Cancel mission"
+                onClick={() => { gameRef.current?.transitAction("mission:cancel"); gameRef.current?.focusGame(); }}
+                className="pointer-events-auto grid h-7 w-7 shrink-0 place-items-center rounded-full border border-white/25 text-sm font-extrabold transition hover:bg-white/15 active:scale-95"
+              >
+                ×
+              </button>
             </div>
           </div>
         )}
-        {started && hud?.notice && !isLongNotice(hud.notice) && !visibleLongNotice && !hud.setback && panel === "none" && !mapOpen && (
-          <div className="pointer-events-none absolute inset-x-0 z-50 flex justify-center px-4" style={{ top: noticeTop + (hud.fare ? 72 : 0) + (toast ? 50 : 0) }}>
+        {topSlot === "notice" && hud?.notice && (
+          <div className="pointer-events-none absolute inset-x-0 z-50 flex justify-center px-4" style={{ top: noticeStackTop }}>
             <div className="max-w-[min(420px,100%)] rounded-[20px] border border-white/16 bg-[#0b0e1a]/92 px-4 py-2 text-center text-[13px] leading-snug font-bold break-words text-[#eef1ff] shadow-[0_8px_30px_rgba(0,0,0,0.45)] backdrop-blur-md [overflow-wrap:anywhere]">{hud.notice}</div>
           </div>
         )}
-        {started && visibleLongNotice && !hud?.setback && panel === "none" && !mapOpen && (
-          <div className="absolute inset-x-0 z-50 flex justify-center px-4" style={{ top: noticeTop + (hud?.fare ? 72 : 0) + (toast ? 50 : 0) }}>
+        {topSlot === "longNotice" && visibleLongNotice && (
+          <div className="absolute inset-x-0 z-50 flex justify-center px-4" style={{ top: noticeStackTop }}>
             <NoticeCard text={visibleLongNotice} onClose={() => dismissLongNotice(visibleLongNotice)} />
           </div>
         )}
@@ -1904,12 +1956,12 @@ function GameScreen({
             </div>
           </div>
         )}
-        {started && driving && hud?.radio && (
-          <div className="pointer-events-none absolute bottom-[118px] left-1/2 z-10 max-w-[86%] -translate-x-1/2 truncate rounded-full bg-[#0b0e1a]/78 px-3 py-1 text-[11px] font-extrabold tracking-wide text-[#22d3ee]">{hud.radio}</div>
+        {bottomSlot === "radio" && hud?.radio && (
+          <div className="pointer-events-none absolute bottom-[168px] left-1/2 z-10 max-w-[min(320px,calc(100%-32px))] -translate-x-1/2 truncate rounded-full bg-[#0b0e1a]/78 px-3 py-1 text-[11px] font-extrabold tracking-wide text-[#22d3ee]">{hud.radio}</div>
         )}
 
         {/* Touch controls */}
-        {started && !driving && (
+        {started && !driving && panel !== "landmarks" && !mapOpen && (
           <>
             {hud?.controls.move && (
               <div className="absolute bottom-5 left-4 z-20 touch-none">
@@ -2005,8 +2057,8 @@ function GameScreen({
             edge (above the thumbs in portrait): where you are, the action
             Enter would take, and a count. Tap the count for the full list,
             x to collapse it to a chip. Tab still cycles the bar's action. */}
-        {started && hud?.transit && panel === "none" && !mapOpen && (
-          <div className={`pointer-events-none absolute inset-x-0 z-20 flex justify-center px-3 ${driving ? "bottom-[122px]" : compactHud ? "" : "bottom-3"}`} style={!driving && compactHud ? { bottom: cardBottom } : undefined}>
+        {bottomSlot === "transit" && hud?.transit && (
+          <div className={`pointer-events-none absolute inset-x-0 z-20 flex justify-center px-3 ${driving ? "bottom-[168px]" : compactHud ? "" : "bottom-3"}`} style={!driving && compactHud ? { bottom: cardBottom } : undefined}>
             {cardMode === "chip" ? (
               <button
                 type="button"
@@ -2018,7 +2070,10 @@ function GameScreen({
               </button>
             ) : cardMode === "open" ? (
               <div className={`${plate} pointer-events-auto max-h-[42vh] w-[min(340px,94%)] overflow-y-auto rounded-3xl p-3`}>
-                <div className="flex items-start gap-2">
+                {/* Sticky header: a long menu scrolls under the title, so
+                    collapse (▾) and dismiss (×) never scroll away with
+                    the actions (Stella 34, 2026-12-20). */}
+                <div className="sticky -top-3 z-10 -mx-3 -mt-3 flex items-start gap-2 rounded-t-3xl border-b border-white/8 bg-[#0b0e1a]/92 px-3 pt-3 pb-2 backdrop-blur-md">
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-[13px] font-extrabold tracking-tight">{hud.transit.title.trim() || hud.transit.actions[0]?.label || "Here"}</div>
                     {hud.transit.detail.trim() && <div className="mt-0.5 text-[11px] leading-snug font-bold text-[#aab4d4]">{hud.transit.detail}</div>}
@@ -2080,7 +2135,7 @@ function GameScreen({
         )}
 
         {/* A car within reach */}
-        {started && !driving && hud?.nearCar && !hud.transit?.actions.some((a) => a.id === "vehicle" || a.id === "citibike") && (
+        {bottomSlot === "vehicle" && hud?.nearCar && (
           <div className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center px-4 ${compactHud ? "" : "bottom-3"}`} style={compactHud ? { bottom: cardBottom } : undefined}>
             <button
               type="button"
@@ -2116,10 +2171,10 @@ function GameScreen({
         )}
 
         {/* Driving controls: steering under the left thumb, pedals under the right */}
-        {started && driving && (
+        {started && driving && !mapOpen && (
           <>
-            {hud?.engineDead && (
-              <div className="pointer-events-none absolute inset-x-0 bottom-[154px] z-20 flex justify-center px-4">
+            {bottomSlot === "engine" && (
+              <div className="pointer-events-none absolute inset-x-0 bottom-[168px] z-20 flex justify-center px-4">
                 <div className="max-w-[min(360px,100%)] rounded-2xl border border-[#ff5d5d]/80 bg-[#180b12]/92 px-5 py-3 text-center shadow-[0_0_36px_rgba(255,93,93,0.28)] backdrop-blur-md">
                   <div className="text-sm font-extrabold tracking-wide text-[#ffd7d7]">{hud?.drivingType === "bicycle" || hud?.drivingType === "citibike" ? "Wrecked" : "Engine dead"}</div>
                   <div className="mt-0.5 text-xs leading-relaxed text-[#f3b8b8]">
@@ -2210,8 +2265,8 @@ function GameScreen({
 
         {/* Start card over the live street */}
         {!started && (
-          <div className="absolute inset-x-0 bottom-0 z-20 flex justify-center p-4 pb-6">
-            <div className={`${plate} w-[min(430px,100%)] rounded-[26px] p-5`}>
+          <div className="absolute inset-x-0 bottom-0 z-20 flex items-end justify-center p-4 pb-6" style={{ top: noticeTop }}>
+            <div className={`${plate} max-h-full w-[min(430px,100%)] overflow-y-auto rounded-[26px] p-5`}>
               <div className="text-[10px] font-extrabold tracking-[0.32em] text-[#22d3ee]">
                 ALL FIVE BOROUGHS · LIVE MAP DATA
               </div>
