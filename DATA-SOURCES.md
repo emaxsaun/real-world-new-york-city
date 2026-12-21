@@ -175,6 +175,9 @@ real app quote.
 
 ## Software
 
+The title screen's painted key art (`client/src/assets/key-art.webp`) is a
+generated illustration, not a photograph of the city.
+
 Bun, React, TanStack Query, three.js, Drizzle ORM, Zod, Tailwind CSS and
 TypeScript, under their own licenses. The Archivo typeface is loaded from
 Google Fonts.

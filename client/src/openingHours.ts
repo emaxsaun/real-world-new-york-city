@@ -23,9 +23,11 @@ export const MODE_SCENE_HOUR = { day: 15.5, dusk: 18.7 } as const;
 /** The fixed modes live on a weekday, not on whatever today is: Day
  * was 3:30 PM on a Sunday, so Jeffrey's Manhattan Eyeland (Mon-Fri
  * 1:30-6:30 PM) wore a shutter in the mode named Day and the player
- * rightly asked why (2026-12-20). Wednesday is the representative
- * weekday — TKTS, banks, museums and Mon-Fri shops all open — while
- * Live keeps the real day, Sunday closures and all. */
+ * rightly asked why (2026-12-20). Opening hours themselves are
+ * judged across the whole week (typicalDayState below — one hidden
+ * weekday was the next version of the same bug); this weekday is
+ * what the scene clock carries for everything else, while Live
+ * keeps the real day, Sunday closures and all. */
 export const MODE_WEEKDAY = 2; // Wednesday, 0 = Monday
 
 export type OpeningState = "open" | "closed" | "unknown";
@@ -41,9 +43,12 @@ export interface OpeningClock {
 }
 
 /** The clock opening hours are judged on: Live is the real New York
- * moment; Day/Dusk are their fixed hour on the representative
- * weekday, never a holiday, with the real month/day kept so seasonal
- * hours still know what time of year it is. */
+ * moment; Day/Dusk are their fixed hour on a typical day, never a
+ * holiday, with the real month kept so seasonal hours still know
+ * what time of year it is. The day of the month is the 15th, not
+ * today: opening the game on December 25 should not shutter the
+ * whole city in the mode named Day because a mapper wrote
+ * "Dec 25 off" — that closure is Live's to honor. */
 export function sceneOpeningClock(
   mode: "day" | "dusk" | "live" | "custom",
   live: OpeningClock,
@@ -57,7 +62,7 @@ export function sceneOpeningClock(
     hour: MODE_SCENE_HOUR[mode],
     weekday: MODE_WEEKDAY,
     month: live.month,
-    day: live.day,
+    day: 15,
     holiday: false,
   };
 }
@@ -86,40 +91,71 @@ function formatInterval12(a: number, b: number): string {
   return `${start}-${end}`;
 }
 
-/** Mapped OSM hours as a person reads them: day codes spelled out,
- * every time 12-hour. "Mo,We-Sa 15:00-20:00; Tu 14:00-20:00;
- * Su 15:00-19:00" -> "Mon, Wed-Sat 3-8 PM; Tue 2-8 PM; Sun 3-7 PM". */
-export function formatOpeningHours(raw: string): string {
-  let text = raw.replace(/"([^"]*)"/g, "$1").trim();
-  if (/^24\/7$/i.test(text)) return "Open 24 hours";
-  // Intervals first, held as tokens so the standalone-time pass below
-  // cannot re-convert an interval's start ("9:30 AM AM-5 PM").
-  const held: string[] = [];
-  const hold = (value: string) => `\u0001${held.push(value) - 1}\u0002`;
-  text = text.replace(/(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/g,
-    (_m, ah: string, am: string, bh: string, bm: string) =>
-      hold(formatInterval12(Number(ah) + Number(am) / 60, Number(bh) + Number(bm) / 60)));
-  text = text.replace(/\b(\d{1,2}):(\d{2})\+/g,
-    (_m, h: string, m: string) => hold(`from ${formatClock12(Number(h) + Number(m) / 60)}`));
-  text = text.replace(/\b(\d{1,2}):(\d{2})\b/g,
-    (_m, h: string, m: string) => formatClock12(Number(h) + Number(m) / 60));
-  text = text.replace(/\u0001(\d+)\u0002/g, (_m, i: string) => held[Number(i)] ?? "");
-  for (let i = 0; i < DAY_CODES.length; i++) {
-    text = text.replace(new RegExp(`\\b${DAY_CODES[i]}\\b`, "g"), DAY_NAMES[i] as string);
-  }
-  text = text.replace(/\bPH\b/g, "Holidays").replace(/\bSH\b/g, "School holidays");
-  text = text.replace(/\boff\b/gi, "closed").replace(/\b24\/7\b/g, "open 24 hours");
-  return text.replace(/\s+/g, " ").replace(/\s*;\s*/g, "; ").replace(/\s*,\s*/g, ", ").trim();
-}
-
 function parseTime(hour: string, minute: string, meridiem?: string): number {
-  let h = Number(hour) + Number(minute) / 60;
+  // One minute digit is a truncated or mistyped tens digit, never a
+  // ones digit: the tile recipe used to cut every trait at 64
+  // characters, so French Roast's "Su 08:00-22:00" arrived as
+  // "22:0" and displayed exactly that (2026-12-21). "22:0" is
+  // 10 PM and "22:3" is 10:30 PM, in the parser and on screen.
+  let h = Number(hour) + Number(minute.padEnd(2, "0")) / 60;
   if (meridiem) {
     const pm = /^p/i.test(meridiem);
     if (pm && h < 12) h += 12;
     if (!pm && h >= 12 && h < 13) h -= 12;
   }
   return h;
+}
+
+/** Mapper punctuation the spec does not allow but the city is full
+ * of, normalized once for the parser and the display alike. A comma
+ * after a time and before a day code starts a new rule, however it
+ * was typed: "Mo-Fr 07:00-17:30, Sa-Su 07:00-14:30" (Zucker's, Le
+ * Pain, Sushi & Co) parsed as one rule covering every day with both
+ * intervals, so Saturday stayed open to the weekday close. A comma
+ * inside a day list ("Mo,We-Fr") or between a day's own intervals
+ * ("11:30-15:00,17:00-21:00") is left alone — only a time, "off" or
+ * "closed" before the comma can end a rule. */
+function normalizeRules(text: string): string {
+  return text.replace(
+    /(\d:\d{1,2}(?:\s*(?:am|pm))?|\b(?:off|closed))\s*,\s*((?:Mo|Tu|We|Th|Fr|Sa|Su|PH)\b)/gi,
+    "$1; $2");
+}
+
+/** Mapped OSM hours as a person reads them: day codes spelled out,
+ * every time 12-hour. "Mo,We-Sa 15:00-20:00; Tu 14:00-20:00;
+ * Su 15:00-19:00" -> "Mon, Wed-Sat 3-8 PM; Tue 2-8 PM; Sun 3-7 PM".
+ * No raw 24-hour time survives this, whatever shape it arrived in:
+ * truncated minutes, mapped am/pm, open-ended starts, a "||"
+ * fallback alternative (the first schedule is the one on the door),
+ * nth-weekday selectors and zero-padded dates all read as words. */
+export function formatOpeningHours(raw: string): string {
+  let text = normalizeRules((raw.split("||")[0] ?? raw).replace(/"([^"]*)"/g, "$1").trim());
+  if (/^24\/7$/i.test(text)) return "Open 24 hours";
+  // Intervals first, held as tokens so the standalone-time pass below
+  // cannot re-convert an interval's start ("9:30 AM AM-5 PM").
+  const held: string[] = [];
+  const hold = (value: string) => `\u0001${held.push(value) - 1}\u0002`;
+  text = text.replace(/(\d{1,2}):(\d{1,2})(?:\s*(am|pm))?\s*-\s*(\d{1,2}):(\d{1,2})(?:\s*(am|pm))?/gi,
+    (_m, ah: string, am: string, ap: string | undefined, bh: string, bm: string, bp: string | undefined) =>
+      hold(formatInterval12(parseTime(ah, am, ap), parseTime(bh, bm, bp ?? ap))));
+  text = text.replace(/\b(\d{1,2}):(\d{1,2})(?:\s*(am|pm))?\+/gi,
+    (_m, h: string, m: string, p: string | undefined) => hold(`from ${formatClock12(parseTime(h, m, p))}`));
+  text = text.replace(/\b(\d{1,2}):(\d{1,2})(?:\s*(am|pm))?\b/gi,
+    (_m, h: string, m: string, p: string | undefined) => formatClock12(parseTime(h, m, p)));
+  text = text.replace(/\u0001(\d+)\u0002/g, (_m, i: string) => held[Number(i)] ?? "");
+  for (let i = 0; i < DAY_CODES.length; i++) {
+    text = text.replace(new RegExp(`\\b${DAY_CODES[i]}\\b`, "g"), DAY_NAMES[i] as string);
+  }
+  // "Nov Th[4] off" is Thanksgiving, not a bracket on a door sign.
+  text = text.replace(/\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\[(-?\d)\]/g,
+    (_m, day: string, n: string) =>
+      `${n === "-1" ? "last" : n === "1" ? "1st" : n === "2" ? "2nd" : n === "3" ? "3rd" : `${n}th`} ${day}`);
+  text = text.replace(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+0(\d)\b/g, "$1 $2");
+  text = text.replace(/\bPH\b/g, "Holidays").replace(/\bSH\b/g, "School holidays");
+  text = text.replace(/\boff\b/gi, "closed").replace(/\b24\/7\b/g, "open 24 hours");
+  // '24/7 open "Store"' already said it once.
+  text = text.replace(/\bopen 24 hours open\b/g, "open 24 hours");
+  return text.replace(/\s+/g, " ").replace(/\s*;\s*/g, "; ").replace(/\s*,\s*/g, ", ").trim();
 }
 
 /** Evaluate mapped OSM opening_hours at a scene clock. Conservative:
@@ -130,7 +166,15 @@ function parseTime(hour: string, minute: string, meridiem?: string): number {
  * date; seasonal month rules close the place out of season; holiday
  * rules apply only on a holiday. */
 export function evaluateOpeningHours(raw: string, clock: OpeningClock): OpeningState {
-  const text = raw.replace(/"[^"]*"/g, " ").trim();
+  // A "||" fallback speaks only when the first schedule cannot:
+  // '24/7 open "Store" || 24/7 open "Pharmacy"' is one open store,
+  // not two schedules arguing.
+  const [primary, ...fallbacks] = raw.split("||");
+  if (fallbacks.length) {
+    const state = evaluateOpeningHours(primary ?? raw, clock);
+    return state !== "unknown" ? state : evaluateOpeningHours(fallbacks.join("||"), clock);
+  }
+  const text = normalizeRules(raw.replace(/"[^"]*"/g, " ").trim());
   if (!text) return "unknown";
   if (/^24\/7$/i.test(text)) return "open";
   const today = ((clock.weekday % 7) + 7) % 7;
@@ -171,7 +215,7 @@ export function evaluateOpeningHours(raw: string, clock: OpeningClock): OpeningS
           ? clock.month >= aMonth && clock.month <= bMonth
           : clock.month >= aMonth || clock.month <= bMonth;
         if (!inside) {
-          if (/\d{1,2}:\d{2}|\boff\b|\bclosed\b/i.test(rule)) seasonalClosed = true;
+          if (/\d{1,2}:\d{1,2}|\boff\b|\bclosed\b/i.test(rule)) seasonalClosed = true;
           continue;
         }
       }
@@ -187,7 +231,7 @@ export function evaluateOpeningHours(raw: string, clock: OpeningClock): OpeningS
     const off = /\b(off|closed)\b/i.test(rule);
     const intervals: [number, number][] = [];
     if (/\b24\/7\b/.test(rule)) intervals.push([0, 24]);
-    for (const m of rule.matchAll(/(\d{1,2}):(\d{2})\s*(am|pm)?\s*-\s*(\d{1,2}):(\d{2})\s*(am|pm)?/gi)) {
+    for (const m of rule.matchAll(/(\d{1,2}):(\d{1,2})\s*(am|pm)?\s*-\s*(\d{1,2}):(\d{1,2})\s*(am|pm)?/gi)) {
       let a = parseTime(m[1] as string, m[2] as string, m[3]);
       let b = parseTime(m[4] as string, m[5] as string, m[6] ?? m[3]);
       if (b === 0) b = 24; // "-00:00" is midnight at the end of the day
@@ -197,7 +241,7 @@ export function evaluateOpeningHours(raw: string, clock: OpeningClock): OpeningS
     for (const _m of rule.matchAll(/\b(sunrise|dawn)\s*-\s*(sunset|dusk)\b/gi)) {
       intervals.push([7, 19]); // a park's honest approximation
     }
-    for (const m of rule.matchAll(/(?:^|[\s,])(\d{1,2}):(\d{2})\s*(am|pm)?\+/gi)) {
+    for (const m of rule.matchAll(/(?:^|[\s,])(\d{1,2}):(\d{1,2})\s*(am|pm)?\+/gi)) {
       intervals.push([parseTime(m[1] as string, m[2] as string, m[3]), 24]);
     }
     if (!off && !intervals.length) continue;
@@ -218,6 +262,36 @@ export function evaluateOpeningHours(raw: string, clock: OpeningClock): OpeningS
   if (open) return "open";
   if (parsed || seasonalClosed) return "closed";
   return "unknown";
+}
+
+/** Day and Dusk have no weekday, whatever the code calls them
+ * internally — the pill says "Day, 3:30 PM", never Wednesday — so
+ * judging them on one hidden weekday shuttered every place that
+ * weekday happens to miss. French Roast is mapped "Mo-Tu
+ * 09:00-22:00; Fr 09:00-23:00; Sa 08:00-23:00; Su 08:00-22:00"
+ * (OSM, read 2026-12-21: Wednesday and Thursday simply absent),
+ * and the player found a restaurant open five days a week closed
+ * at 3:30 PM in Day and rightly asked why. It is a class, not a
+ * place: museums closed one weekday, restaurants closed Monday
+ * and Tuesday, salons closed Sunday and Monday, a mapper's missing
+ * day anywhere in the city. A typical day is therefore judged by
+ * the hour across the week: open when the mapped hours are open at
+ * that hour on at least three days. The hour still decides — a
+ * dinner-only kitchen is closed at 3:30 PM, a bank is closed at
+ * 6:42 PM, a lunch-split kitchen keeps its afternoon gap, a
+ * weekend-only place stays closed, a museum's two late nights do
+ * not make every dusk a Friday — and Live and an exact chosen time
+ * keep the real weekday, closures and all. */
+export function typicalDayState(raw: string, clock: OpeningClock): OpeningState {
+  let openDays = 0;
+  let known = false;
+  for (let weekday = 0; weekday < 7; weekday++) {
+    const state = evaluateOpeningHours(raw, { ...clock, weekday });
+    if (state === "open") openDays++;
+    if (state !== "unknown") known = true;
+  }
+  if (!known) return "unknown";
+  return openDays >= 3 ? "open" : "closed";
 }
 
 /** Realistic hours by kind for Live mode when nothing is mapped.

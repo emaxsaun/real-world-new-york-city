@@ -49,6 +49,8 @@ import {
 import { buildingCacheKey } from "../server/src/building";
 import { CELL_COVERAGE, nearestFirst, sanitationCell } from "../server/src/nearby";
 import { z } from "zod";
+import { readFileSync } from "node:fs";
+import { SEATED_ACTIONS, serviceStaging } from "../client/src/visibleActions";
 
 let checks = 0;
 function check(name: string, condition: unknown): void {
@@ -1698,6 +1700,1820 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     stickySectionScrollTop({ scrollTop: 0, targetTop: 1000, scrollerTop: 100, headerHeight: 178 }) === 714 &&
     stickySectionScrollTop({ scrollTop: 600, targetTop: 300, scrollerTop: 100, headerHeight: 140 }) === 652 &&
     stickySectionScrollTop({ scrollTop: 0, targetTop: 180, scrollerTop: 100, headerHeight: 140 }) === 0);
+}
+
+{
+  const cm = await import("../client/src/characterModel");
+  const pp = await import("../client/src/polishPass");
+  const geos = [cm.torsoGeometry(), cm.pelvisGeometry(), cm.limbGeometry(0.44, 0.09, 0.06),
+    cm.backpackGeometry(), cm.longHairGeometry(), cm.napeGeometry()];
+  check("lofted bodies are finite, indexed and normalled",
+    geos.every((geo) => {
+      const pos = geo.getAttribute("position");
+      return !!geo.index && !!geo.getAttribute("normal") && !!geo.getAttribute("uv") &&
+        Array.from(pos.array as Float32Array).every(Number.isFinite);
+    }));
+  // Winding: a descending limb profile once faced inside out on paper.
+  // Most side vertices must have normals pointing away from the axis.
+  const outward = (geo: ReturnType<typeof cm.torsoGeometry>) => {
+    const pos = geo.getAttribute("position"), nor = geo.getAttribute("normal");
+    let good = 0, total = 0;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), z = pos.getZ(i);
+      if (Math.hypot(x, z) < 0.03) continue;
+      total++; if (nor.getX(i) * x + nor.getZ(i) * z > 0) good++;
+    }
+    return total > 0 && good / total > 0.85;
+  };
+  check("torsos and hanging limbs face outward, never inside out",
+    outward(cm.torsoGeometry()) && outward(cm.limbGeometry(0.44, 0.09, 0.06)) && outward(cm.backpackGeometry()));
+  {
+    const torso = cm.torsoGeometry(); torso.computeBoundingBox();
+    const box = torso.boundingBox;
+    const pos = torso.getAttribute("position");
+    const widthAt = (y: number) => Math.max(...Array.from({ length: pos.count }, (_, i) => i)
+      .filter((i) => Math.abs(pos.getY(i) - y) < 0.02).map((i) => Math.abs(pos.getX(i))), 0);
+    check("a person has a waist, shoulders and a neck, in that order of width",
+      !!box && box.max.y > 0.66 && box.max.y < 0.72 &&
+      widthAt(0.11) < widthAt(0.535) && widthAt(0.685) < widthAt(0.11) * 0.55);
+  }
+  check("the lens is desktop-only: phone, tablet, budget and software never allocate it",
+    pp.polishEligible({ phone: false, coarse: false, lowPower: false }) &&
+    !pp.polishEligible({ phone: true, coarse: true, lowPower: false }) &&
+    !pp.polishEligible({ phone: false, coarse: true, lowPower: false }) &&
+    !pp.polishEligible({ phone: false, coarse: false, lowPower: true }));
+  check("focus keeps the subject and block sharp, softens the far city, blurs no flight",
+    pp.depthBlurAmount(6, 6, 34, 1) === 0 &&
+    pp.depthBlurAmount(38, 6, 34, 1) === 0 &&
+    pp.depthBlurAmount(120, 6, 34, 1) > 0.3 &&
+    pp.depthBlurAmount(400, 6, 34, 1) <= 0.66 &&
+    pp.depthBlurAmount(120, 6, 34, 0) === 0 &&
+    pp.depthBlurAmount(80, 6, 34, 1) < pp.depthBlurAmount(300, 6, 34, 1) &&
+    pp.depthBlurAmount(Number.NaN, 6, 34, 1) === 0);
+  check("the lens never blurs the sky into lumps",
+    pp.depthBlurAmount(1100, 6, 34, 1) === 0 &&
+    pp.depthBlurAmount(900, 6, 11, 0.45) === 0);
+  {
+    const fol = await import("../client/src/foliage");
+    const centres: [number, number, number, number][] = [[0, 6.7, 0, 2.3], [1.55, 5.7, 0.55, 1.55]];
+    const desk = fol.leafCardGeometry(centres, { per: fol.leafCardCount("park", true), size: 1.5, seed: 7 });
+    const phoneGeo = fol.leafCardGeometry(centres, { per: fol.leafCardCount("park", false), size: 1.7, seed: 7 });
+    check("desktop crowns are dense cards; phone card counts never moved",
+      fol.leafCardCount("park", false) === 4 && fol.leafCardCount("street", false) === 4 &&
+      fol.leafCardCount("pine", false) === 3 && fol.leafCardCount("shrub", false) === 3 &&
+      fol.leafCardCount("park", true) >= 20 &&
+      (desk.getAttribute("position").count) >= (phoneGeo.getAttribute("position").count) * 5);
+    // Normals are the cluster's, not the card's: they point away from
+    // the crown's heart, so the crown shades as one body. Measured on
+    // one cluster — two clusters against one guessed centre only
+    // measured the guess, and tripped when density rose.
+    const one = fol.leafCardGeometry([[0, 6.7, 0, 2.3]], { per: fol.leafCardCount("park", true), size: 1.5, seed: 7 });
+    const pos = one.getAttribute("position"), nor = one.getAttribute("normal");
+    let outward = 0, total = 0;
+    for (let i = 0; i < pos.count; i++) {
+      const dx = pos.getX(i), dy = pos.getY(i) - 6.7, dz = pos.getZ(i);
+      if (Math.hypot(dx, dy, dz) < 0.5) continue;
+      total++;
+      if (nor.getX(i) * dx + nor.getY(i) * dy + nor.getZ(i) * dz > 0) outward++;
+    }
+    check("leaf cards carry outward crown normals and finite geometry",
+      total > 0 && outward / total > 0.9 &&
+      Array.from(pos.array as Float32Array).every(Number.isFinite) &&
+      !!desk.getAttribute("color") && !!desk.index);
+  }
+  {
+    const um = await import("../client/src/umbrella");
+    check("an umbrella rim clears the crown at every body scale, tilt and all",
+      [0.88, 0.95, 1, 1.06].every((sc) => um.umbrellaClearance(sc) > 0.1 * sc) &&
+      um.umbrellaGrip(1).y > 0.92 && um.umbrellaGrip(1).y < 1.12 &&
+      um.umbrellaGrip(1).forward > 0.12 && um.umbrellaGrip(1).forward < 0.32);
+    check("the same person keeps the same umbrella, colour and all",
+      um.umbrellaColor("Maya Chen") === um.umbrellaColor("Maya Chen") &&
+      um.carriesUmbrella("Maya Chen") === um.carriesUmbrella("Maya Chen") &&
+      new Set(["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"]
+        .map((n) => um.umbrellaColor(`Person ${n}`))).size >= 3);
+    const tilts = [0, 3, 9, 40].map((t) => um.umbrellaTilt(t, 1, 2.3));
+    check("wind leans an umbrella, never folds it through the walker",
+      tilts.every((t) => Math.abs(t.pitch) < 0.3 && Math.abs(t.roll) < 0.3));
+    const canopy = um.umbrellaCanopyGeometry();
+    canopy.computeBoundingBox();
+    check("the canopy is a domed shell over the grip, not a cone at head height",
+      (canopy.boundingBox?.min.y ?? 0) >= um.UMBRELLA.rimY - 0.02 &&
+      (canopy.boundingBox?.max.y ?? 0) > um.UMBRELLA.rimY + 0.15 &&
+      (canopy.boundingBox?.max.x ?? 0) > 0.5);
+  }
+}
+
+{
+  const wm = await import("../client/src/weatherMotion");
+  const fol = await import("../client/src/foliage");
+  const pp = await import("../client/src/polishPass");
+  // Snow only ever falls: simulate ten minutes of breathing gusts and
+  // hold every flake to it — height never rises except its own wrap
+  // from the ground to the top of the field.
+  {
+    let phase = 0, ok = true, wraps = 0;
+    const bases = [0.4, 5.2, 11.9, 18.3, 23.7];
+    let prev = bases.map((b) => wm.fallingY(b, phase));
+    for (let t = 0; t < 600; t += 1 / 30) {
+      const gust = 0.45 * (0.7 + Math.sin(t * 0.45) * 0.3 + Math.sin(t * 1.7) * 0.12);
+      const next = wm.advanceFall(phase, 1 / 30, wm.fallSpeed("snow", false, gust));
+      const ys = bases.map((b) => wm.fallingY(b, next));
+      ys.forEach((y, i) => {
+        const before = prev[i] ?? 0;
+        if (y > before + 1e-9) { wraps++; if (before > 1 || y < wm.PRECIP_HEIGHT - 1) ok = false; }
+        if (y < 0 || y >= wm.PRECIP_HEIGHT) ok = false;
+      });
+      phase = next; prev = ys;
+    }
+    check("snow falls down for ten gusting minutes and never rises", ok && wraps > 20);
+  }
+  check("fall speed is always positive and rain outruns snow",
+    [0, 0.5, 1.2, 9, -3, Number.NaN].every((g) => wm.fallSpeed("snow", false, g) > 0 && wm.fallSpeed("rain", true, g) > wm.fallSpeed("snow", true, g)) &&
+    wm.fallSpeed("snow", false, 0.4) < 3 &&
+    wm.advanceFall(5, -1, 2) === 5 && wm.advanceFall(5, 1 / 60, -2) === 5);
+  check("snow lies centimetres over the sampled ground, never at the shin",
+    [0.06, 0.15, 0.29, 0].every((y) => [0, 1, 2, 3, 4, 9].every((i) =>
+      wm.groundPatchY(y, i) > y && wm.groundPatchY(y, i) < y + 0.06)) &&
+    wm.groundPatchY(0.06, 4) < 0.13);
+  check("a season is a painting: card texture and core tint, pines untouched",
+    fol.seasonalCanopy("autumn").texture === "autumn" &&
+    fol.seasonalCanopy("spring").texture === "spring" &&
+    fol.seasonalCanopy("winter").texture === "winter" &&
+    fol.seasonalCanopy("holiday").texture === "winter" &&
+    fol.seasonalCanopy("summer").texture === "green" &&
+    fol.seasonalCanopy("summer").coreTint === 0xffffff &&
+    fol.seasonalCanopy("winter").coreTint !== 0xffffff &&
+    fol.seasonalCanopy("autumn").coreTint !== fol.seasonalCanopy("winter").coreTint);
+  check("the lens never sharpens the sky into pixelated clouds",
+    pp.sharpenAmount(1100, 0) === 0 && pp.sharpenAmount(900, 0) === 0 &&
+    pp.sharpenAmount(20, 0) === 1 && pp.sharpenAmount(20, 0.66) < 0.4 &&
+    pp.sharpenAmount(Number.NaN, 0) === 0);
+}
+
+{
+  // The 2026-12-21 screenshot pass: cone pines, the phone panel over
+  // the action bar, Pinky's flickering mat, floating snow discs, the
+  // Broadway curb strip, popping Citi Bike docks, the fare that
+  // followed the player out of the cab.
+  const fol = await import("../client/src/foliage");
+  const hud = await import("../client/src/hudLayers");
+  const gp = await import("../client/src/groundPaint");
+  const wm = await import("../client/src/weatherMotion");
+  const st = await import("../client/src/stabilize");
+  check("a pine is six tiers of cards, its dark heart inside every shell",
+    fol.PINE_TIERS.length === 6 &&
+    fol.PINE_TIERS.length * fol.leafCardCount("pine", true) === 120 &&
+    fol.PINE_TIERS.length * fol.leafCardCount("pine", false) === 18 &&
+    fol.PINE_TIERS.every(([, , , r]) => [true, false].every((desk) =>
+      fol.pineCoreRadius(r, desk) < r * 0.86 &&
+      fol.pineCoreRadius(r, desk) * fol.PINE_CORE_SQUASH < r * 1.12 * fol.PINE_CARD_SQUASH)) &&
+    (fol.PINE_TIERS[0]?.[1] ?? 99) < 4 && (fol.PINE_TIERS[5]?.[3] ?? 9) < (fol.PINE_TIERS[0]?.[3] ?? 0) / 2);
+  check("a phone panel clears the action bar it used to paint over",
+    hud.panelBottomReserve({ compact: false, driving: false, cardBottom: 204, slot: "transit", cardMode: "compact" }) === 178 &&
+    hud.panelBottomReserve({ compact: true, driving: false, cardBottom: 152, slot: "transit", cardMode: "compact" }) === 208 &&
+    hud.panelBottomReserve({ compact: true, driving: false, cardBottom: 204, slot: "transit", cardMode: "compact" }) === 260 &&
+    hud.panelBottomReserve({ compact: true, driving: false, cardBottom: 100, slot: "none", cardMode: "chip" }) === 178 &&
+    hud.panelBottomReserve({ compact: true, driving: true, cardBottom: 152, slot: "engine", cardMode: "compact" }) === 254 &&
+    hud.panelBottomReserve({ compact: true, driving: false, cardBottom: 152, slot: "vehicle", cardMode: "compact" }) === 206);
+  {
+    const f = gp.INTERIOR_FLOOR;
+    const stack = [f.slab, f.shell, f.finish, f.carpet, f.inlay, f.runner];
+    const span = gp.shopRunnerSpan(12);
+    const matInner = 6 - (gp.ENTRY_MAT_INSET + gp.ENTRY_MAT_DEPTH / 2);
+    check("no two overlapping interior floors share a plane, and the runner stops short of the mat",
+      stack.every((y, i) => i === 0 || y - (stack[i - 1] ?? 0) >= 0.0099) &&
+      f.mat > f.runner &&
+      span.center + span.length / 2 < matInner - 0.05 &&
+      span.length > 2.5 && Math.abs(gp.shopRunnerSpan(20).length - span.length) < 1e-9);
+  }
+  check("snow caps fit the prop they sit on and shed when it goes over",
+    (wm.snowCapSpec("hydrant")?.radius ?? 9) <= 0.15 &&
+    (wm.snowCapSpec("trash")?.radius ?? 9) < 0.36 &&
+    wm.snowCapSpec("bus_stop")?.shape === "slab" &&
+    (wm.snowCapSpec("bus_stop")?.size[0] ?? 9) < 1.9 &&
+    (wm.snowCapSpec("bus_stop")?.size[2] ?? 9) < 5.0 &&
+    (wm.snowCapSpec("bus_stop")?.y ?? 0) > 2.83 &&
+    wm.snowCapSpec("busStop") === null && wm.snowCapSpec("mailbox") === null &&
+    wm.snowCapSpec("bench") === null &&
+    wm.snowCapVisible("up", 0) && wm.snowCapVisible("falling", 0.4) &&
+    !wm.snowCapVisible("down", 1.5) && !wm.snowCapVisible("taken", 0) &&
+    !wm.snowCapVisible("up", Number.NaN) && wm.snowCapVisible("up", 0));
+  {
+    // Eight ribbons all crossing each other — a divided avenue's
+    // worst corner — plus ways hanging off them: every neighbour on
+    // its own level, never a shared plane. Nine mutual crossings in
+    // an eight-level band share exactly one seam, not a district.
+    const clique = (n: number) => Array.from({ length: n }, (_, i) =>
+      Array.from({ length: n }, (_, j) => j).filter((j) => j !== i));
+    const g = clique(8);
+    g.push([0, 1, 2], [3, 4], [8, 9]);
+    g[0]?.push(8); g[1]?.push(8); g[2]?.push(8); g[3]?.push(9); g[4]?.push(9);
+    g[8]?.push(10); g[9]?.push(10);
+    const levels = gp.colorSurfaceLevels(g, 8);
+    const proper = g.every((list, i) => list.every((j) => levels[i] !== levels[j]));
+    const nine = gp.colorSurfaceLevels(clique(9), 8);
+    const shares = nine.filter((l, i) => nine.indexOf(l) !== i).length;
+    check("crossing ribbons never share a height while the band has one",
+      proper && levels.every((l) => l >= 0 && l < 8) && shares === 1 &&
+      gp.colorSurfaceLevels([], 8).length === 0);
+    check("a plaza with no clear level takes the clearest, never a neighbour's plane",
+      gp.clearestLevel([0.27, 0.2825, 0.295], [0.27]) === 0.2825 &&
+      gp.clearestLevel([0.27, 0.275], [0.27, 0.28]) === 0.275 &&
+      gp.clearestLevel([0.27], []) === 0.27 &&
+      gp.CROSSWALK_SEPARATION >= 0.011);
+  }
+  check("a Citi Bike dock only rebuilds when the bikes you see would change",
+    st.displayedDockBikes(12) === 9 && st.displayedDockBikes(-2) === 0 &&
+    st.displayedDockBikes(5) === 5 &&
+    !st.dockGroupStale(9, 11) && !st.dockGroupStale(5, 5) &&
+    st.dockGroupStale(5, 4) && st.dockGroupStale(9, 8));
+  check("getting out of the cab ends the fare, riding in it never does",
+    st.fareEndsWithoutTaxi({ inTaxi: false, hasFare: true }) &&
+    !st.fareEndsWithoutTaxi({ inTaxi: true, hasFare: true }) &&
+    !st.fareEndsWithoutTaxi({ inTaxi: false, hasFare: false }));
+}
+
+{
+  const aim = await import("../client/src/aiming");
+  const stairs = await import("../client/src/roomStairs");
+  const seat = await import("../client/src/seating");
+  // Camera south of the player looks north; a throw goes north.
+  const north = aim.cameraAim(0);
+  check("a throw goes where the camera looks, never behind the player",
+    Math.abs(north.x) < 1e-9 && north.z === -1 &&
+    aim.cameraAim(Math.PI).z === 1 &&
+    [0, 1.1, 2.6, -2.2, Math.PI].every((yaw) => {
+      const a = aim.cameraAim(yaw);
+      return a.x * Math.sin(yaw) + a.z * Math.cos(yaw) < -0.999 &&
+        Math.abs(Math.sin(aim.aimYaw(a)) - a.x) < 1e-9;
+    }));
+  const hoops = [{ u: -8, v: 0 }, { u: 8, v: 0 }];
+  check("the shot takes the hoop in front of the camera, not the nearest behind",
+    aim.pickHoop(hoops, 5, 0, { x: -1, z: 0 })?.u === -8 &&
+    aim.pickHoop(hoops, 5, 0, { x: 1, z: 0 })?.u === 8 &&
+    aim.pickHoop(hoops, -5, 0, { x: 1, z: 0 })?.u === 8 &&
+    aim.pickHoop([], 0, 0, { x: 1, z: 0 }) === undefined);
+  const ramp = { u: 24, hw: 3.35, v0: 18.2, v1: 32.15, end: 38, y0: 0.12, y1: 3.24 };
+  const ys = [18.2, 22, 26, 30, 32.15, 36, 37.5].map((v) => stairs.roomFloorY([ramp], 24, v, 0.12));
+  check("Grand Central stairs climb from the concourse to a flat landing",
+    Math.abs((ys[0] ?? 9) - 0.12) < 1e-9 &&
+    ys.every((y, i) => i === 0 || y >= (ys[i - 1] ?? 0)) &&
+    (ys[2] ?? 0) > 1.2 && (ys[2] ?? 9) < 2.2 &&
+    Math.abs((ys[4] ?? 0) - 3.24) < 1e-9 && Math.abs((ys[6] ?? 0) - 3.24) < 1e-9 &&
+    stairs.roomFloorY([ramp], 10, 30, 0.12) === 0.12 &&
+    stairs.roomFloorY([ramp], 24, 10, 0.12) === 0.12 &&
+    stairs.roomFloorY(undefined, 24, 30, 0.12) === 0.12 &&
+    stairs.rampsBlock([ramp], 24, 26) && !stairs.rampsBlock([ramp], 0, 26));
+  for (const top of [0.46, 0.52, 0.72]) {
+    const pose = seat.seatPose(top);
+    const leg = seat.seatedLeg(pose);
+    check(`sitting on a ${top} m seat rests on it, legs clear of the slab`,
+      Math.abs(leg.pelvisY - (top - 0.02)) < 0.005 &&
+      leg.kneeF > 0.42 && leg.kneeY > top - 0.12 &&
+      leg.ankleY > -0.06 && leg.ankleY < top - 0.3 && leg.ankleF > 0.35);
+  }
+}
+
+{
+  // 2026-12-21 batch: opening hours citywide, info cards left
+  // behind, viaduct piers, the tram bench, exact dates.
+  const hours = await import("../client/src/openingHours");
+  const hud = await import("../client/src/hudLayers");
+  const structures = await import("../client/src/structures");
+  const seat = await import("../client/src/seating");
+  const dates = await import("../client/src/sceneDate");
+  const clock = (mode: "day" | "dusk", month = 12, day = 25) =>
+    hours.sceneOpeningClock(mode, { hour: 9, weekday: 6, month, day, holiday: true });
+  // French Roast, OSM node 2297755493 read 2026-12-21, exactly as
+  // mapped — Wednesday and Thursday missing and all. The example,
+  // not the special case: every check below is the citywide rule.
+  const french = "Mo-Tu 09:00-22:00; Fr 09:00-23:00; Sa 08:00-23:00; Su 08:00-22:00";
+  check("a place open at the hour five days a week is open in Day and Dusk",
+    hours.typicalDayState(french, clock("day")) === "open" &&
+    hours.typicalDayState(french, clock("dusk")) === "open");
+  check("Live and an exact time keep the real weekday closure",
+    hours.evaluateOpeningHours(french, { hour: 15.5, weekday: 2, month: 12, day: 23, holiday: false }) === "closed" &&
+    hours.evaluateOpeningHours(french, { hour: 15.5, weekday: 4, month: 12, day: 25, holiday: false }) === "open");
+  check("the hour still decides: dinner, banks, lunch splits, weekends, late nights",
+    hours.typicalDayState("Tu-Su 17:30-22:30", clock("day")) === "closed" &&
+    hours.typicalDayState("Tu-Su 17:30-22:30", clock("dusk")) === "open" &&
+    hours.typicalDayState("Mo-Fr 09:00-17:00", clock("day")) === "open" &&
+    hours.typicalDayState("Mo-Fr 09:00-17:00", clock("dusk")) === "closed" &&
+    hours.typicalDayState("Mo-Sa 11:30-14:30,17:00-21:00", clock("day")) === "closed" &&
+    hours.typicalDayState("Sa-Su 10:00-18:00", clock("day")) === "closed" &&
+    hours.typicalDayState("Tu-Su 10:00-17:00; Fr-Sa 10:00-21:00", clock("dusk")) === "closed");
+  check("Day on December 25 does not shutter the city; Live honors the date",
+    hours.typicalDayState("Mo-Su 09:00-21:00; Dec 25 off", clock("day")) === "open" &&
+    hours.evaluateOpeningHours("Mo-Su 09:00-21:00; Dec 25 off",
+      { hour: 15.5, weekday: 4, month: 12, day: 25, holiday: true }) === "closed");
+  check("no raw 24-hour or truncated time reaches a door sign",
+    hours.formatOpeningHours(french) ===
+      "Mon-Tue 9 AM-10 PM; Fri 9 AM-11 PM; Sat 8 AM-11 PM; Sun 8 AM-10 PM" &&
+    hours.formatOpeningHours("Su 08:00-22:0") === "Sun 8 AM-10 PM" &&
+    hours.formatOpeningHours("Mo-Fr 09:00-22:3") === "Mon-Fri 9 AM-10:30 PM" &&
+    hours.formatOpeningHours("Nov Th[4] off; Jan 01 off") === "Nov 4th Thu closed; Jan 1 closed" &&
+    hours.formatOpeningHours('24/7 open "Store" || 24/7 open "Pharmacy"') === "open 24 hours Store" &&
+    !/\b(1[3-9]|2[0-4]):\d/.test(hours.formatOpeningHours("Mo-Su 05:30-02:00; PH 10:00-24:00")));
+  check("comma day rules are rules, not one rule wearing every interval",
+    hours.evaluateOpeningHours("Mo-Fr 07:00-17:30, Sa-Su 07:00-14:30",
+      { hour: 16, weekday: 5, month: 6, day: 15, holiday: false }) === "closed" &&
+    hours.evaluateOpeningHours("Mo-Fr 07:00-17:30, Sa-Su 07:00-14:30",
+      { hour: 16, weekday: 1, month: 6, day: 15, holiday: false }) === "open" &&
+    hours.evaluateOpeningHours("Mo,We-Fr 11:30-15:00,17:00-21:00",
+      { hour: 18, weekday: 2, month: 6, day: 15, holiday: false }) === "open");
+  check("overnight and fallback schedules still answer",
+    hours.evaluateOpeningHours("Mo-Su 05:30-02:00",
+      { hour: 1, weekday: 3, month: 6, day: 15, holiday: false }) === "open" &&
+    hours.evaluateOpeningHours('24/7 open "Store" || Mo-Fr 09:00-17:00',
+      { hour: 3, weekday: 6, month: 6, day: 15, holiday: false }) === "open");
+
+  // A card read at a door, then walked away from.
+  const block = [[4, -20, 24, -20, 24, 4, 4, 4]]; // a building NE of the corner
+  const anchor = { x: 0, z: 10, enclosed: false };
+  check("an info card stays while you read it and step back in sight of it",
+    !hud.noticeLeftBehind(anchor, { x: 0, z: 10, enclosed: false }, block) &&
+    !hud.noticeLeftBehind(anchor, { x: 0, z: 25, enclosed: false }, block) &&
+    !hud.noticeLeftBehind(anchor, { x: -6, z: 6, enclosed: false }, block));
+  check("an info card closes down the block and around the corner",
+    hud.noticeLeftBehind(anchor, { x: 0, z: 32, enclosed: false }, block) &&
+    hud.noticeLeftBehind(anchor, { x: 16, z: 10, enclosed: false }, [[4, 4, 14, 4, 14, 16, 4, 16]]));
+  check("doors end cards; a train carrying you does not",
+    hud.noticeLeftBehind(anchor, { x: 0, z: 10, enclosed: true }, block) &&
+    !hud.noticeLeftBehind({ x: 0, z: 0, enclosed: true }, { x: 900, z: 900, enclosed: true }, block) &&
+    hud.noticeLeftBehind({ x: 0, z: 0, enclosed: true }, { x: 5, z: 5, enclosed: false }, block));
+
+  // Piers: the viaduct inside the terminal, then out beside Depew.
+  const samples = Array.from({ length: 80 }, (_, i) => {
+    const d = i * 3;
+    return { d, y: d < 12 ? d / 3 : 8.5, carried: d >= 30 && d < 120, blocked: d === 150 };
+  });
+  const piers = structures.pierDistances(samples, 26);
+  check("a deck emerging from a building stands on its own piers",
+    piers.length >= 4 &&
+    piers.every((d) => d < 30 || d >= 120) &&
+    piers.every((d) => d !== 150) &&
+    (piers.find((d) => d >= 120) ?? 999) <= 136 &&
+    piers.every((d, i) => i === 0 || d - (piers[i - 1] ?? 0) >= 10) &&
+    Math.max(...piers.filter((d) => d >= 120).map((d, i, a) => i ? d - (a[i - 1] ?? d) : 0)) <= 34);
+  check("a short hop between supports needs no column; a free end does",
+    structures.pierDistances([
+      { d: 0, y: 8, carried: true, blocked: false },
+      { d: 3, y: 8, carried: false, blocked: false },
+      { d: 6, y: 8, carried: false, blocked: false },
+      { d: 9, y: 8, carried: true, blocked: false },
+    ], 26).length === 0 &&
+    structures.pierDistances([
+      { d: 0, y: 8, carried: false, blocked: false },
+      { d: 6, y: 8, carried: false, blocked: false },
+    ], 26).length === 1);
+
+  // The tram bench is a seat, clear of poles and riders.
+  check("the tram player sits on a bench, never on a stanchion",
+    seat.TRAM_POLES.every((z) => Math.hypot(seat.TRAM_SEAT.x, seat.TRAM_SEAT.z - z) > 0.9) &&
+    seat.TRAM_POLES.every((z) => Math.hypot(seat.TRAM_AISLE.x, seat.TRAM_AISLE.z - z) > 0.6) &&
+    Math.abs(seat.TRAM_SEAT.z) < seat.TRAM_BENCH_HALF &&
+    seat.TRAM_RIDERS.every(([x, z]) => Math.abs(z) < seat.TRAM_BENCH_HALF &&
+      Math.hypot(x - seat.TRAM_SEAT.x, z - seat.TRAM_SEAT.z) > 0.9));
+
+  // Exact dates: real weekdays, real holiday rules, honest seasons.
+  check("exact dates know their weekday and holiday",
+    dates.sceneDateLabel({ year: 2026, month: 12, day: 25 }) === "Friday, December 25, 2026" &&
+    dates.holidayName({ year: 2026, month: 12, day: 25 }) === "Christmas Day" &&
+    dates.thanksgivingDay(2026) === 26 &&
+    dates.holidayName({ year: 2026, month: 11, day: 26 }) === "Thanksgiving" &&
+    dates.holidayName({ year: 2026, month: 5, day: 25 }) === "Memorial Day" &&
+    dates.holidayName({ year: 2026, month: 6, day: 15 }) === null &&
+    dates.parseSceneDate("2026-02-30") === null &&
+    dates.parseSceneDate("nonsense") === null);
+  check("date presets are one action and dress their own season",
+    dates.datePresets(2026).every((q) => q.minutes >= 0 && q.minutes < 1440 &&
+      dates.parseSceneDate(dates.sceneDateIso(q.date)) !== null) &&
+    dates.seasonForDate({ month: 12, day: 25 }) === "holiday" &&
+    dates.seasonForDate({ month: 7, day: 4 }) === "summer" &&
+    dates.seasonForDate({ month: 10, day: 26 }) === "autumn" &&
+    dates.seasonForDate({ month: 4, day: 25 }) === "spring" &&
+    dates.dayOfYear({ year: 2026, month: 12, day: 21 }) > dates.dayOfYear({ year: 2026, month: 6, day: 21 }));
+}
+
+{
+  // The 2026-12-21 dark void: deck piers (tile build, spawn tile first)
+  // read LANDMARK_INTERIORS, whose const lived in the interior section
+  // far below — a temporal-dead-zone throw on every tile's first road,
+  // swallowed by the frame catch. Declaration order is the regression,
+  // so declaration order is what is checked.
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const doors = game.indexOf("const LANDMARK_INTERIORS = [");
+  check("landmark doors are declared before any tile can build",
+    doors > 0 &&
+    doors < game.indexOf("function* buildTile(") &&
+    doors < game.indexOf("const deckStructure =") &&
+    game.includes("if (!ped.route) {"));
+}
+
+{
+  // 2026-12-21 remaining smoke: the viaduct inside Grand Central's
+  // outline, the tram stairs' blank wall, panel height and HUD parity.
+  const { insetPolygon } = await import("../client/src/structures");
+  // OSM way 265947358's kept vertices and the mapped viaduct/Depew
+  // centerlines around it, read 2026-12-21.
+  const terminal: [number, number][] = [[667.7,640.3],[662.4,637.3],[625,616.3],[618.7,612.8],[616.7,608.2],[619.6,602.8],[645.8,557.9],[650.7,549.7],[667.2,521.5],[683.6,530.5],[694.5,536.8],[740,562.1],[752.4,569],[770.6,579.2],[757.3,602.7],[751,615],[720.7,670],[672.8,643.2]];
+  const facade = insetPolygon(terminal, 12.5);
+  const inside = (x: number, z: number, poly: [number, number][]) => {
+    let c = false;
+    poly.forEach((p, i) => { const q = poly[(i + 1) % poly.length] as [number, number];
+      if ((p[1] > z) !== (q[1] > z) && x < ((q[0] - p[0]) * (z - p[1])) / (q[1] - p[1]) + p[0]) c = !c; });
+    return c;
+  };
+  const edgeDist = (x: number, z: number, poly: [number, number][]) => Math.min(...poly.map((p, i) => {
+    const q = poly[(i + 1) % poly.length] as [number, number];
+    const vx = q[0] - p[0], vz = q[1] - p[1];
+    const t = Math.max(0, Math.min(1, ((x - p[0]) * vx + (z - p[1]) * vz) / (vx * vx + vz * vz || 1)));
+    return Math.hypot(x - p[0] - vx * t, z - p[1] - vz * t);
+  }));
+  const decks: [number, number][] = [[680.9,638.3],[707.6,652.9],[723.3,649.6],[746,608],[768,568.6],[630.9,593.2],[641.9,617.8],[754.6,600.8],[734.9,637.1]];
+  check("the Park Avenue Viaduct wraps Grand Central, never enters it",
+    decks.some(([x, z]) => inside(x, z, terminal)) &&
+    decks.every(([x, z]) => !inside(x, z, facade) && edgeDist(x, z, facade) >= 3.6) &&
+    inside(688, 605, facade));
+  check("every Grand Central door seed stands on the inset facade",
+    ([[697.3,642.6],[643.5,586.6],[732,624]] as [number, number][])
+      .every(([x, z]) => edgeDist(x, z, facade) < 2.5));
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  check("the modeled tram terminal replaces its mapped station house",
+    game.includes("roosevelt island tramway$") &&
+    game.includes('a.id === "grand-central" ? -1'));
+  check("panels share one HUD rule, phone height and sticky headers",
+    !app.includes('panel !== "landmarks"') &&
+    app.includes("panelCollapsesBottomMenu(compactHud") &&
+    app.includes("* 0.74") &&
+    (app.match(/sticky -top-4/g) ?? []).length >= 4);
+}
+
+{
+  // 2026-12-21 final polish: a moving exit keeps its momentum, the
+  // score bar toggles, a phone panel collapses the bottom menu, and
+  // a closed shutter's pill has an X and a walk-away rule.
+  const em = await import("../client/src/exitMomentum");
+  const hud = await import("../client/src/hudLayers");
+  const MPH = 0.44704;
+  // Distances the shipped arithmetic actually rolls and runs, stepped
+  // the way the game steps them — never the constants restated.
+  const rollDist = (kind: "car" | "bus" | "two-wheeler", mps: number, rot = 0) => {
+    let car = { vx: Math.sin(rot) * mps, vz: Math.cos(rot) * mps, rot, angVel: 0 };
+    let d = 0, t = 0;
+    while (t < 30) {
+      const dt = 1 / 60;
+      d += Math.hypot(car.vx, car.vz) * dt; t += dt;
+      const next = em.stepVehicleRollOut(car, kind, dt);
+      car = { ...car, vx: next.vx, vz: next.vz, angVel: next.angVel };
+      if (next.stopped) break;
+    }
+    return { d, t, car };
+  };
+  const runDist = (mps: number, desired = { x: 0, z: 0 }) => {
+    let vel = em.playerExitVelocity(0, mps);
+    let d = 0, t = 0;
+    while (t < 30 && Math.hypot(vel.x, vel.z) > 0.3) {
+      const dt = 1 / 60;
+      vel = em.stepPlayerExit(vel, desired, dt);
+      d += Math.hypot(vel.x, vel.z) * dt; t += dt;
+      if (em.playerExitDone(vel, desired)) break;
+    }
+    return { d, t, vel };
+  };
+  check("a bailed car rolls a city distance, farther the faster it was left",
+    rollDist("car", 5 * MPH).d < 2.5 &&
+    rollDist("car", 15 * MPH).d > 5 && rollDist("car", 15 * MPH).d < 11 &&
+    rollDist("car", 30 * MPH).d > 18 && rollDist("car", 30 * MPH).d < 32 &&
+    rollDist("car", 60 * MPH).d > rollDist("car", 30 * MPH).d * 1.8 &&
+    rollDist("car", 60 * MPH).d < 95 &&
+    rollDist("bus", 30 * MPH).d > rollDist("car", 30 * MPH).d &&
+    rollDist("two-wheeler", 30 * MPH).d < rollDist("car", 30 * MPH).d &&
+    rollDist("car", 30 * MPH).t > 2 && rollDist("car", 30 * MPH).t < 7);
+  check("a roll-out never reverses, sideways dies at the tires, reverse rolls back",
+    (() => {
+      const back = rollDist("car", -12 * MPH);
+      const slide = em.stepVehicleRollOut({ vx: 8, vz: 10, rot: 0, angVel: 1.4 }, "car", 0.5);
+      const slow = em.stepVehicleRollOut({ vx: 0, vz: 0.4, rot: 0, angVel: 0 }, "car", 1);
+      return back.d > 3 && back.car.vz === 0 &&
+        Math.abs(slide.vx) < 0.6 && slide.vz > 6 && Math.abs(slide.angVel) < 0.5 &&
+        slow.stopped && slow.vz === 0 &&
+        em.stepVehicleRollOut({ vx: Number.NaN, vz: 9, rot: 0, angVel: 0 }, "car", 0.1).stopped;
+    })());
+  check("the player carries the car's speed, capped, and the car pulls away",
+    Math.hypot(em.playerExitVelocity(0, 30 * MPH).x, em.playerExitVelocity(0, 30 * MPH).z) > 11 &&
+    Math.hypot(em.playerExitVelocity(0, 28.5).x, em.playerExitVelocity(0, 28.5).z) === em.PLAYER_EXIT_MAX_MPS &&
+    em.playerExitVelocity(0, 1).z === 0 &&
+    em.playerExitVelocity(Number.NaN, 9).z === 0 &&
+    [15, 30, 45].every((mph) => runDist(mph * MPH).d < rollDist("car", mph * MPH).d) &&
+    runDist(30 * MPH).d > 7 && runDist(30 * MPH).d < 18 &&
+    runDist(15 * MPH).d > 2.5 && runDist(15 * MPH).d < 8);
+  check("the stick steers the run-off instead of adding a sprint to a car",
+    runDist(30 * MPH, { x: 0, z: -8.6 }).d < runDist(30 * MPH).d &&
+    (() => {
+      // Holding forward through the door: velocity only ever falls
+      // toward the sprint, never sprint-plus-car.
+      let vel = em.playerExitVelocity(0, 30 * MPH);
+      const start = Math.hypot(vel.x, vel.z);
+      for (let i = 0; i < 600; i++) {
+        vel = em.stepPlayerExit(vel, { x: 0, z: 8.6 }, 1 / 60);
+        if (Math.hypot(vel.x, vel.z) > start) return false;
+      }
+      return Math.abs(Math.hypot(vel.x, vel.z) - 8.6) < 0.5 &&
+        em.playerExitDone(vel, { x: 0, z: 8.6 });
+    })());
+  // 2026-12-21 tweak: "the controls should let you move when
+  // pressing, right now they behind kind of slow/sluggish." Stepped
+  // frame by frame the way the game steps it, at bail speeds and
+  // presses a playtest actually makes. The old one-line blend gave
+  // a sideways press well under 1 m/s of sideways at half a second;
+  // these bounds fail it outright.
+  const bail = (mph: number, desired: { x: number; z: number }, dt = 1 / 60, secs = 3) => {
+    let vel = em.playerExitVelocity(0, mph * MPH);
+    let x = 0, z = 0, t = 0;
+    const frames: { t: number; vx: number; vz: number; x: number; z: number }[] = [];
+    while (t < secs) {
+      vel = em.stepPlayerExit(vel, desired, dt);
+      t += dt; x += vel.x * dt; z += vel.z * dt;
+      frames.push({ t, vx: vel.x, vz: vel.z, x, z });
+    }
+    return {
+      frames,
+      at: (s: number) => frames.find((f) => f.t >= s - 1e-9) ?? frames[frames.length - 1]!,
+      done: (s: number) => em.playerExitDone(
+        { x: (frames.find((f) => f.t >= s - 1e-9) ?? frames[frames.length - 1]!).vx,
+          z: (frames.find((f) => f.t >= s - 1e-9) ?? frames[frames.length - 1]!).vz }, desired),
+    };
+  };
+  check("pressing sideways moves you sideways now, the car speed scrubbing off around it",
+    (() => {
+      const side = bail(30, { x: 4.3, z: 0 });
+      const sprint = bail(30, { x: 8.6, z: 0 });
+      const diag = bail(30, { x: 6.08, z: 6.08 });
+      return side.at(0.15).vx > 4.0 &&           // full walk sideways, immediately
+        side.at(0.15).vz > 5 &&                    // and the momentum is still really there
+        side.at(0.5).x > 1.7 && side.at(0.5).vz < 3 &&
+        side.done(0.9) &&                          // ordinary walk owns you again inside a second
+        side.at(3).z > 2.5 && side.at(3).z < 4.5 && // carried a few metres down the car's line
+        sprint.at(0.25).vx > 8 && sprint.done(0.9) &&
+        diag.at(0.3).vx > 3 && diag.done(0.9) &&
+        bail(15, { x: 4.3, z: 0 }).done(0.7) &&
+        bail(60, { x: 4.3, z: 0 }).at(0.15).vx > 4.0 &&
+        bail(60, { x: 4.3, z: 0 }).done(1.0);
+    })());
+  check("pressing back brakes hard and then moves you, running with it keeps the boost",
+    (() => {
+      const back = bail(30, { x: 0, z: -4.3 });
+      const back60 = bail(60, { x: 0, z: -8.6 });
+      const fwd = bail(30, { x: 0, z: 8.6 });
+      const none = bail(30, { x: 0, z: 0 });
+      const carry = Math.max(...back.frames.map((f) => f.z));
+      return back.at(0.75).vz < -3 &&              // stopped and moving the pressed way
+        carry > 2.5 && carry < 4.5 &&              // braked, not erased
+        back60.at(0.9).vz < -6 &&
+        fwd.at(0.5).vz > 9.5 &&                    // the bail boost, still above a sprint
+        fwd.done(1.5) &&
+        fwd.frames.every((f) => Math.hypot(f.vx, f.vz) <= 12.4) && // never car plus sprint
+        none.at(3).z > 11 && none.at(3).z < 16 &&  // no input: the shipped run-off, unchanged
+        none.at(0.5).vz > 8;
+    })());
+  check("a tilt trims the run-off, reverse and slow frames answer the same way",
+    (() => {
+      const tilt = bail(30, { x: 2.15, z: 0 });
+      const full = bail(30, { x: 4.3, z: 0 });
+      // Bailing out of a reverse: momentum is -z, pressing +z brakes it.
+      let vel = em.playerExitVelocity(0, -20 * MPH);
+      for (let t = 0; t < 0.9; t += 1 / 60) vel = em.stepPlayerExit(vel, { x: 0, z: 4.3 }, 1 / 60);
+      const slow = bail(30, { x: 4.3, z: 0 }, 0.05);
+      const thirty = bail(30, { x: 4.3, z: 0 }, 1 / 30);
+      return tilt.at(0.2).vx > 1.9 && tilt.at(3).z > full.at(3).z + 1 &&
+        vel.z > 3.5 &&
+        slow.at(0.2).vx > 4.0 && slow.done(1.0) && Math.abs(slow.at(3).z - full.at(3).z) < 1.2 &&
+        thirty.at(0.2).vx > 4.0 && thirty.done(1.0) &&
+        em.stepPlayerExit({ x: Number.NaN, z: 9 }, { x: 4.3, z: 0 }, 1 / 60).z === 9;
+    })());
+  check("every panel door toggles, the score bar included",
+    hud.toggledPanel("none", "info") === "info" &&
+    hud.toggledPanel("info", "info") === "none" &&
+    hud.toggledPanel("go", "info") === "info" &&
+    hud.toggledPanel("time", "time") === "none");
+  check("a phone panel collapses only the bottom menu, a desktop keeps both",
+    hud.panelCollapsesBottomMenu(true, true) &&
+    !hud.panelCollapsesBottomMenu(true, false) &&
+    !hud.panelCollapsesBottomMenu(false, true) &&
+    hud.bottomHudSlot({ started: true, panelOpen: hud.panelCollapsesBottomMenu(true, true),
+      mapOpen: false, setback: false, transitCard: true, nearVehicle: true,
+      driving: false, engineDead: false, stuck: false, radio: false }) === "none" &&
+    hud.bottomHudSlot({ started: true, panelOpen: hud.panelCollapsesBottomMenu(true, false),
+      mapOpen: false, setback: false, transitCard: true, nearVehicle: true,
+      driving: false, engineDead: false, stuck: false, radio: false }) === "transit" &&
+    hud.bottomHudSlot({ started: true, panelOpen: hud.panelCollapsesBottomMenu(false, true),
+      mapOpen: false, setback: false, transitCard: true, nearVehicle: false,
+      driving: false, engineDead: false, stuck: false, radio: false }) === "transit");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  check("momentum is a bail-out, never a teleport, and the cab rolls too",
+    game.includes("exitCar(false)") &&
+    !game.includes("r.car.vx = 0; r.car.vz = 0;") &&
+    game.includes("car.rollOut = { topple:") &&
+    // The body turns toward the stick during a run-off, never down
+    // the car's line.
+    game.includes("pressed ? Math.atan2(pressed.x, pressed.z)"));
+  // 2026-12-21: bat the Yankees, cops come, take a car onto the
+  // field — the officers went down properly and the nine were smoke.
+  // The sweep must name every class reachable on wheels, on one
+  // damage curve, and nobody may chase or stand inside bodywork.
+  const vp = await import("../client/src/vehiclePeople");
+  check("a car hit costs the same at the stadium as on the street",
+    vp.vehicleHitDamage(1) === 24 && vp.vehicleHitDamage(3) === 62 &&
+    vp.vehicleHitDamage(30 * MPH) >= 130 &&              // an athlete or officer, down
+    vp.vehicleHitDamage(15 * MPH) > 90 &&                // anyone else, down or nearly
+    vp.vehicleHitDamage(0) === 0 && vp.vehicleHitDamage(Number.NaN) === 0 &&
+    vp.vehicleKnockback(30 * MPH) > 3 && vp.vehicleKnockback(1) < 1.2);
+  check("nobody chases or stands inside bodywork",
+    vp.chaseStopDistance(null) === 1.15 &&
+    vp.chaseStopDistance({}) > 1.45 + 1.14 + 0.38 &&     // outside an SUV's circles
+    vp.chaseStopDistance({ bus: true }) > 4.9 + 1.38 + 0.38 &&
+    vp.chaseStopDistance({ vehicleType: "motorcycle" }) > 0.72 + 0.44 + 0.38 &&
+    (() => {
+      const circles = [{ x: 1.45, z: 0, r: 1.08 }, { x: 0, z: 0, r: 1.02 }, { x: -1.45, z: 0, r: 1.08 }];
+      return [[0, 0], [1.45, 0], [0.5, 0.4], [-1, -0.5]].every(([x, z]) => {
+        const out = vp.pushOutOfCircles(x!, z!, circles);
+        // Out of the union, not handed circle to circle back to
+        // the centre.
+        return circles.every((c) => Math.hypot(out.x - c.x, out.z - c.z) >= c.r + 0.38 - 1e-9) &&
+          Number.isFinite(out.x + out.z);
+      }) && vp.pushOutOfCircles(9, 9, circles).x === 9;
+    })());
+  check("the driven sweep names every class reachable on wheels",
+    (() => {
+      const sweep = game.slice(game.indexOf("const collideDrivenPeople"),
+        game.indexOf("const enterWater"));
+      return ["peds.slice", "allVendors()", "fairPeople", "police", "allPerformers()",
+        "busStopPeople", "dogs", "ejected", "ballplayers", "eventPeople",
+        "iceCreamTruck?.customers", "bodegaCats", "fareState?.phase"]
+        .every((name) => sweep.includes(name)) &&
+        sweep.includes("vehicleHitDamage(speed)") &&
+        sweep.includes("hitting ${q.label} with a vehicle") &&
+        game.includes("chaseStopDistance(driving)") &&
+        game.includes("eventPeople.push");
+    })());
+  // 2026-12-21: the FARE pill and a toast saying the same name, and
+  // a flickering strip of doubled windows on West 46th.
+  const st = await import("../client/src/structures");
+  check("partial coplanar walls separate by level, detailed wall keeps the plane",
+    (() => {
+      const walls = [{ key: "part", rank: 4200 }, { key: "tower", rank: 600 },
+        { key: "party", rank: 300 }, { key: "clear", rank: 100 }];
+      const off = st.coplanarWallOffsets(walls,
+        [["part", "tower"], ["tower", "party"], ["part", "party"]]);
+      return !off.has("part") && !off.has("clear") &&
+        off.get("tower") === -0.12 && off.get("party") === -0.24 &&
+        // A chain never puts two fighting walls on one depth, and
+        // recessing keeps storefront planes (0.27 m out) proud.
+        [...off.values()].every((v) => v < 0 && v >= -0.48) &&
+        st.coplanarWallOffsets(walls, []).size === 0;
+    })());
+  check("one fare pill, toasts only for what the pill lacks",
+    !game.includes("Fare waiting at") &&
+    !game.includes("and step on it") &&
+    game.includes("coplanarWallOffsets(") &&
+    game.includes("conflictPairs.push") &&
+    app.includes("missionBanner && hud?.fare"));
+  // 2026-12-21: bail a fast car and it barrels on — people, riders,
+  // buildings and furniture must answer, with witnessed heat, or
+  // the empty seat is a free way through a crowd.
+  check("a bailed car hits people and things at driven prices, no bail exploit",
+    vp.peopleSweepApplies("rollout", 30 * MPH) && vp.peopleSweepApplies("driven", 30 * MPH) &&
+    !vp.peopleSweepApplies("rollout", 0.3) && !vp.peopleSweepApplies("shoved", 12) &&
+    !vp.peopleSweepApplies("traffic", 12) && !vp.peopleSweepApplies("kinematic", 12) &&
+    !vp.peopleSweepApplies("rollout", Number.NaN) &&
+    // Witnessed crash heat is the driven number, never a discount,
+    // and police eyes always cost more than an empty street.
+    vp.driverlessCrashReport("building", 1).police === 0.75 + 0.55 &&
+    vp.driverlessCrashReport("car", 0.5).police > vp.driverlessCrashReport("car", 0.5).crowd &&
+    vp.driverlessCrashReport("car", 0.5).crowd > vp.driverlessCrashReport("car", 0.5).none &&
+    vp.driverlessCrashReport("prop", 9).police === vp.driverlessCrashReport("prop", 1).police &&
+    (() => {
+      const sweep = game.slice(game.indexOf("const collideDrivenPeople"),
+        game.indexOf("const enterWater"));
+      return game.includes("for (const r of rolling) collideDrivenPeople(r.prev, r.car)") &&
+        sweep.includes("came back for you") &&
+        sweep.includes("with a driverless car") &&
+        game.includes("driverlessCrashReport(kind, s)") &&
+        game.includes("o.car === driving || !!o.car.rollOut") &&
+        game.includes("roll.crashAt = gameplayTime");
+    })());
+  // 2026-12-21, same day, the other half: "too easy to get hit by
+  // your own car after bailing, it should still be possible, but it
+  // happens too easily now." Replayed frame by frame with the
+  // shipped arithmetic — widened spots, run-off, roll-out, grace,
+  // shoulder-aside, relative-speed damage. The old rules hit in
+  // about a quarter second on a stick press toward the car (which
+  // side you land on is the curb rule's coin flip), half a second
+  // on a drift, inside one on a hard turn.
+  const surf = await import("../client/src/surfaces");
+  const bailSim = (o: {
+    mph: number; ang?: number; lat?: number; desired?: { x: number; z: number };
+    kind?: "car" | "bus" | "two-wheeler"; standInPath?: boolean;
+  }) => {
+    const dt = 1 / 60, kind = o.kind ?? "car";
+    const car = { x: 0, z: 0, rot: 0, vx: o.lat ?? 0, vz: o.mph * MPH, angVel: (o.ang ?? 0) * 0.55 };
+    const spots = em.movingExitOffsets(surf.vehicleExitOffsets(kind),
+      Math.hypot(car.vx, car.vz), car.vz);
+    const first = spots[0]!;
+    let p = o.standInPath ? { x: 0, z: 14 } : { x: first.side, z: first.along };
+    let pv = o.standInPath ? { x: 0, z: 0 } : em.playerExitVelocity(car.vx, car.vz);
+    const circles = () => {
+      const fx = Math.sin(car.rot), fz = Math.cos(car.rot);
+      return (kind === "car"
+        ? [[1.45, 1.08], [0, 1.02], [-1.45, 1.08]]
+        : kind === "bus"
+        ? [[4.9, 1.38], [2.45, 1.38], [0, 1.38], [-2.45, 1.38], [-4.9, 1.38]]
+        : [[0.72, 0.44], [0, 0.41], [-0.72, 0.44]] as [number, number][])
+        .map(([a, r]) => ({ x: car.x + fx * a, z: car.z + fz * a, r }));
+    };
+    let t = 0, armed = !!o.standInPath, everClear = false, hurt = 0, shoved = false;
+    while (t < 8) {
+      if (!o.standInPath) {
+        if (Math.hypot(pv.x, pv.z) > 0.3) pv = em.stepPlayerExit(pv, o.desired ?? { x: 0, z: 0 }, dt);
+        else pv = o.desired ?? { x: 0, z: 0 };
+        p = { x: p.x + pv.x * dt, z: p.z + pv.z * dt };
+      }
+      const prev = { vx: car.vx, vz: car.vz };
+      car.x += car.vx * dt; car.z += car.vz * dt; car.rot += car.angVel * dt; t += dt;
+      const rolled = em.stepVehicleRollOut(car, kind, dt);
+      car.vx = rolled.vx; car.vz = rolled.vz; car.angVel = rolled.angVel;
+      if (kind === "two-wheeler" && Math.hypot(car.vx, car.vz) < em.TOPPLE_MPS) break;
+      const body = circles();
+      const gap = Math.min(...body.map((c) => Math.hypot(p.x - c.x, p.z - c.z) - (c.r + 0.38)));
+      if (gap > em.BAIL_CLEAR_M) everClear = true;
+      if (!armed && em.bailGraceOver(t, everClear)) armed = true;
+      if (Math.hypot(prev.vx, prev.vz) > 2 && gap < 0) {
+        const dmg = armed ? em.ownVehicleHitDamage({ x: prev.vx, z: prev.vz }, pv) : 0;
+        if (dmg) { hurt = Math.max(hurt, dmg); break; }
+        const clear = vp.pushOutOfCircles(p.x, p.z, body);
+        if (clear.x !== p.x || clear.z !== p.z) shoved = true;
+        p = clear;
+      }
+      if (rolled.stopped) break;
+    }
+    return { hurt, armed, shoved, p, car };
+  };
+  // Hours later, the other verdict: "now when the vehicle hits
+  // you its not sensitive enough, before it happened every time,
+  // now i have to deliberately do it, it needs to be in between
+  // the two." The 0.9 s AND clearance grace hit in none of these
+  // twenty-six; the doorstep build before it hit in fifteen. The
+  // door moment alone must keep every normal bail safe and let
+  // everything that runs back into the vehicle connect.
+  check("a normal bail is safe at any speed, on any vehicle",
+    // No input, away, forward, back, diagonal away, a moderate
+    // turn, a drift the other way, walking toward a car at city
+    // speed (it pulls away), a highway bail (it is gone), bike and
+    // bus left alone. Armed again in every one — safe because the
+    // geometry is safe, never parked immunity.
+    [{ mph: 15 }, { mph: 30 }, { mph: 60 },
+     { mph: 30, desired: { x: 4.3, z: 0 } },
+     { mph: 60, desired: { x: 8.6, z: 0 } },
+     { mph: 30, desired: { x: 6, z: -6 } },
+     { mph: 30, desired: { x: -8.6, z: 0 } },
+     { mph: 30, desired: { x: 0, z: 8.6 } },
+     { mph: 30, desired: { x: 0, z: -8.6 } },
+     { mph: 30, lat: -7 }, { mph: 30, ang: 2.2 }, { mph: 30, ang: -1.4 },
+     { mph: 25, kind: "two-wheeler" as const },
+     { mph: 30, kind: "bus" as const }]
+      .every((o) => { const r = bailSim(o); return r.hurt === 0 && r.armed; }) &&
+    // The clock alone: clear at any point gets the door moment, a
+    // squeeze that never was clear gets longer, and neither is
+    // forever — no clearance test at expiry to disarm a hit.
+    !em.bailGraceOver(0.2, true) && em.bailGraceOver(0.3, true) &&
+    !em.bailGraceOver(0.5, false) && em.bailGraceOver(0.8, false) &&
+    !em.bailGraceOver(Number.NaN, true));
+  check("running back into your own vehicle connects, no deliberation needed",
+    // Sprinting into it at street speeds and in reverse, cutting
+    // diagonally into its line, a drift across it, a hard turn's
+    // arc finding you, a slow car walked into, and the two-wheeler
+    // and bus versions. Every one shouldered harmlessly through
+    // under the long grace.
+    [{ mph: 15, desired: { x: 4.3, z: 0 } },
+     { mph: 15, desired: { x: 8.6, z: 0 } },
+     { mph: 30, desired: { x: 8.6, z: 0 } },
+     { mph: 10, desired: { x: 8.6, z: 0 } },
+     { mph: -15, desired: { x: 8.6, z: 0 } },
+     { mph: 30, desired: { x: 6, z: 6 } },
+     { mph: 30, lat: 7 }, { mph: 30, ang: -2.2 },
+     { mph: 25, kind: "two-wheeler" as const, desired: { x: 4.3, z: 0 } },
+     { mph: 25, kind: "two-wheeler" as const, desired: { x: 8.6, z: 0 } },
+     { mph: 15, kind: "two-wheeler" as const, desired: { x: 8.6, z: 0 } },
+     { mph: 30, kind: "bus" as const, desired: { x: 8.6, z: 0 } }]
+      .every((o) => bailSim(o).hurt > 5));
+  check("your own car still hits you when you put yourself in it",
+    // Planted in its line after the bail: a real hit at a real
+    // price, and standing in front of 30 mph costs about what the
+    // absolute-speed rule always charged. A parallel brush at
+    // nearly its own pace is a shove, not a run-over.
+    bailSim({ mph: 30, standInPath: true }).hurt > 10 &&
+    em.ownVehicleHitDamage({ x: 0, z: 30 * MPH }, { x: 0, z: 0 }) > 28 &&
+    em.ownVehicleHitDamage({ x: 0, z: 15 * MPH }, { x: 0, z: 0 }) > 10 &&
+    em.ownVehicleHitDamage({ x: 0, z: 13 }, { x: 0, z: 12 }) === 0 &&
+    em.ownVehicleHitDamage({ x: 0, z: 13 }, { x: 0, z: -8.6 }) === 38 &&
+    em.ownVehicleHitDamage({ x: Number.NaN, z: 9 }, { x: 0, z: 0 }) === 0 &&
+    // Nobody else got a grace: the sweep and the street's damage
+    // curve are untouched, and the player rule lives inside it.
+    vp.peopleSweepApplies("rollout", 30 * MPH) &&
+    vp.vehicleHitDamage(30 * MPH) >= 130 &&
+    game.includes("bailGraceOver(car.rollOut.bailT ?? 0, !!car.rollOut.playerClear)") &&
+    game.includes("ownVehicleHitDamage({ x: prev.vx, z: prev.vz }, mine)"));
+  check("a moving exit lands wider and never in its own path",
+    (() => {
+      const car = surf.vehicleExitOffsets("car");
+      const fast = em.movingExitOffsets(car, 30 * MPH, 30 * MPH);
+      const back = em.movingExitOffsets(car, 12 * MPH, -12 * MPH);
+      const bike = em.movingExitOffsets(surf.vehicleExitOffsets("two-wheeler"), 25 * MPH, 25 * MPH);
+      return Math.abs(fast[0]!.side) > 3.1 &&              // jumped clear, not doorstep
+        !fast.some((o) => o.side === 0 && o.along > 0) &&  // never dead ahead
+        fast.some((o) => o.side === 0 && o.along < 0) &&   // trailing resort kept
+        !back.some((o) => o.side === 0 && o.along < 0) &&  // reverse: never behind it
+        Math.abs(bike[0]!.side) > 0.44 + 0.38 + 0.6 &&     // real air off two wheels
+        fast.some((o) => o.side === -2.4) &&                // tight decks keep the old spots
+        em.movingExitOffsets(car, 1, 1) === car &&          // a creep is the shipped exit
+        game.includes("blocked: bodyworkAt(x, z)") &&
+        game.includes("momentum ? exitSpeed : 0");
+    })());
+  // 2026-12-21: "if a vehicle runs over dog poop it should
+  // squish, not just shoes." The tires decide, not the bodywork.
+  const wh = await import("../client/src/wheels");
+  check("a tire squishes what it covers and a straddle leaves it standing",
+    (() => {
+      const r = 0.18;
+      const carRun = (x: number, z = 0) =>
+        wh.tireOver({ x: 0, z: -3, rot: 0 }, { x: 0, z: 3, rot: 0 }, "car", x, z, r);
+      const east = (x: number, z: number) => wh.tireOver(
+        { x: -3, z: 0, rot: Math.PI / 2 }, { x: 3, z: 0, rot: Math.PI / 2 }, "car", x, z, r);
+      const back = wh.tireOver({ x: 0, z: 3, rot: 0 }, { x: 0, z: -3, rot: 0 },
+        "car", 0.83, 0, r);
+      const bike = (x: number) => wh.tireOver(
+        { x: 0, z: -2, rot: 0 }, { x: 0, z: 2, rot: 0 }, "bicycle", x, 0, r);
+      const shape = wh.tireSquishShape(0.12, 8, 1);
+      const block = game.slice(game.indexOf("// The tire (wheels.ts)"),
+        game.indexOf("// The step. Points"));
+      return !!carRun(0.83) && !!carRun(-0.83) &&       // either wheel
+        !carRun(0) &&                                    // straddled: standing
+        !!carRun(0.83 + 0.28) && !carRun(0.83 + 0.4) &&  // tread plus pile, no more
+        !!east(0, -0.83) && !east(0, 0) &&               // the frame turns with it
+        // A fast frame cannot tunnel over the pile between poses.
+        !!wh.tireOver({ x: 0, z: -1.6, rot: 0 }, { x: 0, z: 1.6, rot: 0 }, "car", 0.83, 0.4, r) &&
+        back != null && back.dirZ < -0.99 &&             // reverse smears backwards
+        !!bike(0) && !bike(0.3) &&                       // one finger of rubber
+        !!wh.tireOver({ x: 0, z: -2, rot: 0 }, { x: 0, z: 2, rot: 0 }, "scooter", 0.2, 0, r) &&
+        !!wh.tireOver({ x: 0, z: -2, rot: 0 }, { x: 0, z: 2, rot: 0 }, "motorcycle", 0, 0, r) &&
+        !!wh.tireOver({ x: 0, z: -3, rot: 0 }, { x: 0, z: 3, rot: 0 }, "bus", 1.18, 2, r) &&
+        !wh.tireOver({ x: 0, z: -3, rot: 0 }, { x: 0, z: 3, rot: 0 }, "bus", 0, 2, r) &&
+        !!wh.tireOver({ x: 0, z: -3, rot: 0 }, { x: 0, z: 3, rot: 0 }, "police", 0.92, 0, r) &&
+        !!wh.tireOver({ x: 0, z: -3, rot: 0 }, { x: 0, z: 3, rot: 0 }, "softee", 1.0, 0, r) &&
+        !!wh.tireOver({ x: 0, z: -2, rot: 0 }, { x: 0, z: 2, rot: 0 }, "citibike", 0, 0, r) &&
+        // Parked is parked, and a teleport is not a journey.
+        !wh.tireOver({ x: 0, z: 0, rot: 0 }, { x: 0, z: 0, rot: 0 }, "car", 0.83, 0, r) &&
+        !wh.tireOver({ x: 0, z: -40, rot: 0 }, { x: 0, z: 40, rot: 0 }, "car", 0.83, 0, r) &&
+        !wh.tireOver({ x: Number.NaN, z: 0, rot: 0 }, { x: 0, z: 3, rot: 0 }, "car", 0.83, 0, r) &&
+        // Flatter than a shoe (0.32), drawn out along the tread; a
+        // bicycle cuts narrower and shallower, speed stretches the
+        // smear, and a second pass finishes it.
+        shape.height < 0.2 && shape.along > 1.8 && shape.smear > 1 &&
+        wh.tireSquishShape(0.035, 8, 1).across < shape.across &&
+        wh.tireSquishShape(0.035, 8, 1).height > shape.height &&
+        wh.tireSquishShape(0.12, 16, 1).smear > wh.tireSquishShape(0.12, 2, 1).smear &&
+        wh.tireSquishShape(0.12, 8, 2).height < shape.height &&
+        // Every road family is in the sweep, and it costs nobody
+        // points, health or heat.
+        block.includes("dynamicCars") && block.includes("trafficCars") &&
+        block.includes("police") && block.includes("buses") &&
+        block.includes("motoTraffic") && block.includes("cyclists") &&
+        !block.includes("addScore") && !block.includes("damagePlayer") &&
+        !block.includes("addWanted") &&
+        game.includes("if (!hit.tirePasses)");
+    })());
+  check("the bottom menu's state survives a phone panel and every message has an X",
+    app.includes("if (!compactHud)\n        setCardState") &&
+    (app.match(/aria-label="Close this message"/g) ?? []).length === 2 &&
+    app.includes("placeNoticeAnchor") &&
+    game.includes("noticeAt = at ?? null") &&
+    game.includes("dismissedNotice = { text, until: gameplayTime + 10 }"));
+}
+
+
+{
+  // 2026-12-21: "a giant dump of information ... feels like the
+  // tech demo poc ... a polished panel for a production ready
+  // game", with none of the good information removed. The guide
+  // keeps its sticky pills, jump targets, phone/desktop heights
+  // and toggle, and every family of fact that was in the dump.
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const theme = readFileSync(new URL("../client/src/theme.css", import.meta.url), "utf8");
+  const guide = app.slice(app.indexOf('id="info-panel"'),
+    app.indexOf("{/* Go: any city address"));
+  check("the City Guide is organized, not a dump",
+    guide.includes(">City Guide<") &&
+    !guide.includes("This city is the real one") &&
+    ["How the city works", "Streets & traffic", "Buildings & landmarks",
+      "Weather &amp; water", "Street life, within about a mile", "Traffic &amp; harbor",
+      "Near you", "Score & resets", "Taxi fares", "Broke is never a dead end",
+      "Small stakes", "Neighborhood passport", "Getting around",
+      "Rides &amp; GPS", "Flying", "Sources & credits", "Estimates & gameplay",
+      "Real facades", 'title="About"', "Performance details"]
+      .every((h) => guide.includes(h)) &&
+    (guide.match(/GuideStat/g) ?? []).length >= 7 &&
+    theme.includes(".guide-facts > p") && theme.includes(".guide-list > li"));
+  check("no information left the guide in the cleanup",
+    ["Tottenville", "fitted to their mapped walls", "ODbL", "2026-11-18.0", "OSRM",
+      "no free live signal feed", "slowest frame", "Refresh covers your current",
+      "FloodNet", "LinkNYC", "GreenThumb", "anything unavailable is left out",
+      "Mapillary", "carries over between visits", "withdraw $60", "hotel rooms",
+      "beat a crosstown", "1.7 km", "PLUTO", "Cart food can be eaten", "sax player",
+      "parachute", "Nuts 4 Nuts", "Photograph credits", "St. James",
+      "Multiplayer is planned", "graphics quality adjusted", "Citi Bike:",
+      "MTA service alerts", "311 within", "Beach water", "Reset everything"]
+      .every((fact) => guide.includes(fact)));
+  check("guide pills, jumps, heights and toggles are untouched",
+    guide.includes("sticky -top-4") && guide.includes("style={titleGuideOpen ? undefined : tallPanel}") &&
+    ["info-season", "info-live", "info-progress", "info-money", "info-passport",
+      "info-controls", "info-sources"]
+      .every((id) => guide.includes(`GuideHeading id="${id}"`) && app.includes(`"${id}"`)) &&
+    guide.includes('id="info-overview"') &&
+    app.includes("* 0.74") &&
+    app.includes('openGuideSection("info-progress")') &&
+    app.includes('toggledPanel(panel, "info")') &&
+    // Empty feed groups leave no orphan heading behind.
+    guide.includes("liveQuery.data.nearby.trafficSpeeds ||") &&
+    guide.includes("liveQuery.data.nearby.linkNyc ||"));
+}
+
+{
+  // 2026-12-21, second guide pass: "why is areas to explore the only
+  // one in blue / the pills you scroll to should be highlighted / 3
+  // more pills ... a lot of the copy feels like a poc/tech demo/ai
+  // like 'the 1999 idea'". Eight pills in reading order, the section
+  // on screen lit, one color for the overview stats, and the same
+  // facts in shipped-game copy.
+  const { activeStickySection } = await import("../client/src/hudLayers");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const guide = app.slice(app.indexOf('id="info-panel"'),
+    app.indexOf("{/* Go: any city address"));
+  // A panel shaped like the real one: a short Season right above a
+  // long Right now, and a Sources too short to reach the reading
+  // line before the scroll runs out.
+  const sections = [
+    { id: "info-overview", top: 150 }, { id: "info-season", top: 900 },
+    { id: "info-live", top: 1030 }, { id: "info-progress", top: 2200 },
+    { id: "info-money", top: 2600 }, { id: "info-passport", top: 3200 },
+    { id: "info-controls", top: 3900 }, { id: "info-sources", top: 5500 },
+  ];
+  const at = (scrollTop: number, list = sections) => activeStickySection({
+    sections: list, scrollTop, headerHeight: 140, clientHeight: 700, scrollHeight: 5800 });
+  check("the lit guide pill is the section on screen",
+    at(0) === "info-overview" &&
+    // Every pill jump (heading 8px below the header) lights its own
+    // pill, the short Season included, never the next section's.
+    sections.slice(1, -1).every((s) => at(s.top - 140 - 8) === s.id) &&
+    at(865) === "info-season" && at(866) === "info-live" &&
+    // Sources can never reach the line; the end of the scroll, which
+    // is where its jump clamps to, is Sources.
+    at(5097) === "info-controls" && at(5100) === "info-sources" &&
+    // Before the game has a HUD the player sections are absent, and
+    // the highlight walks what is actually there.
+    at(2000, sections.filter((s) =>
+      !["info-progress", "info-money", "info-passport"].includes(s.id))) === "info-live" &&
+    activeStickySection({ sections: [], scrollTop: 0, headerHeight: 140,
+      clientHeight: 700, scrollHeight: 5800 }) === null);
+  check("eight guide pills fill the header and the stats share a color",
+    ["Overview", "Season", "Right now", "Your city", "Money", "Passport",
+      "Controls", "Sources"].every((label, i, all) =>
+        app.indexOf(`"${label}"`) > (i ? app.indexOf(`"${all[i - 1]}"`) : 0)) &&
+    guide.includes("grid grid-cols-4") && guide.includes("aria-current") &&
+    guide.includes("onScroll") && app.includes("guideSectionOnScreen") &&
+    app.includes('id === "info-overview" ? 0') &&
+    // No stat in the overview row carries a color of its own; health
+    // and cash keep the semantic colors the HUD itself uses.
+    !guide.slice(guide.indexOf('id="info-overview"'),
+      guide.indexOf("A living map")).includes("tone=") &&
+    guide.includes('label="health" tone=') && guide.includes('label="cash" tone='));
+  check("the guide copy reads like a shipped game, facts intact",
+    !["1999", "melted candles", "Crazy Taxi", "simulated", "Re-pull",
+      "tile-build", "tiles built", "procedural", "plug in", "stage by stage",
+      "tech demo", "not wired", "need keys", "frozen bagel", "plane envelope",
+      "colours", "game-scale", "starting bonus", "Asking the city"]
+      .some((phrase) => guide.includes(phrase)) &&
+    ["All five boroughs, updated with real city data",
+      "About this data", "Flight safety rules always apply",
+      "never\n                  represent a real person's home",
+      "Real World: New York City is an open-world game",
+      "fire-dispatch data is published too late", "TLC meter",
+      "1.7 km", "$75", "75 points", "$6 a cone", "$40 discovery flight"]
+      .every((fact) => guide.includes(fact)));
+}
+
+{
+  // 2026-12-21: "lets add shift gas, document it, and ctrl for
+  // crouch, it will feel like a more polished game like halo... also
+  // i found a bug which sort of comes from my CS bunny hop days, hold
+  // down space = bunny hop". Space keydown never checked auto-repeat.
+  // One press is one jump, Shift is gas, and crouch is a verb with a
+  // body, a speed, a headroom and consequences, not a pose.
+  const {
+    CROUCH_HEADROOM_M, CROUCH_SPEED, JUMP_BUFFER_MS, STAND_HEADROOM_M,
+    TIPTOE_SPEED, WALK_SPEED, RUN_SPEED,
+    ceilingBlocksStanding, crouchEase, crouchEvasionBonus,
+    detectionRanges, footTopSpeed, headroomM, isLowProfile, jumpPress,
+    stepCrouchBlend, stepTiptoeBlend,
+  } = await import("../client/src/footwork");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  check("holding Space is one jump, never a bunny hop",
+    // The bug itself: a repeat on the ground, in the air, anywhere.
+    jumpPress({ repeat: true, canJump: true, grounded: true }) === "ignore" &&
+    jumpPress({ repeat: true, canJump: true, grounded: false }) === "ignore" &&
+    jumpPress({ repeat: false, canJump: true, grounded: true }) === "jump" &&
+    // A fresh press a beat before landing is remembered, once.
+    jumpPress({ repeat: false, canJump: true, grounded: false }) === "buffer" &&
+    JUMP_BUFFER_MS > 0 && JUMP_BUFFER_MS <= 200 &&
+    // No verb, no buffer: Space in a car is the brake, not a stored hop.
+    jumpPress({ repeat: false, canJump: false, grounded: true }) === "ignore" &&
+    jumpPress({ repeat: false, canJump: false, grounded: false }) === "ignore" &&
+    game.includes("doJump(e.repeat)") &&
+    game.includes("jumpBufferedUntil = 0; doJump();") &&
+    // The jump itself is the shipped one, indoors and out.
+    game.includes("vy = interiorState || transitState ? 5.8 : 7.4;"));
+  check("crouch drops fast, rises slower, and ducks real headroom",
+    stepCrouchBlend(0, true, 0.16) === 1 &&
+    stepCrouchBlend(1, false, 0.16) > 0 && stepCrouchBlend(1, false, 0.21) === 0 &&
+    stepCrouchBlend(0.5, true, 0) === 0.5 &&
+    crouchEase(0) === 0 && crouchEase(1) === 1 && crouchEase(0.5) === 0.5 &&
+    CROUCH_SPEED < 4.3 / 2 + 0.1 &&
+    // Standing collision is the shipped 2.2 to the centimetre; only a
+    // body actually down asks for less.
+    STAND_HEADROOM_M === 2.2 && headroomM(0) === 2.2 && headroomM(0.5) === 2.2 &&
+    headroomM(1) === CROUCH_HEADROOM_M && CROUCH_HEADROOM_M < 2.2 &&
+    !isLowProfile(0.55) && isLowProfile(0.56) &&
+    // A 1.9 m underside: ducked under, and it keeps you down. A 2.4 m
+    // one was always walkable, a 1.4 m one never let anyone in, and
+    // the roof you are standing on is not a ceiling.
+    ceilingBlocksStanding(1.9, 20, 0) && !ceilingBlocksStanding(2.4, 20, 0) &&
+    !ceilingBlocksStanding(1.4, 20, 0) && !ceilingBlocksStanding(1.9, 20, 19.6) &&
+    ceilingBlocksStanding(11.9, 30, 10) &&
+    game.includes("headroomM(crouchBlend)") && game.includes("lowCeilingHere()"));
+  check("low and quiet is noticed from less far, never not at all",
+    equal(detectionRanges(false), { civilian: 26, policeSaw: 72, officerSaw: 48,
+      carClose: 13, carLos: 68, officerClose: 12, officerLos: 55 }) &&
+    Object.entries(detectionRanges(true)).every(([k, v]) =>
+      v > 5 && v < detectionRanges(false)[k as keyof ReturnType<typeof detectionRanges>]) &&
+    crouchEvasionBonus(true, 0) > 0 && crouchEvasionBonus(true, CROUCH_SPEED) > 0 &&
+    crouchEvasionBonus(true, 8.6) === 0 && crouchEvasionBonus(false, 0) === 0 &&
+    // On foot only, both places: a crouched driver is a car.
+    (game.match(/detectionRanges\(!driving && isLowProfile\(crouchBlend\), tiptoeNow\)/g) ?? []).length === 2 &&
+    game.includes("Low and quiet"));
+  check("speedy tiptoe: faster crawl, slower quieter sprint, low pose",
+    // The speed ladder, exact at the ends of both blends.
+    CROUCH_SPEED < WALK_SPEED && WALK_SPEED < TIPTOE_SPEED &&
+    TIPTOE_SPEED < RUN_SPEED &&
+    footTopSpeed(false, 0, 0) === WALK_SPEED &&
+    footTopSpeed(true, 0, 0) === RUN_SPEED &&
+    footTopSpeed(false, 1, 0) === CROUCH_SPEED &&
+    footTopSpeed(true, 1, 1) === TIPTOE_SPEED &&
+    // Gathering and settling are eased, never steps: half-blends
+    // land strictly between the gaits they join.
+    footTopSpeed(true, 1, 0.5) > CROUCH_SPEED &&
+    footTopSpeed(true, 1, 0.5) < TIPTOE_SPEED &&
+    footTopSpeed(true, 0.5, 1) > TIPTOE_SPEED &&
+    footTopSpeed(true, 0.5, 1) < RUN_SPEED &&
+    stepTiptoeBlend(0, true, 0.16) === 1 &&
+    // Stealth trade: every tiptoe range between crawl and standing,
+    // half the evasion bonus at tiptoe speed, none at sprint speed.
+    Object.entries(detectionRanges(true, true)).every(([k, v]) =>
+      v > detectionRanges(true)[k as keyof ReturnType<typeof detectionRanges>] &&
+      v < detectionRanges(false)[k as keyof ReturnType<typeof detectionRanges>]) &&
+    crouchEvasionBonus(true, TIPTOE_SPEED, true) ===
+      crouchEvasionBonus(true, CROUCH_SPEED) / 2 &&
+    crouchEvasionBonus(true, RUN_SPEED, true) === 0 &&
+    // Shift+Ctrl and RUN+CROUCH are the same gait: run held (touch
+    // toggle or Shift) through a crouch however it was entered.
+    game.includes("tiptoeNow = crouchedNow && running") &&
+    game.includes("footTopSpeed(running, crouchBlend, tiptoeBlend)") &&
+    game.includes("const tip = duck * crouchEase(tiptoeBlend)") &&
+    app.includes("running || verbHeld.run || !!hud?.tiptoe") &&
+    app.includes("speedy tiptoe"));
+  check("shift gas, ctrl crouch and the touch toggle are wired and documented",
+    // Gas keeps W and Up and gains both Shifts; Space still brakes and
+    // reverses with S and Down, and steering is untouched.
+    game.includes('keyActive("KeyW") || keyActive("ArrowUp") ||\n      keyActive("ShiftLeft") || keyActive("ShiftRight")') &&
+    game.includes('keyActive("KeyS") || keyActive("ArrowDown") || keyActive("Space")') &&
+    game.includes('"ControlLeft", "ControlRight", "KeyC"') &&
+    game.includes('keys.has("ControlLeft")') &&
+    // The body: hips down, knees bent, lean, eyes up, camera settled,
+    // and nowhere the body is spoken for.
+    game.includes("0.96 - duck * 0.34") && game.includes("const thigh = -1.12 + tip * 0.24, knee = 1.78 - tip * 0.4") &&
+    game.includes("duck * 0.44") && game.includes("target.y -= duck * 0.36") &&
+    game.includes("!swimming && !climbState && !cycloneRide && !wheelRide && !seatState") &&
+    game.includes("setCrouch: (crouch) => { crouchHeld = crouch; }") &&
+    app.includes("CROUCH") && app.includes('aria-label="Crouch"') &&
+    // 48 + 10 + 56 + 10 + 72 + the 16px edge, beside a 118px stick at
+    // 16: the thumb row still fits a 360px phone without touching it.
+    16 + 118 + 48 + 10 + 56 + 10 + 72 + 16 <= 360 &&
+    // The guide names every pedal and both new verbs, panel intact.
+    ["W, Up or Shift — gas", "S, Down or Space — brake, and keep holding to reverse",
+      "A and D or Left and Right — steer", "CROUCH, Ctrl or C — crouch",
+      "holding Space will not bunny-hop", "let go and press again",
+      "Shift is the fast key everywhere", "R recovers a wedged vehicle",
+      "crouch low and quiet"].every((line) => app.includes(line)) &&
+    app.includes("grid grid-cols-4") && app.includes('id="info-controls"'));
+}
+
+{
+  // "i have never seen a case where R does anything actually"
+  // (2026-12-21). It was vehicle-only and silent: dead on foot,
+  // overwritten every frame in a cab, invisible stopped on a road,
+  // and out of range in a park. R answers in every context now, and
+  // a panel pauses the world behind a scrim instead of letting it
+  // run — or crawl in slow motion — under the sheet.
+  const { RECOVERY_RADII, recoveryDecision, recoveryLandedMessage, recoveryLevelScore } =
+    await import("../client/src/recovery");
+  const { worldPaused } = await import("../client/src/hudLayers");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const base = {
+    started: true, down: false, flying: false, parachuting: false, onRide: false,
+    climbing: false, swimming: false, driving: false, passenger: false,
+    vehicleInWater: false, interior: false, interiorBusy: false,
+    transit: null, airborne: false,
+  } as const;
+  const kind = (over: object) => recoveryDecision({ ...base, ...over }).kind;
+  check("R resets where a reset is honest",
+    kind({}) === "foot" &&
+    kind({ driving: true }) === "vehicle" &&
+    kind({ interior: true }) === "interior" &&
+    kind({ transit: "station" }) === "station" &&
+    // Wanted is not a gate anywhere in the decision: the stars come
+    // with you, and a soft-lock while wanted is still a soft-lock.
+    !("wanted" in base));
+  check("R refuses out loud where it would erase a consequence",
+    [
+      { flying: true }, { parachuting: true }, { onRide: true }, { climbing: true },
+      { swimming: true }, { driving: true, vehicleInWater: true },
+      // The cab: ride kinematics overwrote the old reset every frame.
+      { driving: true, passenger: true },
+      { interior: true, interiorBusy: true },
+      { transit: "train" }, { transit: "bus" }, { transit: "tram" }, { transit: "ferry" },
+      { transit: "waitingBus" }, { transit: "waitingTram" }, { transit: "waitingFerry" },
+      { airborne: true },
+    ].every((over) => {
+      const d = recoveryDecision({ ...base, ...over });
+      return d.kind === "refuse" && d.message.length > 20;
+    }) &&
+    // Only the respawn beat and the attract screen own the key outright.
+    kind({ down: true }) === "none" && kind({ started: false }) === "none" &&
+    // Water outranks the wheel, the air outranks everything under it.
+    (() => { const d = recoveryDecision({ ...base, driving: true, passenger: true, vehicleInWater: true });
+      return d.kind === "refuse" && d.message.includes("river"); })());
+  check("a reset says where it landed, even when you were there already",
+    recoveryLandedMessage("vehicle", "West 42nd Street", 18).includes("West 42nd Street") &&
+    recoveryLandedMessage("vehicle", "West 42nd Street", 0.4).includes("Already") &&
+    recoveryLandedMessage("foot", null, 30).includes("nearest street") &&
+    recoveryLandedMessage("vehicle", null, 30, true).includes("engine is still gone") &&
+    // The park and the beach get a second, wider search.
+    RECOVERY_RADII[0] === 130 && RECOVERY_RADII[1] > 300 &&
+    // A walkway at your level beats the street under it; a roof with
+    // no deck nearby still finds that street.
+    recoveryLevelScore(12, 30, 30) < recoveryLevelScore(4, 0, 30) &&
+    Number.isFinite(recoveryLevelScore(20, 0, 30)));
+  check("R is wired in every context, and the wedged button sees Space",
+    game.includes('if (e.code === "KeyR" && !e.repeat) recoverPlayer();') &&
+    !game.includes('!e.repeat && driving) resetCarToRoad()') &&
+    game.includes("resetFootToStreet") && game.includes("Back at the door of") &&
+    game.includes("Back on the mezzanine") && game.includes("RECOVERY_NO_ROAD") &&
+    // Upright, not just stopped; the button announces like the key;
+    // gravity's automatic recovery stays silent.
+    game.includes("car.pitch = 0; car.roll = 0;") &&
+    game.includes("resetCarToRoad(true)") && game.includes("car.vy = 0; car.unsupportedT = 0; resetCarToRoad();") &&
+    // Space stopped is reverse, so holding it against a wall is wedged.
+    game.includes("const wantMove = gas || brake;") &&
+    app.includes("R — recovery, and it always answers") &&
+    app.includes("It will not pull you out of the river"));
+  check("a panel or the map pauses the world on mobile, and only mobile",
+    worldPaused(true, true, true) && !worldPaused(true, false, true) && !worldPaused(false, true, true) &&
+    // Desktop, by the player's call: panels cover some controls, the
+    // rest and the keyboard work fine, nothing pauses or changes.
+    !worldPaused(true, true, false) &&
+    // PAUSE and Esc are the player asking outright: every screen.
+    worldPaused(true, true, false, true) && worldPaused(true, false, true, true) &&
+    !worldPaused(false, true, true, true) &&
+    // The frame holds simulation, clock, streaming and input, draws
+    // the preview, keeps the HUD clock real, and never spends the
+    // reading minutes as one huge step on resume.
+    game.includes("if (worldPaused(started, uiHold, phone, explicitPause)) {") &&
+    game.includes("pausedHudAt") && game.includes("renderScene();") &&
+    game.includes("if (worldPaused(started, uiHold, phone, explicitPause)) return;") &&
+    // Nothing held survives the pause; sound holds; Live catches up.
+    game.includes("if (phone || explicit || wasExplicit) resetGameInput();") && game.includes("audio.setDucked(worldPaused(started, held, phone, explicit))") &&
+    game.includes('if ((phone || wasExplicit) && started && timeMode === "live") { liveTimer = 0; applyLive(); }') &&
+    // Scrim under the panels and the top toggles, over the controls;
+    // zoom and Earn quiet; the chip says it; the Guide documents it.
+    app.includes("z-[24]") && app.includes("z-[26]") && (app.match(/❚❚ PAUSED/g) ?? []).length >= 3 &&
+    (app.match(/pausedChip/g) ?? []).length >= 5 &&
+    app.includes('paused ? "pointer-events-none opacity-45"') &&
+    app.includes("pauses the city") && app.includes("Live time catches up") &&
+    app.includes("On a desktop no panel pauses") && app.includes("COMPACT_DEVICE, pauseOpen)") &&
+    // The button in the player's empty slot, the driving one, the
+    // sheet, and Esc — P stays pickup.
+    (app.match(/aria-label="Pause"/g) ?? []).length === 2 &&
+    app.includes('aria-label="Paused"') && app.includes("Resume") &&
+    app.includes('openGuideSection("info-controls", false)') &&
+    app.includes('e.code !== "Escape"') && app.includes("P stays pickup") &&
+    game.includes('e.code === "KeyP") pickupNearestItem()'));
+}
+
+{
+  // Desktop pointer lock (2026-12-21): click the city, mouse or
+  // trackpad is the camera, cursor hidden, Esc releases. Panels,
+  // text and the map release cleanly; mobile never asks; a refusal
+  // leaves the drag camera.
+  const { pointerLockLook, pointerLockWanted } = await import("../client/src/pointerLock");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const click = { started: true, mobile: false, uiHeld: false, locked: false, pointerType: "mouse", button: 0 };
+  check("only a plain desktop click on the live city captures the mouse",
+    pointerLockWanted(click) &&
+    !pointerLockWanted({ ...click, mobile: true }) &&
+    !pointerLockWanted({ ...click, uiHeld: true }) &&
+    !pointerLockWanted({ ...click, started: false }) &&
+    !pointerLockWanted({ ...click, locked: true }) &&
+    !pointerLockWanted({ ...click, pointerType: "touch" }) &&
+    !pointerLockWanted({ ...click, button: 2 }));
+  check("captured look keeps the drag camera's signs and limits",
+    // Mouse right turns right (camYaw down, as the drag has it),
+    // mouse down looks down, pitch clamped to the shipped limits,
+    // one wild event cannot spin the city, NaN moves nothing.
+    pointerLockLook(0, 0.5, 100, 0).camYaw < 0 &&
+    pointerLockLook(0, 0.5, -100, 0).camYaw > 0 &&
+    pointerLockLook(0, 0.5, 0, 100).camPitch > 0.5 &&
+    pointerLockLook(0, 1.1, 0, 5000).camPitch === 1.15 &&
+    pointerLockLook(0, 0.1, 0, -5000).camPitch === 0.04 &&
+    Math.abs(pointerLockLook(0, 0.5, 100000, 0).camYaw) < 0.5 &&
+    pointerLockLook(1, 0.5, Number.NaN, Number.NaN).camYaw === 1);
+  check("lock releases for UI, refuses gracefully, and is documented",
+    game.includes("el.requestPointerLock()") &&
+    game.includes("asked?.catch(") &&
+    game.includes("if (held && document.pointerLockElement === el) document.exitPointerLock();") &&
+    game.includes("Mouse captured — move to look around") &&
+    game.includes("Esc again pauses") &&
+    // The drag camera is untouched under the same click.
+    game.includes("camYaw -= action.dx * 0.0052;") &&
+    app.includes("the mouse or trackpad becomes the camera, cursor hidden") &&
+    app.includes("Chrome shows its own banner the first time") &&
+    app.includes("Esc only frees the cursor"));
+}
+
+{ // Interior furniture is solid where it is drawn (2026-12-21): the
+  // church altar had no collider, six metre pews had a 1.5 m circle,
+  // the congregation stood in the altar and the fallback chair was
+  // placed inside it.
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  check("the altar and every pew are solid rectangles with real seats",
+    game.includes("solidRect(0,-6,2.3,0.68);") &&
+    game.includes("solidRect(x,z+0.02,3.05,0.48);") &&
+    game.includes('addRoomSeat(g,"pew"') &&
+    !game.includes("solid(x,-2.5+r*1.6,1.5)") &&
+    game.includes("peopleSpots=[[-3.4,-4.6,0.4]"));
+  check("long furniture colliders are the rectangle drawn, citywide",
+    game.includes("solidRect(x,0.5,0.44,2.82);") && // library stacks
+    game.includes("solidRect(-7.5,d/2-1.5,2.65,0.56);") && // box office
+    game.includes("solidRect(3.9,4,1.02,2.26);") && // the car in the shop
+    game.includes("solidRect(side*6.7,-0.4,0.62,3.75);") && // laundry machines
+    game.includes("solidRect(6.5,-4,0.76,0.56);") && // diner pie case
+    game.includes("solidRect(x,z+0.05,1.56,0.64);")); // hotel couches
+  check("no fallback chair or sideboard stands inside furniture",
+    game.includes("if (clearance(u, v) < 0.28) return;") &&
+    game.includes("clearance(u, v) >= 0.5") &&
+    game.includes("if (!best) return;") &&
+    game.includes("Stand onto clear floor"));
+}
+
+{ // No bubble-only actions (2026-12-21): "Sit quietly" sits in the pew.
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  check("every service stages the body where the thing happens",
+    serviceStaging("place_of_worship", "Sit quietly a while") === "quiet" &&
+    serviceStaging("library", "Read in the stacks") === "read" &&
+    serviceStaging("laundry", "Wash and fold") === "wash" &&
+    serviceStaging("hairdresser", "Get a haircut") === "groom" &&
+    serviceStaging("hospital", "ER triage") === "treat" &&
+    serviceStaging("karaoke", "Sing a song") === "sing" &&
+    serviceStaging("warehouse", "Work the loading dock") === "work" &&
+    serviceStaging("post_office", "Mail a package") === "counter" &&
+    serviceStaging("museum", "Look at the work") === "look" &&
+    SEATED_ACTIONS.has("quiet") && !SEATED_ACTIONS.has("train"));
+  check("the bubble stays and the action happens, repeat included",
+    game.includes("stageVisibleAction(s, serviceStaging(s.kind, service.label));") &&
+    game.includes("no score twice, but it is still yours to do") &&
+    game.includes('stageVisibleAction(s, "work");') &&
+    game.includes('stageVisibleAction(s, "train");') &&
+    game.includes('stageVisibleAction(s, "rest");') &&
+    game.includes("never sitting on air") &&
+    game.includes("they turn to you"));
+}
+
+{ // A title screen, not a loading card (2026-12-21).
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  check("key art, the name and one door in, loading included",
+    app.includes('import keyArt from "./assets/key-art.webp";') &&
+    app.includes("REAL WORLD") && app.includes("NEW YORK CITY") &&
+    app.includes("Step into the city") && app.includes("Opening the city") &&
+    app.includes("City Guide") && app.includes("autoFocus") &&
+    !app.includes("Pulling the real streets") &&
+    !app.includes("Pull the city"));
+}
+
+{ // Title-screen doors go to sections, not just the panel
+  // (2026-12-21): "if i open controls and then click city guide,
+  // nothing happens but if i close it first and then click city
+  // guide it opens up. and maybe clicking again should close?"
+  const { guideSectionDoor } = await import("../client/src/hudLayers");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const door = (panel: string, activeSection: string | null, wanted: string, toggle?: boolean) =>
+    guideSectionDoor({ panel, activeSection, wanted, toggle });
+  check("City Guide and Controls switch directly, active closes",
+    // Closed, or another panel up: open at the wanted section.
+    door("none", null, "info-overview") === "open" &&
+    door("none", null, "info-controls") === "open" &&
+    door("go", null, "info-controls") === "open" &&
+    door("landmarks", null, "info-overview") === "open" &&
+    // The reported bug, both ways round: never a no-op.
+    door("info", "info-controls", "info-overview") === "jump" &&
+    door("info", "info-overview", "info-controls") === "jump" &&
+    // Clicking the lit door again closes back to the title.
+    door("info", "info-overview", "info-overview") === "close" &&
+    door("info", "info-controls", "info-controls") === "close" &&
+    // Scrolled away by hand, a door is a way back, not a close.
+    door("info", "info-money", "info-overview") === "jump" &&
+    door("info", "info-sources", "info-controls") === "jump" &&
+    door("info", null, "info-overview") === "jump" &&
+    // The pause sheet hands over: picking a section always lands.
+    door("info", "info-controls", "info-controls", false) === "jump" &&
+    door("info", "info-overview", "info-overview", false) === "jump" &&
+    door("none", null, "info-controls", false) === "open");
+  check("every section door shares the one rule, in game included",
+    app.includes('["info-overview", "City Guide"], ["info-controls", "Controls"]') &&
+    app.includes("onClick={() => openGuideSection(section)}") &&
+    app.includes('openGuideSection("info-overview", false)') &&
+    app.includes('openGuideSection("info-controls", false)') &&
+    app.includes('openGuideSection("info-progress")') &&
+    // No door left that only opens the shared panel and hopes.
+    !app.includes('onClick={() => showPanel("info")}') &&
+    !app.includes('setPauseOpen(false); showPanel("info")') &&
+    // A fast second tap reads the pending jump, not the resting top.
+    app.includes("pending?.section ?? guideSectionOnScreen()") &&
+    // The plain toggles stay plain: i, clock, Landmarks, Go, map.
+    app.includes('toggledPanel(panel, "info")') &&
+    app.includes('toggledPanel(panel, "time")') &&
+    app.includes('toggledPanel(panel, "landmarks")') &&
+    app.includes('toggledPanel(panel, "go")') &&
+    app.includes("setMapOpen((open) => !open)"));
+  // The numbers carry the color, the labels stay muted
+  // (2026-12-21): health, score and cash green in the HUD bar and
+  // Your city alike, energy cyan, low health still red.
+  check("health score and cash are green, energy cyan, labels muted",
+    app.includes('label="score" tone="text-[#2ee06e]"') &&
+    app.includes('text-[#2ee06e] tabular-nums">{hud.progress.score.toLocaleString()}') &&
+    app.includes('text-[#2ee06e] tabular-nums">${hud.progress.cash}') &&
+    app.includes('hud.progress.health < 30 ? "text-[#ff8a8a]" : "text-[#2ee06e]"') &&
+    app.includes('block h-full bg-[#22d3ee]') &&
+    app.includes('tracking-[0.14em] text-[#aab4d4]">SCORE</span>'));
+  check("a phone guide never covers the title doors that close it",
+    app.includes("!started && compactHud") &&
+    app.includes("noticeTop + 148") &&
+    app.includes("pb-[max(0.6rem,env(safe-area-inset-bottom))] sm:pb-[max(1.2rem,env(safe-area-inset-bottom))]") &&
+    app.includes('mt-2 text-center text-[10.5px] leading-relaxed text-[#aab4d4] sm:mt-3.5'));
+  // Optional capture, layered Esc (2026-12-21): first Esc frees
+  // the cursor only, second closes or pauses; a pane refusal and
+  // the off switch both leave the drag camera.
+  const { escapeDecision, pointerLockWanted } = await import("../client/src/pointerLock");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const esc = (over: Record<string, unknown>) => escapeDecision({
+    locked: false, msSinceRelease: Infinity, mapOpen: false,
+    pauseOpen: false, panelOpen: false, started: true, ...over } as Parameters<typeof escapeDecision>[0]);
+  check("Esc peels one layer: cursor, then panel or pause",
+    esc({ locked: true }) === "release-cursor" &&
+    esc({ locked: true, panelOpen: true }) === "release-cursor" &&
+    esc({ locked: true, mapOpen: true }) === "release-cursor" &&
+    // The same press delivered just after a browser release.
+    esc({ msSinceRelease: 40 }) === "swallow" &&
+    esc({ msSinceRelease: 299, panelOpen: true }) === "swallow" &&
+    // A real second press: the old rule, untouched.
+    esc({ msSinceRelease: 600 }) === "pause" &&
+    esc({ msSinceRelease: 600, panelOpen: true }) === "close-panel" &&
+    esc({ pauseOpen: true }) === "resume" &&
+    esc({ mapOpen: true }) === "none" &&
+    esc({ started: false }) === "none" &&
+    esc({ started: false, panelOpen: true }) === "close-panel");
+  check("capture is optional, remembered, and refusal is drag",
+    !pointerLockWanted({ started: true, mobile: false, uiHeld: false, locked: false,
+      pointerType: "mouse", button: 0, enabled: false }) &&
+    pointerLockWanted({ started: true, mobile: false, uiHeld: false, locked: false,
+      pointerType: "mouse", button: 0, enabled: true }) &&
+    app.includes("Mouse capture") && app.includes("rwnyc-mouse-capture") &&
+    app.includes("setMouseCapture(on)") &&
+    game.includes('localStorage.getItem("rwnyc-mouse-capture") !== "off"') &&
+    game.includes("enabled: mouseCapture") &&
+    // Panels release (setUiHold), refusals are caught, drag remains.
+    game.includes("if (held && document.pointerLockElement === el) document.exitPointerLock();") &&
+    game.includes("asked?.catch(") &&
+    app.includes("Inside an embedded pane the browser may refuse capture") &&
+    app.includes("one layer at a time"));
+  // Social verbs seen happening, PAUSE anchored (2026-12-21).
+  check("tip, pet, offer and scatter are gestures, answered in kind",
+    game.includes('socialGesture("tip",q.x,q.z,1.5)') &&
+    game.includes('socialGesture("tip", saxPerformer.x') &&
+    game.includes('startPersonReaction(q.g,"thanks")') &&
+    game.includes('r.kind === "thanks"') &&
+    (game.match(/socialGesture\("pet"/g) ?? []).length >= 5 &&
+    game.includes('socialGesture("offer", n.x, n.z, 1.3)') &&
+    game.includes('socialGesture("scatter"') &&
+    game.includes('socialGesture("talk", owner.rx, owner.rz, 1.5)') &&
+    game.includes('socialGesture("play", board.x, board.z, 1.1)') &&
+    game.includes("the whole dog answers") &&
+    // Gestures never override a vehicle or a train, movement ends them.
+    game.includes("if (actAnim && !driving && !transitState)") &&
+    game.includes("if (actAnim && mag > 0.35) actAnim = null;") &&
+    // Arm's length only onto real, clear ground.
+    game.includes("!buildingAt(nx, nz) && validSurface(nx, nz, groundY)"));
+  check("PAUSE never rides the USE/THROW row",
+    app.includes("absolute right-[168px] bottom-[100px] z-[21] h-11 w-12") &&
+    app.includes("absolute bottom-[116px] left-4") &&
+    (app.match(/aria-label="Pause"/g) ?? []).length === 2 &&
+    // Out of the stacked column entirely: the fight row is two buttons.
+    !app.includes("the row ends flush with CROUCH"));
+  // Venue-appropriate work (2026-12-21): no couriers out of Temple
+  // Beth-El, no pizza counter in a hotel lobby.
+  const { venueWork } = await import("../client/src/venueWork");
+  check("deliveries leave kitchens and shops, never worship or hotels",
+    venueWork("restaurant").delivery && venueWork("deli").delivery &&
+    venueWork("supermarket").delivery && venueWork("pharmacy").delivery &&
+    venueWork("laundry").delivery && venueWork("post_office").delivery &&
+    venueWork("warehouse").delivery && venueWork("florist").delivery &&
+    !venueWork("place_of_worship", "Temple Beth-El").delivery &&
+    !venueWork("church").delivery && !venueWork("hotel").delivery &&
+    !venueWork("hostel").delivery && !venueWork("hospital").delivery &&
+    !venueWork("library").delivery && !venueWork("theatre").delivery &&
+    !venueWork("bank").delivery && !venueWork("bar").delivery);
+  check("shifts name the job, worship volunteers and keeps the service",
+    venueWork("place_of_worship", "Temple Beth-El").shift?.paid === false &&
+    venueWork("place_of_worship", "Temple Beth-El").extra === "service" &&
+    /pantry/.test(venueWork("church").shift?.label ?? "") &&
+    /bell desk/.test(venueWork("hotel").shift?.label ?? "") &&
+    /Usher/.test(venueWork("theatre").shift?.label ?? "") &&
+    /coat check/.test(venueWork("museum").shift?.label ?? "") &&
+    /kitchen/.test(venueWork("restaurant").shift?.label ?? "") &&
+    venueWork("library").shift?.paid === false &&
+    venueWork("police").shift === null && venueWork("atm").shift === null &&
+    venueWork("funeral").shift === null && venueWork("courthouse").shift === null &&
+    game.includes('id: "interior:worship-service"') &&
+    game.includes("if (venueWork(s.kind, s.name).delivery) startDelivery(s.name);") &&
+    !game.includes("Work a shift here"));
+  // The rug clip and the dead PAUSE button (2026-12-21). Esc worked;
+  // the button did not, on either screen, because the cluster
+  // column's empty top-left box sat over its anchored slot.
+  check("PAUSE is anchored and tappable: no invisible box over it",
+    // The column takes no touches, its buttons all do, PAUSE is a
+    // layer over it on foot and in a vehicle, same pixels as before.
+    app.includes("pointer-events-none absolute right-4 bottom-5 z-20 flex touch-none flex-col items-end gap-2 [&_button]:pointer-events-auto") &&
+    app.includes("absolute right-[168px] bottom-[100px] z-[21]") &&
+    app.includes("absolute bottom-[116px] left-4 z-[21]") &&
+    // Both buttons still open the sheet on pointerdown, Esc is the
+    // layered rule above, and the sheet's own scrim still resumes.
+    (app.match(/aria-label="Pause" aria-pressed=\{pauseOpen\} onPointerDown=\{\(e\) => \{ e\.preventDefault\(\); openPause\(\); \}\}/g) ?? []).length === 2 &&
+    app.includes('onClick={resumeGame} className="absolute inset-0 z-[34]') &&
+    esc({}) === "pause" && esc({ pauseOpen: true }) === "resume");
+  {
+    const gp = await import("../client/src/groundPaint");
+    const f = gp.INTERIOR_FLOOR, sole = gp.INTERIOR_SOLE_Y;
+    const stack = [f.slab, f.shell, f.finish, f.carpet, f.inlay, f.runner];
+    check("every flat interior floor sits under the sole, pile excepted",
+      // Marble, boards and carpet never reach the shoe's underside;
+      // an inlay presses millimetres, a runner or mat a centimetre
+      // or two of pile — never the 6-22 cm the old numbers took.
+      f.finish < sole && f.carpet <= sole &&
+      f.inlay - sole <= 0.01 && f.runner - sole <= 0.02 && f.mat - sole <= 0.025 &&
+      // The flicker bargain is kept exactly: 10 mm a layer.
+      stack.every((y, i) => i === 0 || y - (stack[i - 1] ?? 0) >= 0.0099) &&
+      gp.INTERIOR_FEET_Y - sole > 0.02 && gp.INTERIOR_FEET_Y - sole < 0.035 &&
+      game.includes("interiorState.u, interiorState.v, INTERIOR_FEET_Y)"));
+    check("no venue keeps a private floor number",
+      // Shell, shop and landmark and home finishes, home rugs and
+      // bath tile, casual carpet, school court, parking paint, the
+      // wheelchair pad, exercise mats, Penn, the Garden court.
+      game.includes("INTERIOR_FLOOR.slab - 0.1") &&
+      game.includes("0, INTERIOR_FLOOR.shell, 0") &&
+      (game.match(/INTERIOR_FLOOR\.finish/g) ?? []).length >= 4 &&
+      (game.match(/INTERIOR_FLOOR\.inlay/g) ?? []).length >= 12 &&
+      game.includes("theme.accent)") && game.includes("INTERIOR_FLOOR.carpet - 0.0175, 0, w - 1.2") &&
+      game.includes("gs * 8.7, INTERIOR_FLOOR.carpet - 0.025") &&
+      (game.match(/INTERIOR_FLOOR\.carpet ?- ?0\.0125/g) ?? []).length >= 4 &&
+      game.includes("2.45,INTERIOR_FLOOR.mat-0.02") &&
+      game.includes("INTERIOR_FLOOR.inlay-0.04,5.2") &&
+      game.includes("INTERIOR_FLOOR.carpet - 0.03, 0, w - 2") &&
+      game.includes("INTERIOR_FLOOR.finish - 0.05, 0, 38") &&
+      game.includes("28.65, 15.24, 0, INTERIOR_FLOOR.inlay") &&
+      // Balls rest on the court they are drawn on, all three courts.
+      (game.match(/floor: ?INTERIOR_FLOOR\.inlay ?\+ ?0\.24/g) ?? []).length === 3 &&
+      // The old private heights are gone, not shadowed.
+      !game.includes("0, 0.185,") && !game.includes("x, 0.185,") &&
+      !game.includes("0, 0.165, 0") && !game.includes("0, 0.145, 0") &&
+      !game.includes("0, 0.34, 0, 0, -Math.PI / 2") &&
+      !game.includes("tBox(g, 0, 0.2, 0, w - 2") &&
+      !game.includes("tBox(g,2.1,0.2,") && !game.includes("floor:0.43") &&
+      !game.includes("floor:0.58") &&
+      // Room people's contact shadows sit on the ladder too.
+      game.includes("INTERIOR_FLOOR.runner + 0.003 - 0.13"));
+    const { roomFloorY, theatreAisleRamps } = await import("../client/src/roomStairs");
+    const ramps = theatreAisleRamps(gp.INTERIOR_FEET_Y);
+    check("the theatre rake is walked down its aisle, seats untouched",
+      ramps.length === 7 &&
+      // On every platform top, root a sole's depth over it.
+      ramps.every((r, row) => Math.abs(
+        roomFloorY(ramps, 0, 6.5 - row * 1.55, gp.INTERIOR_FEET_Y) -
+        (0.24 + row * 0.03 + 0.028)) < 1e-9) &&
+      // Never a dip between rows, flat lobby before, flat pit after.
+      [7.4, 6.5, 5.7, 4.95, 3.4, 1.85, 0.3, -1.25, -2.8].every((v, i, all) =>
+        i === 0 || roomFloorY(ramps, 0, v, gp.INTERIOR_FEET_Y) >=
+          roomFloorY(ramps, 0, all[i - 1] ?? v, gp.INTERIOR_FEET_Y) - 1e-9) &&
+      roomFloorY(ramps, 0, 9.5, gp.INTERIOR_FEET_Y) === gp.INTERIOR_FEET_Y &&
+      roomFloorY(ramps, 0, -4.5, gp.INTERIOR_FEET_Y) === gp.INTERIOR_FEET_Y &&
+      // The seats at +-2.1 are off the aisle: sitting is unchanged.
+      roomFloorY(ramps, 2.1, 0.3, gp.INTERIOR_FEET_Y) === gp.INTERIOR_FEET_Y &&
+      roomFloorY(ramps, -2.1, -2.8, gp.INTERIOR_FEET_Y) === gp.INTERIOR_FEET_Y &&
+      game.includes("theatreAisleRamps(INTERIOR_FEET_Y)"));
+  }
+  // Held-item verbs, shoe scrape, map hierarchy (2026-12-21).
+  const { heldVerb, heldVerbPhrase } = await import("../client/src/heldVerbs");
+  check("the held button names the verb it will actually do",
+    // Set down: bulky, durable, and the poop goes back.
+    heldVerb("trash-can", false) === "SET DOWN" &&
+    heldVerb("traffic-cone", false) === "SET DOWN" &&
+    heldVerb("book", false) === "SET DOWN" &&
+    heldVerb("newspaper", false) === "SET DOWN" &&
+    heldVerb("dog-poop", false) === "SET DOWN" &&
+    heldVerb("baseball-bat", false) === "SET DOWN" &&
+    // Eat and drink are different verbs.
+    heldVerb("hot-dog", true) === "EAT" &&
+    heldVerb("pizza-slice", true) === "EAT" &&
+    heldVerb("coffee", true) === "DRINK" &&
+    heldVerb("drink", true) === "DRINK" &&
+    heldVerb("alcohol", true) === "DRINK" &&
+    // Taken, worn, given, consumed: USE, and only those.
+    heldVerb("remedy", true) === "USE" &&
+    heldVerb("first-aid", true) === "USE" &&
+    heldVerb("clothes", false) === "USE" &&
+    heldVerb("flowers", false) === "USE" &&
+    heldVerb("vape", false) === "USE" &&
+    heldVerb("cannabis", false) === "USE" &&
+    // A tool repairs only with a damaged car in reach.
+    heldVerb("tool", false, false) === "SET DOWN" &&
+    heldVerb("tool", false, true) === "USE" &&
+    heldVerb(null, false) === null &&
+    heldVerbPhrase("EAT") === "eats it" &&
+    heldVerbPhrase("SET DOWN") === "sets it down" &&
+    // The HUD carries the verb, computed with the tool's context,
+    // and the button renders it instead of a fixed USE.
+    game.includes("heldVerb: heldVerb(progress.heldItem") &&
+    game.includes('progress.heldItem === "tool" && dynamicCars.some') &&
+    app.includes("{hud.heldVerb ?? \"USE\"}") &&
+    // The verb button keeps its 68px: PAUSE anchored at right-168
+    // keeps its 8px gap for every label, SET DOWN included.
+    app.includes("h-11 w-[68px] touch-none rounded-full border border-[#2ee06e]/70") &&
+    !app.includes("w-[86px]") &&
+    !game.includes("USE eats it") && !game.includes("USE sets it down"));
+  check("scraping shoes clean is seen: curb strokes, fading poop, climbing percent",
+    game.includes('actAnim = { kind: "scrape", t: ACTION_SECONDS.scrape }') &&
+    game.includes("scrapeFrom = cleanliness()") &&
+    game.includes("setCleanliness(scrapeFrom + (100 - scrapeFrom) * u)") &&
+    // No instant 100 from the street card any more.
+    !/scrape-shoes[\s\S]{0,200}setCleanliness\(100\)/.test(game) &&
+    // Smears land where the sole worked and prints fade out.
+    game.includes("dirtyPrints.push({ g: smear, t: 3.6 })") &&
+    game.includes("m.opacity = 0.75 * Math.min(1, q.t / 4)") &&
+    // The pose alternates shoes, eyes on the work.
+    game.includes('a === "scrape"') &&
+    game.includes("const work = side ? player.legR : player.legL;") &&
+    // The bubble stays; it just stops being the whole event.
+    game.includes("Scraping them clean"));
+  const cms = await import("../client/src/cityMapStyle");
+  check("map tiers: density zoomed out, labels zoomed in, never both fighting",
+    cms.mapTier(56000) === "city" && cms.mapTier(17000) === "borough" &&
+    cms.mapTier(6000) === "neighborhood" && cms.mapTier(2000) === "street" &&
+    // Every road class draws at city zoom now; minor roads are
+    // faint, highways carry the hierarchy.
+    cms.mapStyle(56000).roads.every((r) => r != null) &&
+    (cms.mapStyle(56000).roads[0]?.width ?? 0) >
+      (cms.mapStyle(56000).roads[3]?.width ?? 9) &&
+    // Station dots at every zoom, bigger and ringed for transfers;
+    // labels only where there is room for them.
+    cms.mapStyle(56000).stationRadius > 0 &&
+    cms.mapStyle(56000).transferRadius > cms.mapStyle(56000).stationRadius &&
+    cms.mapStyle(56000).stationLabels === 0 &&
+    cms.mapStyle(17000).stationLabels === 0 &&
+    cms.mapStyle(6000).stationLabels > 0 &&
+    cms.mapStyle(2000).stationLabels > cms.mapStyle(6000).stationLabels &&
+    cms.mapStyle(2000).hoodLabels === "none" &&
+    cms.mapStyle(56000).boroughLabels &&
+    // Subway over tiles, transfer corridors, tappable stations,
+    // legend and whole-city control all wired.
+    app.includes("drawSubway(g, px, pz, view.cx, view.cz, view.span)") &&
+    app.includes("TRANSFER_COMPLEXES") && app.includes("STATION_ROUTES") &&
+    app.includes("Show the whole city") && app.includes("transfer") &&
+    app.includes("consider(station.name"));
+  check("label placer drops collisions, keeps priority order, stays on screen",
+    (() => {
+      const placer = new cms.LabelPlacer(400, 300);
+      const first = placer.place(100, 100, 80, 16);
+      const overlap = placer.place(120, 104, 80, 16);
+      const clear = placer.place(100, 140, 80, 16);
+      const offscreen = placer.place(360, 100, 80, 16);
+      placer.reserve(0, 0, 100, 60);
+      const reserved = placer.place(10, 10, 50, 16);
+      return first && !overlap && clear && !offscreen && !reserved;
+    })() &&
+    cms.roadLabelPriority("primary") < cms.roadLabelPriority("residential") &&
+    cms.boxVisible([0, 0, 10, 10], 100, 100, 50) === false &&
+    cms.boxVisible([0, 0, 10, 10], 30, 30, 50) === true &&
+    equal(cms.polylineBox([5, 7, -3, 20, 9, -1]), [-3, -1, 9, 20]));
+
+  check("a splat is a smear with droplets, wiped and shaken off, never a torso egg",
+    // Human-scale smear cluster replaces both smooth spheres.
+    game.includes("const makeSplat = (color: number)") &&
+    game.includes("blob(0.085, 0, 0, 1.3, 1.05)") &&
+    !game.includes("new THREE.SphereGeometry(0.16, 12, 9)") &&
+    !game.includes("new THREE.SphereGeometry(0.13, 12, 9)") &&
+    // Droplets burst on the hit, on peds and group people alike.
+    game.includes("splatBurst(x: number, y: number, z: number, color: number") &&
+    (game.match(/effects\.splatBurst/g) ?? []).length === 2 &&
+    // Wipe/shake reactions: instanced peds and group people.
+    game.includes("ped.wipeT = 2.4") &&
+    game.includes('startPersonReaction(g, "wipe", 1)') &&
+    game.includes('r.kind === "wipe"') &&
+    // Pile and thrown poop at real scale, not 1.9x.
+    game.includes('id === "dog-poop" ? 1 : 1.9') &&
+    game.includes("new THREE.SphereGeometry(0.125, 11, 8)") &&
+    // Consequence named, wanted/memory/flee already run.
+    game.includes("wiping dog poop off their face"));
+
+  // Esc pills, pigeon specks, rug depth, shoe tracks, phone title
+  // sheet (2026-12-21): the batch after the targeted smoke.
+  check("Esc puts a pill message away, layers preserved",
+    // The pill is its own layer: below cursor, map, pause sheet and
+    // panel, above opening pause.
+    esc({ pillOpen: true }) === "dismiss-pill" &&
+    esc({ pillOpen: true, locked: true }) === "release-cursor" &&
+    esc({ pillOpen: true, msSinceRelease: 40 }) === "swallow" &&
+    esc({ pillOpen: true, mapOpen: true }) === "none" &&
+    esc({ pillOpen: true, pauseOpen: true }) === "resume" &&
+    esc({ pillOpen: true, panelOpen: true }) === "close-panel" &&
+    esc({ pillOpen: false }) === "pause" &&
+    // Wired to every pill the player did not ask for, in top-slot
+    // order, and only while it is the thing on top.
+    app.includes("const pillOpen =") &&
+    app.includes("visibleLongNotice || toast || (noticeText && !isLongNotice(noticeText))") &&
+    app.includes('decision === "dismiss-pill"') &&
+    app.includes("puts a pill message away"));
+  {
+    const ps = await import("../client/src/pigeonSpecks");
+    const a = ps.pigeonSpecks(12345, 22), b = ps.pigeonSpecks(12345, 22),
+      c = ps.pigeonSpecks(999, 22);
+    check("pigeons leave white specks, same bench same pattern",
+      a.length === 22 && equal(a, b) && !equal(a, c) &&
+      // Specks, not splats: centimetres wide, clustered at the perch.
+      a.every((q) => q.r >= 0.035 && q.r <= 0.11 &&
+        Math.hypot(q.dx, q.dz) <= 4.2 && q.tone >= 0 && q.tone <= 1) &&
+      a.filter((q) => Math.hypot(q.dx, q.dz) < 2).length >= 6 &&
+      // Fresh white to weathered grey, never paint-bright.
+      ps.pigeonSpeckColor(0)[0] > ps.pigeonSpeckColor(1)[0] &&
+      ps.pigeonSpeckColor(0)[0] <= 0.92 &&
+      // One instanced mesh in the street-life pool, day and night,
+      // anchored only where pigeons gather — benches and plazas —
+      // with the density capped: few anchors, few specks each.
+      game.includes("const speckAnchors=[...benches,...plazaPts]") &&
+      game.includes(".slice(0,phone||lowPower?8:12)") &&
+      game.includes("const perAnchor=phone||lowPower?8:12") &&
+      game.includes("pigeonSpecks(seed,perAnchor)") &&
+      game.includes("new THREE.InstancedMesh(") &&
+      game.includes("specks.count=n") &&
+      game.indexOf("pigeonSpecks(seed,perAnchor)") <
+        game.indexOf("if(!day){bodegaCats=[]"));
+  }
+  {
+    const gp = await import("../client/src/groundPaint");
+    const f = gp.INTERIOR_FLOOR;
+    const bias = (y: number) => gp.interiorFloorDepthBias(y) ?? 99;
+    check("the rug wins at every angle: bias agrees with the ladder",
+      // Shell and finish pushed back behind the boxes over them;
+      // each rung strictly ahead of the one below, so no overlapping
+      // pair shares height or bias. The slab is the bottom rung: an
+      // unbiased slab box won the far floor back at a grazing angle
+      // (T-Mobile green-grey mid-room, Marriott marble into burgundy).
+      bias(f.slab) > bias(f.shell) &&
+      bias(f.shell) > bias(f.finish) && bias(f.finish) > 0 &&
+      bias(f.finish) > bias(f.carpet) && bias(f.carpet) > bias(f.inlay) &&
+      bias(f.inlay) === 0 && bias(f.inlay) > bias(f.runner) &&
+      bias(f.runner) > bias(f.mat) &&
+      // Off the ladder is not a rung: station platforms, train
+      // floors and walls keep the old decal bias.
+      gp.interiorFloorDepthBias(0.018) === null &&
+      gp.interiorFloorDepthBias(-13) === null &&
+      // texPlane applies it to floor planes only, cache keyed by it.
+      game.includes("interiorFloorDepthBias(y)") &&
+      game.includes("const cacheKey = `${tex.uuid}|${factor}`") &&
+      game.includes("polygonOffsetFactor: factor") &&
+      // The slab box wears the ladder's bottom bias and stays out of
+      // the static-box merge that would strip it.
+      game.includes("slab.material = slabMat(floor)") &&
+      game.includes("slab.userData.noMerge = true") &&
+      game.includes("!o.userData.noMerge") &&
+      game.includes("interiorFloorDepthBias(INTERIOR_FLOOR.slab)"));
+  }
+  {
+    const st = await import("../client/src/shoeTracks");
+    const base = { dirty: true, driving: false, swimming: false,
+      flying: false, parachuting: false, interior: false,
+      transitKind: null as string | null, airY: 0, speed: 1.4 };
+    check("dirty shoes track anywhere a shoe touches a floor",
+      st.shoeTrackAllowed(base) &&
+      st.shoeTrackAllowed({ ...base, interior: true }) &&
+      st.shoeTrackAllowed({ ...base, transitKind: "station" }) &&
+      st.shoeTrackAllowed({ ...base, transitKind: "waitingBus" }) &&
+      // Riding decks, air and water leave no prints behind.
+      !st.shoeTrackAllowed({ ...base, transitKind: "train" }) &&
+      !st.shoeTrackAllowed({ ...base, transitKind: "bus" }) &&
+      !st.shoeTrackAllowed({ ...base, transitKind: "ferry" }) &&
+      !st.shoeTrackAllowed({ ...base, driving: true }) &&
+      !st.shoeTrackAllowed({ ...base, swimming: true }) &&
+      !st.shoeTrackAllowed({ ...base, flying: true }) &&
+      !st.shoeTrackAllowed({ ...base, riding: true }) &&
+      !st.shoeTrackAllowed({ ...base, airY: 0.4 }) &&
+      !st.shoeTrackAllowed({ ...base, dirty: false }) &&
+      !st.shoeTrackAllowed({ ...base, speed: 0.2 }) &&
+      // Indoors the print centres on the mat rung, over rug and
+      // runner; outdoors it rests over the drawn ground as before.
+      Math.abs(st.shoePrintY(0.135, true) - 0.13) < 1e-9 &&
+      Math.abs(st.shoePrintY(2.5, false) - 2.52) < 1e-9 &&
+      // The update runs enclosed now; piles still sleep there.
+      game.includes("shoeTrackAllowed({") &&
+      game.includes("updateDogPoop(dt);\n      return;") &&
+      game.includes("p.g.visible = !enclosed"));
+  }
+  check("phone title guide hides everything: full opaque sheet",
+    app.includes('const titleGuideOpen = !started && compactHud && panel === "info"') &&
+    // Full-screen opaque sheet, no scrim, no floating edge landing
+    // on the doors; desktop keeps the tall floating panel.
+    app.includes('"absolute inset-0 z-40 w-full overflow-x-hidden overflow-y-auto bg-[#0b0e1a]') &&
+    !app.includes('bg-[#05070f]/62') &&
+    app.includes("style={titleGuideOpen ? undefined : tallPanel}") &&
+    // The whole lower title stack hides, doors included.
+    (app.match(/titleGuideOpen \? "invisible" : ""/g) ?? []).length === 3 &&
+    app.includes('titleGuideOpen ? "invisible pointer-events-none" : ""') &&
+    // The home guide is read-only: pills scroll, close closes, and
+    // no world-action buttons — Step/Refresh/Back, seasons, reset,
+    // earn, challenges — until the game has started, when they all
+    // return. The title's own Step is the only Step.
+    (app.match(/Step into the city/g) ?? []).length === 1 &&
+    app.includes("Back to the city") &&
+    app.includes("Refresh this area") &&
+    app.includes("Back to Times Square") &&
+    // Step/Refresh/Back stay in-game only; season/reset/earn/
+    // challenge stay visible but greyed + disabled on home.
+    (app.match(/disabled=\{!started\}/g) ?? []).length >= 4 &&
+    (app.match(/In game only/g) ?? []).length >= 4 &&
+    app.includes("cursor-not-allowed opacity-40 saturate-0") &&
+    // No title spill: the top HUD band is invisible and inert
+    // before the start, and toasts/word pills/fare/error cards
+    // wait for the game (a city that cannot start still speaks).
+    app.includes("inert={!started}") &&
+    app.includes('started ? "" : "invisible"') &&
+    app.includes("toast: started && !!toast") &&
+    app.includes("notice: started && !!hud?.notice") &&
+    app.includes("longNotice: started && !!visibleLongNotice") &&
+    app.includes("traveling: started && !!traveling") &&
+    // The on-screen verbs answer the keyboard: Shift lights RUN,
+    // Ctrl/C lights CROUCH, Space/J/K light JUMP/PUNCH/KICK, and
+    // PAUSE shows its pressed state while the sheet is up.
+    app.includes("const [verbHeld, setVerbHeld]") &&
+    app.includes('code === "ShiftLeft"') &&
+    app.includes('code === "ControlLeft"') &&
+    app.includes("aria-pressed={crouching || verbHeld.crouch") &&
+    app.includes("aria-pressed={running || verbHeld.run") &&
+    app.includes("aria-pressed={verbHeld.jump}") &&
+    app.includes("aria-pressed={verbHeld.punch}") &&
+    app.includes("aria-pressed={verbHeld.kick}") &&
+    (app.match(/aria-pressed=\{pauseOpen\}/g) ?? []).length === 2);
+
 }
 
 clearInterval(keepAlive);

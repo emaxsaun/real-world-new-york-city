@@ -181,3 +181,240 @@ export function stickySectionScrollTop(input: {
   return Math.max(0,
     input.scrollTop + (input.targetTop - input.scrollerTop) - input.headerHeight - gap);
 }
+
+/** Which section a scrolling panel is actually showing, for the
+ * highlight on its pinned pills (2026-12-21: "the pills / sections
+ * you scroll to should be highlighted"). The reading line sits just
+ * below the pinned header, a little past where a pill jump lands its
+ * heading (stickySectionScrollTop's gap), so the section a jump just
+ * delivered is the section that lights up, and scrolling on hands
+ * the highlight over exactly when the next heading reaches that
+ * line. Sections are read in document order and missing ones are
+ * simply absent from the list. The last section can be too short to
+ * ever reach the line — the panel runs out of scroll first — so a
+ * panel scrolled to its end shows its last section, which is also
+ * where a jump to that section lands. Before anything has crossed
+ * the line, the first section is the one on screen. */
+export function activeStickySection(input: {
+  /** Present sections in document order, heading tops in scroll
+   * coordinates (distance from the top of the scroll content). */
+  sections: { id: string; top: number }[];
+  scrollTop: number;
+  headerHeight: number;
+  clientHeight: number;
+  scrollHeight: number;
+}): string | null {
+  const [first] = input.sections;
+  if (!first) return null;
+  if (input.scrollTop + input.clientHeight >= input.scrollHeight - 2) {
+    return input.sections[input.sections.length - 1]?.id ?? first.id;
+  }
+  const line = input.scrollTop + input.headerHeight + 24;
+  let active = first.id;
+  for (const section of input.sections) {
+    if (section.top <= line) active = section.id;
+  }
+  return active;
+}
+
+/** How much of the bottom of the screen a side panel must leave alone.
+ * The info and Go panels are not modals — the thumbs and the slim
+ * action bar stay up under them on purpose — but the reserve was a
+ * fixed 178px while the bar it had to clear sits on top of the touch
+ * controls: with PUNCH/KICK up the bar's top is 200px from the bottom,
+ * with a held item's USE/THROW row 252px, so the "This city is the
+ * real one" panel painted straight over the Bench bar in the phone
+ * screenshot. The reserve is now measured from what is actually down
+ * there: the control stack (cardBottom already clears it by 8px),
+ * plus the bottom slot's own surface and a gap. A wide desktop keeps
+ * its old 178px exactly — its bar sits at the bottom edge, clear of a
+ * right-hand panel. The expanded menu is not measured here because on
+ * a compact screen opening it closes the panel instead: one tall
+ * surface at a time, the same rule opening a panel already followed
+ * in the other direction. */
+export const PANEL_BOTTOM_FLOOR = 178;
+export function panelBottomReserve(input: {
+  compact: boolean;
+  driving: boolean;
+  /** Where the bottom card sits: just clear of the touch controls. */
+  cardBottom: number;
+  slot: BottomHudSlot;
+  cardMode: "chip" | "compact" | "open";
+}): number {
+  if (!input.compact) return PANEL_BOTTOM_FLOOR;
+  const gap = 8;
+  // Driving surfaces all sit at 168px, over the pedals; on foot the
+  // card rides the control stack. Heights are the rendered plates:
+  // chip 32, slim bar 48 (36px action + padding), vehicle/reset pill
+  // 46, engine-dead card about 78, radio name 24.
+  const base = input.driving ? 168 : input.cardBottom;
+  const surface =
+    input.slot === "transit" ? base + (input.cardMode === "chip" ? 32 : 48)
+    : input.slot === "vehicle" ? input.cardBottom + 46
+    : input.slot === "stuck" ? 168 + 46
+    : input.slot === "engine" ? 168 + 78
+    : input.slot === "radio" ? 168 + 24
+    : 0;
+  return Math.max(PANEL_BOTTOM_FLOOR, input.cardBottom,
+    surface ? surface + gap : 0);
+}
+
+/** A reading card belongs to the spot it was read at. A long notice
+ * (a closed restaurant's hours, a building record, a Walk NYC
+ * board) used to have no lifetime at all once promoted to a card:
+ * the player read French Roast's hours, walked around the corner,
+ * and the card was still there asking to be X'd out (2026-12-21).
+ * The card now anchors where it opened and puts itself away when
+ * the player has plainly left: more than 20 m off, or more than
+ * 8 m off with a building standing between here and there — the
+ * corner case, where the place is close but no longer in sight.
+ * Stepping back across the street to look up at the building you
+ * are reading about keeps the card; so does standing still for as
+ * long as reading takes. Going indoors or coming back out ends it
+ * either way: the street's card does not follow you into the room,
+ * and the room's does not wait on the sidewalk. */
+export interface NoticeAnchor {
+  x: number;
+  z: number;
+  enclosed: boolean;
+}
+
+export const NOTICE_KEEP_M = 8;
+export const NOTICE_LEAVE_M = 20;
+
+/** Does the straight line from a to b pass through a building
+ * footprint? Sampled, not exact segment clipping: the question is
+ * "is a building between us", and a line that grazes a corner for
+ * a hand-span is not a wall. Endpoints are trimmed so standing
+ * against the facade you just read never counts as being behind
+ * it. Footprints are flat [x, z, x, z, ...] rings, as tiles carry
+ * them. */
+export function lineBlockedByBuilding(
+  ax: number, az: number, bx: number, bz: number,
+  footprints: number[][],
+): boolean {
+  const dist = Math.hypot(bx - ax, bz - az);
+  if (dist < 3) return false;
+  const trim = Math.min(2.2 / dist, 0.3);
+  const steps = Math.max(4, Math.ceil(dist / 1.6));
+  for (const pts of footprints) {
+    if (pts.length < 6) continue;
+    // A building the line's bounding box never reaches cannot block it.
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i + 1 < pts.length; i += 2) {
+      minX = Math.min(minX, pts[i] ?? 0); maxX = Math.max(maxX, pts[i] ?? 0);
+      minZ = Math.min(minZ, pts[i + 1] ?? 0); maxZ = Math.max(maxZ, pts[i + 1] ?? 0);
+    }
+    if (maxX < Math.min(ax, bx) || minX > Math.max(ax, bx) ||
+        maxZ < Math.min(az, bz) || minZ > Math.max(az, bz)) continue;
+    let inside = 0;
+    for (let i = 0; i <= steps; i++) {
+      const t = trim + (1 - trim * 2) * (i / steps);
+      const x = ax + (bx - ax) * t, z = az + (bz - az) * t;
+      if (x < minX || x > maxX || z < minZ || z > maxZ) continue;
+      // Even-odd, on the flat ring.
+      let hit = false;
+      for (let a = 0, b = pts.length - 2; a + 1 < pts.length; b = a, a += 2) {
+        const xi = pts[a] ?? 0, zi = pts[a + 1] ?? 0;
+        const xj = pts[b] ?? 0, zj = pts[b + 1] ?? 0;
+        if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) hit = !hit;
+      }
+      // Two samples in a row inside is a building; one is a corner.
+      if (hit && ++inside >= 2) return true;
+      if (!hit) inside = 0;
+    }
+  }
+  return false;
+}
+
+export function noticeLeftBehind(
+  anchor: NoticeAnchor,
+  here: { x: number; z: number; enclosed: boolean },
+  footprints: number[][],
+): boolean {
+  if (here.enclosed !== anchor.enclosed) return true;
+  // Indoors the world position is the door, and on a train it is
+  // the train: distance says nothing about leaving, so only coming
+  // back out ends an enclosed card.
+  if (anchor.enclosed) return false;
+  const dist = Math.hypot(here.x - anchor.x, here.z - anchor.z);
+  if (dist > NOTICE_LEAVE_M) return true;
+  if (dist <= NOTICE_KEEP_M) return false;
+  return lineBlockedByBuilding(anchor.x, anchor.z, here.x, here.z, footprints);
+}
+
+/** Every door to a panel is also its exit. Landmarks, Go, the clock
+ * and the i all toggled; the health/energy/score bar only ever
+ * opened "This city is the real one", so the bar that brought the
+ * panel up could not put it away (2026-12-21). One rule for every
+ * toggle, so no future door can be one-way by accident. */
+export function toggledPanel<T extends string>(current: T, wanted: T): T | "none" {
+  return current === wanted ? "none" : wanted;
+}
+
+/** A door named for one section of a shared panel goes to that
+ * section, not just to the panel. The title screen's City Guide and
+ * Controls both only opened "info" (2026-12-21), so with Controls
+ * already up, City Guide did nothing at all — the panel it was asked
+ * for was the panel on screen — and the player had to close the
+ * guide before the other door worked. The rule now reads where the
+ * player actually is: guide closed (or another panel up) opens it at
+ * the wanted section, guide open somewhere else switches straight
+ * there, and guide open at that very section closes, the way every
+ * other toggle already behaved. Scrolling away by hand makes the
+ * door a way back rather than a close, because the section on
+ * screen is what counts, not the door last used. A menu that is
+ * itself closing as it hands over (the pause sheet) passes
+ * toggle: false — picking Controls there always lands on Controls,
+ * never toggles the guide away underneath. */
+export type GuideDoorDecision = "open" | "jump" | "close";
+
+export function guideSectionDoor(input: {
+  /** The panel on screen now ("none", "info", "go", ...). */
+  panel: string;
+  /** The guide section actually on screen, when the guide is up. */
+  activeSection: string | null;
+  wanted: string;
+  toggle?: boolean;
+}): GuideDoorDecision {
+  if (input.panel !== "info") return "open";
+  if (input.toggle !== false && input.activeSection === input.wanted) return "close";
+  return "jump";
+}
+
+/** On a phone a reading panel wins the bottom of the screen for as
+ * long as it is open. The panels stop at three quarters of the room
+ * under the HUD, but the action bar rides on top of the touch
+ * controls, so the two still met in the middle — the city panel
+ * painting over "This building · Try the door" (2026-12-21). The
+ * bottom menu collapses while any panel is up and comes back
+ * exactly as it was, expanded list included, because collapsing is
+ * only ever a rendering decision: the card's own state is never
+ * touched. The stick and the buttons are not the menu and stay.
+ * A desktop has room for both and keeps both. */
+export function panelCollapsesBottomMenu(compact: boolean, panelOpen: boolean): boolean {
+  return compact && panelOpen;
+}
+
+/** On mobile, a reading panel or the city map pauses the world (2026-12-21).
+ * Before this, a phone panel only throttled the city to slow motion
+ * under the sheet and a desktop panel let it run at full speed, so a
+ * cab could collect you mid-paragraph and the stick still drove
+ * behind the Guide. Now the simulation, the game clock and the
+ * controls all hold still while the panel is up — the panel itself
+ * stays live (feeds, search, the time slider's preview), the city
+ * stays visible behind a dim scrim, and closing resumes exactly
+ * where you left it. Desktop pauses too: reading is reading, and one
+ * rule everywhere beats a phone-only surprise. Before the game
+ * starts there is nothing to pause, so the slow attract orbit keeps
+ * turning behind the panel. Live time is the one honest exception on
+ * resume: it is the real New York clock, so it catches up to now
+ * instead of pretending the minutes you spent reading never passed;
+ * Day, Dusk and Custom hold their chosen hour. */
+export function worldPaused(
+  started: boolean, uiHeld: boolean, mobile: boolean, explicit = false,
+): boolean {
+  // The PAUSE button and Esc are the player asking outright, so they
+  // freeze every screen; a panel only ever auto-pauses mobile.
+  return started && (explicit || (uiHeld && mobile));
+}

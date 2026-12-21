@@ -64,11 +64,23 @@ function canvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContex
   return [c, g];
 }
 
+/** The desktop detail tier. A MacBook at native pixels resolves every
+ * canvas the phone budget sized: the same painting code, in the same
+ * logical coordinates, on twice the texels — leaf edges, bark fissures,
+ * sidewalk grain and jacket folds stop being the softest thing in the
+ * frame. Compact devices get exactly the canvas they always did. */
+export const DESKTOP_DETAIL = COMPACT_DEVICE ? 1 : 2;
+function hiCanvas(w: number, h: number, factor = DESKTOP_DETAIL): [HTMLCanvasElement, CanvasRenderingContext2D] {
+  const [c, g] = canvas(w * factor, h * factor);
+  g.scale(factor, factor);
+  return [c, g];
+}
+
 function toTexture(c: HTMLCanvasElement, repeat = true): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(c);
   if (repeat) tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = BUDGET_DEVICE ? 2 : COMPACT_DEVICE ? 4 : 12; // enough to steady ground speckle without making every phone texture sample at desktop cost
+  tex.anisotropy = BUDGET_DEVICE ? 2 : COMPACT_DEVICE ? 4 : 16; // enough to steady ground speckle without making every phone texture sample at desktop cost
   return tex;
 }
 
@@ -81,6 +93,251 @@ function speckle(
     g.fillRect(rand() * w, rand() * h, 1 + rand() * size, 1 + rand() * size);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Gloss: the shared detail that stops flat colour reading as plastic
+//
+// Most of the city is vertex-coloured geometry — benches, counters, salon
+// chairs, trunks, bridge steel — and flat colour under smooth light is
+// what made it look primitive next to its own painted facades. One small
+// near-white canvas rides every one of those materials: fine grain, soft
+// wear, a darker foot where a thing meets the ground and a whisper of
+// edge shade, so a box reads as a made object instead of a primitive.
+// It is one 256 px texture shared by the whole city; no tile pays for it
+// twice and no geometry changes.
+
+let detailTex: THREE.CanvasTexture | null = null;
+export function detailTexture(): THREE.CanvasTexture {
+  if (detailTex) return detailTex;
+  const [c, g] = hiCanvas(256, 256);
+  const rand = rng(20261221);
+  g.fillStyle = "#ffffff";
+  g.fillRect(0, 0, 256, 256);
+  // Broad tonal wear, the way real surfaces never hold one value
+  for (let i = 0; i < 110; i++) {
+    const x = rand() * 256, y = rand() * 256, r = 14 + rand() * 58;
+    const grad = g.createRadialGradient(x, y, 1, x, y, r);
+    grad.addColorStop(0, rand() < 0.58 ? `rgba(38,34,30,${0.03 + rand() * 0.06})` : `rgba(255,252,246,${0.04 + rand() * 0.05})`);
+    grad.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = grad;
+    g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+  }
+  // Fine grain at two scales
+  speckle(g, rand, 256, 256, 5200, 0.1, 1.4);
+  speckle(g, rand, 256, 256, 900, 0.07, 3.2);
+  // Scuffs and handling marks, faint and horizontal-ish
+  for (let i = 0; i < 46; i++) {
+    const x = rand() * 220, y = rand() * 256;
+    g.strokeStyle = rand() < 0.6 ? `rgba(40,36,32,${0.04 + rand() * 0.07})` : `rgba(255,255,255,${0.05 + rand() * 0.07})`;
+    g.lineWidth = 0.8 + rand() * 1.4;
+    g.beginPath();
+    g.moveTo(x, y);
+    g.quadraticCurveTo(x + 14 + rand() * 30, y + (rand() - 0.5) * 7, x + 30 + rand() * 60, y + (rand() - 0.5) * 10);
+    g.stroke();
+  }
+  // The foot of a thing is darker than its top: contact shade baked into
+  // the v axis, which boxes, cylinders and canopies all agree on. Canvas
+  // bottom is v=0, the ground end of every face.
+  const foot = g.createLinearGradient(0, 256, 0, 0);
+  foot.addColorStop(0, "rgba(24,22,20,0.24)");
+  foot.addColorStop(0.14, "rgba(24,22,20,0.1)");
+  foot.addColorStop(0.38, "rgba(24,22,20,0)");
+  foot.addColorStop(0.92, "rgba(255,255,255,0)");
+  foot.addColorStop(1, "rgba(255,255,255,0.07)");
+  g.fillStyle = foot;
+  g.fillRect(0, 0, 256, 256);
+  // Edge shade, stronger top and bottom than at the sides: a cylinder's
+  // u seam must never draw a stripe down a lamp post.
+  for (const [x0, y0, x1, y1, a] of [
+    [0, 256, 0, 228, 0.16], [0, 0, 0, 20, 0.1], [0, 0, 14, 0, 0.055], [256, 0, 242, 0, 0.055],
+  ] as [number, number, number, number, number][]) {
+    const grad = g.createLinearGradient(x0, y0, x1, y1);
+    grad.addColorStop(0, `rgba(20,18,16,${a})`);
+    grad.addColorStop(1, "rgba(20,18,16,0)");
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 256, 256);
+  }
+  detailTex = toTexture(c, false);
+  return detailTex;
+}
+
+/** Road paint that has lived in New York: chipped edges, tire polish down
+ * the middle, asphalt showing through. Lane dashes and zebra stripes are
+ * each UV-mapped 0..1, so one canvas wears every marking in the city.
+ * Near-white, so the marking's own colour (white, yellow) tints it and
+ * the chips read as the dark road through either. */
+let paintWearTex: THREE.CanvasTexture | null = null;
+export function wornPaintTexture(): THREE.CanvasTexture {
+  if (paintWearTex) return paintWearTex;
+  const [c, g] = canvas(128, 256);
+  const rand = rng(71717);
+  g.fillStyle = "#f4f4f0";
+  g.fillRect(0, 0, 128, 256);
+  // Glass bead sparkle and grime
+  speckle(g, rand, 128, 256, 2600, 0.16, 1.5);
+  for (let i = 0; i < 40; i++) {
+    g.fillStyle = `rgba(52,50,48,${0.06 + rand() * 0.12})`;
+    g.beginPath();
+    g.ellipse(rand() * 128, rand() * 256, 6 + rand() * 22, 10 + rand() * 40, 0, 0, Math.PI * 2);
+    g.fill();
+  }
+  // Chips: dark asphalt bites, denser and bigger at the edges
+  for (let i = 0; i < 520; i++) {
+    const edge = rand();
+    const x = edge < 0.62 ? (rand() < 0.5 ? rand() * rand() * 30 : 128 - rand() * rand() * 30) : rand() * 128;
+    const y = rand() * 256;
+    const r = 1 + rand() * rand() * 6.5;
+    g.fillStyle = `rgba(${34 + rand() * 22},${34 + rand() * 20},${38 + rand() * 20},${0.55 + rand() * 0.45})`;
+    g.beginPath();
+    g.ellipse(x, y, r, r * (0.5 + rand()), rand() * 3, 0, Math.PI * 2);
+    g.fill();
+  }
+  // A few long cracks and a tar snake crossing the paint
+  g.strokeStyle = "rgba(30,30,34,0.5)";
+  for (let i = 0; i < 7; i++) {
+    g.lineWidth = 1 + rand() * 1.8;
+    g.beginPath();
+    let x = rand() * 128, y = rand() * 60;
+    g.moveTo(x, y);
+    for (let k = 0; k < 5; k++) { x += (rand() - 0.5) * 34; y += 26 + rand() * 30; g.lineTo(x, y); }
+    g.stroke();
+  }
+  // Ends fade first
+  for (const [y0, y1] of [[0, 26], [256, 230]] as [number, number][]) {
+    const grad = g.createLinearGradient(0, y0, 0, y1);
+    grad.addColorStop(0, "rgba(58,58,62,0.34)");
+    grad.addColorStop(1, "rgba(58,58,62,0)");
+    g.fillStyle = grad;
+    g.fillRect(0, Math.min(y0, y1), 128, 26);
+  }
+  paintWearTex = toTexture(c, false);
+  return paintWearTex;
+}
+
+/** Windows for the distant massing. A budget-blocked tile across the park
+ * used to stand as flat grey slabs — the single most primitive thing in
+ * a screenshot. One neutral canvas, tinted per building by vertex
+ * colour, UV-scaled in real metres by the caller: punched windows with
+ * varied glass, floor lines, a little grime. Eight bays by six floors. */
+export const MASSING_BAYS = 8;
+export const MASSING_FLOORS = 6;
+let massingTex: THREE.CanvasTexture | null = null;
+export function massingTexture(): THREE.CanvasTexture {
+  if (massingTex) return massingTex;
+  const [c, g] = canvas(512, 512);
+  const rand = rng(31337);
+  g.fillStyle = "#d8d4cc";
+  g.fillRect(0, 0, 512, 512);
+  const bay = 512 / MASSING_BAYS;
+  const floor = 512 / MASSING_FLOORS;
+  for (let f = 0; f < MASSING_FLOORS; f++) {
+    // Floor band shade and a lit ledge line
+    g.fillStyle = "rgba(60,56,50,0.34)";
+    g.fillRect(0, f * floor, 512, 2.5);
+    g.fillStyle = "rgba(255,252,244,0.3)";
+    g.fillRect(0, f * floor + 2.5, 512, 2);
+    for (let b = 0; b < MASSING_BAYS; b++) {
+      g.fillStyle = shade("#d8d4cc", 0.94 + rand() * 0.1);
+      g.fillRect(b * bay + 1, f * floor + 5, bay - 2, floor - 6);
+      const ww = bay * 0.46, wh = floor * 0.58;
+      const x = b * bay + (bay - ww) / 2, y = f * floor + floor * 0.17;
+      // Recess, glass with its own sky, sill
+      g.fillStyle = "rgba(34,32,30,0.72)";
+      g.fillRect(x - 3, y - 3, ww + 6, wh + 7);
+      const vary = rand();
+      const grad = g.createLinearGradient(x, y, x + ww * 0.6, y + wh);
+      if (vary < 0.14) { grad.addColorStop(0, "#8d99a8"); grad.addColorStop(1, "#4a5462"); }
+      else if (vary < 0.24) { grad.addColorStop(0, "#6e6258"); grad.addColorStop(1, "#3c3630"); }
+      else { grad.addColorStop(0, "#46505e"); grad.addColorStop(0.5, "#2c333e"); grad.addColorStop(1, "#1e242e"); }
+      g.fillStyle = grad;
+      g.fillRect(x, y, ww, wh);
+      g.fillStyle = "rgba(20,20,22,0.8)";
+      g.fillRect(x + ww / 2 - 1.5, y, 3, wh);
+      g.fillRect(x, y + wh * 0.32, ww, 2.5);
+      if (rand() < 0.3) {
+        g.fillStyle = "rgba(205,200,188,0.55)";
+        g.fillRect(x + 2, y + 2, ww - 4, wh * (0.35 + rand() * 0.5));
+      }
+      g.fillStyle = "rgba(255,252,244,0.42)";
+      g.fillRect(x - 4, y + wh + 4, ww + 8, 3);
+      if (rand() < 0.55) {
+        const sx = x + rand() * ww;
+        const streak = g.createLinearGradient(0, y + wh + 7, 0, y + wh + 7 + floor * 0.34);
+        streak.addColorStop(0, "rgba(50,46,42,0.22)");
+        streak.addColorStop(1, "rgba(50,46,42,0)");
+        g.fillStyle = streak;
+        g.fillRect(sx, y + wh + 7, 2 + rand() * 4, floor * 0.34);
+      }
+    }
+  }
+  speckle(g, rand, 512, 512, 3200, 0.12, 1.8);
+  massingTex = toTexture(c);
+  return massingTex;
+}
+
+/** The city a glossy surface reflects: sky above, a bright horizon band,
+ * dark towers with lit windows around, street bounce below. Painted once
+ * as a small equirect canvas and turned into a reflection environment by
+ * the game; only glass, car paint and water sample it, so a budget phone
+ * never pays for reflections on brick. */
+export function cityEnvironmentCanvas(): HTMLCanvasElement {
+  const [c, g] = canvas(512, 256);
+  const rand = rng(90210);
+  const sky = g.createLinearGradient(0, 0, 0, 256);
+  sky.addColorStop(0, "#4a6d9e");
+  sky.addColorStop(0.3, "#8fabca");
+  sky.addColorStop(0.46, "#d9e2ea");
+  sky.addColorStop(0.52, "#e8ddc8");
+  sky.addColorStop(0.58, "#5c564e");
+  sky.addColorStop(0.78, "#33302c");
+  sky.addColorStop(1, "#1e1c1a");
+  g.fillStyle = sky;
+  g.fillRect(0, 0, 512, 256);
+  // A sun worth glinting, and soft cloud light
+  const sun = g.createRadialGradient(150, 62, 2, 150, 62, 74);
+  sun.addColorStop(0, "rgba(255,250,235,1)");
+  sun.addColorStop(0.16, "rgba(255,238,200,0.85)");
+  sun.addColorStop(1, "rgba(255,238,200,0)");
+  g.fillStyle = sun;
+  g.fillRect(60, 0, 190, 150);
+  for (let i = 0; i < 42; i++) {
+    g.fillStyle = `rgba(244,248,252,${0.1 + rand() * 0.2})`;
+    g.beginPath();
+    g.ellipse(rand() * 512, 18 + rand() * 78, 22 + rand() * 58, 4 + rand() * 8, 0, 0, Math.PI * 2);
+    g.fill();
+  }
+  // Towers around the horizon, near ones dark, far ones hazed
+  for (const [tone, base, tall] of [["rgba(112,120,134,0.75)", 138, 58], ["rgba(52,56,66,0.95)", 146, 86]] as [string, number, number][]) {
+    let x = -8;
+    while (x < 520) {
+      const w = 12 + rand() * 34;
+      const h = 16 + rand() * rand() * tall;
+      g.fillStyle = tone;
+      g.fillRect(x, base - h, w, h + 26);
+      g.fillStyle = "rgba(255,220,170,0.55)";
+      for (let i = 0; i < w * h / 130; i++) {
+        if (rand() < 0.5) g.fillRect(x + 2 + rand() * (w - 4), base - h + 3 + rand() * h, 1.6, 2.4);
+      }
+      g.fillStyle = "rgba(190,210,232,0.4)";
+      for (let i = 0; i < w * h / 200; i++) g.fillRect(x + 2 + rand() * (w - 4), base - h + 3 + rand() * h, 1.6, 2.4);
+      x += w + 1 + rand() * 7;
+    }
+  }
+  // Street level: shop glow and lamp pools in the bounce
+  for (let i = 0; i < 90; i++) {
+    g.fillStyle = rand() < 0.6 ? `rgba(255,206,140,${0.14 + rand() * 0.3})` : `rgba(170,200,235,${0.1 + rand() * 0.2})`;
+    g.beginPath();
+    g.ellipse(rand() * 512, 140 + rand() * 26, 3 + rand() * 13, 2 + rand() * 4, 0, 0, Math.PI * 2);
+    g.fill();
+  }
+  return c;
+}
+
+let cityEnv: THREE.Texture | null = null;
+/** The game builds the reflection environment once it has a renderer;
+ * materials created after that pick it up from here. */
+export function setCityEnvironment(tex: THREE.Texture | null): void { cityEnv = tex; }
+export function cityEnvironment(): THREE.Texture | null { return cityEnv; }
 
 // ---------------------------------------------------------------------------
 // Windows: the detail you actually stand in front of
@@ -547,11 +804,19 @@ export function facadeMaterial(id: string, mode: LightMode): THREE.MeshStandardM
   if (hit) return hit;
   const s = STYLES.find((x) => x.id === id) ?? (STYLES[3] as Style);
   const [map, emissive] = facadeCanvases(s, mode);
+  const facadeTex = toTexture(map);
   const mat = new THREE.MeshStandardMaterial({
-    map: toTexture(map),
+    map: facadeTex,
+    // The painted wall is its own relief: recesses and mortar are the
+    // dark parts, lintels and sills the pale ones, so the same canvas as
+    // a bump map gives the sun something to model at no extra memory.
+    // Curtain glass stays smooth and reflects the city instead.
+    ...(s.wall === "glass"
+      ? { envMap: cityEnvironment() ?? undefined, envMapIntensity: 0.85 }
+      : { bumpMap: facadeTex, bumpScale: 0.16 }),
     vertexColors: true,
-    roughness: s.wall === "glass" ? 0.24 : 0.94,
-    metalness: 0,
+    roughness: s.wall === "glass" ? 0.18 : s.wall === "panel" ? 0.72 : 0.94,
+    metalness: s.wall === "glass" ? 0.12 : 0,
     side: THREE.DoubleSide,
     shadowSide: THREE.BackSide,
     ...(emissive
@@ -941,10 +1206,15 @@ export function storefrontMaterial(id: string, mode: LightMode): THREE.MeshStand
   if (hit) return hit;
   const s = SHOPS.find((x) => x.id === id) ?? (SHOPS[0] as ShopDef);
   const [map, emissive] = storefrontCanvases(s, mode);
+  const shopTex = toTexture(map);
   const mat = new THREE.MeshStandardMaterial({
-    map: toTexture(map),
+    map: shopTex,
+    bumpMap: shopTex,
+    bumpScale: 0.1,
+    envMap: cityEnvironment() ?? undefined,
+    envMapIntensity: 0.38,
     vertexColors: true,
-    roughness: 0.68,
+    roughness: 0.52,
     side: THREE.DoubleSide,
     shadowSide: THREE.BackSide,
     ...(emissive
@@ -960,17 +1230,43 @@ export function storefrontMaterial(id: string, mode: LightMode): THREE.MeshStand
 // ---------------------------------------------------------------------------
 
 export function asphaltTexture(): THREE.CanvasTexture {
-  const [c, g] = canvas(512, 512);
+  const [c, g] = hiCanvas(512, 512);
   const rand = rng(4242);
-  g.fillStyle = "#373a41";
+  g.fillStyle = "#494d56";
   g.fillRect(0, 0, 512, 512);
   for (let i = 0; i < 40; i++) {
-    g.fillStyle = `rgba(${rand() < 0.5 ? "18,19,23" : "86,90,100"},${0.08 + rand() * 0.14})`;
+    g.fillStyle = `rgba(${rand() < 0.5 ? "34,36,42" : "104,108,118"},${0.06 + rand() * 0.1})`;
     g.beginPath();
     g.ellipse(rand() * 512, rand() * 512, 30 + rand() * 110, 18 + rand() * 60, rand() * 3, 0, Math.PI * 2);
     g.fill();
   }
-  speckle(g, rand, 512, 512, 9000, 0.35, 1.8);
+  speckle(g, rand, 512, 512, 26000, 0.15, 0.9);
+  // Pale aggregate catching the light, the sparkle of real asphalt
+  for (let i = 0; i < 2400; i++) {
+    g.fillStyle = `rgba(206,210,218,${0.07 + rand() * 0.18})`;
+    g.fillRect(rand() * 512, rand() * 512, 1 + rand() * 1.4, 1 + rand());
+  }
+  // Utility patches and a repaved trench, darker and smoother than the
+  // street around them, with tar at the seams
+  for (const [px, py, pw, ph] of [[318, 44, 150, 92], [40, 402, 196, 58], [392, 330, 86, 130]] as [number, number, number, number][]) {
+    g.fillStyle = "rgba(30,32,38,0.3)";
+    g.fillRect(px, py, pw, ph);
+    g.strokeStyle = "rgba(12,12,16,0.75)";
+    g.lineWidth = 3.5;
+    g.strokeRect(px, py, pw, ph);
+    g.fillStyle = "rgba(150,154,162,0.1)";
+    g.fillRect(px + 2, py + 2, pw - 4, 2);
+  }
+  // Oil where cars actually stop, with a faint sheen rim
+  for (let i = 0; i < 12; i++) {
+    const x = rand() * 512, y = rand() * 512, r = 12 + rand() * 34;
+    const oil = g.createRadialGradient(x, y, 1, x, y, r);
+    oil.addColorStop(0, "rgba(12,13,18,0.36)");
+    oil.addColorStop(0.78, "rgba(14,16,24,0.34)");
+    oil.addColorStop(1, "rgba(14,16,24,0)");
+    g.fillStyle = oil;
+    g.beginPath(); g.ellipse(x, y, r, r * 0.62, rand() * 3, 0, Math.PI * 2); g.fill();
+  }
   // Tar seams and cracks
   g.strokeStyle = "rgba(16,17,20,0.26)";
   for (let i = 0; i < 5; i++) {
@@ -1003,28 +1299,52 @@ export function asphaltTexture(): THREE.CanvasTexture {
 }
 
 export function sidewalkTexture(): THREE.CanvasTexture {
-  const [c, g] = canvas(512, 512);
+  const [c, g] = hiCanvas(512, 512);
   const rand = rng(5151);
-  g.fillStyle = "#83868c";
+  g.fillStyle = "#999ca1";
   g.fillRect(0, 0, 512, 512);
   const slab = 512 / 4;
   for (let i = 0; i < 4; i++) {
     for (let j = 0; j < 4; j++) {
-      g.fillStyle = shade("#83868c", 0.92 + rand() * 0.15);
+      g.fillStyle = shade("#999ca1", 0.93 + rand() * 0.13);
       g.fillRect(i * slab + 2, j * slab + 2, slab - 4, slab - 4);
     }
   }
-  speckle(g, rand, 512, 512, 7000, 0.28, 1.8);
-  g.fillStyle = "rgba(38,39,43,0.8)";
-  for (let i = 0; i <= 4; i++) {
-    g.fillRect(i * slab - 2, 0, 4, 512);
-    g.fillRect(0, i * slab - 2, 512, 4);
+  // Each slab its own pour: a lit arris on two sides, shade on the other
+  // two, and the broom finish running one way
+  for (let i = 0; i < 4; i++) {
+    for (let j = 0; j < 4; j++) {
+      const x = i * slab, y = j * slab;
+      g.fillStyle = "rgba(255,255,255,0.13)";
+      g.fillRect(x + 2, y + 2, slab - 4, 2.5);
+      g.fillRect(x + 2, y + 2, 2.5, slab - 4);
+      g.fillStyle = "rgba(30,31,36,0.2)";
+      g.fillRect(x + 2, y + slab - 5, slab - 4, 3);
+      g.fillRect(x + slab - 5, y + 2, 3, slab - 4);
+      g.strokeStyle = "rgba(255,255,255,0.045)";
+      g.lineWidth = 1;
+      for (let ly = y + 6; ly < y + slab - 4; ly += 4) {
+        g.beginPath(); g.moveTo(x + 4, ly); g.lineTo(x + slab - 4, ly + (rand() - 0.5) * 2); g.stroke();
+      }
+      // One slab in six is a younger replacement, paler and cleaner
+      if (rand() < 0.16) {
+        g.fillStyle = "rgba(214,216,220,0.16)";
+        g.fillRect(x + 3, y + 3, slab - 6, slab - 6);
+      }
+    }
   }
-  // Gum, stains, a patched utility cut
-  for (let i = 0; i < 240; i++) {
-    g.fillStyle = `rgba(30,30,34,${0.25 + rand() * 0.4})`;
+  speckle(g, rand, 512, 512, 16000, 0.11, 0.9);
+  g.fillStyle = "rgba(38,39,43,0.72)";
+  for (let i = 0; i <= 4; i++) {
+    g.fillRect(i * slab - 1.5, 0, 3, 512);
+    g.fillRect(0, i * slab - 1.5, 512, 3);
+  }
+  // Gum at gum size — the old dots were dinner plates at street scale —
+  // stains, and a patched utility cut
+  for (let i = 0; i < 420; i++) {
+    g.fillStyle = `rgba(34,34,38,${0.16 + rand() * 0.3})`;
     g.beginPath();
-    g.arc(rand() * 512, rand() * 512, 1.5 + rand() * 2.5, 0, Math.PI * 2);
+    g.arc(rand() * 512, rand() * 512, 0.7 + rand() * 1.3, 0, Math.PI * 2);
     g.fill();
   }
   for (let i = 0; i < 16; i++) {
@@ -1042,7 +1362,7 @@ export function sidewalkTexture(): THREE.CanvasTexture {
 }
 
 export function plazaTexture(): THREE.CanvasTexture {
-  const [c, g] = canvas(512, 512);
+  const [c, g] = hiCanvas(512, 512);
   const rand = rng(6161);
   g.fillStyle = "#5d4a46";
   g.fillRect(0, 0, 512, 512);
@@ -1051,6 +1371,12 @@ export function plazaTexture(): THREE.CanvasTexture {
     for (let j = 0; j < 8; j++) {
       g.fillStyle = shade((i + j) % 2 ? "#7d5f56" : "#6e544e", 0.92 + rand() * 0.16);
       g.fillRect(i * paver + 2, j * paver + 2, paver - 4, paver - 4);
+      g.fillStyle = "rgba(255,238,220,0.16)";
+      g.fillRect(i * paver + 2, j * paver + 2, paver - 4, 2.5);
+      g.fillRect(i * paver + 2, j * paver + 2, 2.5, paver - 4);
+      g.fillStyle = "rgba(26,18,16,0.26)";
+      g.fillRect(i * paver + 2, j * paver + paver - 5, paver - 4, 3);
+      g.fillRect(i * paver + paver - 5, j * paver + 2, 3, paver - 4);
     }
   }
   speckle(g, rand, 512, 512, 5000, 0.25, 1.8);
@@ -1119,7 +1445,7 @@ export function courtTexture(): THREE.CanvasTexture {
  * repeated every ten metres across every gap in the city. Quiet concrete
  * with broad tone shifts instead; the sidewalks keep the detail. */
 export function landTexture(): THREE.CanvasTexture {
-  const [c, g] = canvas(512, 512);
+  const [c, g] = hiCanvas(512, 512);
   const rand = rng(6464);
   g.fillStyle = "#7e8187";
   g.fillRect(0, 0, 512, 512);
@@ -1159,25 +1485,25 @@ export function roofTexture(): THREE.CanvasTexture {
 }
 
 export function grassTexture(): THREE.CanvasTexture {
-  const [c, g] = canvas(512, 512);
+  const [c, g] = hiCanvas(512, 512);
   const rand = rng(8181);
-  g.fillStyle = "#33482e";
+  g.fillStyle = "#42582f";
   g.fillRect(0, 0, 512, 512);
   for (let i = 0; i < 90; i++) {
-    g.fillStyle = `rgba(${rand() < 0.55 ? "62,92,52" : "34,52,30"},${0.16 + rand() * 0.24})`;
+    g.fillStyle = `rgba(${rand() < 0.55 ? "92,118,66" : "48,68,38"},${0.16 + rand() * 0.24})`;
     g.beginPath();
     g.ellipse(rand() * 512, rand() * 512, 24 + rand() * 90, 14 + rand() * 46, rand() * 3, 0, Math.PI * 2);
     g.fill();
   }
   // Mowing stripes, worn patches and a little city dust in the lawn
   for (let i = 0; i < 8; i += 2) {
-    g.fillStyle = "rgba(190,220,170,0.055)";
+    g.fillStyle = "rgba(198,228,170,0.07)";
     g.fillRect(i * 64, 0, 64, 512);
   }
-  for (let i = 0; i < 9000; i++) {
+  for (let i = 0; i < 17000; i++) {
     const x = rand() * 512;
     const y = rand() * 512;
-    g.strokeStyle = `rgba(${rand() < 0.5 ? "86,124,70" : "24,38,22"},${0.25 + rand() * 0.45})`;
+    g.strokeStyle = `rgba(${rand() < 0.34 ? "140,166,96" : rand() < 0.62 ? "104,132,76" : "38,58,34"},${0.25 + rand() * 0.45})`;
     g.lineWidth = 1;
     g.beginPath();
     g.moveTo(x, y);
@@ -1188,6 +1514,19 @@ export function grassTexture(): THREE.CanvasTexture {
     g.fillStyle = `rgba(112,96,70,${0.08 + rand() * 0.14})`;
     g.beginPath();
     g.ellipse(rand() * 512, rand() * 512, 12 + rand() * 44, 7 + rand() * 20, rand() * 3, 0, Math.PI * 2);
+    g.fill();
+  }
+  // Clover drifts, pale seed heads and the odd fallen leaf: a city lawn
+  // is a dozen plants arguing, not one green
+  for (let i = 0; i < 60; i++) {
+    const x = rand() * 512, y = rand() * 512;
+    g.fillStyle = `rgba(88,116,72,${0.12 + rand() * 0.16})`;
+    g.beginPath(); g.ellipse(x, y, 8 + rand() * 26, 6 + rand() * 16, rand() * 3, 0, Math.PI * 2); g.fill();
+  }
+  for (let i = 0; i < 700; i++) {
+    g.fillStyle = rand() < 0.72 ? `rgba(196,204,168,${0.14 + rand() * 0.3})` : `rgba(150,116,72,${0.16 + rand() * 0.26})`;
+    g.beginPath();
+    g.ellipse(rand() * 512, rand() * 512, 1 + rand() * 2.2, 0.7 + rand() * 1.2, rand() * 3, 0, Math.PI * 2);
     g.fill();
   }
   return toTexture(c);
@@ -1596,6 +1935,236 @@ export function snowSurfaceTexture(): THREE.CanvasTexture {
   return toTexture(c);
 }
 
+/** One branch of leaves on transparency: twigs fanning from a stem,
+ * hundreds of individual leaves lit at the tips and dark at the heart,
+ * sky showing through the gaps. This is the technique behind every
+ * good-looking real-time tree — the solid cluster gives the canopy its
+ * dark inside, and alpha-tested cards of this canvas give it the edge,
+ * the gaps and the leaf scale a faceted blob can never have. One
+ * 512 px canvas (half on a phone) shared by every tree in the city. */
+const foliageTexCache = new Map<string, THREE.CanvasTexture>();
+export function foliageTexture(season: "green" | "spring" | "autumn" | "winter" = "green"): THREE.CanvasTexture {
+  const hit = foliageTexCache.get(season);
+  if (hit) return hit;
+  // Twice the texels on a desktop: this one canvas is every leaf in
+  // the city, and at native MacBook pixels a 512 px card a metre wide
+  // was the blurriest, jaggedest thing on the street.
+  const [c, g] = hiCanvas(512, 512);
+  const rand = rng(20260714);
+  g.clearRect(0, 0, 512, 512);
+  // A real canopy's value range, not one park green: near-black in the
+  // heart, blue-green in shade, yellow-green where the sun lands.
+  // A season is this painting and nothing hung over it: spring is
+  // yellow-green new leaf, winter is twig browns and dull olive with
+  // most of the leaves gone (the branches and dark core behind the
+  // cards do the rest), autumn turned, summer deep.
+  const greens = season === "autumn"
+    ? ["#2e1a10", "#46220f", "#5e2a10", "#763312", "#8f4214",
+      "#a85418", "#c06a1e", "#d18a2c", "#e0aa44", "#ecc66a"]
+    : season === "spring"
+    ? ["#1d2f1c", "#284026", "#33512e", "#3f6336", "#4d753e",
+      "#5d8747", "#6f9a52", "#84ae62", "#9cc276", "#b6d48e"]
+    : season === "winter"
+    ? ["#211a14", "#2c231a", "#372b20", "#403326", "#4a3d2c",
+      "#544632", "#5c5238", "#655c40", "#6e684a", "#7a7458"]
+    : ["#16261a", "#1d3320", "#25402a", "#2e4f30", "#385c36",
+      "#446a3c", "#527a42", "#648c4c", "#7aa05a", "#93b26a"];
+  // The cluster's outline is lobed, never a disc, and it has holes the
+  // sky shows through — a round card reads as a round card however
+  // many leaves are painted on it.
+  const lobe = (a: number) => 0.82 + Math.sin(a * 3 + 1.7) * 0.1
+    + Math.sin(a * 5 - 0.6) * 0.07 + Math.sin(a * 9 + 3.1) * 0.045;
+  const holes = Array.from({ length: 7 }, () => ({
+    x: 256 + (rand() - 0.5) * 300, y: 256 + (rand() - 0.5) * 280, r: 16 + rand() * 34,
+  }));
+  const leaf = (x: number, y: number, size: number, tone: number, tilt: number) => {
+    g.save(); g.translate(x, y); g.rotate(tilt);
+    g.fillStyle = greens[Math.max(0, Math.min(greens.length - 1,
+      Math.floor(tone * greens.length + (rand() - 0.5) * 2.4)))] as string;
+    g.beginPath();
+    g.moveTo(0, -size);
+    g.quadraticCurveTo(size * 0.5, -size * 0.34, size * 0.34, size * 0.42);
+    g.quadraticCurveTo(size * 0.16, size * 0.92, 0, size);
+    g.quadraticCurveTo(-size * 0.16, size * 0.92, -size * 0.34, size * 0.42);
+    g.quadraticCurveTo(-size * 0.5, -size * 0.34, 0, -size);
+    g.fill();
+    // Midrib and the lit half: a leaf is a folded surface, and that
+    // one bright plane is most of what the eye counts as detail.
+    g.strokeStyle = "rgba(14,22,13,0.6)"; g.lineWidth = 0.9;
+    g.beginPath(); g.moveTo(0, -size); g.lineTo(0, size * 1.12); g.stroke();
+    g.fillStyle = `rgba(226,244,192,${0.08 + tone * 0.2})`;
+    g.beginPath();
+    g.moveTo(0, -size * 0.92);
+    g.quadraticCurveTo(-size * 0.42, -size * 0.3, -size * 0.26, size * 0.4);
+    g.quadraticCurveTo(-size * 0.1, size * 0.8, 0, size * 0.92);
+    g.closePath(); g.fill();
+    g.restore();
+  };
+  // Twigs under everything, reaching past the leaves at the rim. In
+  // winter they ARE the crown: three times as many, forked, with the
+  // fine branchlets a bare street tree shows against the sky.
+  const twigCount = season === "winter" ? 110 : 34;
+  for (let i = 0; i < twigCount; i++) {
+    const a = (i / twigCount) * Math.PI * 2 + rand() * 0.4;
+    const len = 235 * lobe(a) * (0.86 + rand() * 0.2);
+    const x0 = 256 + (rand() - 0.5) * 70, y0 = 268 + (rand() - 0.5) * 60;
+    const x1 = 256 + Math.cos(a) * len, y1 = 256 + Math.sin(a) * len * 0.94;
+    g.strokeStyle = season === "winter" ? "rgba(38,30,23,0.96)" : "rgba(42,32,22,0.92)";
+    g.lineWidth = season === "winter" ? 2.6 : 2;
+    g.beginPath(); g.moveTo(x0, y0);
+    g.quadraticCurveTo((x0 + x1) / 2 + (rand() - 0.5) * 36, (y0 + y1) / 2 + (rand() - 0.5) * 36, x1, y1);
+    g.stroke();
+    if (season === "winter") {
+      // Forks and branchlets off the outer half, thinner each order
+      for (let k = 0; k < 5; k++) {
+        const t = 0.45 + rand() * 0.5;
+        const bx = x0 + (x1 - x0) * t, by = y0 + (y1 - y0) * t;
+        const ba = a + (rand() - 0.5) * 1.5, bl = 26 + rand() * 62;
+        const ex = bx + Math.cos(ba) * bl, ey = by + Math.sin(ba) * bl * 0.94;
+        g.lineWidth = 1.3;
+        g.beginPath(); g.moveTo(bx, by);
+        g.quadraticCurveTo((bx + ex) / 2 + (rand() - 0.5) * 14, (by + ey) / 2 + (rand() - 0.5) * 14, ex, ey);
+        g.stroke();
+        g.lineWidth = 0.8;
+        for (let j = 0; j < 3; j++) {
+          const ja = ba + (rand() - 0.5) * 1.7, jl = 10 + rand() * 24;
+          g.beginPath(); g.moveTo(ex, ey);
+          g.lineTo(ex + Math.cos(ja) * jl, ey + Math.sin(ja) * jl);
+          g.stroke();
+        }
+      }
+    }
+  }
+  // Thousands of small leaves in depth layers — dark heart, shaded
+  // middle, sunlit skin — because leaf scale is the whole trick: the
+  // old card carried a few hundred big leaves and read as confetti on
+  // a blob. Density falls toward the lobed rim so the silhouette
+  // breaks up, but the heart stays opaque enough that mip levels at
+  // two blocks still hold a canopy instead of eroding to twigs.
+  // Winter keeps a third of the leaves — the oaks and planes that
+  // hold brown scraps into January — so sky shows through the twigs;
+  // spring is a little thinner than summer, new leaf not yet closed.
+  const density = season === "winter" ? 0.3 : season === "spring" ? 0.82 : season === "autumn" ? 0.9 : 1;
+  const layers: [number, number, number, number][] = [
+    // count, reach, tone floor, tone span
+    [1150 * density, 0.86, 0.02, 0.3],
+    [1250 * density, 0.97, 0.22, 0.42],
+    [820 * density, 1.04, 0.48, 0.5],
+  ];
+  for (const [count, reach, tone0, span] of layers) {
+    for (let i = 0; i < count; i++) {
+      const a = rand() * Math.PI * 2;
+      const t = Math.pow(rand(), 0.58); // fuller at the heart
+      if (t > 0.78 && rand() < (t - 0.78) * 2.6) continue; // ragged rim
+      const r = 238 * lobe(a) * reach * t;
+      const x = 256 + Math.cos(a) * r + (rand() - 0.5) * 14;
+      const y = 256 + Math.sin(a) * r * 0.94 + (rand() - 0.5) * 14;
+      if (holes.some((h) => Math.hypot(x - h.x, y - h.y) < h.r * (0.4 + t * 0.6)) && rand() < 0.82) continue;
+      // Light comes from above the card as painted; the card's own
+      // outward normal does the rest in the world.
+      const sun = Math.max(0, Math.min(1, (256 - y) / 300 + 0.5));
+      leaf(x, y, 8.5 + rand() * 7.5 + t * 2.5,
+        Math.max(0, Math.min(1, tone0 + rand() * span * 0.55 + sun * span * 0.55 + t * 0.12)),
+        a + Math.PI / 2 + (rand() - 0.5) * 1.9);
+    }
+  }
+  // A few leaves catching full sun at the crown, and the odd turning one
+  for (let i = 0; i < 130 * density; i++) {
+    const a = -Math.PI / 2 + (rand() - 0.5) * 2.4;
+    const r = 238 * lobe(a) * (0.55 + rand() * 0.48);
+    leaf(256 + Math.cos(a) * r, 256 + Math.sin(a) * r * 0.94,
+      8 + rand() * 6.5, 0.82 + rand() * 0.18, rand() * Math.PI * 2);
+  }
+  if (season === "spring") {
+    // Blossom as flecks in the leaf, the way a flowering pear or cherry
+    // reads at street distance — clusters of pale dots, never a pink
+    // ball hung over the crown.
+    for (let i = 0; i < 150; i++) {
+      const a = rand() * Math.PI * 2;
+      const r = 238 * lobe(a) * (0.35 + Math.pow(rand(), 0.7) * 0.68);
+      const cx = 256 + Math.cos(a) * r, cy = 256 + Math.sin(a) * r * 0.94;
+      const pink = rand() < 0.55;
+      for (let k = 0; k < 9; k++) {
+        g.fillStyle = pink
+          ? ["rgba(238,196,210,0.92)", "rgba(228,168,188,0.9)", "rgba(246,220,228,0.95)"][k % 3] as string
+          : ["rgba(244,242,232,0.92)", "rgba(232,228,210,0.9)", "rgba(250,248,240,0.95)"][k % 3] as string;
+        g.beginPath();
+        g.ellipse(cx + (rand() - 0.5) * 26, cy + (rand() - 0.5) * 20,
+          2.4 + rand() * 3.2, 1.8 + rand() * 2.4, rand() * 3, 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+  }
+  const tex = toTexture(c, false);
+  foliageTexCache.set(season, tex);
+  return tex;
+}
+
+/** Bark: long fissured plates, grey-brown ridges catching light over
+ * near-black cracks, moss low down. A smooth brown cylinder is the
+ * other half of why a tree read as a lollipop. */
+let barkTex: THREE.CanvasTexture | null = null;
+export function barkTexture(): THREE.CanvasTexture {
+  if (barkTex) return barkTex;
+  const [c, g] = hiCanvas(256, 512);
+  const rand = rng(48151623);
+  g.fillStyle = "#2e251c"; g.fillRect(0, 0, 256, 512);
+  for (let i = 0; i < 340; i++) {
+    const x = rand() * 256, y = rand() * 512, w = 7 + rand() * 17, h = 34 + rand() * 120;
+    const tone = rand();
+    g.fillStyle = tone < 0.3 ? "#4a3a2c" : tone < 0.65 ? "#5d4a38" : tone < 0.88 ? "#71604a" : "#857258";
+    g.beginPath();
+    g.moveTo(x, y);
+    g.quadraticCurveTo(x + w, y + h * 0.25, x + w * 0.8, y + h * 0.6);
+    g.quadraticCurveTo(x + w * 0.6, y + h, x + w * 0.2, y + h);
+    g.quadraticCurveTo(x - w * 0.2, y + h * 0.5, x, y);
+    g.fill();
+    g.fillStyle = "rgba(230,218,196,0.28)";
+    g.fillRect(x + 1.5, y + 4, 2.4, h * 0.8);
+    g.fillStyle = "rgba(12,9,6,0.75)";
+    g.fillRect(x + w * 0.82, y + 2, 3, h * 0.92);
+  }
+  for (let i = 0; i < 90; i++) {
+    g.strokeStyle = `rgba(16,12,8,${0.5 + rand() * 0.4})`; g.lineWidth = 1.4 + rand() * 2.4;
+    const x = rand() * 256, y = rand() * 512;
+    g.beginPath(); g.moveTo(x, y);
+    g.quadraticCurveTo(x + (rand() - 0.5) * 14, y + 60, x + (rand() - 0.5) * 20, y + 90 + rand() * 130);
+    g.stroke();
+  }
+  for (let i = 0; i < 130; i++) {
+    g.fillStyle = `rgba(74,96,58,${0.1 + rand() * 0.3})`;
+    g.beginPath(); g.ellipse(rand() * 256, 360 + rand() * 152, 4 + rand() * 15, 3 + rand() * 9, rand() * 3, 0, Math.PI * 2); g.fill();
+  }
+  barkTex = toTexture(c);
+  return barkTex;
+}
+
+/** A tuft of lawn grass on transparency, for the cards that stand in
+ * the parks: blades with seed heads, dry tips among the green. */
+let tuftTex: THREE.CanvasTexture | null = null;
+export function grassTuftTexture(): THREE.CanvasTexture {
+  if (tuftTex) return tuftTex;
+  const [c, g] = hiCanvas(256, 256);
+  const rand = rng(777001);
+  g.clearRect(0, 0, 256, 256);
+  for (let i = 0; i < 460; i++) {
+    const x = 28 + rand() * 200, h = 70 + rand() * 165, lean = (x - 128) * 0.35 + (rand() - 0.5) * 46;
+    const dry = rand() < 0.14;
+    g.strokeStyle = dry ? "rgba(178,158,96,0.95)"
+      : ["#2e4f30", "#385c36", "#446a3c", "#577d44", "#6d914e", "#86a860"][Math.floor(rand() * 6)] as string;
+    g.lineWidth = 1.3 + rand() * 1.7;
+    g.beginPath(); g.moveTo(x, 256);
+    g.quadraticCurveTo(x + lean * 0.3, 256 - h * 0.6, x + lean, 256 - h);
+    g.stroke();
+    if (rand() < 0.16) {
+      g.fillStyle = "rgba(196,178,120,0.95)";
+      g.beginPath(); g.ellipse(x + lean, 250 - h, 3.4, 11, lean / 160, 0, Math.PI * 2); g.fill();
+    }
+  }
+  tuftTex = toTexture(c, false);
+  return tuftTex;
+}
+
 /** The character's contact shadow: soft, dark, always under their feet. */
 export function blobShadowTexture(): THREE.CanvasTexture {
   const [c, g] = canvas(128, 128);
@@ -1608,57 +2177,175 @@ export function blobShadowTexture(): THREE.CanvasTexture {
   return toTexture(c, false);
 }
 
-export function skyTexture(mode: LightMode): THREE.CanvasTexture {
-  const [c, g] = canvas(32, 512);
+/** The sky, with the horizon where the horizon actually is. The sphere
+ * is centred on the player, so the equator — the middle of this canvas —
+ * is eye level; the old 32 px gradient put its pale haze and its dusk
+ * glow well below that line, which is why the visible sky was one flat
+ * blue that never met the fog. Now the haze band sits on the equator in
+ * the fog's own family of colour, the zenith has real depth, and one
+ * seeded field of clouds — lit tops, grey bellies, flattened by distance
+ * near the horizon — is recoloured by the hour instead of redrawn as a
+ * different sky. 1024 px wide, half that on a phone: still smaller than
+ * one facade. */
+interface SkyPalette {
+  stops: [number, string][];
+  cloudLit: string;
+  cloudShade: string;
+  cloudAlpha: number;
+}
+function paintSky(pal: SkyPalette): HTMLCanvasElement {
+  // 2048 across on a desktop: the sphere wraps the whole horizon, so a
+  // MacBook frame shows a fifth of the canvas stretched over three
+  // thousand pixels, and 1536 texels with a sharpening lens over them
+  // was the pixelated cloud the player kept seeing. Phones keep their
+  // canvas exactly; the softer painting below helps them for free.
+  const [c, g] = hiCanvas(1024, 512, COMPACT_DEVICE ? 1 : 2);
   const grad = g.createLinearGradient(0, 0, 0, 512);
-  if (mode === "dusk") {
-    grad.addColorStop(0, "#141c40");
-    grad.addColorStop(0.42, "#27305e");
-    grad.addColorStop(0.62, "#4a4678");
-    grad.addColorStop(0.74, "#7a5470");
-    grad.addColorStop(0.82, "#c47a5e");
-    grad.addColorStop(0.9, "#4a4055");
-    grad.addColorStop(1, "#26262f");
-  } else {
-    grad.addColorStop(0, "#3d6fb4");
-    grad.addColorStop(0.45, "#6f9fd0");
-    grad.addColorStop(0.72, "#b8cfe4");
-    grad.addColorStop(0.86, "#d8e2ea");
-    grad.addColorStop(1, "#9aa3ab");
-  }
+  for (const [at, color] of pal.stops) grad.addColorStop(at, color);
   g.fillStyle = grad;
-  g.fillRect(0, 0, 32, 512);
-  return toTexture(c, false);
+  g.fillRect(0, 0, 1024, 512);
+  const rand = rng(481516);
+  // A genuinely elliptical gradient: the context is scaled so the
+  // falloff reaches zero at the ellipse edge in every direction. A
+  // circular gradient clipped by a flat ellipse is what painted the
+  // hard rings and swirls across the first gloss sky.
+  const soft = (x: number, y: number, rx: number, ry: number, color: string, alpha: number, core = 0.35) => {
+    g.save(); g.translate(x, y); g.scale(1, Math.max(0.05, ry / rx));
+    const grad = g.createRadialGradient(0, 0, 1, 0, 0, rx);
+    // Fade to the cloud's own colour at zero alpha, through a smooth
+    // curve: fading to transparent BLACK greyed every edge, and one
+    // hard stop at the core left a visible ring the lens then
+    // sharpened into pixels.
+    const m = color.match(/[\d.]+/g)?.map(Number) ?? [255, 255, 255, 1];
+    const at = (f: number) => `rgba(${m[0] ?? 255},${m[1] ?? 255},${m[2] ?? 255},${((m[3] ?? 1) * f).toFixed(3)})`;
+    grad.addColorStop(0, at(1));
+    grad.addColorStop(Math.min(0.9, core), at(0.88));
+    grad.addColorStop(Math.min(0.96, core + (1 - core) * 0.45), at(0.42));
+    grad.addColorStop(Math.min(0.99, core + (1 - core) * 0.78), at(0.12));
+    grad.addColorStop(1, at(0));
+    g.globalAlpha = alpha; g.fillStyle = grad;
+    g.beginPath(); g.arc(0, 0, rx, 0, Math.PI * 2); g.fill(); g.restore();
+  };
+  // High cirrus first: long, thin, barely there
+  for (let i = 0; i < 20; i++) {
+    const y = 26 + rand() * 110;
+    const x = rand() * 1024, w = 90 + rand() * 260;
+    const thin = 4 + rand() * 8;
+    const a = pal.cloudAlpha * (0.12 + rand() * 0.16);
+    for (const ox of [-1024, 0, 1024]) soft(x + ox, y, w, thin, pal.cloudLit, a, 0.08);
+  }
+  // Cumulus: clusters of soft puffs, shade under, light on top, squashed
+  // and hazed as they approach the equator at y=256. Fewer than the first
+  // gloss sky carried — thirty-eight of them at that alpha was not a
+  // sunny day with clouds, it was overcast with lumps, and the Day
+  // preset is the one place the player asks for sun by name.
+  for (let i = 0; i < 21; i++) {
+    const t = rand();
+    const y = 58 + Math.pow(t, 1.35) * 182; // 58..240, denser low
+    const near = Math.max(0, Math.min(1, (y - 58) / 182));
+    const x = rand() * 1024;
+    const w = (46 + rand() * 130) * (1 + near * 0.7);
+    const h = (13 + rand() * 22) * (1 - near * 0.55);
+    const alpha = pal.cloudAlpha * (0.5 + rand() * 0.5) * (1 - near * 0.42);
+    // Puffs are decided before the wrap copies, so a cloud crossing the
+    // seam is the same cloud on both sides of it
+    const puffs = Array.from({ length: 9 + Math.floor(rand() * 9) }, () => ({
+      dx: (rand() - 0.5) * w, dy: (rand() - 0.5) * h * 0.8,
+      pr: w * (0.14 + rand() * 0.2), ph: h * (0.55 + rand() * 0.6),
+    }));
+    for (const ox of [-1024, 0, 1024]) {
+      for (const puff of puffs) {
+        const px = x + ox + puff.dx;
+        const py = y + puff.dy;
+        const pr = puff.pr;
+        const ph = puff.ph;
+        // Belly first, offset down; then the lit body over it, both
+        // fading to nothing at their own edges
+        soft(px, py + ph * 0.42, pr, ph * 0.72, pal.cloudShade, alpha * 0.42, 0.1);
+        soft(px, py - ph * 0.2, pr, ph, pal.cloudLit, alpha, 0.16);
+      }
+    }
+  }
+  g.globalAlpha = 1;
+  return c;
+}
+
+const DAY_SKY: SkyPalette = {
+  stops: [
+    [0, "#1f4f96"], [0.16, "#3568b2"], [0.32, "#6190c6"], [0.43, "#9db8d2"],
+    [0.485, "#bfcfe0"], [0.5, "#c6d2de"], [0.54, "#a9b2ba"], [0.72, "#7e868e"], [1, "#565d64"],
+  ],
+  cloudLit: "rgba(252,253,255,0.95)", cloudShade: "rgba(146,162,186,0.8)", cloudAlpha: 0.82,
+};
+const DUSK_SKY: SkyPalette = {
+  stops: [
+    [0, "#101736"], [0.18, "#1f2952"], [0.34, "#3c3c6e"], [0.43, "#6a4c72"],
+    [0.478, "#b06a64"], [0.5, "#d98a5e"], [0.53, "#6a5560"], [0.72, "#3a3644"], [1, "#23222c"],
+  ],
+  cloudLit: "rgba(238,176,150,0.8)", cloudShade: "rgba(52,48,86,0.9)", cloudAlpha: 0.7,
+};
+const NIGHT_SKY: SkyPalette = {
+  stops: [
+    [0, "#04060f"], [0.2, "#080e22"], [0.38, "#101831"], [0.47, "#1c2340"],
+    [0.5, "#272c46"], [0.54, "#1a1c2a"], [1, "#101118"],
+  ],
+  cloudLit: "rgba(70,82,112,0.5)", cloudShade: "rgba(10,13,26,0.8)", cloudAlpha: 0.34,
+};
+
+const skyCache = new Map<string, THREE.CanvasTexture>();
+export function skyTexture(mode: LightMode): THREE.CanvasTexture {
+  const hit = skyCache.get(mode);
+  if (hit) return hit;
+  const tex = toTexture(paintSky(mode === "dusk" ? DUSK_SKY : DAY_SKY), false);
+  tex.wrapS = THREE.RepeatWrapping;
+  skyCache.set(mode, tex);
+  return tex;
 }
 
 /** Continuous sky for Live time: night, dawn/dusk and day palettes blended
- * by the sun's actual elevation, cached by whole degree. */
+ * by the sun's actual elevation, cached by whole degree. The cloud field
+ * is seeded, so the same clouds take the colour of the hour. */
 const liveSkyCache = new Map<number, THREE.CanvasTexture>();
 export function liveSkyTexture(elevationDeg: number): THREE.CanvasTexture {
   const key = Math.round(Math.max(-18, Math.min(45, elevationDeg)));
   const hit = liveSkyCache.get(key);
   if (hit) return hit;
-  const stops = [0, 0.42, 0.62, 0.76, 0.86, 0.93, 1];
-  const night = ["#050814", "#0a1026", "#121a38", "#1a213f", "#232743", "#1c1e2b", "#12131b"];
-  const dawn = ["#141c40", "#27305e", "#4a4678", "#8a5a70", "#d98a5e", "#5a4655", "#2a2833"];
-  const day = ["#3d6fb4", "#6f9fd0", "#9dbfdd", "#b8cfe4", "#d8e2ea", "#b4bcc2", "#9aa3ab"];
-  const mix = (a: string, b: string, t: number) => {
-    const pa = [1, 3, 5].map((i) => parseInt(a.slice(i, i + 2), 16));
-    const pb = [1, 3, 5].map((i) => parseInt(b.slice(i, i + 2), 16));
-    return `rgb(${pa.map((v, i) => Math.round(v + ((pb[i] ?? v) - v) * t)).join(",")})`;
+  const rgb = (hex: string): [number, number, number] => {
+    if (hex.startsWith("rgba")) {
+      const n = hex.match(/[\d.]+/g)?.map(Number) ?? [0, 0, 0];
+      return [n[0] ?? 0, n[1] ?? 0, n[2] ?? 0];
+    }
+    return [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
   };
-  const [c, g] = canvas(32, 512);
-  const grad = g.createLinearGradient(0, 0, 0, 512);
-  stops.forEach((at, i) => {
-    const color = key < 0
-      ? mix(night[i] ?? "#111111", dawn[i] ?? "#333333", Math.max(0, Math.min(1, (key + 12) / 12)))
-      : mix(dawn[i] ?? "#333333", day[i] ?? "#88aacc", Math.max(0, Math.min(1, key / 14)));
-    grad.addColorStop(at, color);
+  const mix = (a: string, b: string, t: number, alpha = 1) => {
+    const pa = rgb(a), pb = rgb(b);
+    const c = pa.map((v, i) => Math.round(v + ((pb[i] ?? v) - v) * t));
+    return `rgba(${c.join(",")},${alpha})`;
+  };
+  const blend = (a: SkyPalette, b: SkyPalette, t: number): SkyPalette => ({
+    // Both palettes carry their haze on the equator; sample each at the
+    // union of stops by nearest stop so the horizon never drifts.
+    stops: [0, 0.16, 0.32, 0.43, 0.482, 0.5, 0.54, 0.72, 1].map((at) => {
+      const near = (pal: SkyPalette) =>
+        pal.stops.reduce((best, stop) => Math.abs(stop[0] - at) < Math.abs(best[0] - at) ? stop : best)[1];
+      return [at, mix(near(a), near(b), t)] as [number, string];
+    }),
+    cloudLit: mix(a.cloudLit, b.cloudLit, t, 0.9),
+    cloudShade: mix(a.cloudShade, b.cloudShade, t, 0.88),
+    cloudAlpha: a.cloudAlpha + (b.cloudAlpha - a.cloudAlpha) * t,
   });
-  g.fillStyle = grad;
-  g.fillRect(0, 0, 32, 512);
-  const tex = toTexture(c, false);
-  if (liveSkyCache.size > 24) { for (const t of liveSkyCache.values()) t.dispose(); liveSkyCache.clear(); }
+  const pal = key < 0
+    ? blend(NIGHT_SKY, DUSK_SKY, Math.max(0, Math.min(1, (key + 12) / 12)))
+    : blend(DUSK_SKY, DAY_SKY, Math.max(0, Math.min(1, key / 14)));
+  const tex = toTexture(paintSky(pal), false);
+  tex.wrapS = THREE.RepeatWrapping;
+  // A desktop sky is 2048 texels wide now; four hours of it is plenty
+  // and the oldest goes first, never ten skies sitting on the GPU.
+  while (liveSkyCache.size >= 4) {
+    const oldest = liveSkyCache.keys().next().value;
+    if (oldest == null) break;
+    liveSkyCache.get(oldest)?.dispose(); liveSkyCache.delete(oldest);
+  }
   liveSkyCache.set(key, tex);
   return tex;
 }
@@ -2625,7 +3312,7 @@ const clothCache = new Map<string, THREE.CanvasTexture>();
 export function clothingTexture(kind: "jacket" | "denim" | "hair" | "knit"): THREE.CanvasTexture {
   const hit = clothCache.get(kind);
   if (hit) return hit;
-  const [c, g] = canvas(256, 256);
+  const [c, g] = hiCanvas(256, 256);
   const rand = rng(kind.length * 7919 + 31);
   g.fillStyle = "#f2f2f2";
   g.fillRect(0, 0, 256, 256);
@@ -2634,7 +3321,7 @@ export function clothingTexture(kind: "jacket" | "denim" | "hair" | "knit"): THR
     for (let i = 0; i < 700; i++) {
       const x = rand() * 256;
       const light = rand();
-      g.strokeStyle = light > 0.9 ? "rgba(255,246,232,0.42)" : `rgba(20,16,12,${0.09 + rand() * 0.24})`;
+      g.strokeStyle = light > 0.9 ? "rgba(255,246,232,0.26)" : `rgba(20,16,12,${0.05 + rand() * 0.13})`;
       g.lineWidth = 0.55 + rand() * 0.9;
       g.beginPath();
       g.moveTo(x, -6);
@@ -2642,8 +3329,9 @@ export function clothingTexture(kind: "jacket" | "denim" | "hair" | "knit"): THR
       g.stroke();
     }
     const sheen = g.createLinearGradient(0, 0, 0, 256);
-    sheen.addColorStop(0, "rgba(255,255,255,0.18)");
-    sheen.addColorStop(0.35, "rgba(255,255,255,0)");
+    sheen.addColorStop(0, "rgba(255,255,255,0.22)");
+    sheen.addColorStop(0.2, "rgba(255,244,226,0.3)");
+    sheen.addColorStop(0.38, "rgba(255,255,255,0)");
     sheen.addColorStop(1, "rgba(0,0,0,0.2)");
     g.fillStyle = sheen;
     g.fillRect(0, 0, 256, 256);
@@ -2687,14 +3375,16 @@ export function clothingTexture(kind: "jacket" | "denim" | "hair" | "knit"): THR
     // A coat or a knit: woven grain, soft vertical folds with a lit edge
     // and a shadow edge, panel seams, and the shading that gathers at the
     // waist and hem. Flat colour was the mannequin; this is the cloth.
-    for (let y = 0; y < 256; y += 2) {
-      g.fillStyle = (y / 2) % 2 ? "rgba(255,255,255,0.07)" : "rgba(0,0,0,0.07)";
+    // Woven grain at thread scale, not corduroy: the 2 px stripes at
+    // full strength ribbed every jacket in the city
+    for (let y = 0; y < 256; y += 3) {
+      g.fillStyle = (y / 3) % 2 ? "rgba(255,255,255,0.028)" : "rgba(0,0,0,0.028)";
       g.fillRect(0, y, 256, 1);
     }
     if (kind === "knit") {
-      g.strokeStyle = "rgba(0,0,0,0.13)";
-      g.lineWidth = 1.4;
-      for (let x = 0; x < 256; x += 7) {
+      g.strokeStyle = "rgba(0,0,0,0.075)";
+      g.lineWidth = 2.2;
+      for (let x = 0; x < 256; x += 10) {
         g.beginPath(); g.moveTo(x, 0); g.lineTo(x, 256); g.stroke();
       }
     }
@@ -2707,8 +3397,8 @@ export function clothingTexture(kind: "jacket" | "denim" | "hair" | "knit"): THR
       const w = 18 + rand() * 34;
       const fold = g.createLinearGradient(x, 0, x + w, 0);
       fold.addColorStop(0, "rgba(0,0,0,0)");
-      fold.addColorStop(0.46, `rgba(0,0,0,${0.045 + rand() * 0.075})`);
-      fold.addColorStop(0.62, "rgba(255,255,255,0.07)");
+      fold.addColorStop(0.46, `rgba(0,0,0,${0.1 + rand() * 0.13})`);
+      fold.addColorStop(0.62, "rgba(255,255,255,0.13)");
       fold.addColorStop(1, "rgba(0,0,0,0)");
       g.fillStyle = fold;
       g.fillRect(x, 0, w, 256);
@@ -2722,7 +3412,7 @@ export function clothingTexture(kind: "jacket" | "denim" | "hair" | "knit"): THR
       g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
     }
     // Creases that break horizontally, and cloth darkening downward
-    g.strokeStyle = "rgba(0,0,0,0.085)";
+    g.strokeStyle = "rgba(0,0,0,0.15)";
     for (let i = 0; i < 14; i++) {
       const y = 30 + rand() * 200;
       g.lineWidth = 1 + rand() * 1.6;
@@ -2734,7 +3424,7 @@ export function clothingTexture(kind: "jacket" | "denim" | "hair" | "knit"): THR
     const drape = g.createLinearGradient(0, 0, 0, 256);
     drape.addColorStop(0, "rgba(255,255,255,0.08)");
     drape.addColorStop(0.55, "rgba(0,0,0,0)");
-    drape.addColorStop(1, "rgba(0,0,0,0.19)");
+    drape.addColorStop(1, "rgba(0,0,0,0.27)");
     g.fillStyle = drape;
     g.fillRect(0, 0, 256, 256);
   }
@@ -2742,6 +3432,33 @@ export function clothingTexture(kind: "jacket" | "denim" | "hair" | "knit"): THR
   const tex = toTexture(c);
   clothCache.set(kind, tex);
   return tex;
+}
+
+/** Fur, near white so the coat colour tints it: thousands of short
+ * strokes running one way, a paler undercoat showing through, and for
+ * tabbies the soft bands a bodega cat is actually wearing. Flat colour
+ * on a sphere is a plush toy; strokes with a direction read as an animal. */
+const furCache = new Map<string, THREE.CanvasTexture>();
+export function furTexture(tabby = false): THREE.CanvasTexture {
+  const key = tabby ? "tabby" : "plain";
+  const hit = furCache.get(key);
+  if (hit) return hit;
+  const [c, g] = canvas(256, 256);
+  const rand = rng(tabby ? 8811 : 5513);
+  g.fillStyle = "#f4f1ec"; g.fillRect(0, 0, 256, 256);
+  if (tabby) for (let i = 0; i < 9; i++) {
+    const x = i * 30 + rand() * 10;
+    const band = g.createLinearGradient(x, 0, x + 18, 0);
+    band.addColorStop(0, "rgba(40,30,22,0)"); band.addColorStop(0.5, "rgba(40,30,22,0.34)");
+    band.addColorStop(1, "rgba(40,30,22,0)"); g.fillStyle = band; g.fillRect(x, 0, 18, 256);
+  }
+  for (let i = 0; i < 2600; i++) {
+    const x = rand() * 256, y = rand() * 256, l = 5 + rand() * 11;
+    g.strokeStyle = rand() < 0.42 ? `rgba(255,252,246,${0.12 + rand() * 0.25})` : `rgba(34,26,20,${0.07 + rand() * 0.16})`;
+    g.lineWidth = 0.7 + rand() * 0.8;
+    g.beginPath(); g.moveTo(x, y); g.lineTo(x + (rand() - 0.5) * 4, y + l); g.stroke();
+  }
+  const tex = toTexture(c); furCache.set(key, tex); return tex;
 }
 
 /** Metallic paint: flake, a clearcoat sheen and road film low down, near
@@ -2758,8 +3475,8 @@ export function carPaintTexture(): THREE.CanvasTexture {
   base.addColorStop(1, "#8f939c");
   g.fillStyle = base;
   g.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 2600; i++) {
-    g.fillStyle = rand() < 0.5 ? "rgba(255,255,255,0.55)" : "rgba(70,76,88,0.3)";
+  for (let i = 0; i < 900; i++) {
+    g.fillStyle = rand() < 0.5 ? "rgba(255,255,255,0.22)" : "rgba(70,76,88,0.1)";
     g.fillRect(rand() * 256, rand() * 256, 1.3, 1.3);
   }
   // The long reflection a city street lays along a flank
@@ -2899,100 +3616,294 @@ export function streetViewTexture(light: EntranceLight = "day"): THREE.CanvasTex
   const cached = streetViewTex.get(light);
   if (cached) return cached;
   const pal = STREET_VIEW_PALETTES[light];
-  const [c, g] = canvas(512, 640);
+  // Painted from the city's own materials, not flat shapes. The old
+  // backdrop was rectangles with a window grid, a green blob and a
+  // yellow box, and it showed: the subway tile around it and the wine
+  // store in front of it both looked more real than the street. Now the
+  // buildings across are the same brick, limestone and storefront
+  // canvases the streamed city wears (already cached, so this costs a
+  // composite, not new textures), the ground is the real sidewalk and
+  // asphalt laid in perspective, and the cab, tree and lamp are drawn
+  // at the detail the doorway shows them.
+  const W = 1024, H = 1024;
+  const [c, g] = canvas(W, H);
   const rand = rng(4711);
-  const sky = g.createLinearGradient(0, 0, 0, 380);
-  sky.addColorStop(0, pal.sky[0]);
-  sky.addColorStop(0.65, pal.sky[1]);
-  sky.addColorStop(1, pal.sky[2]);
-  g.fillStyle = sky;
-  g.fillRect(0, 0, 512, 640);
+  const mode: LightMode = light === "day" ? "day" : "dusk";
+  const sky = g.createLinearGradient(0, 0, 0, 660);
+  sky.addColorStop(0, pal.sky[0]); sky.addColorStop(0.65, pal.sky[1]); sky.addColorStop(1, pal.sky[2]);
+  g.fillStyle = sky; g.fillRect(0, 0, W, H);
   if (light === "night") {
-    g.fillStyle = "rgba(230,238,255,0.8)";
-    for (let i = 0; i < 60; i++) g.fillRect(rand() * 512, rand() * 150, 2, 2);
+    g.fillStyle = "rgba(230,238,255,0.7)";
+    for (let i = 0; i < 70; i++) g.fillRect(rand() * W, rand() * 220, 2, 2);
   }
-  // The far side of the street: brick and limestone fronts, lit windows.
-  const fronts: [number, number, number][] = [
-    [-10, 90, 150], [132, 46, 128], [252, 118, 142], [386, 64, 140],
+  const img = (t: THREE.Texture | null | undefined) => t?.image as HTMLCanvasElement | undefined;
+  const tile = (src: HTMLCanvasElement | undefined, x: number, y: number, w: number, h: number, tw: number) => {
+    if (!src) return;
+    const th = tw * (src.height / Math.max(1, src.width));
+    g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip();
+    for (let yy = y + h - th; yy > y - th; yy -= th)
+      for (let xx = x; xx < x + w; xx += tw) g.drawImage(src, xx, yy, tw, th);
+    g.restore();
+  };
+  const wash = (x: number, y: number, w: number, h: number, color: string) => {
+    g.fillStyle = color; g.fillRect(x, y, w, h);
+  };
+  const hourWash = light === "day" ? "rgba(255,244,220,0.05)"
+    : light === "dusk" ? "rgba(38,34,72,0.42)" : "rgba(8,12,30,0.62)";
+  // Towers behind the block, eaten by haze
+  for (const [x, top, w, id] of [[60, 40, 190, "glass-silver"], [430, 8, 220, "deco"], [790, 70, 180, "glass-dark"]] as [number, number, number, string][]) {
+    tile(img(facadeMaterial(id, mode).map), x, top, w, 640 - top, w);
+    wash(x, top, w, 640 - top, light === "day" ? "rgba(188,205,220,0.58)" : light === "dusk" ? "rgba(70,62,96,0.62)" : "rgba(16,22,44,0.72)");
+    const em = img(facadeMaterial(id, mode).emissiveMap);
+    if (em && light !== "day") { g.globalCompositeOperation = "lighter"; g.globalAlpha = 0.7; tile(em, x, top, w, 640 - top, w); g.globalAlpha = 1; g.globalCompositeOperation = "source-over"; }
+  }
+  // The far side of the street
+  const fronts: [number, number, number, string, string][] = [
+    [-30, 210, 290, "brick-brown", "deli"],
+    [250, 120, 270, "limestone", "lobby"],
+    [510, 250, 260, "brick-red", "restaurant"],
+    [760, 160, 300, "brick-buff", "retail"],
   ];
-  fronts.forEach(([x, top, w], fi) => {
-    g.fillStyle = shade(pal.fronts[fi] as string, pal.frontShade);
-    g.fillRect(x, top, w, 430 - top);
-    g.fillStyle = "rgba(0,0,0,0.22)";
-    g.fillRect(x, top, w, 10);
-    for (let wy = top + 26; wy < 400; wy += 42)
-      for (let wx = x + 14; wx < x + w - 18; wx += 34) {
-        g.fillStyle = rand() < pal.litRatio ? "#ffd98a" : pal.darkWindow;
-        g.fillRect(wx, wy, 18, 27);
-        g.fillStyle = "rgba(255,255,255,0.25)";
-        g.fillRect(wx, wy, 18, 4);
-      }
-    // Awnings and shop glass at the far sidewalk: daylight reflection
-    // by day, the lit interior spilling out after dark.
-    g.fillStyle = ["#2f5a3a", "#6e2230", "#24507f", "#39424a"][Math.floor(rand() * 4)] as string;
-    g.fillRect(x + 6, 398, w - 12, 16);
-    g.fillStyle = pal.shopGlass;
-    g.fillRect(x + 10, 416, w - 20, 30);
-    if (light !== "day") {
-      g.fillStyle = "rgba(60,40,20,0.55)";
-      for (let mx = x + 26; mx < x + w - 16; mx += 30) g.fillRect(mx, 416, 4, 30);
+  const base = 648, shopTop = 528;
+  fronts.forEach(([x, top, w, facade, shop], fi) => {
+    const mat = facadeMaterial(facade, mode);
+    tile(img(mat.map), x, top, w, shopTop - top, w * 1.15);
+    wash(x, top, w, shopTop - top, hourWash);
+    // Sun side and shade side, so a front is a volume, not wallpaper
+    const side = g.createLinearGradient(x, 0, x + w, 0);
+    side.addColorStop(0, "rgba(20,16,14,0.34)"); side.addColorStop(0.14, "rgba(0,0,0,0)");
+    side.addColorStop(0.82, "rgba(0,0,0,0)"); side.addColorStop(1, light === "day" ? "rgba(255,240,210,0.14)" : "rgba(0,0,0,0.2)");
+    g.fillStyle = side; g.fillRect(x, top, w, shopTop - top);
+    const em = img(mat.emissiveMap);
+    if (em && light !== "day") { g.globalCompositeOperation = "lighter"; tile(em, x, top, w, shopTop - top, w * 1.15); g.globalCompositeOperation = "source-over"; }
+    // Cornice, parapet shadow, a water tower on one roof
+    g.fillStyle = light === "day" ? "rgba(52,44,38,0.92)" : "rgba(18,16,24,0.95)";
+    g.fillRect(x - 6, top - 14, w + 12, 16);
+    g.fillStyle = "rgba(0,0,0,0.35)"; g.fillRect(x, top + 2, w, 14);
+    g.fillStyle = "rgba(255,248,235,0.28)"; g.fillRect(x - 6, top - 14, w + 12, 4);
+    if (fi === 2) {
+      g.strokeStyle = "rgba(40,30,24,0.9)"; g.lineWidth = 5;
+      for (const lx of [x + 70, x + 105, x + 150, x + 185]) { g.beginPath(); g.moveTo(lx, top - 12); g.lineTo(x + 128 + (lx - x - 128) * 0.55, top - 78); g.stroke(); }
+      g.fillStyle = light === "day" ? "#6e5138" : "#2c2320";
+      g.beginPath(); g.ellipse(x + 128, top - 82, 52, 14, 0, 0, Math.PI * 2); g.fill();
+      g.fillRect(x + 76, top - 158, 104, 78);
+      g.beginPath(); g.moveTo(x + 70, top - 158); g.lineTo(x + 128, top - 196); g.lineTo(x + 186, top - 158); g.closePath(); g.fill();
+      g.strokeStyle = "rgba(30,22,16,0.55)"; g.lineWidth = 3;
+      for (let i = 0; i < 5; i++) { g.beginPath(); g.moveTo(x + 76, top - 150 + i * 17); g.lineTo(x + 180, top - 150 + i * 17); g.stroke(); }
     }
+    // A fire escape on the brick fronts
+    if (fi === 0 || fi === 3) {
+      const fx = x + w * 0.3, fw = w * 0.42;
+      g.strokeStyle = "rgba(22,22,26,0.88)"; g.lineWidth = 4;
+      for (let y = top + 92; y < shopTop - 30; y += 88) {
+        g.fillStyle = "rgba(22,22,26,0.9)"; g.fillRect(fx - 8, y, fw + 16, 7);
+        g.lineWidth = 3;
+        for (let bx = fx - 6; bx < fx + fw + 8; bx += 13) { g.beginPath(); g.moveTo(bx, y - 34); g.lineTo(bx, y); g.stroke(); }
+        g.beginPath(); g.moveTo(fx - 8, y - 34); g.lineTo(fx + fw + 8, y - 34); g.stroke();
+        g.lineWidth = 5;
+        g.beginPath(); g.moveTo(fx + 12, y); g.lineTo(fx + fw - 20, y + 82); g.stroke();
+        g.lineWidth = 2.5;
+        for (let st = 1; st < 7; st++) {
+          const t = st / 7, sx = fx + 12 + (fw - 32) * t, sy = y + 82 * t;
+          g.beginPath(); g.moveTo(sx - 12, sy); g.lineTo(sx + 12, sy); g.stroke();
+        }
+      }
+    }
+    // Shopfronts at the far sidewalk
+    const sm = storefrontMaterial(shop, mode);
+    tile(img(sm.map), x, shopTop, w, base - shopTop, w * 1.5);
+    wash(x, shopTop, w, base - shopTop, light === "day" ? "rgba(30,26,22,0.12)" : "rgba(10,10,22,0.3)");
+    const sem = img(sm.emissiveMap);
+    if (sem && light !== "day") { g.globalCompositeOperation = "lighter"; tile(sem, x, shopTop, w, base - shopTop, w * 1.5); g.globalCompositeOperation = "source-over"; }
+    g.fillStyle = "rgba(0,0,0,0.4)"; g.fillRect(x + w - 5, top, 7, base - top);
   });
-  // A street tree and a lamp, the two things every block has.
-  g.fillStyle = pal.trunk;
-  g.fillRect(438, 330, 9, 150);
-  for (let i = 0; i < 26; i++) {
-    g.fillStyle = i % 2 ? pal.tree[0] : pal.tree[1];
-    g.beginPath();
-    g.arc(442 + (rand() - 0.5) * 110, 285 + (rand() - 0.5) * 90, 26 + rand() * 30, 0, Math.PI * 2);
-    g.fill();
-  }
-  g.fillStyle = "#2c3138";
-  g.fillRect(64, 250, 6, 230);
-  g.fillRect(64, 244, 44, 6);
-  if (pal.lampGlow > 0) {
-    const halo = g.createRadialGradient(112, 256, 4, 112, 256, 95);
-    halo.addColorStop(0, `rgba(255,220,150,${0.75 * pal.lampGlow})`);
-    halo.addColorStop(1, "rgba(255,220,150,0)");
-    g.fillStyle = halo;
-    g.beginPath();
-    g.arc(112, 256, 95, 0, Math.PI * 2);
-    g.fill();
-  }
-  g.fillStyle = "#ffe9b0";
-  g.beginPath();
-  g.arc(112, 256, 10, 0, Math.PI * 2);
-  g.fill();
-  // Sidewalk, curb, asphalt and a crosswalk stripe in the foreground.
-  g.fillStyle = pal.sidewalk;
-  g.fillRect(0, 446, 512, 92);
-  if (pal.lampGlow > 0) {
-    const pool = g.createRadialGradient(112, 500, 8, 112, 500, 150);
-    pool.addColorStop(0, `rgba(255,214,140,${0.4 * pal.lampGlow})`);
-    pool.addColorStop(1, "rgba(255,214,140,0)");
-    g.fillStyle = pool;
-    g.fillRect(0, 446, 512, 92);
-  }
-  g.strokeStyle = "rgba(70,66,60,0.55)";
-  g.lineWidth = 3;
-  for (const y of [478, 510]) { g.beginPath(); g.moveTo(0, y); g.lineTo(512, y); g.stroke(); }
-  for (let x = 40; x < 512; x += 118) { g.beginPath(); g.moveTo(x, 446); g.lineTo(x - 26, 538); g.stroke(); }
-  g.fillStyle = pal.curb;
-  g.fillRect(0, 538, 512, 14);
-  g.fillStyle = pal.asphalt;
-  g.fillRect(0, 552, 512, 88);
+  // Ground in perspective: the real textures, strip by strip, each
+  // strip wider and taller as it comes toward the doorway
+  const ground = (src: HTMLCanvasElement | undefined, y0: number, y1: number, spread: number, tint: string) => {
+    if (!src) { wash(0, y0, W, y1 - y0, tint); return; }
+    const strips = 26;
+    for (let i = 0; i < strips; i++) {
+      const t = i / strips, t2 = (i + 1) / strips;
+      const y = y0 + (y1 - y0) * Math.pow(t, 1.6);
+      const yNext = y0 + (y1 - y0) * Math.pow(t2, 1.6);
+      const w = W * (1 + spread * t);
+      g.drawImage(src, 0, (i % 8) * (src.height / 8), src.width, src.height / 8,
+        (W - w) / 2, y, w, Math.max(2, yNext - y + 1));
+    }
+    wash(0, y0, W, y1 - y0, tint);
+  };
+  const groundTint = light === "day" ? "rgba(255,242,218,0.06)"
+    : light === "dusk" ? "rgba(30,28,62,0.46)" : "rgba(6,9,24,0.66)";
+  const walkTex = img(sidewalkTexture());
+  ground(walkTex, base, 716, 0.25, groundTint);
+  g.fillStyle = pal.curb; g.fillRect(0, 712, W, 10);
+  ground(img(asphaltTexture()), 720, 908, 0.8, groundTint);
+  // Worn lane paint and a crosswalk coming at the viewer
   g.fillStyle = pal.stripe;
-  for (let x = 18; x < 512; x += 92) g.fillRect(x, 578, 54, 15);
-  // A parked cab's roofline at the curb, out of focus by flatness.
-  g.fillStyle = pal.cab;
-  g.fillRect(300, 500, 150, 34);
-  g.fillRect(330, 478, 86, 26);
-  g.fillStyle = "#22384a";
-  g.fillRect(340, 484, 66, 16);
-  const tex = toTexture(c);
+  for (let x = -40; x < W + 60; x += 150) {
+    g.save(); g.translate(x, 806); g.transform(1, 0, (x - W / 2) / W * 0.5, 1, 0, 0);
+    g.globalAlpha = 0.75; g.fillRect(0, 0, 86, 9); g.restore();
+  }
+  g.globalAlpha = 1;
+  for (let i = 0; i < 6; i++) {
+    const x = 40 + i * 172;
+    g.fillStyle = pal.stripe; g.globalAlpha = 0.55;
+    g.beginPath();
+    g.moveTo(x, 908); g.lineTo(x + 96, 908);
+    g.lineTo(x + 96 + (x - W / 2) * 0.12, 856); g.lineTo(x + (x - W / 2) * 0.12, 856);
+    g.closePath(); g.fill();
+  }
+  g.globalAlpha = 1;
+  g.fillStyle = pal.curb; g.fillRect(0, 904, W, 16);
+  ground(walkTex, 918, H, 0.7, groundTint);
+  // The building's own shadow across the street by day; lamp pools after
+  if (light === "day") {
+    g.fillStyle = "rgba(34,40,58,0.3)";
+    g.beginPath(); g.moveTo(0, 648); g.lineTo(560, 648); g.lineTo(300, 1024); g.lineTo(0, 1024); g.closePath(); g.fill();
+    g.fillStyle = "rgba(34,40,58,0.16)";
+    g.beginPath(); g.moveTo(560, 648); g.lineTo(700, 648); g.lineTo(470, 1024); g.lineTo(300, 1024); g.closePath(); g.fill();
+  }
+  // A cab at the far curb, drawn as a car: haunches, glasshouse,
+  // checker, wheels with hubs, contact shadow
+  {
+    const cx = 585, cy = 742, s = 1;
+    g.fillStyle = "rgba(8,8,12,0.5)";
+    g.beginPath(); g.ellipse(cx + 165 * s, cy + 66 * s, 205 * s, 20 * s, 0, 0, Math.PI * 2); g.fill();
+    const paint = g.createLinearGradient(0, cy - 60, 0, cy + 64);
+    paint.addColorStop(0, light === "day" ? "#f6c53a" : pal.cab);
+    paint.addColorStop(0.55, pal.cab); paint.addColorStop(1, light === "day" ? "#a8740c" : "#5e4a14");
+    g.fillStyle = paint;
+    g.beginPath();
+    g.moveTo(cx, cy + 48);
+    g.quadraticCurveTo(cx - 8, cy + 6, cx + 26, cy - 2);
+    g.quadraticCurveTo(cx + 90, cy - 14, cx + 128, cy - 16);
+    g.quadraticCurveTo(cx + 158, cy - 62, cx + 205, cy - 68);
+    g.lineTo(cx + 278, cy - 68);
+    g.quadraticCurveTo(cx + 330, cy - 64, cx + 356, cy - 18);
+    g.quadraticCurveTo(cx + 372, cy - 10, cx + 374, cy + 14);
+    g.quadraticCurveTo(cx + 376, cy + 46, cx + 356, cy + 52);
+    g.lineTo(cx + 330, cy + 56); g.arc(cx + 292, cy + 56, 40, 0, Math.PI, true);
+    g.lineTo(cx + 112, cy + 56); g.arc(cx + 74, cy + 56, 40, 0, Math.PI, true);
+    g.closePath(); g.fill();
+    // Glasshouse with pillars and a cabin in it
+    g.fillStyle = light === "day" ? "#2a3a4c" : "#182233";
+    g.beginPath();
+    g.moveTo(cx + 142, cy - 18); g.quadraticCurveTo(cx + 168, cy - 58, cx + 208, cy - 62);
+    g.lineTo(cx + 272, cy - 62); g.quadraticCurveTo(cx + 316, cy - 58, cx + 340, cy - 18);
+    g.closePath(); g.fill();
+    g.fillStyle = "rgba(205,228,250,0.4)";
+    g.beginPath(); g.moveTo(cx + 180, cy - 18); g.lineTo(cx + 232, cy - 62); g.lineTo(cx + 268, cy - 62); g.lineTo(cx + 218, cy - 18); g.closePath(); g.fill();
+    g.fillStyle = "rgba(10,13,20,0.85)";
+    for (const hx of [cx + 196, cx + 262]) { g.beginPath(); g.roundRect(hx, cy - 44, 30, 28, 8); g.fill(); }
+    g.fillStyle = pal.cab;
+    g.fillRect(cx + 232, cy - 64, 12, 48); g.fillRect(cx + 306, cy - 58, 9, 42);
+    // Roof sign, checker, seams, handles, lights, bumpers
+    g.fillStyle = "#1c1e23"; g.fillRect(cx + 218, cy - 78, 58, 10);
+    g.fillStyle = light === "day" ? "#f2ead2" : "#ffe2a0"; g.fillRect(cx + 210, cy - 98, 74, 22);
+    g.fillStyle = "#1c1e23"; g.font = "800 15px system-ui, sans-serif"; g.textAlign = "center";
+    g.fillText("TAXI", cx + 247, cy - 82);
+    for (let i = 0; i < 22; i++) {
+      g.fillStyle = i % 2 ? "#17181c" : "rgba(245,245,240,0.92)";
+      g.fillRect(cx + 22 + i * 15.5, cy + 22, 15.5, 11);
+      g.fillStyle = i % 2 ? "rgba(245,245,240,0.92)" : "#17181c";
+      g.fillRect(cx + 22 + i * 15.5, cy + 33, 15.5, 11);
+    }
+    g.strokeStyle = "rgba(60,42,8,0.65)"; g.lineWidth = 3;
+    for (const dx of [cx + 140, cx + 238, cx + 330]) { g.beginPath(); g.moveTo(dx, cy - 14); g.lineTo(dx - 4, cy + 54); g.stroke(); }
+    g.fillStyle = "rgba(40,30,10,0.8)";
+    for (const dx of [cx + 205, cx + 300]) g.fillRect(dx, cy + 2, 26, 6);
+    g.fillStyle = "#17181c"; g.beginPath(); g.arc(cx + 190, cy + 8, 17, 0, Math.PI * 2); g.fill();
+    g.fillStyle = "#f4e8c8"; g.font = "800 11px system-ui, sans-serif"; g.fillText("NYC", cx + 190, cy + 12);
+    g.fillStyle = light === "day" ? "#e8eef4" : "#ffe9b0";
+    g.beginPath(); g.ellipse(cx + 368, cy + 8, 12, 8, 0.2, 0, Math.PI * 2); g.fill();
+    g.fillStyle = "#c42a24"; g.fillRect(cx + 2, cy + 4, 10, 16);
+    g.fillStyle = "#22242a"; g.fillRect(cx - 4, cy + 40, 30, 15); g.fillRect(cx + 348, cy + 40, 32, 15);
+    for (const wx of [cx + 74, cx + 292]) {
+      g.fillStyle = "#101114"; g.beginPath(); g.arc(wx, cy + 56, 37, 0, Math.PI * 2); g.fill();
+      g.fillStyle = "#3c4046"; g.beginPath(); g.arc(wx, cy + 56, 23, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = "#c7ccd3"; g.lineWidth = 6;
+      for (let k = 0; k < 5; k++) {
+        const a = k / 5 * Math.PI * 2 + 0.4;
+        g.beginPath(); g.moveTo(wx, cy + 56); g.lineTo(wx + Math.cos(a) * 20, cy + 56 + Math.sin(a) * 20); g.stroke();
+      }
+      g.fillStyle = "#22242a"; g.beginPath(); g.arc(wx, cy + 56, 7, 0, Math.PI * 2); g.fill();
+    }
+    if (pal.lampGlow > 0) {
+      const beam = g.createRadialGradient(cx + 380, cy + 10, 4, cx + 380, cy + 10, 150);
+      beam.addColorStop(0, `rgba(255,226,160,${0.55 * pal.lampGlow})`); beam.addColorStop(1, "rgba(255,226,160,0)");
+      g.fillStyle = beam; g.beginPath(); g.arc(cx + 380, cy + 10, 150, 0, Math.PI * 2); g.fill();
+    }
+  }
+  // A street tree in the near ground: trunk, limbs, and a canopy of
+  // small clusters with sky through it, never one green blob
+  {
+    const tx = 878, groundY = 966;
+    g.fillStyle = "rgba(10,10,12,0.35)";
+    g.beginPath(); g.ellipse(tx - 60, groundY + 8, 150, 18, -0.08, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = pal.trunk; g.lineCap = "round";
+    g.lineWidth = 22; g.beginPath(); g.moveTo(tx, groundY); g.quadraticCurveTo(tx - 8, 800, tx + 4, 690); g.stroke();
+    const limbs: [number, number, number][] = [[-130, 540, 11], [-70, 470, 10], [30, 440, 10], [110, 500, 9], [150, 580, 8], [-170, 620, 8]];
+    for (const [dx, ly, lw] of limbs) {
+      g.lineWidth = lw;
+      g.beginPath(); g.moveTo(tx + 4, 700);
+      g.quadraticCurveTo(tx + dx * 0.4, (700 + ly) / 2, tx + dx, ly); g.stroke();
+      g.lineWidth = Math.max(3, lw * 0.45);
+      g.beginPath(); g.moveTo(tx + dx, ly); g.lineTo(tx + dx * 1.35, ly - 60); g.stroke();
+      g.beginPath(); g.moveTo(tx + dx, ly); g.lineTo(tx + dx * 0.8, ly - 84); g.stroke();
+    }
+    for (let i = 0; i < 520; i++) {
+      const a = rand() * Math.PI * 2, r = Math.pow(rand(), 0.55);
+      const x = tx + Math.cos(a) * r * 235, y = 545 + Math.sin(a) * r * 165 - r * 20;
+      const lit = (x - tx) / 235 * 0.5 - (y - 545) / 165 * 0.5;
+      g.fillStyle = lit > 0.25 && light === "day" ? "rgba(96,138,78,0.92)"
+        : rand() < 0.5 ? pal.tree[0] : pal.tree[1];
+      g.globalAlpha = 0.72 + rand() * 0.28;
+      g.beginPath();
+      g.ellipse(x, y, 9 + rand() * 20, 6 + rand() * 13, rand() * 3, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.globalAlpha = 1;
+    // Tree pit and guard
+    g.fillStyle = light === "day" ? "#4c3d2e" : "#241c16"; g.fillRect(tx - 62, groundY - 6, 124, 20);
+    g.strokeStyle = "#22262c"; g.lineWidth = 4;
+    for (let x = tx - 60; x <= tx + 60; x += 20) { g.beginPath(); g.moveTo(x, groundY + 10); g.lineTo(x, groundY - 42); g.stroke(); }
+    g.beginPath(); g.moveTo(tx - 62, groundY - 42); g.lineTo(tx + 62, groundY - 42); g.stroke();
+  }
+  // The lamp, cobra head and all
+  {
+    const lx = 118;
+    g.strokeStyle = "#262b32"; g.lineCap = "round"; g.lineWidth = 11;
+    g.beginPath(); g.moveTo(lx, 978); g.lineTo(lx, 470); g.stroke();
+    g.lineWidth = 8;
+    g.beginPath(); g.moveTo(lx, 478); g.quadraticCurveTo(lx + 30, 420, lx + 128, 408); g.stroke();
+    g.fillStyle = "#1d2127"; g.fillRect(lx - 16, 930, 32, 50);
+    g.beginPath(); g.ellipse(lx + 148, 410, 34, 12, 0, 0, Math.PI * 2); g.fill();
+    if (pal.lampGlow > 0) {
+      const halo = g.createRadialGradient(lx + 148, 420, 4, lx + 148, 420, 210);
+      halo.addColorStop(0, `rgba(255,220,150,${0.8 * pal.lampGlow})`); halo.addColorStop(1, "rgba(255,220,150,0)");
+      g.fillStyle = halo; g.beginPath(); g.arc(lx + 148, 420, 210, 0, Math.PI * 2); g.fill();
+      const pool = g.createRadialGradient(lx + 170, 900, 8, lx + 170, 900, 260);
+      pool.addColorStop(0, `rgba(255,214,140,${0.34 * pal.lampGlow})`); pool.addColorStop(1, "rgba(255,214,140,0)");
+      g.fillStyle = pool; g.beginPath(); g.ellipse(lx + 170, 900, 260, 90, 0, 0, Math.PI * 2); g.fill();
+    }
+    g.fillStyle = light === "day" ? "#d8dde2" : "#ffe9b0";
+    g.beginPath(); g.ellipse(lx + 148, 418, 24, 7, 0, 0, Math.PI * 2); g.fill();
+  }
+  // Air between the doorway and the far side, and the doorway's own
+  // shade at the edges: a glimpse, not a mural
+  const haze = g.createLinearGradient(0, 0, 0, H);
+  haze.addColorStop(0, light === "day" ? "rgba(196,212,226,0.16)" : "rgba(20,24,48,0.12)");
+  haze.addColorStop(0.62, "rgba(0,0,0,0)");
+  haze.addColorStop(1, "rgba(0,0,0,0.1)");
+  g.fillStyle = haze; g.fillRect(0, 0, W, H);
+  const vig = g.createRadialGradient(W / 2, H * 0.52, H * 0.32, W / 2, H * 0.52, H * 0.78);
+  vig.addColorStop(0, "rgba(0,0,0,0)"); vig.addColorStop(1, "rgba(6,6,10,0.34)");
+  g.fillStyle = vig; g.fillRect(0, 0, W, H);
+  const tex = toTexture(c, false);
   streetViewTex.set(light, tex);
   return tex;
 }
+
 
 /** White subway tile, a century of it: bevelled courses, grout, grime
  * rising from the floor and the odd replaced tile that never matched. */

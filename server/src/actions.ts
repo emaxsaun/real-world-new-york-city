@@ -51,11 +51,11 @@ type RescueSchema,
 import { knownPlace, nearestKnownPlaces, type KnownPlace } from "./places";
 import * as schema from "./schema";
 import { getLiveCityData, lookupSanitation } from "./live";
-import { rideQuote } from "./rides";
-import { dropTileAnswer } from "./tileAnswers";
 import { getBuildingRecord } from "./building";
 import { OVERTURE, OVERTURE_RELEASE } from "./overture";
 import { enrichWithCommons, parseWikiTags, type CommonsEvidence, type WikiTags } from "./commons";
+import { rideQuote } from "./rides";
+import { dropTileAnswer } from "./tileAnswers";
 
 const WORLD_REFRESH = "world";
 
@@ -112,7 +112,7 @@ function regionTiles(): { tx: number; tz: number }[] {
  * margin elevation needs, bridge pylons no longer extruded as office
  * buildings across their own decks, pier/boardwalk ways at grade, and the
  * unnamed footway connectors that land bridge walkways. */
-const TILE_VERSION = 20; // v20 aerodrome/apron/industrial/terminal ground areas claim their land (JFK, St. George read as harbor); v19 an open dry ring whose closing chord misses the tile core keeps its ground (a big park relation's mid-park tiles), open water still drops whole; v18 Commons evidence as traits only, no photograph ever mapped onto a facade
+const TILE_VERSION = 21; // v21 opening_hours arrives whole (a 64-character trait cut French Roast to "22:0" and dropped later rules citywide); v20 aerodrome/apron/industrial/terminal ground areas claim their land (JFK, St. George read as harbor); v19 an open dry ring whose closing chord misses the tile core keeps its ground (a big park relation's mid-park tiles), open water still drops whole; v18 Commons evidence as traits only, no photograph ever mapped onto a facade
 /** Where the player steps in: the Broadway pedestrian plaza. */
 const SPAWN = { lat: 40.7587, lon: -73.98535 };
 const SPAWN_TILE = { tx: 0, tz: 0 };
@@ -1916,7 +1916,12 @@ function transform(tx: number, tz: number, rawElements: RawElement[]) {
     "diet:vegetarian","diet:vegan","diet:halal","diet:kosher","description","brand","operator","operator:type",
     "stars","rooms","grades","isced:level","ref","religion","school","education","short_name",
     "building:architecture","architecture","roof:shape",
-  ].flatMap((k) => t[k] ? [`${k}:${t[k].slice(0, 64)}`] : []).slice(0, 18);
+  // Hours are a schedule, not a label: cutting every trait at 64
+  // characters turned "Su 08:00-22:00" into "22:0" on the door and
+  // silently dropped the later rules of any real restaurant week
+  // (a live two-neighborhood sample ran to 134 characters). The
+  // schedule arrives whole; labels keep their short cap.
+  ].flatMap((k) => t[k] ? [`${k}:${t[k].slice(0, k === "opening_hours" ? 320 : 64)}`] : []).slice(0, 18);
   type TilePlace = { id: number; name: string; kind: string; sub: string | null; address: string | null; brand: string | null; localName: string | null; traits: string[]; x: number; z: number };
   /** Places from the whole wide pull, before host ownership is decided.
    * `host` is set only when the place is the building way itself. */

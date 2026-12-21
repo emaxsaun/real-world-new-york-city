@@ -151,10 +151,44 @@ respawn somewhere else in the city with everything reset.
 - **Address teleport** — type any NYC address, corner, or place name and
   spawn on the sidewalk facing it. Locked while wanted, obviously.
 
+- **A production-feeling front door** — painted title screen, organized
+  City Guide with Overview, Season, Right now, Your city, Money,
+  Passport, Controls and Sources, and a city map with subway lines,
+  stations and neighborhood context at every zoom. On the title screen
+  the Guide is read-only; in the game its actions come alive.
+- **Actions you can see** — sit in a pew or on a bench, tip a performer,
+  pet a dog, scrape dirty shoes clean, train, wash laundry, get a
+  haircut, rest, work a role-appropriate shift, or buy at a counter.
+  The text bubble may explain it, but the character and the city visibly
+  do it. Deliveries come from kitchens, shops, pharmacies, laundries,
+  post offices and docks — not from a temple or a hotel lobby.
+- **Movement with consequences** — crouch, speedy-tiptoe, jump, bail
+  from a moving vehicle and carry your momentum while it rolls on,
+  recover with R when wedged, and pause cleanly on phone or desktop.
+  Vehicle tires squish what they actually cover; dirty shoes track
+  indoors and out; pigeon specks gather where pigeons actually gather.
+
 It is still a living prototype. OpenStreetMap has gaps, a tile can arrive
 late, and a real block can occasionally expose a bug that a hundred other
 blocks did not. The point is that the city is data, not a diorama: when
 the data or the systems improve, every neighborhood improves with them.
+
+## Controls
+
+- **Move:** WASD or arrow keys; touch joystick on phone.
+- **Run / gas:** Shift. **Crouch:** Ctrl or C. **Speedy tiptoe:**
+  Shift + Ctrl, or RUN + CROUCH on touch.
+- **Jump / brake-reverse:** Space. Holding Space does not bunny-hop.
+- **Context action:** F or Enter — enter, sit, talk, tip, pet, buy,
+  work and whatever else the place actually offers. **Pick up:** P.
+- **Vehicles:** W/Up or Shift for gas, S/Down/Space for brake and
+  reverse, A/D or Left/Right to steer, F to bail out, R to recover.
+- **Camera:** drag to look, wheel/trackpad or +/− to zoom. On desktop,
+  optional mouse capture lets a click lock the cursor for look control;
+  Esc releases the cursor first, then closes panels or pauses.
+- **Pause:** PAUSE button or Esc. On phone, opening a panel pauses the
+  world under a translucent sheet so the city stays visible but still;
+  desktop panels do not auto-pause.
 
 ## How it works
 
@@ -205,6 +239,12 @@ server/   Bun HTTP server, action API, OSM tile pipeline, live feeds
   Landmark photographs stream at half size — about 22% of the original
   bytes — and only the nearest fronts upgrade to full size when you are
   close enough to see the difference.
+- **Gloss without losing the phone.** Softer clouds, leaf-card trees,
+  shaped cars and bikes, furred animals, glass and marble interiors,
+  contact shadows and a desktop-only lens pass — while phone, tablet
+  and budget devices keep exact performance budgets and never allocate
+  the desktop effects. Interior floor layers carry a depth-bias ladder
+  so rugs, marble and plank finishes hold at grazing camera angles.
 - **Hardening pass.** External code audits were
   reviewed finding by finding; the real issues were ported into the
   current code rather than applied as a stale patch, then regression-

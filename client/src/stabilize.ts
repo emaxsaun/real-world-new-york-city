@@ -340,3 +340,32 @@ export function clockLabelMinutes(label: string, fallback = 720): number {
   const h = Number(m[1]) % 12 + (/pm/i.test(m[3] ?? "") ? 12 : 0);
   return Math.max(0, Math.min(1439, h * 60 + Number(m[2])));
 }
+
+/** A Citi Bike dock shows at most nine bikes, however many the feed
+ * reports. A live refresh rebuilds a standing dock only when the
+ * number on show would actually change. The old refresh disposed
+ * every dock group outright and left rebuilding to a rider timer up
+ * to 1.2 s later — and because the live-city object is rebuilt
+ * whenever the sanitation cell under the player changes, walking
+ * 25 m was enough to make the dock ahead vanish and pop back, or
+ * not return at all if it stood between the 280 m build radius and
+ * the 420 m retire radius. Unchanged docks now stand through every
+ * refresh; a changed one rebuilds in place, the same frame. */
+export function displayedDockBikes(count: number): number {
+  return Math.max(0, Math.min(9, Math.floor(Number.isFinite(count) ? count : 0)));
+}
+export function dockGroupStale(displayed: number, count: number): boolean {
+  return displayed !== displayedDockBikes(count);
+}
+
+/** A fare lives in the cab. Getting out — by the door, into the
+ * water, wrecked, busted, or straight into another car — ends it
+ * with the same cancellation the banner's × gives, passenger out on
+ * the curb and no pay. The old update kept the clock, beacon and
+ * FARE pill running on foot, so the player stood in West 84th Street
+ * still being timed to a wine store. Teleports and death already
+ * cleared the job; this closes every other way out of the driver's
+ * seat, because it asks the seat, not the exit path. */
+export function fareEndsWithoutTaxi(input: { inTaxi: boolean; hasFare: boolean }): boolean {
+  return input.hasFare && !input.inTaxi;
+}

@@ -40,8 +40,11 @@ vehicleExitOffsets,
 type SurfaceBody,
 } from "./surfaces";
 import { ISLAND_RING } from "./island";
+import { aimYaw, cameraAim, pickHoop } from "./aiming";
+import { rampsBlock, roomFloorY, theatreAisleRamps, type RoomRamp } from "./roomStairs";
+import { TRAM_AISLE, TRAM_POLES, TRAM_RIDERS, TRAM_SEAT, seatPose } from "./seating";
 import { CITI_DOCKS } from "./citibike";
-import { BRIDGE_STRUCTURES, LANDMARK_ANCHORS, namedDeckHeight, outlineCoverage, outlineFate } from "./structures";
+import { BRIDGE_STRUCTURES, LANDMARK_ANCHORS, insetPolygon, coplanarWallOffsets, namedDeckHeight, outlineCoverage, outlineFate, pierDistances } from "./structures";
 import { SUBWAY_LINES, SUBWAY_STATIONS, type TransitDirection, type TransitRoute, type TransitStop } from "./transit";
 import { BUS_ROUTES } from "./buses";
 import { KNOWN_PLACES } from "../../server/src/places";
@@ -100,13 +103,21 @@ type MeleeState,
 } from "./combat";
 import {
 CROSSWALK_HALF_LENGTH,
+ENTRY_MAT_DEPTH,
+ENTRY_MAT_INSET,
+INTERIOR_FEET_Y,
+INTERIOR_FLOOR,
 LANE_PAINT_LIFT,
+interiorFloorDepthBias,
+shopRunnerSpan,
+clearestLevel,
+colorSurfaceLevels,
 crosswalkPlaneY,
 paintRectsOverlap,
 segmentHitsPaintRect,
 type PaintRect,
 } from "./groundPaint";
-import { groundCovered, rollWheelSpin, TWO_WHEELER_WHEEL_RADIUS } from "./wheels";
+import { groundCovered, rollWheelSpin, tireOver, tireSquishShape, TWO_WHEELER_WHEEL_RADIUS, type TireKind, type TirePose } from "./wheels";
 import {
 AERIAL_COST_FRACTION, AERIAL_LOD_DROP_ALTITUDE, aerialFitsBudget, aerialLodWanted,
 altitudeShadowBudget, flightViewBudget,
@@ -148,13 +159,29 @@ resetCameraTouch,
 } from "./touchCamera";
 import { addressedFrontageEligible, advanceBuild, deckDestinationMatches, gradeDestination, pairs, retryDelayMs, sanitizeTileData, shallowWaterArea, undergroundStationOutline, waterClass, wallHeight, type TravelDestination } from "./guards";
 import { areaLabel, cabBoardDecision, landmarkFraming } from "./placeLabels";
-import { TAP_BUFFER_MS, TRAFFIC_STUCK_LIMIT_S, arrestDecision, busBlockedAction, clockStepS, crashHealthLoss, crowdTimeScale, earnCacheHolds, fareClockRuns, impactDamage, incidentDamage, interiorKindFix, landmarkFuzzyOk, landmarkScore, passportHood, streamingWorkCounts, teleportCleanupNeeded, vehicleEntryRange, fallenPropSegments, propBreakAllowed, tileReachesPoint } from "./stabilize";
+import { TAP_BUFFER_MS, TRAFFIC_STUCK_LIMIT_S, arrestDecision, busBlockedAction, clockStepS, crashHealthLoss, crowdTimeScale, displayedDockBikes, dockGroupStale, earnCacheHolds, fareClockRuns, fareEndsWithoutTaxi, impactDamage, incidentDamage, interiorKindFix, landmarkFuzzyOk, landmarkScore, passportHood, streamingWorkCounts, teleportCleanupNeeded, vehicleEntryRange, fallenPropSegments, propBreakAllowed, tileReachesPoint } from "./stabilize";
 import { SHORELINE } from "./shoreline";
+import { shoePrintY, shoeTrackAllowed } from "./shoeTracks";
+import { pigeonSpeckColor, pigeonSpecks } from "./pigeonSpecks";
 import { interiorChainGroups, replacedInteriorGroups } from "./interiorStack";
-import { interactKeyDecision, orderPickerActions, outdoorVehicleAllowed, taxiDestinationDrivable } from "./hudLayers";
+import { interactKeyDecision, orderPickerActions, outdoorVehicleAllowed, taxiDestinationDrivable, worldPaused } from "./hudLayers";
+import { BAIL_CLEAR_M, TOPPLE_MPS, bailGraceOver, movingExitOffsets, ownVehicleHitDamage, playerExitDone, playerExitVelocity, stepPlayerExit, stepVehicleRollOut } from "./exitMomentum";
+import { CROUCH_SPEED, JUMP_BUFFER_MS, TIPTOE_SPEED, ceilingBlocksStanding, crouchEase, crouchEvasionBonus, detectionRanges, footTopSpeed, headroomM, isLowProfile, jumpPress, stepCrouchBlend, stepTiptoeBlend } from "./footwork";
+import { chaseStopDistance, driverlessCrashReport, peopleSweepApplies, pushOutOfCircles, vehicleHitDamage, vehicleKnockback } from "./vehiclePeople";
+import { backpackGeometry, limbGeometry, longHairGeometry, napeGeometry, pelvisGeometry, profileGeometry, torsoGeometry } from "./characterModel";
+import { createPolishPass, polishEligible } from "./polishPass";
+import { PINE_CARD_SQUASH, PINE_CORE_SQUASH, PINE_TIERS, leafCardCount, leafCardGeometry, pineCoreRadius, seasonalCanopy } from "./foliage";
+import { advanceFall, fallSpeed, fallingY, flakeSway, groundPatchY, snowCapSpec, snowCapVisible } from "./weatherMotion";
+import { UMBRELLA, UMBRELLA_POSE, carriesUmbrella, umbrellaCanopyGeometry, umbrellaColor, umbrellaTilt } from "./umbrella";
 import { FIRST_NAMES, buildFor, hairStyleFor, pronounsFor, scaleFor, type Presentation, type Pronouns } from "./people";
-import { MODE_SCENE_HOUR, defaultHoursState, evaluateOpeningHours, formatOpeningHours, sceneOpeningClock } from "./openingHours";
+import { MODE_SCENE_HOUR, defaultHoursState, evaluateOpeningHours, formatOpeningHours, sceneOpeningClock, typicalDayState } from "./openingHours";
+import { dayOfYear, holidayName, parseSceneDate, sceneWeekday, seasonForDate, type SceneDate } from "./sceneDate";
 import { findInteriorEntry } from "./interiorEntry";
+import { RECOVERY_NO_ROAD, RECOVERY_RADII, recoveryDecision, recoveryLandedMessage, recoveryLevelScore } from "./recovery";
+import { ACTION_SECONDS, SEATED_ACTIONS, serviceStaging, type VisibleAction } from "./visibleActions";
+import { heldVerb, heldVerbPhrase, type HeldVerb } from "./heldVerbs";
+import { venueWork } from "./venueWork";
+import { pointerLockLook, pointerLockWanted } from "./pointerLock";
 import {
 SOFTEE_QUEUE_MAX, softeeCanServe, softeeNextCustomerDelay, softeeQueueSpot, softeeSale,
 } from "./softee";
@@ -172,13 +199,13 @@ blobShadowTexture,
 brandStorefrontTexture,
 carGlassTexture,
 carPaintTexture,
-clothingTexture,
+clothingTexture, furTexture,
 releaseBrandTexture,
 faceTexture,
 facadeDef,
 facadeMaterial,
 fireEscapeTexture,
-grassTexture,
+grassTexture, foliageTexture, barkTexture, grassTuftTexture,
 sandTexture,
 courtTexture,
 landTexture,
@@ -228,6 +255,14 @@ homeTileTexture,
 homeWallTexture,
 type HomeFloorKind,
 type HomeWallKind,
+detailTexture,
+wornPaintTexture,
+massingTexture,
+MASSING_BAYS,
+MASSING_FLOORS,
+cityEnvironmentCanvas,
+cityEnvironment,
+setCityEnvironment,
 type BrandDef,
 type LightMode,
 } from "./textures";
@@ -427,6 +462,10 @@ export interface HudUpdate {
   perf: { worstFrameMs: number; worstBuildStepMs: number; quality: number; seamQueries?: number; seamTilesScanned?: number; heapMB?: number };
   progress: PlayerProgress;
   notice: string | null;
+  /** Where a place-bound notice belongs (a closed shutter's door), so
+   * the shell can put it away when the player walks off, the same rule
+   * reading cards already follow. Null for notices that travel. */
+  noticeAt: { x: number; z: number } | null;
   /** The game's own busted / down / drowned presentation, briefly. */
   setback: string | null;
   setbackDetail: string | null;
@@ -440,10 +479,19 @@ export interface HudUpdate {
   buzz: string | null;
   /** 0..100. Dog poop is a points-and-shoes problem, never a health one. */
   cleanliness: number;
+  /** What the held-item button will actually do — SET DOWN, EAT,
+   * DRINK or USE (heldVerbs.ts) — so its label never promises the
+   * wrong verb. Null with empty hands. */
+  heldVerb: HeldVerb | null;
   /** Exactly which on-screen controls can act in the current place. The
    * UI draws from this, so a button is never advertised where its verb
    * is taken away (the Cyclone, the tram cabin, open water). */
-  controls: { move: boolean; fight: boolean; jump: boolean; run: boolean };
+  controls: { move: boolean; fight: boolean; jump: boolean; run: boolean; crouch: boolean };
+  /** The body is actually low right now, however it got there — Ctrl,
+   * C, the touch toggle, or a ceiling that will not let it up. */
+  crouched: boolean;
+  /** Run held through the crouch: the speedy tiptoe is the gait. */
+  tiptoe: boolean;
   season: { mode: SeasonMode; theme: string };
   fair: { name: string; x: number; z: number; active: boolean } | null;
   /** Full permitted closures and today's built street fair, as the
@@ -964,7 +1012,8 @@ class GeoBatch {
   uv: number[] = [];
   col: number[] = [];
 
-  add(geometry: THREE.BufferGeometry, color: THREE.Color, matrix?: THREE.Matrix4) {
+  add(geometry: THREE.BufferGeometry, color: THREE.Color, matrix?: THREE.Matrix4,
+    tint?: (x: number, y: number, z: number) => number) {
     const geo = geometry.index ? geometry.toNonIndexed() : geometry;
     if (matrix) geo.applyMatrix4(matrix);
     const p = geo.getAttribute("position");
@@ -974,7 +1023,10 @@ class GeoBatch {
       this.pos.push(p.getX(i), p.getY(i), p.getZ(i));
       this.norm.push(n ? n.getX(i) : 0, n ? n.getY(i) : 1, n ? n.getZ(i) : 0);
       this.uv.push(t ? t.getX(i) : 0, t ? t.getY(i) : 0);
-      this.col.push(color.r, color.g, color.b);
+      // A canopy or a rock is never one value: the tint lets a caller
+      // shade a merged part by where each vertex actually sits
+      const f = tint ? tint(p.getX(i), p.getY(i), p.getZ(i)) : 1;
+      this.col.push(color.r * f, color.g * f, color.b * f);
     }
   }
   private place(x: number, y: number, z: number, rotY = 0, rotX = 0, rotZ = 0): THREE.Matrix4 {
@@ -1029,6 +1081,35 @@ class GeoBatch {
     mesh.receiveShadow = receive;
     return mesh;
   }
+}
+
+/** Break a smooth primitive into a natural surface: every vertex pushed
+ * along its own direction by a seeded amount, then faceted normals.
+ * A canopy of smooth spheres read as lollipops and a smooth icosahedron
+ * as a beige blob; the same triangles, displaced and faceted, read as
+ * leaf clusters and schist. No vertices are added — the phone budget
+ * never hears about it. Displacement is a function of direction, so
+ * vertices that share a corner move together and no cracks open. */
+function roughen(geometry: THREE.BufferGeometry, amount: number, seed: number): THREE.BufferGeometry {
+  const geo = geometry.index ? geometry.toNonIndexed() : geometry;
+  const p = geo.getAttribute("position");
+  const hash = (x: number, y: number, z: number) => {
+    let h = Math.sin(x * 127.1 + y * 311.7 + z * 74.7 + seed * 17.31) * 43758.5453;
+    h = h - Math.floor(h);
+    return h;
+  };
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const len = Math.hypot(x, y, z) || 1;
+    const ux = x / len, uy = y / len, uz = z / len;
+    // Two scales: the cluster's own lumps, and finer leaf-scale noise
+    const n = hash(Math.round(ux * 5), Math.round(uy * 5), Math.round(uz * 5)) * 0.68
+      + hash(Math.round(ux * 13), Math.round(uy * 13), Math.round(uz * 13)) * 0.32;
+    const f = 1 + (n - 0.5) * 2 * amount;
+    p.setXYZ(i, x * f, y * f, z * f);
+  }
+  geo.computeVertexNormals();
+  return geo;
 }
 
 const C = (hex: number | string) => new THREE.Color(hex);
@@ -1210,7 +1291,15 @@ function elevateRoads(
   const roadNodes: number[][] = [];
   for (const road of roads) {
     const ped = PED_CLASSES.has(road.cls);
-    const mode = ped ? "p" : "v";
+    // A service road that is not a deck of its own never inherits one.
+    // Depew Place shares nodes with the Park Avenue Viaduct, and the
+    // ceiling bled into its short stubs at the ordinary-street grade:
+    // a steep black slab dropping off the viaduct toward a hot-dog
+    // cart, and a raised ribbon eating the Graybar's ground floor so
+    // the building looked like it floated. Its own graph keeps every
+    // alley, driveway and loading street on the ground; a long mapped
+    // service span that earns a deck still rides with the vehicles.
+    const mode = ped ? "p" : road.cls === "service" && deckHeight(road) == null ? "s" : "v";
     const ids = road.line.map(([x, z]) => {
       const key = `${mode}:${coordKey(x, z)}`;
       let id = byKey.get(key);
@@ -1625,6 +1714,21 @@ class Effects {
       );
     }
   }
+  /** A splat bursting into droplets: food and worse, thrown. */
+  splatBurst(x: number, y: number, z: number, color: number, strength = 1) {
+    const base = new THREE.Color(color);
+    const dark = base.clone().multiplyScalar(0.65);
+    const n = Math.min(34, 14 + Math.round(strength * 16));
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = (0.5 + Math.random() * 2.2) * strength;
+      this.sparks.emit(
+        x, y + (Math.random() - 0.5) * 0.16, z,
+        Math.cos(a) * sp, 0.6 + Math.random() * 1.8, Math.sin(a) * sp,
+        0.35 + Math.random() * 0.5, Math.random() < 0.4 ? dark : base, 9.5,
+      );
+    }
+  }
   debris(x: number, y: number, z: number, strength: number) {
     const dark = new THREE.Color(0.32, 0.3, 0.3);
     const glass = new THREE.Color(0.55, 0.75, 0.85);
@@ -1757,6 +1861,12 @@ class CityAudio {
     } catch {
       // Silence is a valid city too.
     }
+  }
+  /** A panel pauses the city, so its sound holds too: no engine
+   * rumble or radio playing to a frozen street. Ramped, never cut. */
+  setDucked(ducked: boolean) {
+    if (!this.ctx || !this.master) return;
+    this.master.gain.setTargetAtTime(ducked ? 0 : 0.85, this.ctx.currentTime, 0.08);
   }
   close() {
     const ctx = this.ctx;
@@ -2866,7 +2976,7 @@ function extrudedProfile(points: [number, number][], width: number, bevel = 0.07
     bevelEnabled: true,
     bevelThickness: bevel,
     bevelSize: bevel * 0.85,
-    bevelSegments: 2,
+    bevelSegments: 4,
     steps: 1,
   });
   // Profile x = length (front +x), extrusion z = width. Turn it so the car
@@ -2898,14 +3008,14 @@ function carGeometries(suv: boolean): CarGeos {
   const W = suv ? 1.98 : 1.86;
   const body = extrudedProfile(
     suv
-      ? [[-L / 2, 0.32], [-L / 2, 1.02], [-L / 2 + 0.18, 1.08], [0.7, 1.06], [1.75, 0.98], [L / 2 - 0.12, 0.82], [L / 2, 0.6], [L / 2, 0.34], [L / 2 - 0.3, 0.24], [-L / 2 + 0.3, 0.24]]
-      : [[-L / 2, 0.3], [-L / 2, 0.76], [-L / 2 + 0.22, 0.86], [-1.1, 0.9], [0.85, 0.88], [1.85, 0.8], [L / 2 - 0.1, 0.66], [L / 2, 0.52], [L / 2, 0.3], [L / 2 - 0.3, 0.2], [-L / 2 + 0.3, 0.2]],
-    W,
+      ? [[-L / 2, 0.32], [-L / 2 - 0.01, 0.7], [-L / 2 + 0.04, 1.0], [-L / 2 + 0.18, 1.08], [-0.6, 1.08], [0.7, 1.06], [1.3, 1.03], [1.75, 0.97], [L / 2 - 0.24, 0.88], [L / 2 - 0.06, 0.76], [L / 2, 0.58], [L / 2 - 0.02, 0.36], [L / 2 - 0.3, 0.24], [-L / 2 + 0.3, 0.24]]
+      : [[-L / 2, 0.3], [-L / 2 - 0.01, 0.58], [-L / 2 + 0.03, 0.76], [-L / 2 + 0.22, 0.86], [-1.6, 0.9], [-1.1, 0.91], [0.2, 0.9], [0.85, 0.88], [1.4, 0.85], [1.85, 0.79], [L / 2 - 0.22, 0.72], [L / 2 - 0.06, 0.62], [L / 2, 0.5], [L / 2 - 0.02, 0.34], [L / 2 - 0.3, 0.2], [-L / 2 + 0.3, 0.2]],
+    W, 0.12,
   );
   const glass = extrudedProfile(
     suv
       ? [[-L / 2 + 0.12, 1.04], [-L / 2 + 0.2, 1.72], [-L / 2 + 0.5, 1.8], [0.35, 1.8], [0.95, 1.5], [1.3, 1.06]]
-      : [[-1.35, 0.88], [-1.05, 1.3], [-0.55, 1.42], [0.35, 1.42], [0.8, 1.24], [1.18, 0.9]],
+      : [[-1.42, 0.88], [-1.22, 1.12], [-1.0, 1.32], [-0.7, 1.41], [-0.2, 1.45], [0.3, 1.44], [0.62, 1.36], [0.9, 1.18], [1.18, 0.9]],
     W - 0.22,
     0.06,
   );
@@ -2913,8 +3023,31 @@ function carGeometries(suv: boolean): CarGeos {
   // set into a car rather than a dark capsule sitting on one.
   const bodyBatch = new GeoBatch();
   bodyBatch.add(body, C(0xffffff));
+  // A roof panel, not a puddle. The crowned roof used to be a
+  // squashed sphere centred inside the glass: measured, the sedan
+  // glass tops at 1.501 m with its bevel and the sphere at 1.515, so
+  // a 14 mm cap of body colour poked through the flat glass with a
+  // wavy intersection edge — the pink blob on the maroon sedan, and
+  // the yellow one under every taxi sign. The panel is extruded from
+  // the glass profile's own top line, lifted clear of it, with the
+  // bevel rolling its edges down to the pillars: paint over the
+  // cabin, glass in front, behind and below it, at every angle.
+  const roof = extrudedProfile(
+    suv
+      ? [[-L / 2 + 0.16, 1.7], [-L / 2 + 0.42, 1.84], [0.35, 1.84], [0.78, 1.72],
+         [0.78, 1.62], [0.35, 1.74], [-L / 2 + 0.42, 1.74], [-L / 2 + 0.16, 1.6]]
+      : [[-1.08, 1.32], [-0.72, 1.45], [-0.2, 1.49], [0.3, 1.48], [0.7, 1.36],
+         [0.7, 1.27], [0.3, 1.39], [-0.2, 1.4], [-0.72, 1.36], [-1.08, 1.23]],
+    W - 0.3, 0.05,
+  );
+  bodyBatch.add(roof, C(0xffffff));
+  for (const sx of [-1, 1]) for (const z of [-L / 2 + 0.85, L / 2 - 0.9]) {
+    const haunch = new THREE.SphereGeometry(0.5, 14, 10);
+    haunch.scale(0.16, suv ? 0.66 : 0.56, 1.12);
+    haunch.translate(sx * (W / 2 - 0.05), suv ? 0.66 : 0.56, z);
+    bodyBatch.add(haunch, C(0xffffff));
+  }
   if (suv) {
-    bodyBatch.box(0, 1.82, -0.72, W - 0.24, 0.07, 2.75, C(0xffffff));
     for (const x of [-W / 2 + 0.13, W / 2 - 0.13]) {
       bodyBatch.box(x, 1.42, 0.62, 0.09, 0.82, 0.13, C(0xffffff));
       bodyBatch.box(x, 1.42, -0.48, 0.09, 0.82, 0.12, C(0xffffff));
@@ -2922,7 +3055,6 @@ function carGeometries(suv: boolean): CarGeos {
       bodyBatch.box(x, 1.9, -0.72, 0.06, 0.06, 2.3, C(0xffffff)); // roof rail
     }
   } else {
-    bodyBatch.box(0, 1.45, -0.12, W - 0.28, 0.06, 1.25, C(0xffffff));
     for (const x of [-W / 2 + 0.13, W / 2 - 0.13]) {
       bodyBatch.box(x, 1.14, 0.42, 0.08, 0.56, 0.11, C(0xffffff));
       bodyBatch.box(x, 1.14, -0.62, 0.08, 0.56, 0.14, C(0xffffff));
@@ -2980,6 +3112,10 @@ function carGeometries(suv: boolean): CarGeos {
     lights.box(x * 0.985, 0.3, 0, 0.035, 0.14, L * 0.62, C(0x1a1c20));
     for (const z of [0.28, -0.78]) lights.box(x * 0.99, suv ? 1.0 : 0.86, z, 0.035, 0.035, 0.2, C(0x30333a));
     lights.box(x * 0.99, suv ? 1.08 : 0.92, -0.18, 0.025, 0.025, 2.15, C(0xc7ccd3));
+    // Door shut-lines and the crease that runs the flank
+    for (const z of [suv ? 0.78 : 0.62, -0.22, suv ? -1.35 : -1.2])
+      lights.box(x * 0.995, suv ? 0.68 : 0.58, z, 0.018, suv ? 0.78 : 0.64, 0.022, C(0x14161a));
+    lights.box(x * 0.995, suv ? 0.8 : 0.68, -0.1, 0.015, 0.03, L * 0.72, C(0x2a2d33));
   }
   return { body: bodyBatch.geometry(), glass, arches: arches.geometry(), wheel: wheel.geometry(), lights: lights.geometry() };
 }
@@ -3025,9 +3161,26 @@ function buildCars(spots: CarSpot[], castShadow: boolean, moving = false): {
   commit: () => void;
 } {
   const group = new THREE.Group();
-  const bodyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.34, metalness: 0.08, map: carPaintTexture() });
-  const glassMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.12, metalness: 0, map: carGlassTexture() });
-  const wheelMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
+  // Paint and glass reflect the painted city horizon: a flank picks up
+  // sky above and shop glow below, which is most of what makes a car
+  // look like a car instead of a coloured box
+  // Clearcoat where the GPU can pay for it: paint is a coloured base
+  // under a sharp clear layer, and that second reflection is most of
+  // the difference between a car and a coloured shape. Phones keep
+  // the standard material they were gated with.
+  const bodyMat = COMPACT_DEVICE ? new THREE.MeshStandardMaterial({
+    color: 0xffffff, roughness: 0.26, metalness: 0.14, map: carPaintTexture(),
+    envMap: cityEnvironment() ?? undefined, envMapIntensity: 0.8,
+  }) : new THREE.MeshPhysicalMaterial({
+    color: 0xffffff, roughness: 0.42, metalness: 0.1, map: carPaintTexture(),
+    clearcoat: 1, clearcoatRoughness: 0.08,
+    envMap: cityEnvironment() ?? undefined, envMapIntensity: 1.0,
+  });
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff, roughness: 0.08, metalness: 0.1, map: carGlassTexture(),
+    envMap: cityEnvironment() ?? undefined, envMapIntensity: 1.3,
+  });
+  const wheelMat = new THREE.MeshStandardMaterial({ map: detailTexture(), vertexColors: true, roughness: 0.9 });
   const lightMat = new THREE.MeshBasicMaterial({ vertexColors: true });
   const signMat = new THREE.MeshBasicMaterial({ vertexColors: true });
   const wreckMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.3 });
@@ -3051,9 +3204,9 @@ function buildCars(spots: CarSpot[], castShadow: boolean, moving = false): {
     // The whole taxi livery in one instanced part: lit roof sign, checker
     // stripe, door medallion and black bumpers with the yellow left honest.
     const taxiTrim = new GeoBatch();
-    taxiTrim.box(0, suv ? 1.98 : 1.6, -0.1, 0.76, 0.21, 0.32, C(0xfff6da));
-    taxiTrim.box(0, suv ? 1.98 : 1.6, -0.1, 0.8, 0.07, 0.36, C(0x1c1e23));
-    taxiTrim.box(0, (suv ? 1.98 : 1.6) - 0.16, -0.1, 0.3, 0.08, 0.18, C(0x1c1e23));
+    taxiTrim.box(0, suv ? 2.04 : 1.67, -0.1, 0.76, 0.21, 0.32, C(0xfff6da));
+    taxiTrim.box(0, suv ? 2.04 : 1.67, -0.1, 0.8, 0.07, 0.36, C(0x1c1e23));
+    taxiTrim.box(0, (suv ? 2.04 : 1.67) - 0.16, -0.1, 0.3, 0.08, 0.18, C(0x1c1e23));
     for (const x of [-W / 2 - 0.012, W / 2 + 0.012]) {
       for (let i = 0; i < 18; i++) {
         taxiTrim.box(x, 0.62 + (i % 2) * 0.09, -1.7 + i * 0.2, 0.025, 0.09, 0.19, C(0x17181c));
@@ -3254,11 +3407,14 @@ function buildCars(spots: CarSpot[], castShadow: boolean, moving = false): {
 function buildPlayer() {
   const root = new THREE.Group();
   const mat = (color: number, roughness = 0.8) =>
-    new THREE.MeshStandardMaterial({ color, roughness, metalness: 0 });
+    new THREE.MeshStandardMaterial({ color, roughness, metalness: 0, map: detailTexture() });
   // Painted cloth, the Shenmue lesson: folds, seams, twill and strands
   // carry the character, not polygon count.
-  const textured = (color: number, kind: "jacket" | "denim" | "hair" | "knit", roughness = 0.82) =>
-    new THREE.MeshStandardMaterial({ color, roughness, map: clothingTexture(kind) });
+  const textured = (color: number, kind: "jacket" | "denim" | "hair" | "knit", roughness = 0.82) => {
+    const t = clothingTexture(kind);
+    // Folds the light can feel, not just folds painted on
+    return new THREE.MeshStandardMaterial({ color, roughness, map: t, bumpMap: t, bumpScale: kind === "hair" ? 0.03 : 0.045 });
+  };
   const jacket = textured(0x2f6db3, "jacket", 0.8);
   const jeans = textured(0x46536e, "denim", 0.88);
   const skin = new THREE.MeshStandardMaterial({ color: 0xc98d64, roughness: 0.68, map: skinTexture() });
@@ -3272,16 +3428,16 @@ function buildPlayer() {
   hips.position.y = 0.96;
   root.add(hips);
 
-  const pelvis = new THREE.Mesh(new THREE.CapsuleGeometry(0.16, 0.1, 6, 12), jeans);
-  pelvis.scale.set(1.15, 0.8, 0.85);
+  const pelvis = new THREE.Mesh(pelvisGeometry(), jeans);
   hips.add(pelvis);
 
   const torso = new THREE.Group();
   torso.position.y = 0.06;
   hips.add(torso);
-  const chest = new THREE.Mesh(new THREE.CapsuleGeometry(0.19, 0.34, 8, 16), jacket);
-  chest.position.y = 0.28;
-  chest.scale.set(1.02, 1, 0.74);
+  // The lofted body everyone in the city now wears: hem, waist, chest,
+  // shoulder line, slope to the neck (characterModel.ts)
+  const chest = new THREE.Mesh(torsoGeometry(), jacket);
+  chest.position.y = -0.04;
   torso.add(chest);
   // Only the small opening above the zipper is shirt. The old full-length
   // white capsule sat proud of the jacket and read as a pale oval glued
@@ -3298,19 +3454,18 @@ function buildPlayer() {
     lapel.rotation.set(-0.1, side * 0.18, side * -0.22);
     torso.add(lapel);
   }
-  const pack = new THREE.Mesh(new THREE.CapsuleGeometry(0.15, 0.24, 6, 12), mat(0x374151, 0.7));
-  pack.position.set(0, 0.3, -0.19);
-  pack.scale.set(1.1, 1.05, 0.62);
+  const pack = new THREE.Mesh(backpackGeometry(), textured(0x374151, "knit", 0.86));
+  pack.position.set(0, 0.28, -0.205);
   torso.add(pack);
   // Collar, zipper, backpack straps and pocket — clothing, not a capsule
   // in jacket colour.
   const collar = new THREE.Mesh(new THREE.TorusGeometry(0.096, 0.027, 8, 18), jacketAccent);
-  collar.position.y = 0.61;
+  collar.position.y = 0.62;
   collar.rotation.x = Math.PI / 2 - 0.18;
   collar.scale.set(1, 0.82, 1);
   torso.add(collar);
   const zipper = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.37, 0.016), mat(0x1d2c3d, 0.45));
-  zipper.position.set(0, 0.245, 0.148);
+  zipper.position.set(0, 0.245, 0.142);
   torso.add(zipper);
   for (const x of [-0.105, 0.105]) {
     const strap = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.45, 0.02), mat(0x272e3a, 0.88));
@@ -3318,13 +3473,13 @@ function buildPlayer() {
     strap.rotation.z = x < 0 ? -0.08 : 0.08;
     torso.add(strap);
   }
-  const packPocket = new THREE.Mesh(new THREE.CapsuleGeometry(0.095, 0.1, 6, 10), mat(0x2b3442, 0.75));
-  packPocket.position.set(0, 0.22, -0.29);
-  packPocket.scale.set(1.05, 1, 0.45);
+  const packPocket = new THREE.Mesh(backpackGeometry(14), mat(0x2b3442, 0.82));
+  packPocket.position.set(0, 0.18, -0.3);
+  packPocket.scale.set(0.66, 0.58, 0.42);
   torso.add(packPocket);
   const hem = new THREE.Mesh(new THREE.CylinderGeometry(0.188, 0.198, 0.085, 18), jacketAccent);
-  hem.position.y = 0.035;
-  hem.scale.set(1.06, 1, 0.76);
+  hem.position.y = -0.015;
+  hem.scale.set(0.99, 1, 0.68);
   torso.add(hem);
   // Shoulders under the jacket, slanted pockets, chest pocket, strap
   // buckles and a pack handle: seams are what stop clothing reading as
@@ -3351,10 +3506,10 @@ function buildPlayer() {
   packHandle.position.set(0, 0.6, -0.19);
   torso.add(packHandle);
   const packZip = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.34, 0.014), mat(0x171d28, 0.55));
-  packZip.position.set(0, 0.34, -0.337);
+  packZip.position.set(0, 0.36, -0.312);
   torso.add(packZip);
   const packStripe = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.025, 0.012), mat(0x9aa5b1, 0.5));
-  packStripe.position.set(0, 0.13, -0.334);
+  packStripe.position.set(0, 0.07, -0.3);
   torso.add(packStripe);
   for (const side of [-1, 1]) {
     const bottlePocket = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.09, 5, 9), mat(0x2b3442, 0.85));
@@ -3363,8 +3518,8 @@ function buildPlayer() {
     torso.add(bottlePocket);
   }
   const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.166, 0.172, 0.05, 18), mat(0x222936, 0.72));
-  belt.position.y = 0.085;
-  belt.scale.set(1.12, 1, 0.82);
+  belt.position.y = 0.115;
+  belt.scale.set(1.0, 1, 0.66);
   hips.add(belt);
 
   const head = new THREE.Group();
@@ -3395,7 +3550,7 @@ function buildPlayer() {
     // cylinder was inside it except for a sliver at the nose, which is
     // why a detailed face texture still photographed as a blank head.
     new THREE.CylinderGeometry(0.135, 0.122, 0.195, 18, 1, true, -0.78, 1.56),
-    new THREE.MeshBasicMaterial({ map: faceTexture(3), transparent: true, depthWrite: false }),
+    new THREE.MeshStandardMaterial({ map: faceTexture(3), transparent: true, depthWrite: false, roughness: 0.66 }),
   );
   face.position.set(0, 0.084, 0.008);
   head.add(face);
@@ -3427,9 +3582,8 @@ function buildPlayer() {
     sideburn.position.set(x, 0.1, 0.02);
     head.add(sideburn);
   }
-  const backHair = new THREE.Mesh(new THREE.SphereGeometry(0.128, 18, 12), hair);
-  backHair.position.set(0, 0.075, -0.062);
-  backHair.scale.set(0.96, 0.92, 0.62);
+  const backHair = new THREE.Mesh(napeGeometry(), hair);
+  backHair.position.set(0, 0.1, 0);
   head.add(backHair);
 
   const limb = (
@@ -3443,15 +3597,7 @@ function buildPlayer() {
     // sleeves narrow at the wrist.
     const segment = (len: number, r: number, material: THREE.Material) => {
       const group = new THREE.Group();
-      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.76, len, 14, 3), material);
-      shaft.position.y = -len / 2;
-      group.add(shaft);
-      const top = new THREE.Mesh(new THREE.SphereGeometry(r, 14, 10), material);
-      top.scale.y = 0.85;
-      group.add(top);
-      const bottom = new THREE.Mesh(new THREE.SphereGeometry(r * 0.78, 14, 10), material);
-      bottom.position.y = -len;
-      group.add(bottom);
+      group.add(new THREE.Mesh(limbGeometry(len, r, r * 0.72, { segments: 14 }), material));
       return group;
     };
     joint.add(segment(upperLen, upperR, upperMat));
@@ -3462,8 +3608,8 @@ function buildPlayer() {
     return { joint, mid };
   };
 
-  const armL = limb(torso, -0.245, 0.52, 0.32, 0.3, 0.06, 0.046, jacket, jacket);
-  const armR = limb(torso, 0.245, 0.52, 0.32, 0.3, 0.06, 0.046, jacket, jacket);
+  const armL = limb(torso, -0.23, 0.52, 0.32, 0.3, 0.068, 0.052, jacket, jacket);
+  const armR = limb(torso, 0.23, 0.52, 0.32, 0.3, 0.068, 0.052, jacket, jacket);
   // A downward left arm rolls negative around z to move away from the
   // torso; the old signs tucked both hands into the body.
   armL.joint.rotation.z = -0.13;
@@ -3490,8 +3636,8 @@ function buildPlayer() {
     thumb.rotation.z = arm === armL ? -0.5 : 0.5;
     arm.mid.add(thumb);
   }
-  const legL = limb(hips, -0.132, -0.04, 0.44, 0.42, 0.085, 0.062, jeans, jeans);
-  const legR = limb(hips, 0.132, -0.04, 0.44, 0.42, 0.085, 0.062, jeans, jeans);
+  const legL = limb(hips, -0.132, -0.04, 0.44, 0.42, 0.094, 0.068, jeans, jeans);
+  const legR = limb(hips, 0.132, -0.04, 0.44, 0.42, 0.094, 0.068, jeans, jeans);
   for (const leg of [legL, legR]) {
     const foot = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.12, 6, 10), shoe);
     foot.rotation.x = Math.PI / 2;
@@ -3715,10 +3861,13 @@ export interface GameHandle {
   horn: () => void;
   cycleRadio: () => void;
   start: () => void;
-  setMode: (mode: TimeMode, customHour?: number) => void;
+  /** Exact date is an ISO day for Custom, or null for today. */
+  setMode: (mode: TimeMode, customHour?: number, customDate?: string | null) => void;
   transitAction: (id: string) => void;
   setJoystick: (x: number, y: number) => void;
   setRun: (run: boolean) => void;
+  /** The touch CROUCH toggle; Ctrl and C hold it on a keyboard. */
+  setCrouch: (crouch: boolean) => void;
   jump: () => void;
   /** Get into the nearest parked car, or get out of the one being driven. */
   toggleCar: () => void;
@@ -3745,7 +3894,9 @@ export interface GameHandle {
    * slices as streaming — never a whole-game rebuild for one area. */
   replaceTiles: (list: { tx: number; tz: number }[]) => void;
   /** A phone panel/keyboard is up: streaming waits instead of peaking under it. */
-  setUiHold: (held: boolean) => void;
+  setUiHold: (held: boolean, explicitPause?: boolean) => void;
+  /** Mouse capture on or off (the player's switch); off releases now. */
+  setMouseCapture: (enabled: boolean) => void;
   /** Put the player back where a WebView reload took them from. */
   restorePlace: (x: number, z: number, y?: number) => Promise<boolean>;
   /** Automated playtest hooks: state and placement, no gameplay of their own. */
@@ -3889,6 +4040,15 @@ interface DynamicCar extends CarBodyBase {
   busRiders?: { group: THREE.Group; u: number; v: number; homeU: number; homeV: number; seated: boolean; bumpT?: number; phase?: number; panic?: number }[];
   /** Seconds afloat/flooding once real water has the vehicle. */
   waterT?: number;
+  /** Left moving and rolling out on its wheels (exitMomentum.ts), not
+   * a shoved wreck scrubbing on locked tires. `topple` is the side a
+   * riderless two-wheeler falls to when the roll runs out, 0 for
+   * anything that can stand alone. `bailT` is the time since the
+   * player left it, `playerClear` says the player was clear of the
+   * bodywork at some point, and `playerArmed` says the door moment
+   * is over, so this vehicle can hurt its old driver again
+   * (exitMomentum.ts). */
+  rollOut?: { topple: number; crashAt?: number; bailT?: number; playerArmed?: boolean; playerClear?: boolean } | null;
 }
 interface TrafficRoute {
   tileKey: string;
@@ -4017,7 +4177,7 @@ interface TileRuntime {
   facadeMeshes: { id: string; mesh: THREE.Mesh }[];
   shopMeshes: { id: string; mesh: THREE.Mesh }[];
   screenMats: THREE.MeshBasicMaterial[];
-  photoMats: THREE.MeshBasicMaterial[];
+  photoMats: (THREE.MeshBasicMaterial | THREE.MeshStandardMaterial)[];
   photoFronts: PhotoFrontRuntime[];
   fronts: { name: string; address: string | null; x: number; z: number; nx: number; nz: number; width: number; start: number; end: number; compressed: boolean; edge: string }[];
   ownedMats: THREE.Material[];
@@ -4091,8 +4251,31 @@ function trafficConeGeometry(): THREE.BufferGeometry {
 /** Local-space geometry for every knockable kind, built once and instanced
  * in every tile. Forward is +z: a lamp's arm reaches over the road, a
  * signal's mast too, a bus shelter runs along the curb. */
-function propGeometries() {
+function propGeometries(desktopGloss: boolean) {
   const iron = C(0x24262b);
+  // One leaf cluster: displaced, faceted, shaded dark underneath and lit
+  // on top with per-vertex variation, so a canopy has an inside and a
+  // sun side instead of one flat green. Same triangle count as the
+  // smooth sphere it replaces.
+  let clusterSeed = 3;
+  const leafCluster = (batch: GeoBatch, x: number, y: number, z: number, r: number,
+    color: THREE.Color, squash = 0.86, detail = 1) => {
+    const seed = clusterSeed += 7;
+    // On a desktop the leaf cards are the canopy and this is only the
+    // dark heart behind their gaps — shrunken and darkened so no
+    // faceted poly ever reaches the silhouette. A phone's sparse cards
+    // still need the full cluster, and keep it exactly.
+    if (desktopGloss) { r *= 0.62; color = color.clone().multiplyScalar(0.46); }
+    const geo = roughen(new THREE.IcosahedronGeometry(r, detail), 0.24, seed);
+    geo.scale(1, squash, 1);
+    geo.translate(x, y, z);
+    batch.add(geo, color, undefined, (vx, vy, vz) => {
+      const up = Math.max(-1, Math.min(1, (vy - y) / Math.max(0.2, r * squash)));
+      const n = Math.sin(vx * 21.7 + vy * 13.3 + vz * 17.9 + seed) * 0.5
+        + Math.sin(vx * 47.1 - vz * 31.7 + seed * 2) * 0.5;
+      return 0.62 + (up + 1) * 0.3 + n * 0.14;
+    });
+  };
   const lamp = new GeoBatch();
   lamp.cyl(0, 3.8, 0, 0.1, 7.6, C(0x2e3138), 8, 0.055);
   lamp.cyl(0, 0.3, 0, 0.19, 0.6, C(0x2e3138), 8);
@@ -4132,20 +4315,43 @@ function propGeometries() {
   // showed where the lower surface won; the pit is tile geometry now,
   // sampled against the ground actually drawn under that trunk, and it
   // stays on the street when the tree topples.
-  tree.cyl(0, 1.6, 0, 0.13, 3.2, C(0x4a3a2e), 8, 0.09);
-  tree.rod([0, 2.6, 0], [0.8, 3.8, 0.3], 0.06, C(0x4a3a2e));
-  tree.rod([0, 2.8, 0], [-0.7, 4.0, -0.4], 0.055, C(0x4a3a2e));
+  const treeTrunk = new GeoBatch();
+  treeTrunk.cyl(0, 0.22, 0, 0.21, 0.5, C(0xffffff), 9, 0.14); // root flare
+  treeTrunk.cyl(0, 1.7, 0, 0.135, 3.4, C(0xffffff), 9, 0.085);
+  treeTrunk.rod([0, 2.6, 0], [0.8, 3.8, 0.3], 0.06, C(0xffffff));
+  treeTrunk.rod([0, 2.8, 0], [-0.7, 4.0, -0.4], 0.055, C(0xffffff));
+  treeTrunk.rod([0.8, 3.8, 0.3], [1.25, 4.7, 0.1], 0.032, C(0xffffff));
+  treeTrunk.rod([-0.7, 4.0, -0.4], [-1.15, 4.9, -0.2], 0.03, C(0xffffff));
+  treeTrunk.rod([0, 3.2, 0], [0.15, 4.9, 0.1], 0.045, C(0xffffff));
   const greens = [C(0x243d26), C(0x2c4a2e), C(0x35573a), C(0x3d6038), C(0x4a6e3e), C(0x1f3524)];
-  tree.rod([0, 2.9, 0], [0.3, 4.4, -0.7], 0.05, C(0x4a3a2e));
-  tree.rod([0, 3.0, 0], [-0.4, 4.6, 0.6], 0.045, C(0x4a3a2e));
+  treeTrunk.rod([0, 2.9, 0], [0.3, 4.4, -0.7], 0.05, C(0xffffff));
+  treeTrunk.rod([0, 3.0, 0], [-0.4, 4.6, 0.6], 0.045, C(0xffffff));
   // A canopy of many small shaded clusters with gaps and a lit top —
   // never one flat green disc when the camera gets close.
   [[0,5.2,0,1.05],[0.95,4.6,0.35,0.78],[-0.9,4.8,-0.3,0.82],[0.2,6.0,-0.45,0.8],
    [-0.35,4.35,0.8,0.7],[0.75,5.6,-0.65,0.68],[-0.8,5.7,0.5,0.66],[0.45,4.3,0.85,0.62],
    [-0.15,6.45,0.15,0.62],[1.15,5.15,-0.15,0.58],[-1.15,4.45,0.25,0.6],[0.1,4.7,-0.95,0.66],
    [0.6,6.2,0.4,0.55],[-0.55,6.15,-0.5,0.52]]
-    .forEach(([x, y, z, r], i) => tree.sphere(x ?? 0, y ?? 0, z ?? 0, r ?? 1, greens[(i * 2 + ((y ?? 0) > 5.6 ? 3 : 0)) % greens.length] ?? greens[0] as THREE.Color, 0.86));
+    .forEach(([x, y, z, r], i) => leafCluster(tree, x ?? 0, y ?? 0, z ?? 0, r ?? 1, greens[(i * 2 + ((y ?? 0) > 5.6 ? 3 : 0)) % greens.length] ?? greens[0] as THREE.Color, 0.86));
 
+  if (desktopGloss) {
+    // Second-order branches: the limbs you see against the sky between
+    // card clusters, and the reason a crown looks grown rather than
+    // stuck on. Desktop only; a phone trunk keeps its old count.
+    const fan = (batch: GeoBatch, limbs: [number, number, number, number, number, number][]) => {
+      for (const [ax, ay, az, bx, by, bz] of limbs) {
+        batch.rod([ax, ay, az], [bx, by, bz], 0.028, C(0xffffff));
+        batch.rod([bx, by, bz], [bx * 1.35 + 0.18, by + 0.55, bz * 1.3 - 0.12], 0.016, C(0xffffff));
+        batch.rod([bx, by, bz], [bx * 1.22 - 0.2, by + 0.72, bz * 1.38 + 0.16], 0.014, C(0xffffff));
+      }
+    };
+    fan(treeTrunk, [
+      [0.8, 3.8, 0.3, 1.3, 4.6, 0.55], [-0.7, 4.0, -0.4, -1.25, 4.8, -0.6],
+      [0.3, 4.4, -0.7, 0.55, 5.3, -1.05], [-0.4, 4.6, 0.6, -0.7, 5.5, 0.95],
+      [0.15, 4.9, 0.1, 0.3, 5.9, 0.25], [0, 3.1, 0, 0.95, 4.2, -0.5],
+      [0, 3.3, 0, -0.9, 4.4, 0.45],
+    ]);
+  }
   const busStop = new GeoBatch();
   const busGlow = new GeoBatch();
   for (const [x, z] of [[-0.7, -2.2], [0.7, -2.2], [-0.7, 2.2], [0.7, 2.2]] as [number, number][]) {
@@ -4189,17 +4395,30 @@ function propGeometries() {
   // evergreen and a shrub, each a few hundred triangles so a whole tile of
   // Central Park can stand on a phone. The detailed street tree above stays
   // for individually mapped trunks.
-  const cluster = (batch: GeoBatch, x: number, y: number, z: number, r: number, color: THREE.Color, squash = 0.84) => {
-    const geo = new THREE.IcosahedronGeometry(r, 1);
-    geo.scale(1, squash, 1);
-    geo.translate(x, y, z);
-    batch.add(geo, color);
-  };
+  const cluster = (batch: GeoBatch, x: number, y: number, z: number, r: number, color: THREE.Color, squash = 0.84) =>
+    leafCluster(batch, x, y, z, r, color, squash);
   const parkTree = new GeoBatch();
-  parkTree.cyl(0, 2.2, 0, 0.17, 4.4, C(0x4a3a2e), 7, 0.11);
-  parkTree.rod([0,3.4,0],[1.1,5.2,0.4],0.07,C(0x4a3a2e));
-  parkTree.rod([0,3.7,0],[-1.0,5.5,-0.5],0.065,C(0x4a3a2e));
-  parkTree.rod([0,3.9,0],[0.3,6.0,-0.8],0.06,C(0x4a3a2e));
+  const parkTrunk = new GeoBatch();
+  parkTrunk.cyl(0, 0.3, 0, 0.29, 0.7, C(0xffffff), 9, 0.19);
+  parkTrunk.cyl(0, 2.3, 0, 0.18, 4.6, C(0xffffff), 9, 0.105);
+  parkTrunk.rod([0,3.4,0],[1.1,5.2,0.4],0.07,C(0xffffff));
+  parkTrunk.rod([0,3.7,0],[-1.0,5.5,-0.5],0.065,C(0xffffff));
+  parkTrunk.rod([0,3.9,0],[0.3,6.0,-0.8],0.06,C(0xffffff));
+  parkTrunk.rod([1.1,5.2,0.4],[1.8,6.3,0.2],0.038,C(0xffffff));
+  parkTrunk.rod([-1.0,5.5,-0.5],[-1.7,6.6,-0.3],0.036,C(0xffffff));
+  parkTrunk.rod([0,4.2,0],[-0.3,6.4,0.7],0.05,C(0xffffff));
+  if (desktopGloss) {
+    for (const [ax, ay, az, bx, by, bz] of [
+      [1.1, 5.2, 0.4, 2.0, 6.2, 0.8], [-1.0, 5.5, -0.5, -1.95, 6.5, -0.85],
+      [0.3, 6.0, -0.8, 0.6, 7.2, -1.4], [-0.3, 6.4, 0.7, -0.65, 7.6, 1.25],
+      [0, 4.4, 0, 1.35, 5.6, -0.7], [0, 4.6, 0, -1.3, 5.9, 0.75],
+      [0.1, 5.2, 0, 0.25, 7.4, 0.15],
+    ] as [number, number, number, number, number, number][]) {
+      parkTrunk.rod([ax, ay, az], [bx, by, bz], 0.036, C(0xffffff));
+      parkTrunk.rod([bx, by, bz], [bx * 1.28 + 0.22, by + 0.7, bz * 1.24 - 0.15], 0.019, C(0xffffff));
+      parkTrunk.rod([bx, by, bz], [bx * 1.16 - 0.25, by + 0.9, bz * 1.3 + 0.2], 0.017, C(0xffffff));
+    }
+  }
   cluster(parkTree,0,6.7,0,2.15,C(0x2c4a2e));
   cluster(parkTree,1.55,5.7,0.55,1.45,C(0x35573a));
   cluster(parkTree,-1.5,5.9,-0.45,1.5,C(0x243d26));
@@ -4207,10 +4426,42 @@ function propGeometries() {
   cluster(parkTree,-0.5,5.3,1.05,1.2,C(0x2c4a2e));
   cluster(parkTree,0.8,8.2,0.7,1.0,C(0x4a6e3e));
   const parkPine = new GeoBatch();
-  parkPine.cyl(0, 1.7, 0, 0.14, 3.4, C(0x42342a), 7, 0.09);
-  parkPine.cone(0, 4.4, 0, 1.75, 3.6, C(0x1f3524), 9);
-  parkPine.cone(0, 6.5, 0, 1.35, 3.2, C(0x243d26), 9);
-  parkPine.cone(0, 8.5, 0, 0.9, 2.8, C(0x2c4a2e), 9);
+  const pineTrunk = new GeoBatch();
+  pineTrunk.cyl(0, 0.25, 0, 0.22, 0.6, C(0xffffff), 8, 0.15);
+  pineTrunk.cyl(0, 1.8, 0, 0.145, 3.6, C(0xffffff), 8, 0.085);
+  // No cone, at any tier, on any device. The three roughened cones
+  // this replaced still read as cones: the lowest flared a metre
+  // below the lowest leaf cards (and full width on a phone), so the
+  // screenshot was realistic cards over a dark party hat. Each of the
+  // six card tiers (foliage.ts) now holds only a roughened dark
+  // cluster well inside its own shell, green in every season — this
+  // batch is the shared solid, never the seasonally browned broadleaf
+  // core material. The trunk runs up through the tiers to the leader,
+  // and a desktop gets the drooping whorls between them.
+  pineTrunk.cyl(0, 5.6, 0, 0.08, 4.4, C(0xffffff), 7, 0.035);
+  pineTrunk.cyl(0, 8.5, 0, 0.032, 1.7, C(0xffffff), 6, 0.012);
+  const pineTones = [0x1c3021, 0x1f3524, 0x223a25, 0x243d26, 0x28442a, 0x2c4a2e];
+  PINE_TIERS.forEach(([x, y, z, shell], tierIndex) => {
+    const r = pineCoreRadius(shell, desktopGloss);
+    const core = roughen(new THREE.IcosahedronGeometry(r, 1), 0.27, 31 + tierIndex * 17);
+    core.scale(1, PINE_CORE_SQUASH, 1);
+    core.translate(x, y, z);
+    parkPine.add(core, C(pineTones[tierIndex] ?? 0x243d26)
+      .multiplyScalar(desktopGloss ? 0.62 : 1), undefined, (vx, vy, vz) => {
+      const up = Math.max(-1, Math.min(1, (vy - y) / Math.max(0.15, r * PINE_CORE_SQUASH)));
+      const n = Math.sin(vx * 23.7 + vy * 15.1 + vz * 19.3 + tierIndex * 7) * 0.5
+        + Math.sin(vx * 51.3 - vz * 37.7 + tierIndex * 13) * 0.5;
+      return 0.58 + (up + 1) * 0.3 + n * 0.16;
+    });
+    if (desktopGloss && tierIndex < 5) {
+      for (let k = 0; k < 4; k++) {
+        const a = tierIndex * 1.7 + k * Math.PI / 2 + 0.4;
+        const reach = shell * 0.82;
+        pineTrunk.rod([0, y + 0.18, 0],
+          [x + Math.cos(a) * reach, y - 0.22, z + Math.sin(a) * reach], 0.024, C(0xffffff));
+      }
+    }
+  });
   const parkShrub = new GeoBatch();
   cluster(parkShrub,0,0.62,0,0.78,C(0x2c4a2e),0.72);
   cluster(parkShrub,0.62,0.5,0.3,0.55,C(0x35573a),0.72);
@@ -4222,10 +4473,28 @@ function propGeometries() {
     // separate dynamic instance, so signals can actually cycle.
     signal: signal(-1),
     hydrant: { solid: hydrant.geometry() },
-    tree: { solid: tree.geometry() },
-    parkTree: { solid: parkTree.geometry() },
-    parkPine: { solid: parkPine.geometry() },
-    parkShrub: { solid: parkShrub.geometry() },
+    tree: { solid: tree.geometry(), trunk: treeTrunk.geometry(),
+      cards: leafCardGeometry([[0,5.2,0,1.15],[0.95,4.6,0.35,0.85],[-0.9,4.8,-0.3,0.9],[0.2,6.0,-0.45,0.85],[-0.35,4.35,0.8,0.75],[0.75,5.6,-0.65,0.72],[-0.8,5.7,0.5,0.7],[-0.15,6.45,0.15,0.65]],
+        { per: leafCardCount("street", desktopGloss), size: desktopGloss ? 1.02 : 1.15, seed: 12345 }) },
+    parkTree: { solid: parkTree.geometry(), trunk: parkTrunk.geometry(),
+      cards: leafCardGeometry([[0,6.7,0,2.3],[1.55,5.7,0.55,1.55],[-1.5,5.9,-0.45,1.6],[0.35,7.9,-0.6,1.45],[-0.5,5.3,1.05,1.3],[0.8,8.2,0.7,1.05]],
+        { per: leafCardCount("park", desktopGloss), size: desktopGloss ? 1.5 : 1.7, seed: 67890 }) },
+    parkPine: { solid: parkPine.geometry(), trunk: pineTrunk.geometry(),
+      cards: leafCardGeometry(PINE_TIERS,
+        { per: leafCardCount("pine", desktopGloss), size: desktopGloss ? 1.02 : 1.12, seed: 24680,
+          squash: PINE_CARD_SQUASH, upBlend: 0.55, tint: [0.6, 0.76, 0.64] }) },
+    parkShrub: { solid: parkShrub.geometry(),
+      cards: leafCardGeometry([[0,0.62,0,0.82],[0.62,0.5,0.3,0.58],[-0.58,0.54,-0.25,0.6]],
+        { per: leafCardCount("shrub", desktopGloss), size: desktopGloss ? 0.62 : 0.72, seed: 13579 }) },
+    tuft: { solid: (() => {
+      const batch = new GeoBatch();
+      for (let i = 0; i < 3; i++) {
+        const card = new THREE.PlaneGeometry(0.85, 0.52);
+        card.translate(0, 0.24, 0); card.rotateY(i * Math.PI / 3);
+        batch.add(card, C(0xffffff));
+      }
+      return batch.geometry();
+    })() },
     busStop: { solid: busStop.geometry(), glow: busGlow.geometry() },
     trash: { solid: trash.geometry() },
     sign: { solid: sign.geometry(), glow: signGlow.geometry() },
@@ -4296,13 +4565,15 @@ export function createGame(
   };
   // Desktop pixels are budgeted by area, not a flat cap: a flat 1.5 on a
   // DPR-2 MacBook left the smaller embedded pane visibly jaggier than the
-  // browser, though the pane has far fewer pixels to fill. About 4.2 M
-  // backing pixels is the ceiling either way, so a pane can run native
+  // browser, though the pane has far fewer pixels to fill. About 5.2 M
+  // backing pixels is the ceiling either way (raised for the MacBook
+  // tier; the governor still steps a slower desktop down, and no phone
+  // or tablet number moved), so a pane can run native
   // 2.0 while a full-screen window stays near where it was; the governor
   // still degrades and recovers from there.
   const startArea = (container.clientWidth || 0) * (container.clientHeight || 0);
   const desktopRatio = startArea > 0
-    ? Math.min(2, Math.max(1.25, Math.sqrt(4_200_000 / startArea)))
+    ? Math.min(2, Math.max(1.25, Math.sqrt(5_200_000 / startArea)))
     : 1.5;
   let pixelRatio = lowPower ? 0.7 : Math.min(window.devicePixelRatio || 1, phone ? 1.0 : coarse ? 1.25 : desktopRatio);
   // Backing-store ceiling: an iPad landscape pane at ratio 1.25 is
@@ -4323,6 +4594,17 @@ export function createGame(
   renderer.domElement.style.cssText =
     "position:absolute;inset:0;width:100%;height:100%;touch-action:none;display:block;" +
     "user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;";
+  // The lens (polishPass.ts): depth of field on the player, a whisper
+  // of bloom, a gentle vignette — desktop with a real GPU only. Phones,
+  // tablets, budget Android and software renderers never allocate it,
+  // and the governor drops it before density or pixels.
+  /** The MacBook tier: a desktop with a real GPU gets the lens, dense
+   * leaf cards with alpha-to-coverage edges and dappled shadows, and
+   * a shadow map worth the name. Phones, tablets, budget Android and
+   * software renderers keep every budget the mobile gate was passed
+   * with — gloss degrades, the gate does not move. */
+  const desktopGloss = polishEligible({ phone, coarse, lowPower });
+  const polish = desktopGloss ? createPolishPass(renderer) : null;
   renderer.domElement.addEventListener("contextmenu", (e) => e.preventDefault());
   // A GPU context loss must be a hiccup, not the end of the session:
   // allow the browser to restore it instead of killing the canvas.
@@ -4332,9 +4614,25 @@ export function createGame(
     LOAD_RADIUS = Math.max(300, LOAD_RADIUS - 80);
     pixelRatio = Math.max(0.8, pixelRatio - 0.25);
     pixelRatioHome = pixelRatio; // a lost context is not climbed back from
+    polish?.disable();
   });
   renderer.domElement.addEventListener("gesturestart", (e) => e.preventDefault());
   container.appendChild(renderer.domElement);
+
+  // What glass, car paint and water reflect. One painted city horizon,
+  // turned into a reflection environment once; only the glossy materials
+  // sample it (see textures.ts), never the whole scene, so a budget phone
+  // pays for reflections on a windshield and not on every brick. A GPU
+  // that refuses it simply keeps the unreflected city.
+  try {
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const equirect = new THREE.CanvasTexture(cityEnvironmentCanvas());
+    equirect.mapping = THREE.EquirectangularReflectionMapping;
+    equirect.colorSpace = THREE.SRGBColorSpace;
+    setCityEnvironment(pmrem.fromEquirectangular(equirect).texture);
+    equirect.dispose();
+    pmrem.dispose();
+  } catch { setCityEnvironment(null); }
 
   const scene = new THREE.Scene();
   /** How much city is kept built around the player. The fog ends just past
@@ -4347,7 +4645,7 @@ export function createGame(
   const camera = new THREE.PerspectiveCamera(58, 1, 0.55, 1500);
 
   const sky = new THREE.Mesh(
-    new THREE.SphereGeometry(1100, 24, 16),
+    new THREE.SphereGeometry(1100, 48, 28), // fine enough that UV steps never facet a cloud
     new THREE.MeshBasicMaterial({ map: skyTexture("dusk"), side: THREE.BackSide, fog: false }),
   );
   scene.add(sky);
@@ -4381,7 +4679,7 @@ export function createGame(
   scene.add(hemi);
   const sun = new THREE.DirectionalLight(0xffb98a, 1.5);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(phone ? 640 : 1536, phone ? 640 : 1536);
+  sun.shadow.mapSize.set(phone ? 640 : desktopGloss ? 3072 : 1536, phone ? 640 : desktopGloss ? 3072 : 1536);
   sun.shadow.intensity = 0.55;
   // Static shadow map, refreshed as the player moves. Only static things
   // cast into it — the character and traffic carry contact shadows.
@@ -4409,7 +4707,11 @@ export function createGame(
   // and the Narrows stay water because no street grid claims them.
   const riverTex = waterTexture();
   riverTex.repeat.set(2200, 2200);
-  const riverMat = new THREE.MeshStandardMaterial({ map: riverTex, color: 0x5d748c, roughness: 0.24, metalness: 0 });
+  const riverMat = new THREE.MeshStandardMaterial({
+    map: riverTex, bumpMap: riverTex, bumpScale: 0.4, color: 0x5d748c,
+    roughness: 0.16, metalness: 0,
+    envMap: cityEnvironment() ?? undefined, envMapIntensity: 0.75,
+  });
   const river = new THREE.Mesh(new THREE.PlaneGeometry(110000, 110000), riverMat);
   river.rotation.x = -Math.PI / 2;
   river.position.set(300, -0.7, 6900);
@@ -4474,32 +4776,75 @@ export function createGame(
   const effects = new Effects();
   scene.add(effects.group);
   const audio = new CityAudio();
-  const propGeos = propGeometries();
+  const propGeos = propGeometries(desktopGloss);
 
   // Materials every tile shares, so streaming a tile in costs geometry,
   // never a fresh set of canvas textures.
+  // Ground canvases double as their own relief, paint wears, and every
+  // vertex-coloured thing in the city shares one grain-and-contact-shade
+  // canvas — gloss that costs no geometry, no tile memory and no draw calls
+  const groundMatOf = (map: THREE.CanvasTexture, roughness: number, units: number, bump = 0.35) =>
+    new THREE.MeshStandardMaterial({
+      map, bumpMap: map, bumpScale: bump, vertexColors: true, roughness,
+      side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: units,
+    });
   const shared = {
-    sidewalk: new THREE.MeshStandardMaterial({ map: sidewalkTexture(), vertexColors: true, roughness: 0.97, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 5 }),
-    asphalt: new THREE.MeshStandardMaterial({ map: asphaltTexture(), vertexColors: true, roughness: 0.96, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 2 }),
-    plaza: new THREE.MeshStandardMaterial({ map: plazaTexture(), vertexColors: true, roughness: 0.9, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -3 }),
-    grass: new THREE.MeshStandardMaterial({ map: grassTexture(), vertexColors: true, roughness: 0.98, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 8 }),
-    land: new THREE.MeshStandardMaterial({ map: landTexture(), vertexColors: true, roughness: 0.98, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 12 }),
-    sand: new THREE.MeshStandardMaterial({ map: sandTexture(), vertexColors: true, roughness: 0.99, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 3 }),
-    court: new THREE.MeshStandardMaterial({ map: courtTexture(), vertexColors: true, roughness: 0.94, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 8 }),
-    water: new THREE.MeshStandardMaterial({ map: waterTexture(), vertexColors: true, roughness: 0.22, metalness: 0, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 6 }),
-    paint: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -12 }),
+    sidewalk: groundMatOf(sidewalkTexture(), 0.95, 5, 0.13),
+    asphalt: groundMatOf(asphaltTexture(), 0.94, 2, 0.09),
+    plaza: groundMatOf(plazaTexture(), 0.88, -3, 0.14),
+    grass: groundMatOf(grassTexture(), 0.98, 8, 0.15),
+    land: groundMatOf(landTexture(), 0.98, 12, 0.1),
+    sand: groundMatOf(sandTexture(), 0.99, 3, 0.3),
+    court: groundMatOf(courtTexture(), 0.92, 8, 0.25),
+    water: (() => { const t = waterTexture(); return new THREE.MeshStandardMaterial({
+      map: t, bumpMap: t, bumpScale: 0.4, vertexColors: true, roughness: 0.15, metalness: 0, side: THREE.DoubleSide,
+      polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 6,
+      envMap: cityEnvironment() ?? undefined, envMapIntensity: 0.7,
+    }); })(),
+    paint: new THREE.MeshStandardMaterial({ map: wornPaintTexture(), vertexColors: true, roughness: 0.72, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -12 }),
     // Zebras get their own decal offset, stronger than lane paint: the
     // planes themselves sit only centimetres over the asphalt bodies
     // stand on (see groundPaint.ts), so depth, not height, keeps order.
-    crosswalk: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -20 }),
-    roof: new THREE.MeshStandardMaterial({ map: roofTexture(), vertexColors: true, roughness: 0.97, side: THREE.DoubleSide }),
+    crosswalk: new THREE.MeshStandardMaterial({ map: wornPaintTexture(), vertexColors: true, roughness: 0.72, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -20 }),
+    roof: (() => { const t = roofTexture(); return new THREE.MeshStandardMaterial({ map: t, bumpMap: t, bumpScale: 0.12, vertexColors: true, roughness: 0.97, side: THREE.DoubleSide }); })(),
     fireEscape: new THREE.MeshStandardMaterial({
       map: fireEscapeTexture(), alphaTest: 0.32, side: THREE.DoubleSide, roughness: 0.7, metalness: 0.35,
     }),
     awning: new THREE.MeshStandardMaterial({ map: awningTexture(), vertexColors: true, roughness: 0.9, side: THREE.DoubleSide }),
-    solid: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.025 }),
+    solid: new THREE.MeshStandardMaterial({ map: detailTexture(), vertexColors: true, roughness: 0.82, metalness: 0.025 }),
+    // Alpha-to-coverage is the foliage anti-aliasing MSAA cannot do:
+    // the leaf alpha itself becomes sample coverage, so edges resolve
+    // instead of stair-stepping, and a low alpha test lets distant
+    // mip levels hold a canopy instead of eroding it. Desktop only —
+    // a context without MSAA would show the cards as squares, and the
+    // budget fallback context is exactly that.
+    foliage: new THREE.MeshStandardMaterial({
+      map: foliageTexture(), alphaTest: desktopGloss ? 0.22 : 0.42,
+      alphaToCoverage: desktopGloss, side: THREE.DoubleSide,
+      vertexColors: true, roughness: 0.95,
+    }),
+    // The dark heart behind broadleaf cards, its own material so the
+    // season can brown it when the leaves turn or go — a winter gap
+    // must show shadow, never summer green. Pines keep green cards in
+    // every month; only broadleaf is dressed by the season.
+    canopyCore: new THREE.MeshStandardMaterial({ map: detailTexture(), vertexColors: true, roughness: 0.97 }),
+    pineFoliage: new THREE.MeshStandardMaterial({
+      map: foliageTexture(), alphaTest: desktopGloss ? 0.22 : 0.42,
+      alphaToCoverage: desktopGloss, side: THREE.DoubleSide,
+      vertexColors: true, roughness: 0.95,
+    }),
+    bark: (() => { const t = barkTexture(); return new THREE.MeshStandardMaterial({
+      map: t, bumpMap: t, bumpScale: 0.32, vertexColors: true, roughness: 0.97,
+    }); })(),
+    tuft: new THREE.MeshStandardMaterial({
+      map: grassTuftTexture(), alphaTest: desktopGloss ? 0.14 : 0.35,
+      alphaToCoverage: desktopGloss, side: THREE.DoubleSide,
+      vertexColors: true, roughness: 0.98,
+    }),
     glow: new THREE.MeshBasicMaterial({ vertexColors: true }),
-    trim: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, side: THREE.DoubleSide }),
+    trim: new THREE.MeshStandardMaterial({ map: detailTexture(), vertexColors: true, roughness: 0.88, side: THREE.DoubleSide }),
+    // Distant buildings with their windows on, tinted per building
+    massing: new THREE.MeshStandardMaterial({ map: massingTexture(), vertexColors: true, roughness: 0.92, side: THREE.DoubleSide }),
     lampHeads: new THREE.MeshStandardMaterial({
       color: 0xffe2b0, emissive: 0xffc978, emissiveIntensity: 2.4, roughness: 0.4,
     }),
@@ -4515,6 +4860,16 @@ export function createGame(
       depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -18,
     }),
   };
+  /** Leaf cards cast their own shadow on a desktop: the depth pass
+   * samples the same canvas, so shade under a crown dapples instead
+   * of landing as one solid blob. The shadow map is static, so this
+   * costs a refresh when the player moves a block, not a frame. */
+  const foliageDepth = desktopGloss ? new THREE.MeshDepthMaterial({
+    depthPacking: THREE.RGBADepthPacking, map: foliageTexture(), alphaTest: 0.38,
+  }) : null;
+  const pineDepth = desktopGloss ? new THREE.MeshDepthMaterial({
+    depthPacking: THREE.RGBADepthPacking, map: foliageTexture(), alphaTest: 0.38,
+  }) : null;
   const contactBlobGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
   contactBlobGeo.userData.shared = true;
   /** One traffic cone as a mesh, ground origin, shared geometry and
@@ -4525,12 +4880,15 @@ export function createGame(
     mesh.receiveShadow = true;
     return mesh;
   };
-  const brandMats = new Map<string, THREE.MeshBasicMaterial>();
+  const brandMats = new Map<string, THREE.MeshStandardMaterial>();
   const brandMaterial = (brand: BrandDef) => {
     let mat = brandMats.get(brand.id);
     if (!mat) {
-      mat = new THREE.MeshBasicMaterial({
-        map: brandStorefrontTexture(brand), vertexColors: true, side: THREE.FrontSide,
+      const brandTex = brandStorefrontTexture(brand);
+      mat = new THREE.MeshStandardMaterial({
+        map: brandTex, emissive: 0xffffff, emissiveMap: brandTex, emissiveIntensity: 0.34,
+        roughness: 0.46, envMap: cityEnvironment() ?? undefined, envMapIntensity: desktopGloss ? 0.52 : 0.32,
+        vertexColors: true, side: THREE.FrontSide,
       });
       mat.color.set(mode === "dusk" ? 0xc6cde0 : 0xffffff);
       brandMats.set(brand.id, mat);
@@ -4847,6 +5205,10 @@ export function createGame(
   let sceneHour: number = MODE_SCENE_HOUR.dusk;
   /** The player's exact chosen hour in Custom; live feeds stay live. */
   let customHour = 12;
+  /** The player's exact chosen date in Custom, or null for today:
+   * sun, season and opening hours follow it (sceneDate.ts); the map
+   * and live feeds stay today's. */
+  let customDate: SceneDate | null = null;
   let liveElevation = -4;
   // The painted street outside every entrance glass and subway portal:
   // one shared material whose map follows Day/Dusk/Live (night under a
@@ -4927,9 +5289,12 @@ export function createGame(
     const pts = new Float32Array(650 * 3);
     for (let i = 0; i < 650; i++) pts.set([(Math.random()-0.5)*90, Math.random()*24, (Math.random()-0.5)*90], i*3);
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.BufferAttribute(pts, 3));
-    const points = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xcfe0ee, size: 0.14, transparent: true, opacity: 0.75, depthWrite: false }));
-    points.visible = false; points.frustumCulled = false; scene.add(points); return points;
+    geo.setAttribute("position", new THREE.BufferAttribute(pts.slice(), 3));
+    // A soft round sprite, never the square points the winter
+    // screenshots showed falling past CityMD.
+    const points = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xcfe0ee, size: 0.14, transparent: true, opacity: 0.75, depthWrite: false, map: softCircleTexture() }));
+    points.visible = false; points.frustumCulled = false; scene.add(points);
+    return { points, base: pts, phase: 0 };
   })();
   let signalTimer = 0;
   // Intl formatters are built once and their answers cached by the second:
@@ -4958,12 +5323,22 @@ export function createGame(
     const lon = -73.9855 + pos.x / (111320 * Math.cos((40.758 * Math.PI) / 180));
     const d = new Date();
     const start = Date.UTC(d.getUTCFullYear(), 0, 0);
-    const day = Math.floor((d.getTime() - start) / 86400000);
+    // An exact date gets that date's real sun: December's low
+    // afternoon and June's long evening, not today's declination
+    // wearing another month's foliage.
+    const chosen = nyHour != null && timeMode === "custom" ? customDate : null;
+    const day = chosen ? dayOfYear(chosen)
+      : Math.floor((d.getTime() - start) / 86400000);
     const nowUtc = d.getUTCHours() + d.getUTCMinutes() / 60 + d.getUTCSeconds() / 3600;
-    // An exact New York hour today: shift by the offset the real clocks
-    // show right now, so daylight saving needs no table here.
+    // An exact New York hour: shift by the offset the real clocks
+    // show — today's, or the chosen date's own, so daylight saving
+    // needs no table here either way.
+    const offset = chosen
+      ? 12 - Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", hour12: false })
+          .format(new Date(Date.UTC(chosen.year, chosen.month - 1, chosen.day, 12)))) % 24
+      : nowUtc - newYorkClock().hour;
     const utcHour = nyHour == null ? nowUtc
-      : ((nyHour + (nowUtc - newYorkClock().hour)) % 24 + 24) % 24;
+      : ((nyHour + offset) % 24 + 24) % 24;
     const gamma = ((2 * Math.PI) / 365) * (day - 1 + (utcHour - 12) / 24);
     const eqTime = 229.18 * (0.000075 + 0.001868 * Math.cos(gamma) - 0.032077 * Math.sin(gamma) -
       0.014615 * Math.cos(2 * gamma) - 0.040849 * Math.sin(2 * gamma));
@@ -4985,6 +5360,21 @@ export function createGame(
   let shadowDirty = true;
   const joystick = { x: 0, y: 0 };
   let runHeld = false;
+  /** Crouch (footwork.ts): the touch toggle, the eased body, and
+   * whether this frame's feet are crouched feet. Keyboard Ctrl/C are
+   * read held, never tap-buffered — a duck that outlives the key by
+   * 150 ms is a duck nobody asked for. */
+  let crouchHeld = false;
+  let crouchBlend = 0;
+  let crouchedNow = false;
+  /** Speedy tiptoe: run held through the crouch (Shift+Ctrl, or RUN
+   * and CROUCH both lit). Its own eased blend, so gathering from
+   * the crawl and settling back are gathers, not steps. */
+  let tiptoeBlend = 0;
+  let tiptoeNow = false;
+  /** A fresh jump press a beat before landing, remembered briefly.
+   * Auto-repeat never sets it: holding Space is one jump (footwork.ts). */
+  let jumpBufferedUntil = 0;
   let driving: DynamicCar | null = null;
   let rideState: RideState | null = null;
   let flightState: FlightRuntime | null = null;
@@ -5628,6 +6018,38 @@ export function createGame(
     return hit;
   };
 
+  // Landmark doors are declared BEFORE any tile builds: deck piers
+  // keep clear of their approaches (deckStructure), and the spawn
+  // tile builds long before the interior section below runs. When
+  // this list lived down there, every tile build threw a temporal-
+  // dead-zone ReferenceError on its first road and the whole city
+  // opened as a dark void (2026-12-21). Plain literals only; the
+  // portals, snapping and interiors stay where they were.
+  const LANDMARK_INTERIORS = [
+    { id: "grand-central", name: "Grand Central Terminal", kind: "grand-central", x: 697.3, z: 642.6, cx: 688, cz: 605, w: 84, d: 76, h: 24, detail: "East 42nd Street entrance · main concourse · celestial ceiling · clock", nx: -0.49, nz: 0.87, snapped: false },
+    { id: "grand-central-west", name: "Grand Central Terminal", kind: "grand-central", x: 643.5, z: 586.6, cx: 688, cz: 605, w: 84, d: 76, h: 24, detail: "Vanderbilt Avenue entrance · main concourse", nx: -0.86, nz: -0.5, snapped: false },
+    // Seeds on the inset facade itself (the mapped outline pulled in
+    // 12.5 m, structures.ts), so pier clearance guards each door's
+    // real approach under the viaduct, not an empty piece of street.
+    { id: "grand-central-east", name: "Grand Central Terminal", kind: "grand-central", x: 732, z: 624, cx: 688, cz: 605, w: 84, d: 76, h: 24, detail: "Depew Place entrance · main concourse", nx: 0.88, nz: 0.48, snapped: false },
+    { id: "penn", name: "Penn Station", kind: "penn", x: -616, z: 911, cx: -616, cz: 877, w: 76, d: 64, h: 13, detail: "Concourse · Amtrak · NJ Transit · LIRR", nx: 0, nz: 1, snapped: false },
+    { id: "penn-east", name: "Penn Station", kind: "penn", x: -560, z: 868, cx: -616, cz: 877, w: 76, d: 64, h: 13, detail: "Seventh Avenue entrance · concourse · Amtrak · NJ Transit · LIRR", nx: 1, nz: 0, snapped: false },
+    { id: "penn-west", name: "Penn Station", kind: "penn", x: -738, z: 868, cx: -616, cz: 877, w: 76, d: 64, h: 13, detail: "Eighth Avenue entrance · concourse · Amtrak · NJ Transit · LIRR", nx: -1, nz: 0, snapped: false },
+    { id: "msg", name: "Madison Square Garden", kind: "msg", x: -676, z: 912, cx: -676, cz: 878, w: 84, d: 64, h: 22, detail: "Arena bowl · court · scoreboard", nx: 0, nz: 1, snapped: false },
+    // 350 Fifth Avenue: the signed east-facade lobby portal, snapped to
+    // the mapped Empire State footprint when its tile loads. It was the
+    // one major tower with a model and a landmark wish but no door, so a
+    // player on West 32nd had nothing to find and no pill to follow.
+    // Seed on the mapped Fifth Avenue wall itself (OSM way 34633854,
+    // read 2026-12-17: east edge (28.7,1121.5)-(57.6,1069.4), midpoint
+    // (43.2,1095.5), outward (0.87,0.48)). The old axis-aligned seed sat
+    // 30 m north of the wall's middle on a rotated grid, close enough to
+    // the West 34th facade for the snap to argue about it.
+    { id: "empire", name: "Empire State Building", kind: "empire", x: 43.2, z: 1095.5, cx: -13, cz: 1064, w: 58, d: 46, h: 11, detail: "350 Fifth Avenue · Art Deco lobby · observatory elevators", nx: 0.87, nz: 0.48, snapped: false },
+    { id: "amnh", name: "American Museum of Natural History", kind: "amnh", x: 1085, z: -2572, cx: 950, cz: -2572, w: 64, d: 50, h: 14, detail: "200 Central Park West · Theodore Roosevelt Memorial Hall · dinosaurs", nx: 1, nz: 0, snapped: false },
+    { id: "hayden", name: "Hayden Planetarium", kind: "hayden", x: 1027, z: -2690, cx: 1027, cz: -2605, w: 46, d: 40, h: 16, detail: "Rose Center for Earth and Space · glass cube · planetarium sphere", nx: 0, nz: -1, snapped: false },
+  ];
+
   // --- one tile of the city ---------------------------------------------------
   // A generator, so the streaming manager can build a tile a few
   // milliseconds at a time between frames. The spawn tile is simply run to
@@ -5639,8 +6061,21 @@ export function createGame(
     // OSM's 46 m for AMNH is its towers, not a 46 m slab over the whole
     // 33,473 m2 complex. The mapped footprint stands at museum height;
     // the icon pass adds the towers and the Rose Center cube and sphere.
-    data = { ...data, buildings: data.buildings.map((b) =>
-      /american museum of natural history/i.test(b.name ?? "") ? { ...b, height: Math.min(b.height, 26) } : b) };
+    data = { ...data, buildings: data.buildings
+      // The tram terminals are modeled — platform, canopy, stairs to the
+      // street. The mapped station house under the Roosevelt Island one
+      // (way 32946762, 16.1 m, cable-capped to a tan slab) stood square
+      // across those stairs, so the climb ended at a blank wall halfway
+      // up (2026-12-21). The modeled terminal is the building.
+      .filter((b) => !/^roosevelt island tramway$/i.test(b.name ?? ""))
+      .map((b) =>
+      /american museum of natural history/i.test(b.name ?? "") ? { ...b, height: Math.min(b.height, 26) }
+      // Grand Central's outline carries the Park Avenue Viaduct apron
+      // with it (structures.ts): inset to the facade, the deck wraps
+      // the terminal in the open and every door fronts walkable ground.
+      : /^grand central terminal$/i.test(b.name ?? "") && b.kind === "train_station"
+        ? { ...b, pts: insetPolygon(pairs(b.pts), 12.5).flatMap((q) => [q[0], q[1]]) }
+        : b) };
     for (const place of data.places) place.kind = normalizedPlaceKind(place);
     const tx = data.tx ?? tileAt((data.bounds.minX + data.bounds.maxX) / 2, (data.bounds.minZ + data.bounds.maxZ) / 2).tx;
     const tz = data.tz ?? tileAt((data.bounds.minX + data.bounds.maxX) / 2, (data.bounds.minZ + data.bounds.maxZ) / 2).tz;
@@ -5817,7 +6252,7 @@ export function createGame(
     const facadeMeshes: { id: string; mesh: THREE.Mesh }[] = [];
     const shopMeshes: { id: string; mesh: THREE.Mesh }[] = [];
     const screenMats: THREE.MeshBasicMaterial[] = [];
-    const photoMats: THREE.MeshBasicMaterial[] = [];
+    const photoMats: (THREE.MeshBasicMaterial | THREE.MeshStandardMaterial)[] = [];
     const photoFronts: PhotoFrontRuntime[] = [];
     const ownedMats: THREE.Material[] = [];
     partial.photoFronts = photoFronts;
@@ -5835,6 +6270,10 @@ export function createGame(
     const benchSeats: TileRuntime["benches"] = [];
     const stairSurfaces: TileRuntime["stairs"] = [];
     const foliage: TileRuntime["foliage"] = [];
+    // Broadway mall trees, planted later with the real leaf cards:
+    // they were two smooth green spheres on a stick, the last bubble
+    // trees left in the city.
+    const mallTrees: { x: number; z: number; rot: number; scale: number; stretch: number }[] = [];
     const fireEscapes: TileRuntime["fireEscapes"] = [];
     const inCore = (x: number, z: number, pad = 0) =>
       x >= core.minX - pad && x < core.maxX + pad && z >= core.minZ - pad && z < core.maxZ + pad;
@@ -6371,7 +6810,10 @@ export function createGame(
           segments.some((seg) => !PED_CLASSES.has(seg.cls) && seg.ay < 2.5 &&
             closestOnSegment((abox.minX + abox.maxX) / 2, (abox.minZ + abox.maxZ) / 2, seg.ax, seg.az, seg.bx, seg.bz).dist < 26);
         if (mall) {
-          y = area.kind === "park" ? 0.286 : 0.292;
+          // A lawn nested in the mall's park polygon a full level
+          // over it, not 6 mm: that was a shimmer waiting for a
+          // grazing camera.
+          y = area.kind === "park" ? 0.284 : 0.296;
           pts.forEach((a, i) => {
             const b = pts[(i + 1) % pts.length] ?? a;
             if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 1.2)
@@ -6387,8 +6829,8 @@ export function createGame(
           for(let d=-span/2+8;d<span/2-4;d+=13){
             const x=cx+bx*d,z=cz+bz*d; if(!pointInPoly(x,z,pts)||!inCore(x,z))continue;
             if(Math.round(d/13)%2===0){
-              solid.cyl(x,2.2,z,0.16,4.4,C(0x5a4634),8);
-              solid.sphere(x,5.6,z,1.9,C(0x33543a),1.15); solid.sphere(x+0.9,4.8,z+0.4,1.25,C(0x3f6845),1);
+              mallTrees.push({ x, z, rot: seeded(Math.round(x * 3 + z * 7)) * Math.PI * 2,
+                scale: 1.05 + seeded(Math.round(x + z)) * 0.3, stretch: 1 });
               colliders.push({x,z,r:0.28,y:0,h:5});
             } else {
               const rot=Math.atan2(bx,bz),nx=-bz,nz=bx;
@@ -6598,55 +7040,89 @@ export function createGame(
         return { minX: minX - pad, maxX: maxX + pad, minZ: minZ - pad, maxZ: maxZ + pad,
           y0: Math.min(...r.ys, 0), y1: Math.max(...r.ys, 0) };
       });
-      const neighbours: number[][] = roadLines.map(() => []);
+      // One graph per band, of the ribbons that actually draw it, at
+      // their drawn half-widths. The single sidewalk-reach graph this
+      // replaced let footways and mall paths spend asphalt levels
+      // they never draw; at Broadway's divided intersections the
+      // degree passed the band, the fallback shared a neighbour's
+      // exact level, and the utility-cut strip at the curb blinked
+      // with the depth winner (groundPaint.ts). A way now constrains
+      // only the surfaces it draws, only where those ribbons can
+      // actually touch.
+      const bands: Record<keyof RoadSurfaces, { base: number; count: number }> = {
+        apron: { base: -0.075, count: 6 },
+        sidewalk: { base: 0.005, count: 7 },
+        asphalt: { base: 0.095, count: 8 },
+        ped: { base: 0.195, count: 7 },
+      };
+      const bandKeys = Object.keys(bands) as (keyof RoadSurfaces)[];
+      /** Drawn half-width per band, or null where the way draws no
+       * such ribbon: ped ways have no asphalt or sidewalk, service
+       * and highway ways no sidewalk, only an elevated roadway lays
+       * a grade apron under itself. */
+      const halfOf = (r: RoadLine, key: keyof RoadSurfaces): number | null => {
+        const ped = PED_CLASSES.has(r.cls);
+        if (key === "ped") return ped
+          ? Math.max(...r.ys) > 2.2 ? elevatedPedHalf(r.width)
+            : r.width / 2 + (r.cls === "pedestrian" ? 1.5 : 0.2)
+          : null;
+        if (ped) return null;
+        if (key === "asphalt") return r.width / 2;
+        if (key === "sidewalk") return r.cls !== "service" &&
+          !HIGHWAY_CLASSES.has(r.cls) && r.ys.some((y) => y < 2.5)
+          ? r.width / 2 + 3.8 : null;
+        return Math.max(...r.ys) > 3.4 ? r.width / 2 + 2.05 : null;
+      };
+      const graphs: Record<keyof RoadSurfaces, number[][]> = {
+        apron: roadLines.map(() => []), sidewalk: roadLines.map(() => []),
+        asphalt: roadLines.map(() => []), ped: roadLines.map(() => []),
+      };
       for (let i = 0; i < roadLines.length; i++) {
         if (i % 24 === 23) yield;
         const a = roadLines[i] as RoadLine; const ba = boxes[i] as (typeof boxes)[number];
         for (let j = i + 1; j < roadLines.length; j++) {
           const bb = boxes[j] as (typeof boxes)[number];
           if (ba.maxX < bb.minX || bb.maxX < ba.minX || ba.maxZ < bb.minZ || bb.maxZ < ba.minZ) continue;
-          // A deck 12 m over a street never argues with it about depth.
-          if (ba.y0 > bb.y1 + 1.2 || bb.y0 > ba.y1 + 1.2) continue;
           const b = roadLines[j] as RoadLine;
-          const reach = (a.width + b.width) / 2 + 8.5;
-          let close = false;
-          for (let x = 0; x + 1 < a.line.length && !close; x++) {
+          // A deck 12 m over a street never argues with it about
+          // depth — except its apron, which lies at grade under it.
+          const sameLevel = !(ba.y0 > bb.y1 + 1.2 || bb.y0 > ba.y1 + 1.2);
+          const reaches: { key: keyof RoadSurfaces; reach: number }[] = [];
+          for (const key of bandKeys) {
+            if (key !== "apron" && !sameLevel) continue;
+            const ha = halfOf(a, key), hb = halfOf(b, key);
+            if (ha != null && hb != null) reaches.push({ key, reach: ha + hb + 0.3 });
+          }
+          if (!reaches.length) continue;
+          const widest = Math.max(...reaches.map((r) => r.reach));
+          const narrowest = Math.min(...reaches.map((r) => r.reach));
+          let dist = Infinity;
+          for (let x = 0; x + 1 < a.line.length && dist > narrowest; x++) {
             for (let z = 0; z + 1 < b.line.length; z++) {
-              if (segSeg(a.line[x] as [number, number], a.line[x + 1] as [number, number],
-                  b.line[z] as [number, number], b.line[z + 1] as [number, number]) < reach) { close = true; break; }
+              dist = Math.min(dist, segSeg(a.line[x] as [number, number], a.line[x + 1] as [number, number],
+                b.line[z] as [number, number], b.line[z + 1] as [number, number]));
+              if (dist <= narrowest) break;
             }
           }
-          if (close) { neighbours[i]?.push(j); neighbours[j]?.push(i); }
-        }
-      }
-      const assigned = new Array<RoadSurfaces | null>(roadLines.length).fill(null);
-      const order = roadLines.map((_, i) => i)
-        .sort((x, z) => (neighbours[z]?.length ?? 0) - (neighbours[x]?.length ?? 0));
-      const bands: Record<keyof RoadSurfaces, { base: number; count: number }> = {
-        apron: { base: -0.075, count: 4 },
-        sidewalk: { base: 0.005, count: 7 },
-        asphalt: { base: 0.095, count: 8 },
-        ped: { base: 0.195, count: 7 },
-      };
-      for (const i of order) {
-        const road = roadLines[i] as RoadLine;
-        const surfaces = {} as RoadSurfaces;
-        for (const key of Object.keys(bands) as (keyof RoadSurfaces)[]) {
-          const band = bands[key];
-          let chosen = band.base + (band.count - 1) * 0.0125;
-          let bestScore = -1;
-          for (let k = 0; k < band.count; k++) {
-            const cand = band.base + k * 0.0125;
-            const near = (neighbours[i] ?? []).flatMap((j) => assigned[j] ? [assigned[j][key]] : []);
-            const score = near.length ? Math.min(...near.map((t) => Math.abs(t - cand))) : 1;
-            if (score >= 0.012) { chosen = cand; bestScore = score; break; }
-            if (score > bestScore) { chosen = cand; bestScore = score; }
+          if (dist >= widest && dist > narrowest) continue;
+          for (const { key, reach } of reaches) {
+            if (dist < reach) { graphs[key][i]?.push(j); graphs[key][j]?.push(i); }
           }
-          surfaces[key] = chosen;
         }
-        assigned[i] = surfaces;
-        roadLevel.set(road, surfaces);
       }
+      // DSATUR per band (groundPaint.ts): intersection graphs a
+      // degree-order greedy pass paints itself into a corner on
+      // colour cleanly, and a band that ever does run out shares
+      // with the fewest neighbours, not an arbitrary one.
+      const coloured = Object.fromEntries(bandKeys.map((key) =>
+        [key, colorSurfaceLevels(graphs[key], bands[key].count)])) as
+        Record<keyof RoadSurfaces, number[]>;
+      roadLines.forEach((road, i) => {
+        const surfaces = {} as RoadSurfaces;
+        for (const key of bandKeys)
+          surfaces[key] = bands[key].base + (coloured[key][i] ?? 0) * 0.0125;
+        roadLevel.set(road, surfaces);
+      });
     }
     yield;
 
@@ -6728,17 +7204,44 @@ export function createGame(
     /** Deck fascia, barriers, railings and piers for one elevated run.
      * Named crossings keep their span clear — their towers arrive with the
      * bridge structures — while every BQE-style viaduct stands on columns. */
+    const pierSpots: { x: number; z: number; y: number }[] = [];
     const deckStructure = (road: RoadLine, line: [number, number][], ys: number[]) => {
       const ped = PED_CLASSES.has(road.cls);
       const half = (ped ? elevatedPedHalf(road.width) : road.width / 2) + (ped ? 0.25 : 0.45);
       const named = namedDeckHeight(road.name, road.cls, road.layer ?? 0) != null;
+      // A real elevated run keeps its edges all the way down its
+      // ramps. Structure used to stop at 2.2 m, so every landing
+      // ended in a truncated concrete slab hanging over the street
+      // with bare asphalt sliding out of it (Depew Place,
+      // 2026-12-21); below deck height the fascia simply meets the
+      // ground and reads as the ramp's retaining wall.
+      const elevatedRun = Math.max(...ys, 0) >= 3.4;
+      // At grade there is no deck to structure: fascia, abutments,
+      // aprons and piers all need 2.2 m or more, and sampling every
+      // street in the tile every 3 m for piers it can never have was
+      // new synchronous work on the spawn tile and every phone tile.
+      if (Math.max(...ys, 0) < 2.2) return;
       for (let i = 0; i + 1 < line.length; i++) {
-        const a = line[i] ?? [0, 0];
-        const b = line[i + 1] ?? [0, 0];
-        const ya = ys[i] ?? 0;
-        const yb = ys[i + 1] ?? 0;
+        const segA = line[i] ?? [0, 0];
+        const segB = line[i + 1] ?? [0, 0];
+        const segYa = ys[i] ?? 0;
+        const segYb = ys[i + 1] ?? 0;
+        const segLen = Math.hypot(segB[0] - segA[0], segB[1] - segA[1]);
+        if (Math.max(segYa, segYb) < (elevatedRun ? 0.7 : 2.2) || segLen < 0.1) continue;
+        // Six-metre pieces: the shared-edge test below refuses a
+        // barrier that would run through another deck, and on a
+        // twelve-metre segment one joint sample took the whole
+        // piece's barrier and fascia with it — a deck with a bite
+        // out of its edge at every way joint.
+        const pieces = Math.max(1, Math.ceil(segLen / 6));
+        for (let piece = 0; piece < pieces; piece++) {
+        const t0 = piece / pieces, t1 = (piece + 1) / pieces;
+        const a: [number, number] = [segA[0] + (segB[0] - segA[0]) * t0, segA[1] + (segB[1] - segA[1]) * t0];
+        const b: [number, number] = [segA[0] + (segB[0] - segA[0]) * t1, segA[1] + (segB[1] - segA[1]) * t1];
+        const ya = segYa + (segYb - segYa) * t0;
+        const yb = segYa + (segYb - segYa) * t1;
         const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-        if (Math.max(ya, yb) < 2.2 || len < 0.1) continue;
+        if (Math.max(ya, yb) < (elevatedRun ? 0.7 : 2.2) || len < 0.1) continue;
         const dx = (b[0] - a[0]) / len;
         const dz = (b[1] - a[1]) / len;
         const nx = -dz;
@@ -6746,6 +7249,16 @@ export function createGame(
         for (const side of [-1, 1]) {
           const ax = a[0] + nx * half * side, az = a[1] + nz * half * side;
           const bx = b[0] + nx * half * side, bz = b[1] + nz * half * side;
+          // Fascia under the deck edge, always: it is the structure
+          // the asphalt sits on, and a shared joint is no reason for
+          // the deck to lose its edge. Deep enough to read as a
+          // girder, meeting the ground where the ramp lands.
+          const depth = ped ? 0.55 : 1.15;
+          trim.quad(
+            [ax, ya + 0.08, az], [bx, yb + 0.08, bz],
+            [bx, Math.max(yb - depth, -0.05), bz], [ax, Math.max(ya - depth, -0.05), az],
+            0, 0, 1, 1, ped ? C(0x4d565e) : C(0x596068),
+          );
           // Parallel bridge decks overlap in OSM widths, and connectors
           // meet walkways at grade with each other: a rail that runs
           // through another elevated ribbon at this level — roadway or
@@ -6755,7 +7268,7 @@ export function createGame(
           // crossed the Williamsburg footway near its end, where a
           // midpoint test never looked. The road's own ribbon cannot
           // trigger this; its rail stands outside it by construction.
-          const crossesRibbon = [0, 0.25, 0.5, 0.75, 1].some((u) => {
+          const crossesRibbon = [0, 0.5, 1].some((u) => {
             const mx = ax + (bx - ax) * u, mz = az + (bz - az) * u, my = ya + (yb - ya) * u;
             return segments.some((seg) => {
               if (Math.max(seg.ay, seg.by) < 2.2) return false;
@@ -6769,12 +7282,6 @@ export function createGame(
           });
           if (crossesRibbon) continue;
           railings.push({ ax, az, bx, bz, ay: ya, by: yb, top: ped ? 1.18 : 1.08 });
-          // Fascia under the deck edge, deep enough to read as structure
-          trim.quad(
-            [ax, ya + 0.08, az], [bx, yb + 0.08, bz],
-            [bx, yb - (ped ? 0.55 : 1.15), bz], [ax, ya - (ped ? 0.55 : 1.15), az],
-            0, 0, 1, 1, ped ? C(0x4d565e) : C(0x596068),
-          );
           if (ped) {
             solid.rod([ax, ya + 1.18, az], [bx, yb + 1.18, bz], 0.045, C(0x39424a));
             solid.rod([ax, ya + 0.62, az], [bx, yb + 0.62, bz], 0.03, C(0x39424a));
@@ -6789,12 +7296,63 @@ export function createGame(
             solid.rod([ax, ya + 1.08, az], [bx, yb + 1.08, bz], 0.05, C(0x6d767e));
           }
         }
-        // Cross girders under the deck
-        solid.rod(
+        // A concrete soffit, so the underside is structure and not
+        // the back of the asphalt ribbon: from the sidewalk the Park
+        // Avenue Viaduct was a black highway slab overhead.
+        if (!ped && Math.min(ya, yb) > 1.3) trim.quad(
+          [a[0] - nx * half, ya - 1.12, a[1] - nz * half],
+          [a[0] + nx * half, ya - 1.12, a[1] + nz * half],
+          [b[0] + nx * half, yb - 1.12, b[1] + nz * half],
+          [b[0] - nx * half, yb - 1.12, b[1] - nz * half],
+          0, 0, 1, 1, C(0x7e8489),
+        );
+        // Cross girders under the deck, once per mapped segment
+        if (piece === 0 && ya > 1.3) solid.rod(
           [a[0] - nx * half, ya - 0.75, a[1] - nz * half],
           [a[0] + nx * half, ya - 0.75, a[1] + nz * half],
           ped ? 0.12 : 0.24, C(0x454c54),
         );
+        }
+      }
+      // A deck that truly ends in the air ends on an abutment, not a
+      // cut face: a concrete wall under the end and the barrier
+      // carried across it. A way joint (another elevated way's end
+      // is here), a tile seam (the run's own segment passes through)
+      // and a deck entering a building are none of them endings.
+      if (!ped && elevatedRun && line.length >= 2) {
+        for (const endIndex of [0, line.length - 1]) {
+          const p = line[endIndex] as [number, number];
+          const y = ys[endIndex] ?? 0;
+          if (y < 2.6 || insideBuilding(p[0], p[1])) continue;
+          let endpoints = 0;
+          let through = false;
+          for (const seg of segments) {
+            if (Math.max(seg.ay, seg.by) < 2.2) continue;
+            if (p[0] < Math.min(seg.ax, seg.bx) - 3 || p[0] > Math.max(seg.ax, seg.bx) + 3 ||
+                p[1] < Math.min(seg.az, seg.bz) - 3 || p[1] > Math.max(seg.az, seg.bz) + 3) continue;
+            const c = closestOnSegment(p[0], p[1], seg.ax, seg.az, seg.bx, seg.bz);
+            if (c.dist > 1.6 || Math.abs(seg.ay + (seg.by - seg.ay) * c.t - y) > 2.5) continue;
+            if (c.t > 0.04 && c.t < 0.96) through = true;
+            else endpoints++;
+          }
+          if (through || endpoints > 1) continue;
+          const q = line[endIndex === 0 ? 1 : line.length - 2] as [number, number];
+          const len = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+          const dx = (q[0] - p[0]) / len, dz = (q[1] - p[1]) / len;
+          const nx = -dz, nz = dx;
+          solid.box(p[0] + dx * 0.7, (y - 0.6) / 2, p[1] + dz * 0.7,
+            half * 2 - 0.4, y - 0.6, 1.3, C(0x7d8388), Math.atan2(dx, dz));
+          trim.quad(
+            [p[0] - nx * half, y + 0.08, p[1] - nz * half],
+            [p[0] + nx * half, y + 0.08, p[1] + nz * half],
+            [p[0] + nx * half, y + 0.92, p[1] + nz * half],
+            [p[0] - nx * half, y + 0.92, p[1] - nz * half],
+            0, 0, 1, 1, C(0x9aa0a4),
+          );
+          railings.push({ ax: p[0] - nx * half, az: p[1] - nz * half,
+            bx: p[0] + nx * half, bz: p[1] + nz * half, ay: y, by: y, top: 1.08 });
+          colliders.push({ x: p[0] + dx * 0.7, z: p[1] + dz * 0.7, r: 1.1, y: 0, h: y - 0.6 });
+        }
       }
       // Piers by position along the whole run, not by a counter a named
       // span could starve: the old loop only advanced its next-pier mark
@@ -6821,19 +7379,43 @@ export function createGame(
         }
       }
       const total = lineLength(line);
-      const spacing = ped ? 30 : 42;
-      const spots: number[] = [];
-      for (let d = Math.min(9, total / 2); d < total - 3; d += spacing) spots.push(d);
-      if (!spots.length && total > 6) spots.push(total / 2);
-      if (total > spacing && (spots[spots.length - 1] ?? 0) < total - 12) spots.push(total - 8);
+      // A narrow urban viaduct stands on columns a block apart, not
+      // a highway's span: Depew Place's deck at 42 m spacing read as
+      // unsupported even where a pier existed.
+      const spacing = ped ? 30 : road.width <= 9.5 ? 26 : 42;
+      const spots = pierDistances(
+        Array.from({ length: Math.max(2, Math.ceil(total / 3) + 1) }, (_, k) => {
+          const d = Math.min(total, k * 3);
+          const y = elevationAt(line, ys, d);
+          const pt = pointAt(line, d);
+          const host = y >= 3.4 ? insideBuilding(pt.x, pt.z) : null;
+          // The terminal carries the viaduct through its footprint;
+          // a low shed under a highway carries nothing, it only
+          // refuses the column. A named span's towers are its piers.
+          const carried = (named && y >= 24) ||
+            (!!host && host.height >= y - 1.5) ||
+            pierSpots.some((q) => Math.abs(q.y - y) < 4 && Math.hypot(q.x - pt.x, q.z - pt.z) < 12);
+          const blocked = (!!host && !carried) || LANDMARK_INTERIORS.some((door) =>
+            Math.hypot(door.x + door.nx * 4 - pt.x, door.z + door.nz * 4 - pt.z) < 7.5);
+          return { d, y, carried, blocked };
+        }),
+        spacing,
+      );
       for (const d of spots) {
         const y = elevationAt(line, ys, d);
         if (y < 3.4 || (named && y >= 24)) continue;
         const pt = pointAt(line, d);
         const nx = -pt.dz;
         const nz = pt.dx;
+        pierSpots.push({ x: pt.x, z: pt.z, y });
         const spread = Math.min(half * 0.62, 5.5);
-        for (const side of ped ? [0] : [-1, 1]) {
+        // A narrow low urban deck stands on one slim column and a
+        // crosshead, the way the Park Avenue Viaduct does; paired fat
+        // columns are for wide highway decks.
+        const slim = !ped && road.width <= 9.5 && y < 14;
+        let columns = 0;
+        for (const side of ped || slim ? [0, -1, 1] : [-1, 1]) {
+          if ((ped || slim) && columns) break;
           const x = pt.x + nx * spread * side;
           const z = pt.z + nz * spread * side;
           // A column for an upper deck may not pass through the roadway
@@ -6844,11 +7426,17 @@ export function createGame(
             return sy > 3 && sy < y - 3 && c.dist < seg.width / 2 + 0.8;
           });
           if (impales) continue;
-          solid.cyl(x, y / 2 - 0.4, z, ped ? 0.42 : 0.85, y - 0.8, C(0x8b9094), 10);
-          if (!ped) solid.cyl(x, 0.22, z, 1.25, 0.44, C(0x767c80), 10);
-          colliders.push({ x, z, r: ped ? 0.42 : 0.85, y: 0, h: y - 1.1 });
+          const radius = ped ? 0.42 : slim ? 0.5 : 0.85;
+          solid.cyl(x, y / 2 - 0.4, z, radius, y - 0.8, C(0x8b9094), 10);
+          if (!ped) solid.cyl(x, 0.22, z, slim ? 0.72 : 1.25, 0.44, C(0x767c80), 10);
+          colliders.push({ x, z, r: radius, y: 0, h: y - 1.1 });
+          columns++;
         }
-        solid.rod([pt.x - nx * half, y - 1.25, pt.z - nz * half], [pt.x + nx * half, y - 1.25, pt.z + nz * half], 0.42, C(0x7d8388));
+        // No crosshead without a column under it: where the one slim
+        // column was refused for impaling a lower roadway, its
+        // crosshead used to hang in the air by itself — the pale
+        // stump under the Depew Place deck.
+        if (columns) solid.rod([pt.x - nx * half, y - 1.25, pt.z - nz * half], [pt.x + nx * half, y - 1.25, pt.z + nz * half], 0.42, C(0x7d8388));
         if (!ped) {
           // Under-deck lighting at the column and halfway to the next
           for (const at of [d, d + spacing / 2]) {
@@ -6923,6 +7511,14 @@ export function createGame(
                 { off: -road.width / 2 + 0.45, color: C(0xe6e8e4), solid: true },
                 { off: road.width / 2 - 0.45, color: C(0xd9a83c), solid: true },
               ]
+            : Math.max(...ys, 0) > 2.5 && road.width < 6.5
+              // One lane on a viaduct arm is one lane: edge lines, not
+              // the three avenue dashes that made Depew Place's deck
+              // read as a highway squeezed between buildings.
+              ? [
+                  { off: -road.width / 2 + 0.4, color: C(0xe6e8e4), solid: true },
+                  { off: road.width / 2 - 0.4, color: C(0xe6e8e4), solid: true },
+                ]
             : avenue || (road.oneway ?? 0) !== 0
               ? [-road.width / 4, 0, road.width / 4].map((off) => ({ off, color: C(0xc9cbc9) }))
               : [{ off: 0, color: C(0xd9a83c) }];
@@ -6994,11 +7590,10 @@ export function createGame(
         for (const a of [...areaLevels, ...plazaLevels]) {
           if (!(a.maxX < pbox.minX || pbox.maxX < a.minX || a.maxZ < pbox.minZ || pbox.maxZ < a.minZ)) forbidden.push(a.y);
         }
-        let plazaY = 0.27;
-        for (let k = 0; k < 7; k++) {
-          const cand = 0.195 + k * 0.0125;
-          if (forbidden.every((f) => Math.abs(f - cand) >= 0.0115)) { plazaY = cand; break; }
-        }
+        // The clearest level in the band, never a fixed 0.27 that
+        // could be an overlapping path's exact height.
+        const plazaY = clearestLevel(
+          Array.from({ length: 7 }, (_, k) => 0.195 + k * 0.0125), forbidden);
         plazaLevels.push({ ...pbox, y: plazaY });
         plazas.push({ pts, y: plazaY });
         const contour = pts.map(([x, z]) => new THREE.Vector2(x, z));
@@ -7034,8 +7629,12 @@ export function createGame(
         const rect = crossingRect(spot);
         const nx = -spot.dz, nz = spot.dx;
         let ground = -Infinity;
-        for (const along of [-CROSSWALK_HALF_LENGTH, 0, CROSSWALK_HALF_LENGTH]) {
-          for (let off = -spot.width / 2; off <= spot.width / 2 + 0.01; off += 2) {
+        // Sampled closely enough that a narrow service cut or the
+        // higher street's edge cannot hide between probes and end
+        // up coplanar with the stripes.
+        for (const along of [-CROSSWALK_HALF_LENGTH, -CROSSWALK_HALF_LENGTH / 2, 0,
+            CROSSWALK_HALF_LENGTH / 2, CROSSWALK_HALF_LENGTH]) {
+          for (let off = -spot.width / 2; off <= spot.width / 2 + 0.01; off += 1.25) {
             ground = Math.max(ground, localGroundY(
               spot.cx + spot.dx * along + nx * off,
               spot.cz + spot.dz * along + nz * off, 0));
@@ -7198,6 +7797,7 @@ export function createGame(
       // overlap most of the shorter, the wall that fully covers the other
       // in height is the only one drawn (the detailed part wins a tie).
       const hiddenWalls = new Set<string>();
+      let wallOffsets = new Map<string, number>();
       {
         interface WallRef { bi: number; ei: number; edge: Edge; minH: number; h: number; rank: number }
         const walls: WallRef[] = [];
@@ -7222,6 +7822,7 @@ export function createGame(
           }
         }
         const seenPairs = new Set<string>();
+        const conflictPairs: [string, string][] = [];
         let wallN = 0;
         for (const w of walls) {
           if (++wallN % 220 === 0) yield;
@@ -7249,18 +7850,25 @@ export function createGame(
             const p1 = (b.b[0]-a.a[0]) * a.dx + (b.b[1]-a.a[1]) * a.dz;
             const overlap = Math.min(a.len, Math.max(p0,p1)) - Math.max(0, Math.min(p0,p1));
             if (overlap < 2) continue;
+            if (Math.min(w.h, q.h) - Math.max(w.minH, q.minH) < 0.5) continue; // no shared height, no fight
             // A wall may only vanish when its neighbor covers essentially
             // ALL of it, length and height. The old 72% rule left up to
             // 28% of a party wall missing — the walk-through slit on 7th
-            // Avenue. Partial overlaps draw both walls; a hair of
-            // z-fighting on a shared plane beats a hole in the city.
+            // Avenue. Partial overlaps draw both walls, separated below
+            // (coplanarWallOffsets): both coplanar was the flickering
+            // strip of doubled windows on West 46th (2026-12-21).
             const wCoversQ = overlap >= b.len - 0.3 && w.minH <= q.minH + 0.25 && w.h >= q.h - 0.25;
             const qCoversW = overlap >= a.len - 0.3 && q.minH <= w.minH + 0.25 && q.h >= w.h - 0.25;
             if (wCoversQ && qCoversW) hiddenWalls.add(w.rank >= q.rank ? `${q.bi}:${q.ei}` : `${w.bi}:${w.ei}`);
             else if (wCoversQ) hiddenWalls.add(`${q.bi}:${q.ei}`);
             else if (qCoversW) hiddenWalls.add(`${w.bi}:${w.ei}`);
+            else conflictPairs.push([`${w.bi}:${w.ei}`, `${q.bi}:${q.ei}`]);
           }
         }
+        wallOffsets = coplanarWallOffsets(
+          walls.filter((w) => !hiddenWalls.has(`${w.bi}:${w.ei}`))
+            .map((w) => ({ key: `${w.bi}:${w.ei}`, rank: w.rank })),
+          conflictPairs.filter(([a, b]) => !hiddenWalls.has(a) && !hiddenWalls.has(b)));
       }
       let frontDetails = 0;
       for (let bi = 0; bi < data.buildings.length; bi++) {
@@ -7316,16 +7924,30 @@ export function createGame(
           // OSM building parts share exact walls with their outline.
           // Rendering both coplanar was the Broadway facade flicker:
           // the part is the detailed truth and stands 22 cm proud.
-          const edge = b.part ? { ...rawEdge,
-            a: [rawEdge.a[0] + rawEdge.nx * 0.22, rawEdge.a[1] + rawEdge.nz * 0.22] as [number,number],
-            b: [rawEdge.b[0] + rawEdge.nx * 0.22, rawEdge.b[1] + rawEdge.nz * 0.22] as [number,number],
-            mx: rawEdge.mx + rawEdge.nx * 0.22, mz: rawEdge.mz + rawEdge.nz * 0.22 } : rawEdge;
+          const stand = (b.part ? 0.22 : 0) + (wallOffsets.get(`${bi}:${ei}`) ?? 0);
+          const edge = stand !== 0 ? { ...rawEdge,
+            a: [rawEdge.a[0] + rawEdge.nx * stand, rawEdge.a[1] + rawEdge.nz * stand] as [number,number],
+            b: [rawEdge.b[0] + rawEdge.nx * stand, rawEdge.b[1] + rawEdge.nz * stand] as [number,number],
+            mx: rawEdge.mx + rawEdge.nx * stand, mz: rawEdge.mz + rawEdge.nz * stand } : rawEdge;
           const units = Math.max(1, Math.round(edge.len / STOREFRONT_UNIT_W));
           const shopOffset = Math.floor(seeded(b.id + ei * 101) * STOREFRONT_UNITS);
-          if (minH <= 0) batchFor(shopBatches, edge.street ? shopId : "plain").wall(
-            edge.a, edge.b, 0, base,
-            shopOffset / STOREFRONT_UNITS, 0, (shopOffset + units) / STOREFRONT_UNITS, 1, shopTint,
-          );
+          if (minH <= 0) {
+            // A service frontage is human-sized whatever the lobby
+            // beside it does. The plain texture stretched over a
+            // tall building's 7 m lobby base made every alley door
+            // 4.4 m tall — the Graybar and 450 Lexington walls on
+            // Depew Place read as a floating stage set, doors no
+            // person could use (2026-12-21). The service floor keeps
+            // its own height and a masonry spandrel carries the wall
+            // to the string course, the way the real base is built.
+            const service = !edge.street && base > 4.7;
+            const baseTop = service ? 4.6 : base;
+            batchFor(shopBatches, edge.street ? shopId : "plain").wall(
+              edge.a, edge.b, 0, baseTop,
+              shopOffset / STOREFRONT_UNITS, 0, (shopOffset + units) / STOREFRONT_UNITS, 1, shopTint,
+            );
+            if (service) trim.wall(edge.a, edge.b, baseTop, base, 0, 0, 1, 1, trimColor);
+          }
           if (facadeH > 1.2) {
             const bays = Math.max(1, Math.round(edge.len / (identity.bayW ?? def.bayW)));
             const bayOffset = Math.floor(seeded(b.id * 3 + ei * 57) * def.bays);
@@ -9566,14 +10188,25 @@ export function createGame(
             WHITE,
           );
         });
-        const mat = new THREE.MeshBasicMaterial({
-          map: yield* storefrontAtlas(chunk.map((entry) => ({ ...entry.place, frontWidth: entry.width }))),
+        // A shopfront in the street's own light, not a sticker on it:
+        // sun and shadow model the fascia, the painted interior keeps a
+        // little of its own glow through the emissive, and the glass
+        // band picks up the city reflection
+        const atlasTex = yield* storefrontAtlas(chunk.map((entry) => ({ ...entry.place, frontWidth: entry.width })));
+        const mat = new THREE.MeshStandardMaterial({
+          map: atlasTex,
+          emissive: 0xffffff,
+          emissiveMap: atlasTex,
+          emissiveIntensity: 0.34,
+          roughness: 0.46,
+          envMap: cityEnvironment() ?? undefined,
+          envMapIntensity: 0.32,
           vertexColors: true,
         });
         mat.color.set(mode === "dusk" ? 0xc6cde0 : 0xffffff);
         photoMats.push(mat);
         ownedMats.push(mat);
-        group.add(batch.build(mat, false, false));
+        group.add(batch.build(mat, false, true));
       }
     }
     yield;
@@ -10079,6 +10712,9 @@ export function createGame(
       const meshes = parts.map(({ geo, mat, cast }) => {
         const mesh = new THREE.InstancedMesh(geo, mat, spots.length);
         mesh.castShadow = cast ?? true;
+        if (foliageDepth && mat === shared.foliage) {
+          mesh.castShadow = true; mesh.customDepthMaterial = foliageDepth;
+        }
         mesh.receiveShadow = true;
         mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         group.add(mesh);
@@ -10092,7 +10728,7 @@ export function createGame(
         const m4 = new THREE.Matrix4();
         const q = new THREE.Quaternion();
         spots.forEach((spot, i) => {
-          const r = spot.kind === "tree" ? 5.2 : spot.kind === "bench" ? 2.2
+          const r = spot.kind === "tree" ? (desktopGloss ? 3.3 : 5.2) : spot.kind === "bench" ? 2.2
             : spot.kind === "busStop" ? 3.2 : spot.kind === "trash" || spot.kind === "mailbox" ? 1.1
             : spot.kind === "lamp" || spot.kind === "signal" ? 1.0 : 1.3;
           m4.compose(new THREE.Vector3(spot.x, 0.035, spot.z), q,
@@ -10410,7 +11046,11 @@ export function createGame(
           scale,
         });
       }
-      addInstancedProps(spots, [{ geo: propGeos.tree.solid, mat: shared.solid }]);
+      addInstancedProps(spots, [
+        { geo: propGeos.tree.solid, mat: shared.canopyCore, cast: !desktopGloss },
+        { geo: propGeos.tree.trunk, mat: shared.bark },
+        { geo: propGeos.tree.cards, mat: shared.foliage, cast: false },
+      ]);
     }
 
     yield;
@@ -10542,22 +11182,80 @@ export function createGame(
             foliage.push({ x, z, r: 0.95 * shrubScale, kind: "shrub", cool: 0 });
           }
       }
-      const plantInstances = (plants: Plant[], geo: THREE.BufferGeometry) => {
+      const plantInstances = (plants: Plant[], geo: THREE.BufferGeometry,
+        extra: { geo: THREE.BufferGeometry; mat: THREE.Material; cast?: boolean }[] = [],
+        coreMat: THREE.Material = shared.canopyCore) => {
         if (!plants.length) return;
-        const mesh = new THREE.InstancedMesh(geo, shared.solid, plants.length);
-        mesh.castShadow = true; mesh.receiveShadow = true;
+        const mesh = new THREE.InstancedMesh(geo, coreMat, plants.length);
+        mesh.castShadow = !desktopGloss; mesh.receiveShadow = true;
+        const extras = extra.map((part) => {
+          const m2 = new THREE.InstancedMesh(part.geo, part.mat, plants.length);
+          m2.castShadow = part.cast ?? true; m2.receiveShadow = true;
+          const depth = part.mat === shared.pineFoliage ? pineDepth
+            : part.mat === shared.foliage ? foliageDepth : null;
+          if (depth) { m2.castShadow = true; m2.customDepthMaterial = depth; }
+          group.add(m2); return m2;
+        });
         const m = new THREE.Matrix4();
         plants.forEach((p, i) => {
           m.compose(new THREE.Vector3(p.x, 0, p.z),
             new THREE.Quaternion().setFromEuler(new THREE.Euler(0, p.rot, 0)),
             new THREE.Vector3(p.scale, p.scale * p.stretch, p.scale));
           mesh.setMatrixAt(i, m);
+          for (const m2 of extras) m2.setMatrixAt(i, m);
+          // No two trees the same green: a seeded tint per plant, some
+          // bluer, some going yellow, the way a real park argues with itself
+          const t = Math.sin(p.x * 12.9898 + p.z * 78.233) * 43758.5453;
+          const f = t - Math.floor(t);
+          const tint = new THREE.Color(0.86 + f * 0.3, 0.92 + ((f * 7) % 1) * 0.18, 0.84 + ((f * 13) % 1) * 0.2);
+          mesh.setColorAt(i, tint);
+          for (const m2 of extras) m2.setColorAt(i, m2.material === shared.bark ? new THREE.Color(0.92 + f * 0.16, 0.9 + f * 0.14, 0.88 + f * 0.12) : tint);
         });
         group.add(mesh);
       };
-      plantInstances(broadleaf, propGeos.parkTree.solid);
-      plantInstances(evergreen, propGeos.parkPine.solid);
-      plantInstances(shrubs, propGeos.parkShrub.solid);
+      plantInstances(broadleaf, propGeos.parkTree.solid, [
+        { geo: propGeos.parkTree.trunk, mat: shared.bark },
+        { geo: propGeos.parkTree.cards, mat: shared.foliage, cast: false }]);
+      plantInstances(evergreen, propGeos.parkPine.solid, [
+        { geo: propGeos.parkPine.trunk, mat: shared.bark },
+        { geo: propGeos.parkPine.cards, mat: shared.pineFoliage, cast: false }], shared.solid);
+      plantInstances(shrubs, propGeos.parkShrub.solid, [
+        { geo: propGeos.parkShrub.cards, mat: shared.foliage, cast: false }]);
+      plantInstances(mallTrees, propGeos.tree.solid, [
+        { geo: propGeos.tree.trunk, mat: shared.bark },
+        { geo: propGeos.tree.cards, mat: shared.foliage, cast: false }]);
+      {
+        // Grass standing up in the lawns: alpha tufts seeded around
+        // the planting, capped hard on a phone. The ground canvas does
+        // the colour; these do the silhouette at ankle height.
+        const cap = phone || lowPower ? 380 : desktopGloss ? 3400 : 1100;
+        const anchors = [...broadleaf, ...shrubs];
+        const tufts: { x: number; z: number; rot: number; scale: number }[] = [];
+        for (const a of anchors) {
+          if (tufts.length >= cap) break;
+          const n = phone || lowPower ? 2 : desktopGloss ? 13 : 5;
+          for (let i = 0; i < n && tufts.length < cap; i++) {
+            const h1 = Math.sin((a.x + i * 31) * 12.9898 + a.z * 78.233) * 43758.5453;
+            const f1 = h1 - Math.floor(h1);
+            const h2 = Math.sin(a.x * 39.346 + (a.z + i * 17) * 11.135) * 28001.8384;
+            const f2 = h2 - Math.floor(h2);
+            const tx = a.x + (f1 - 0.5) * 12, tz = a.z + (f2 - 0.5) * 12;
+            if (clearGround(tx, tz, 0.4)) tufts.push({ x: tx, z: tz, rot: f1 * Math.PI, scale: desktopGloss ? 0.5 + f2 * 0.65 : 0.75 + f2 * 0.8 });
+          }
+        }
+        if (tufts.length) {
+          const mesh = new THREE.InstancedMesh(propGeos.tuft.solid, shared.tuft, tufts.length);
+          mesh.receiveShadow = true;
+          const m = new THREE.Matrix4();
+          tufts.forEach((t, i) => {
+            m.compose(new THREE.Vector3(t.x, 0, t.z),
+              new THREE.Quaternion().setFromEuler(new THREE.Euler(0, t.rot, 0)),
+              new THREE.Vector3(t.scale, t.scale, t.scale));
+            mesh.setMatrixAt(i, m);
+          });
+          group.add(mesh);
+        }
+      }
       yield;
 
       const fence = (pts: [number,number][], h: number, color: THREE.Color, collide = false, cap = 260) => {
@@ -10583,11 +11281,15 @@ export function createGame(
         });
       };
       const rock = (x: number, z: number, r: number, seed: number) => {
-        const geo = new THREE.IcosahedronGeometry(r, 1);
+        // Manhattan schist, not a beige blob: displaced, faceted, pale
+        // where feet and weather polish the top, dark and damp at the foot
+        const geo = roughen(new THREE.IcosahedronGeometry(r, 1), 0.2, seed * 91 + 5);
         geo.scale(1.25, 0.62, 0.95);
         geo.rotateY(seed * Math.PI * 2);
         geo.translate(x, r*0.34, z);
-        solid.add(geo, C(0x777a7e));
+        solid.add(geo, C(0x7d7f82), undefined, (vx, vy, vz) =>
+          0.58 + Math.max(0, Math.min(1, vy / Math.max(0.3, r * 0.9))) * 0.58
+          + Math.sin(vx * 9.7 + vz * 12.3 + vy * 21.1) * 0.09);
         colliders.push({ x, z, r: r*0.9, y: 0, h: r*0.9 });
       };
       // Water, fields, runs, pools and stone at their mapped outlines
@@ -11702,6 +12404,10 @@ export function createGame(
   let disposed = false;
   let streamTimer = 0;
   const playerVel = { x: 0, z: 0 };
+  /** Velocity carried out of a moving vehicle (exitMomentum.ts): the
+   * player's whole velocity while it lasts, run off against whatever
+   * the stick asks for. Zero on any ordinary step out. */
+  const exitSlide = { x: 0, z: 0 };
   /** Reused traffic candidate buffer: the wreck scan runs per car per
    * frame and used to allocate a fresh spread of both car pools. */
   const trafficCandidates: CarBody[] = [];
@@ -11738,6 +12444,7 @@ export function createGame(
    * underneath either one (it used to, during every address load). */
   let teleportInFlight = 0;
   let uiHold = false;
+  let explicitPause = false;
   let uiFrameAt = 0;
 
   const installTile = (tile: TileRuntime) => {
@@ -12183,8 +12890,8 @@ export function createGame(
       const score = (q: Building) => (q.name ? 1000 : 0) + (q.levels ?? 0) * 20 + q.height;
       if (!old || score(b) > score(old.b)) chosen.set(key, { b, p });
     });
-    const wallPalette = [0x8a6a58, 0x9a7a62, 0x7c6a5e, 0xa08a72, 0x6e6258, 0x8d7d6b];
-    const towerPalette = [0x7d8794, 0x8b939c, 0x6f7a86, 0x99a0a6, 0x7a7268];
+    const wallPalette = [0x9a7660, 0xaa866a, 0x8a7668, 0xb0967c, 0x7c6e62, 0x9d8a76];
+    const towerPalette = [0x7d8794, 0x8b939c, 0x66727e, 0x99a0a6, 0x7a7268, 0x5c6a76];
     for (const { b, p } of chosen.values()) {
       const height = /american museum of natural history/i.test(b.name ?? "")
         ? Math.min(b.height, 26) : b.height;
@@ -12193,8 +12900,13 @@ export function createGame(
       const color = base.multiplyScalar(tone);
       p.pts.forEach((a, i) => {
         const c = p.pts[(i + 1) % p.pts.length] ?? a;
-        if (Math.hypot(c[0] - a[0], c[1] - a[1]) < 0.4) return;
-        walls.wall(a, c, 0, height, 0, 0, 1, 1, color);
+        const wallLen = Math.hypot(c[0] - a[0], c[1] - a[1]);
+        if (wallLen < 0.4) return;
+        // Windows at window size whatever the wall: 2.6 m bays, 3.3 m
+        // floors, offset per building so neighbours never share a grid
+        const u0 = seeded(b.id * 7 + 1) * 3;
+        walls.wall(a, c, 0, height, u0, 0,
+          u0 + wallLen / (MASSING_BAYS * 2.6), height / (MASSING_FLOORS * 3.3), color);
       });
       if (!b.roofSkip) {
         const roofTone = 0.72 + seeded(b.id * 13 + 5) * 0.3;
@@ -12266,7 +12978,7 @@ export function createGame(
     if (!grass.empty) group.add(grass.build(shared.grass, false, true));
     if (!sand.empty) group.add(sand.build(shared.sand, false, true));
     if (!roads.empty) group.add(roads.build(shared.asphalt, false, true));
-    if (!walls.empty) group.add(walls.build(shared.trim, false, true));
+    if (!walls.empty) group.add(walls.build(shared.massing, false, true));
     if (!roofs.empty) group.add(roofs.build(shared.roof, false, true));
     return group;
   };
@@ -12910,10 +13622,12 @@ export function createGame(
     freeZ?: number;
     faceSpotT?: number;
     vehicleHitT?: number;
-    reactionT?: number; reactionDur?: number; reactionPower?: number;
+    reactionT?: number; reactionDur?: number; reactionPower?: number; wipeT?: number;
     phoneT?: number; phoneKind?: "film" | "call";
     appearance?: { coat:number; pants:number; skin:number; hair:number; shoes:number; shirt:number; bag:number; accent:number };
     handX?: number; handY?: number; handZ?: number;
+    /** 0..1, the right arm easing into (or out of) an umbrella grip. */
+    umbrellaBlend?: number;
     /** Stopped for the player: a dog being petted, a word on the corner. */
     pauseT?: number;
     /** What a paused person is actually looking at (their dog, say). */
@@ -12923,6 +13637,10 @@ export function createGame(
   let pedLimit = PED_COUNT;
   let pedQualityCap = PED_COUNT;
   const peds: Ped[] = [];
+  /** Who is holding an umbrella this frame (see umbrella.ts). The arm
+   * pose reads it a frame after the rain code writes it, which the
+   * blend makes invisible. */
+  const umbrellaPeople = new Set<Ped>();
   const routineDestination = (ped: Ped) => {
     const h = (sceneHour + ped.identity.shift + 24) % 24;
     const id = ped.identity;
@@ -13093,9 +13811,14 @@ export function createGame(
     // coat, neck and a face, six haircuts, two-segment arms and legs with
     // hands and shoes, bags and scarves. A crowd of seventy-six on a phone
     // costs a few dozen draw calls, not seventy-six characters.
-    const cloth = () => new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, side: THREE.DoubleSide });
-    const painted = (kind: "jacket" | "denim" | "hair" | "knit") =>
-      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, side: THREE.DoubleSide, map: clothingTexture(kind) });
+    const cloth = () => new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, side: THREE.DoubleSide, map: detailTexture() });
+    const painted = (kind: "jacket" | "denim" | "hair" | "knit") => {
+      const t = clothingTexture(kind);
+      return new THREE.MeshStandardMaterial({
+        color: 0xffffff, roughness: kind === "hair" ? 0.62 : 0.88, side: THREE.DoubleSide,
+        map: t, bumpMap: t, bumpScale: kind === "hair" ? 0.03 : 0.045,
+      });
+    };
     const jacketMat = painted("jacket"), denimMat = painted("denim"), hairMat = painted("hair"), knitMat = painted("knit");
     const skinMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.68, map: skinTexture() });
     const capsule = (r: number, len: number, drop: number, sx = 1, sz = 1) => {
@@ -13125,31 +13848,18 @@ export function createGame(
       geo.translate(x, y, z);
       return geo;
     };
-    const tapered = (top: number, bottom: number, len: number, sx = 1, sz = 1) => {
-      const limb = new THREE.CylinderGeometry(top, bottom, len, 12, 3);
-      limb.scale(sx, 1, sz);
-      limb.translate(0, -len / 2, 0);
-      return batchOf(limb, ball(top, 0, 0, 0, sx, 0.82, sz), ball(bottom, 0, -len, 0, sx, 0.9, sz));
-    };
-    const chestGeo = capsule(0.168, 0.31, 0.035, 1.08, 0.74);
-    const waistGeo = new THREE.CylinderGeometry(0.165, 0.15, 0.24, 16);
-    waistGeo.scale(1.12, 1, 0.76);
-    waistGeo.translate(0, -0.2, 0);
-    const torsoGeo = batchOf(
-      chestGeo, waistGeo,
-      ball(0.078, -0.175, 0.22, 0, 1, 0.82, 0.86),
-      ball(0.078, 0.175, 0.22, 0, 1, 0.82, 0.86),
-    );
-    const collarGeo = new THREE.TorusGeometry(0.102, 0.032, 8, 18);
+    const torsoGeo = torsoGeometry(18);
+    torsoGeo.translate(0, -0.32, 0); // hem where the waist cylinder ended, neck at the collar
+    const collarGeo = new THREE.TorusGeometry(0.088, 0.03, 8, 18);
     collarGeo.rotateX(Math.PI / 2 - 0.16);
     collarGeo.scale(1, 0.82, 1);
-    collarGeo.translate(0, 0.31, 0.008);
+    collarGeo.translate(0, 0.335, 0.008);
     const hemGeo = new THREE.CylinderGeometry(0.172, 0.18, 0.065, 16, 1, true);
-    hemGeo.scale(1.12, 1, 0.77);
+    hemGeo.scale(1.06, 1, 0.72);
     hemGeo.translate(0, -0.315, 0);
     const detailGeo = batchOf(
       collarGeo, hemGeo,
-      boxGeo(0.016, 0.37, 0.014, 0, -0.085, 0.132),
+      boxGeo(0.016, 0.37, 0.014, 0, -0.085, 0.142),
       boxGeo(0.09, 0.025, 0.018, -0.105, -0.19, 0.122, -0.18),
       boxGeo(0.09, 0.025, 0.018, 0.105, -0.19, 0.122, 0.18),
       boxGeo(0.07, 0.018, 0.016, -0.105, 0.13, 0.128),
@@ -13157,15 +13867,12 @@ export function createGame(
     );
     const shirtGeo = capsule(0.058, 0.1, 0.19, 0.78, 0.34);
     shirtGeo.translate(0, 0, 0.118);
-    const pelvisGeo = batchOf(
-      capsule(0.152, 0.08, 0, 1.12, 0.8),
-      boxGeo(0.3, 0.045, 0.2, 0, 0.105, 0),
-    );
+    const pelvisGeo = pelvisGeometry(16);
     const skirtGeo = new THREE.CylinderGeometry(0.192, 0.238, 0.46, 16, 2, true);
     skirtGeo.scale(1.13, 1, 0.79);
     skirtGeo.translate(0, -0.2, 0);
-    const upperLegGeo = tapered(0.082, 0.06, 0.44, 0.92, 0.98);
-    const lowerLegGeo = tapered(0.058, 0.04, 0.42, 0.9, 0.95);
+    const upperLegGeo = limbGeometry(0.44, 0.092, 0.062, { segments: 12 });
+    const lowerLegGeo = limbGeometry(0.42, 0.066, 0.042, { segments: 12, bulge: 0.22 });
     const shoeUpper = new THREE.CapsuleGeometry(0.052, 0.13, 6, 12);
     shoeUpper.rotateX(Math.PI / 2);
     shoeUpper.scale(0.95, 0.78, 1);
@@ -13177,8 +13884,8 @@ export function createGame(
       boxGeo(0.07, 0.012, 0.018, 0, 0.018, 0.075),
       boxGeo(0.07, 0.012, 0.018, 0, 0.012, 0.115),
     );
-    const upperArmGeo = tapered(0.062, 0.048, 0.32);
-    const lowerArmGeo = tapered(0.047, 0.036, 0.3);
+    const upperArmGeo = limbGeometry(0.32, 0.068, 0.05, { segments: 12 });
+    const lowerArmGeo = limbGeometry(0.3, 0.052, 0.038, { segments: 12, bulge: 0.2 });
     const handGeo = batchOf(
       ball(0.047, 0, -0.025, 0, 0.82, 1.28, 0.5),
       ball(0.018, 0.038, -0.035, 0.018, 0.8, 1.5, 0.7),
@@ -13204,11 +13911,9 @@ export function createGame(
       ball(0.122, 0.014, 0.105, 0.055, 1, 0.4, 0.68),
       boxGeo(0.026, 0.11, 0.055, -0.116, -0.015, 0.025),
       boxGeo(0.026, 0.11, 0.055, 0.116, -0.015, 0.025),
-      ball(0.12, 0, -0.035, -0.075, 0.96, 0.9, 0.62),
+      napeGeometry(14),
     );
-    const longBack = new THREE.CapsuleGeometry(0.122, 0.34, 6, 14);
-    longBack.scale(1.04, 1, 0.6);
-    longBack.translate(0, -0.19, -0.068);
+    const longBack = longHairGeometry(14);
     const lockL = new THREE.CapsuleGeometry(0.045, 0.28, 5, 10);
     lockL.translate(-0.118, -0.16, 0.035);
     const lockR = new THREE.CapsuleGeometry(0.045, 0.28, 5, 10);
@@ -13232,10 +13937,9 @@ export function createGame(
     capBatch.add(capTop, C(0xffffff));
     capBatch.box(0, 0.052, 0.165, 0.175, 0.022, 0.15, C(0xffffff));
     capBatch.sphere(0, 0.165, -0.008, 0.025, C(0xffffff), 0.6);
-    const packBody = new THREE.CapsuleGeometry(0.145, 0.22, 6, 14);
-    packBody.scale(1.08, 1, 0.58);
+    const packBody = backpackGeometry(14);
     const packGeo = batchOf(packBody,
-      boxGeo(0.19, 0.2, 0.055, 0, -0.06, -0.085),
+      boxGeo(0.19, 0.2, 0.05, 0, -0.08, -0.1),
       boxGeo(0.045, 0.38, 0.025, -0.11, 0.02, 0.085),
       boxGeo(0.045, 0.38, 0.025, 0.11, 0.02, 0.085),
       boxGeo(0.16, 0.035, 0.03, 0, 0.24, -0.02));
@@ -13274,12 +13978,12 @@ export function createGame(
       handR: inst(handGeo, skinMat),
       neck: inst(neckGeo, skinMat),
       head: inst(headGeo, skinMat),
-      face0: inst(faceGeo, new THREE.MeshBasicMaterial({ map: faceTexture(0), transparent: true, depthWrite: false })),
-      face1: inst(faceGeo, new THREE.MeshBasicMaterial({ map: faceTexture(1), transparent: true, depthWrite: false })),
-      face2: inst(faceGeo, new THREE.MeshBasicMaterial({ map: faceTexture(2), transparent: true, depthWrite: false })),
-      face3: inst(faceGeo, new THREE.MeshBasicMaterial({ map: faceTexture(3), transparent: true, depthWrite: false })),
-      face4: inst(faceGeo, new THREE.MeshBasicMaterial({ map: faceTexture(4), transparent: true, depthWrite: false })),
-      face5: inst(faceGeo, new THREE.MeshBasicMaterial({ map: faceTexture(5), transparent: true, depthWrite: false })),
+      face0: inst(faceGeo, new THREE.MeshStandardMaterial({ map: faceTexture(0), transparent: true, depthWrite: false, roughness: 0.66 })),
+      face1: inst(faceGeo, new THREE.MeshStandardMaterial({ map: faceTexture(1), transparent: true, depthWrite: false, roughness: 0.66 })),
+      face2: inst(faceGeo, new THREE.MeshStandardMaterial({ map: faceTexture(2), transparent: true, depthWrite: false, roughness: 0.66 })),
+      face3: inst(faceGeo, new THREE.MeshStandardMaterial({ map: faceTexture(3), transparent: true, depthWrite: false, roughness: 0.66 })),
+      face4: inst(faceGeo, new THREE.MeshStandardMaterial({ map: faceTexture(4), transparent: true, depthWrite: false, roughness: 0.66 })),
+      face5: inst(faceGeo, new THREE.MeshStandardMaterial({ map: faceTexture(5), transparent: true, depthWrite: false, roughness: 0.66 })),
       hair: inst(hairShort, hairMat),
       hairLong: inst(hairLongGeo, hairMat),
       hairBun: inst(hairBunGeo, hairMat),
@@ -13290,7 +13994,7 @@ export function createGame(
       scarf: inst(scarfGeo, knitMat),
       blob: inst(
         blobGeo,
-        new THREE.MeshBasicMaterial({ map: blobShadowTexture(), transparent: true, opacity: 0.8, depthWrite: false }),
+        new THREE.MeshBasicMaterial({ map: blobShadowTexture(), transparent: true, opacity: 0.62, depthWrite: false }),
       ),
     };
     const coats = [0x22242a, 0x22242a, 0x2c3444, 0x3d4149, 0x6b5a44, 0x5a2326, 0x2f4034, 0x2f4a6b, 0x8c2f2f, 0x14504e, 0xc8a45c, 0x4a2438, 0xd4d0c6, 0x7d838d, 0x1d4ed8, 0xb3540a, 0x31556b, 0x74343a, 0x8a7a5c, 0x24382e];
@@ -13395,7 +14099,7 @@ export function createGame(
         if (moved >= (phone ? 5 : 10)) break;
         const dist = Math.hypot(ped.x - px, ped.z - pz);
         if ((dist > 185 && !npcInView(ped.x, ped.z, 300)) || dist > 320 ||
-            (!tiles.has(ped.route.tileKey) && dist > 150 && !npcInView(ped.x, ped.z, 260))) {
+            (!ped.route || (!tiles.has(ped.route.tileKey) && dist > 150 && !npcInView(ped.x, ped.z, 260)))) {
           placePed(ped, px, pz, 60, 170);
           moved++;
         }
@@ -13413,6 +14117,14 @@ export function createGame(
 
     peds.forEach((ped, i) => {
       if (i >= pedLimit) return; // degraded crowd: hidden, not simulated
+      if (!ped.route) {
+        // No sidewalk has streamed in yet (or the spawn tile failed):
+        // a routeless walker waits out of sight and retries on the
+        // recycle timer, never throws the frame away — one undefined
+        // route here once blanked the whole city (2026-12-21).
+        for (const mesh of pedPartMeshes) setPart(mesh, i, ped.x, -6, ped.z, 0, 0, 0.0001);
+        return;
+      }
       if ((ped.downT ?? 0) > 0) {
         // The gameplay layer draws the fallen person; the instanced
         // walker must not also stand there.
@@ -13598,6 +14310,7 @@ export function createGame(
         ped.panic = Math.max(0, ped.panic - dt * (0.8 + ped.nerve * 0.35));
         ped.stumble = Math.max(0, ped.stumble - dt);
         ped.reactionT = Math.max(0, (ped.reactionT ?? 0) - dt);
+        ped.wipeT = Math.max(0, (ped.wipeT ?? 0) - dt);
         ped.hopT = Math.max(0, ped.hopT - dt);
         ped.alarm += ((ped.panic > 0 ? Math.min(1, ped.panic + 0.18) : 0) - ped.alarm) *
           Math.min(1, dt * (ped.panic > 0 ? 4 + ped.nerve * 3.5 : 2.4 + ped.gait));
@@ -13766,7 +14479,10 @@ export function createGame(
       const headX = x + fx * (0.03 + lean * 0.18) * sc;
       const headZ = z + fz * (0.03 + lean * 0.18) * sc;
       const headY = gy + (1.64 + bob) * sc;
-      const headYaw = yaw + Math.sin(ped.phase * 0.5 + i) * 0.07 - twist * 0.5;
+      const wipeEnv = (ped.wipeT ?? 0) > 0
+        ? Math.sin(Math.min(1, (2.4 - (ped.wipeT ?? 0)) / 2.4) * Math.PI) : 0;
+      const headYaw = yaw + Math.sin(ped.phase * 0.5 + i) * 0.07 - twist * 0.5
+        + Math.sin((2.4 - (ped.wipeT ?? 0)) * 14) * 0.2 * wipeEnv; // shaking it off
       setPart(pedParts.neck, i, headX - fx * 0.015 * sc, gy + (1.51 + bob) * sc, headZ - fz * 0.015 * sc, yaw, lean * 0.5, sc);
       setPart(pedParts.head, i, headX, headY, headZ, headYaw, lean * 0.25, sc);
       [pedParts.face0, pedParts.face1, pedParts.face2, pedParts.face3, pedParts.face4, pedParts.face5]
@@ -13800,6 +14516,8 @@ export function createGame(
       };
       leg(-1, ped.phase, pedParts.legL, pedParts.shinL, pedParts.shoeL);
       leg(1, ped.phase + Math.PI, pedParts.legR, pedParts.shinR, pedParts.shoeR);
+      ped.umbrellaBlend = (ped.umbrellaBlend ?? 0)
+        + ((umbrellaPeople.has(ped) ? 1 : 0) - (ped.umbrellaBlend ?? 0)) * Math.min(1, dt * 3.5);
       // Arms counter-swing with bent elbows, pump on a run, fly up on a
       // dive and windmill on a stumble.
       const flail = ped.stumble > 0 ? Math.sin(ped.stumble * 15 + ped.gait * 9) * 0.55 : 0;
@@ -13813,12 +14531,26 @@ export function createGame(
         // The shared melee clock, drawn on the instanced body too: fist
         // back, snap forward, damage only at full extension.
         const swing = meleePose(meleeStates.get(ped));
-        const shoulder = swing ? (side > 0 ? swing.shoulder : swing.guard)
+        const wipePhase = Math.sin((2.4 - (ped.wipeT ?? 0)) * 8 + (side > 0 ? Math.PI : 0));
+        let shoulder = wipeEnv > 0.02 && !swing
+          ? (-1.8 + wipePhase * 0.32) * wipeEnv + armsUp * (1 - wipeEnv)
+          : swing ? (side > 0 ? swing.shoulder : swing.guard)
           : phonePose ? (phonePose === "call" ? -0.35 : -1.08)
           : armsUp * (side < 0 ? 0.78 + ped.gait * 0.22 : 1.08 - ped.gait * 0.16) + Math.sin(phase) * stride * (0.62 + run * 0.3) * ped.gait + (side < 0 ? flail : -flail * 0.7);
-        const elbow = swing ? (side > 0 ? swing.elbow : swing.guardElbow)
+        let elbow = wipeEnv > 0.02 && !swing
+          ? 2.15 * wipeEnv + wipePhase * 0.3 * wipeEnv
+          : swing ? (side > 0 ? swing.elbow : swing.guardElbow)
           : phonePose ? (phonePose === "call" ? 2.6 : 0.16)
           : ped.alarm > 0.4 ? 0.22 : 0.24 + run * 0.72 + Math.max(0, Math.sin(phase)) * 0.22;
+        // An umbrella hand does not swing: the arm settles into the
+        // grip and stays there, which is what keeps the canopy still
+        // over the head instead of rowing with every stride. A fight
+        // still wins the arm outright.
+        const grip = side > 0 && !swing ? ped.umbrellaBlend ?? 0 : 0;
+        if (grip > 0.001) {
+          shoulder += (UMBRELLA_POSE.shoulder - shoulder) * grip;
+          elbow += (UMBRELLA_POSE.elbow - elbow) * grip;
+        }
         const sx = x + rx * side * 0.225 * sc * ped.build + fx * lean * 0.12 * sc;
         const sz = z + rz * side * 0.225 * sc * ped.build + fz * lean * 0.12 * sc;
         const roll = side * (0.13 + ped.alarm * 0.16 + ped.build * 0.04);
@@ -14116,8 +14848,28 @@ export function createGame(
   const transitMat = (color: number | string, roughness = 0.82) => {
     const key = `${color}:${roughness}`;
     let mat = transitMats.get(key);
-    if (!mat) { mat = new THREE.MeshStandardMaterial({ color, roughness, metalness: 0.02 }); transitMats.set(key, mat); }
+    if (!mat) { mat = new THREE.MeshStandardMaterial({ color, roughness, metalness: 0.02, map: detailTexture() }); transitMats.set(key, mat); }
     return mat;
+  };
+  const furMats = new Map<string, THREE.MeshStandardMaterial>();
+  const furMat = (color: number, tabby = false) => {
+    const key = `${color}:${tabby}`;
+    let m = furMats.get(key);
+    if (!m) { m = new THREE.MeshStandardMaterial({ color, roughness: 0.96, map: furTexture(tabby) }); furMats.set(key, m); }
+    return m;
+  };
+  /** An animal body as a loft: rump, waist, chest, neck — the same
+   * profile machinery people wear, turned to run nose to tail. */
+  const animalBody = (len: number, wide: number, tall: number) => {
+    const geo = profileGeometry([
+      { y: -0.5, rx: 0.32, rz: 0.4 }, { y: -0.38, rx: 0.86, rz: 0.92 },
+      { y: -0.14, rx: 0.78, rz: 0.88 }, { y: 0.08, rx: 0.84, rz: 0.96 },
+      { y: 0.3, rx: 0.94, rz: 1 }, { y: 0.44, rx: 0.72, rz: 0.86 },
+      { y: 0.52, rx: 0.42, rz: 0.6 },
+    ], { segments: 16, fullness: 0.86 });
+    geo.rotateX(Math.PI / 2);
+    geo.scale(wide, tall, len);
+    return geo;
   };
   // Interiors, stations, trains and buses are thousands of boxes over a
   // session. They all share one unit geometry now; scale carries the
@@ -14157,7 +14909,11 @@ export function createGame(
    * and signs/textured planes are not unit boxes, so they stay live. */
   const mergeStaticBoxes = (group: THREE.Group) => {
     const boxes = group.children.filter((o): o is THREE.Mesh =>
-      o instanceof THREE.Mesh && o.geometry === unitBox && o.children.length === 0);
+      o instanceof THREE.Mesh && o.geometry === unitBox && o.children.length === 0 &&
+      // The floor slab keeps its own biased material (groundPaint.ts):
+      // merged into the shared solid it would lose the pushback that
+      // keeps it behind the shell and finish at a grazing angle.
+      !o.userData.noMerge);
     if (boxes.length < 8) return;
     const batch = new GeoBatch();
     for (const box of boxes) {
@@ -14215,6 +14971,25 @@ export function createGame(
       group.add(handle);
     }
   };
+  /** The room slab's own material, biased to the bottom of the floor
+   * ladder (groundPaint.ts): pushed back behind the shell and finish
+   * planes over it, so a low camera at a room's extreme edge cannot
+   * blend the far floor into the slab's colour. Cached by colour,
+   * like every other interior material. */
+  const slabMats = new Map<number, THREE.MeshStandardMaterial>();
+  const slabMat = (color: number) => {
+    let mat = slabMats.get(color);
+    if (!mat) {
+      const factor = interiorFloorDepthBias(INTERIOR_FLOOR.slab) ?? 4;
+      mat = new THREE.MeshStandardMaterial({
+        color, roughness: 0.82, metalness: 0.02, map: detailTexture(),
+        polygonOffset: true, polygonOffsetFactor: factor,
+        polygonOffsetUnits: factor * 2,
+      });
+      slabMats.set(color, mat);
+    }
+    return mat;
+  };
   const texPlaneMats = new Map<string, THREE.MeshStandardMaterial>();
   /** A painted surface: tile, mosaic, concrete, ads. Repeat lives in the
    * plane's UVs, not in a cloned texture: cloning made every station wall
@@ -14231,12 +15006,23 @@ export function createGame(
       for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * ru, uv.getY(i) * rv);
       uv.needsUpdate = true;
     }
-    let mat = tex.userData.owned ? undefined : texPlaneMats.get(tex.uuid);
+    // A floor plane on the interior ladder is biased by its rung
+    // (groundPaint.ts): the finish pushed back behind the rug over
+    // it, at every camera angle, not just the one it was checked
+    // from. Walls and off-ladder decals keep the old pull-forward.
+    // The cache key carries the bias — the station floor texture is
+    // both a shell rung and a platform decal, and one material
+    // cannot be biased two ways.
+    const bias = rx === -Math.PI / 2 ? interiorFloorDepthBias(y) : null;
+    const factor = bias ?? -1;
+    const cacheKey = `${tex.uuid}|${factor}`;
+    let mat = tex.userData.owned ? undefined : texPlaneMats.get(cacheKey);
     if (!mat) {
       mat = new THREE.MeshStandardMaterial({
-        map: tex, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
+        map: tex, roughness: 0.9, polygonOffset: factor !== 0,
+        polygonOffsetFactor: factor, polygonOffsetUnits: factor * 2,
       });
-      if (!tex.userData.owned) texPlaneMats.set(tex.uuid, mat);
+      if (!tex.userData.owned) texPlaneMats.set(cacheKey, mat);
     }
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(x, y, z); mesh.rotation.set(rx, ry, 0, "YXZ");
@@ -14329,12 +15115,12 @@ export function createGame(
     if (!geo) { geo = make(); geo.userData.shared = true; personGeos.set(key, geo); }
     return geo;
   };
-  const faceMats = new Map<number, THREE.MeshBasicMaterial>();
+  const faceMats = new Map<number, THREE.MeshStandardMaterial>();
   const faceMat = (variant: number) => {
     const v = ((variant % 6) + 6) % 6;
     let mat = faceMats.get(v);
     if (!mat) {
-      mat = new THREE.MeshBasicMaterial({ map: faceTexture(v), transparent: true, depthWrite: false });
+      mat = new THREE.MeshStandardMaterial({ map: faceTexture(v), transparent: true, depthWrite: false, roughness: 0.66 });
       faceMats.set(v, mat);
     }
     return mat;
@@ -14358,6 +15144,8 @@ export function createGame(
         material = new THREE.MeshStandardMaterial({
           color, roughness: kind === "skin" ? 0.68 : kind === "hair" ? 0.84 : 0.88,
           map: kind === "skin" ? skinTexture() : clothingTexture(kind),
+          bumpMap: kind === "skin" ? undefined : clothingTexture(kind),
+          bumpScale: 0.045,
         });
         personMats.set(key, material);
       }
@@ -14369,24 +15157,23 @@ export function createGame(
     const blob = new THREE.Mesh(contactBlobGeo, shared.contactBlob);
     blob.scale.set(0.95, 1, 0.78);
     blob.position.y = 0.025;
+    blob.name = "contact-blob";
     blob.renderOrder = 1;
     group.add(blob);
-    const torso = new THREE.Mesh(personGeo("new THREE.CapsuleGeometry(0.172, 0.34, 6, 14)", () => new THREE.CapsuleGeometry(0.172, 0.34, 6, 14)), coatMat);
-    torso.position.y = 1.15; torso.scale.set(1.04, 1, 0.74); group.add(torso);
-    const waist = new THREE.Mesh(personGeo("new THREE.CylinderGeometry(0.168, 0.178, 0.16, 14)", () => new THREE.CylinderGeometry(0.168, 0.178, 0.16, 14)), coatMat);
-    waist.position.y = 0.96; waist.scale.set(1.05, 1, 0.76); group.add(waist);
+    const torso = new THREE.Mesh(personGeo("torso-loft", () => torsoGeometry(18)), coatMat);
+    torso.position.y = 0.85; group.add(torso);
     const shirt = new THREE.Mesh(personGeo("new THREE.CapsuleGeometry(0.056, 0.09, 5, 10)", () => new THREE.CapsuleGeometry(0.056, 0.09, 5, 10)), paintedMat(outfit?.shirt ?? 0xd8d2c6, "knit"));
     shirt.position.set(0, 1.39, 0.112); shirt.scale.set(0.78, 1, 0.34); shirt.rotation.x = -0.1; group.add(shirt);
     const zipper = new THREE.Mesh(personGeo("new THREE.BoxGeometry(0.016, 0.34, 0.014)", () => new THREE.BoxGeometry(0.016, 0.34, 0.014)), transitMat(0x20242c, 0.55));
-    zipper.position.set(0, 1.13, 0.132); group.add(zipper);
+    zipper.position.set(0, 1.13, 0.142); group.add(zipper);
     const collar = new THREE.Mesh(personGeo("new THREE.TorusGeometry(0.092, 0.024, 7, 16)", () => new THREE.TorusGeometry(0.092, 0.024, 7, 16)), coatMat);
-    collar.position.y = 1.49; collar.rotation.x = Math.PI / 2 - 0.16; collar.scale.set(1, 0.82, 1); group.add(collar);
+    collar.position.y = 1.51; collar.rotation.x = Math.PI / 2 - 0.16; collar.scale.set(1, 0.82, 1); group.add(collar);
     for (const side of [-1, 1]) {
       const pocket = new THREE.Mesh(personGeo("new THREE.BoxGeometry(0.09, 0.024, 0.016)", () => new THREE.BoxGeometry(0.09, 0.024, 0.016)), transitMat(0x20242c, 0.8));
       pocket.position.set(side * 0.098, 1.02, 0.122); pocket.rotation.z = side * -0.18; group.add(pocket);
     }
-    const hips = new THREE.Mesh(personGeo("new THREE.CapsuleGeometry(0.15, 0.08, 6, 12)", () => new THREE.CapsuleGeometry(0.15, 0.08, 6, 12)), paintedMat(outfit?.pants ?? 0x39435a, "denim"));
-    hips.position.y = 0.88; hips.scale.set(1.1, 0.85, 0.8); group.add(hips);
+    const hips = new THREE.Mesh(personGeo("pelvis-loft", () => pelvisGeometry(16)), paintedMat(outfit?.pants ?? 0x39435a, "denim"));
+    hips.position.y = 0.9; group.add(hips);
     const neck = new THREE.Mesh(personGeo("new THREE.CylinderGeometry(0.05, 0.06, 0.14, 10)", () => new THREE.CylinderGeometry(0.05, 0.06, 0.14, 10)), skinMat);
     neck.position.y = 1.52; group.add(neck);
     const head = new THREE.Mesh(personGeo("new THREE.SphereGeometry(0.118, 18, 14)", () => new THREE.SphereGeometry(0.118, 18, 14)), skinMat);
@@ -14406,19 +15193,17 @@ export function createGame(
     const hair = new THREE.Mesh(personGeo("new THREE.SphereGeometry(0.124, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.5)", () => new THREE.SphereGeometry(0.124, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.5)),
       paintedMat(outfit?.hair ?? 0x3a2c22, "hair"));
     hair.position.set(0, 1.68, -0.013); hair.scale.set(0.96, 1.05, 1); hair.rotation.x = -0.15; group.add(hair);
-    const back = new THREE.Mesh(personGeo("new THREE.SphereGeometry(0.112, 14, 10)", () => new THREE.SphereGeometry(0.112, 14, 10)), paintedMat(outfit?.hair ?? 0x3a2c22, "hair"));
-    back.position.set(0, 1.645, -0.058); back.scale.set(0.95, 1.0, 0.72); group.add(back);
+    const back = new THREE.Mesh(personGeo("nape-loft", () => napeGeometry(14)), paintedMat(outfit?.hair ?? 0x3a2c22, "hair"));
+    back.position.set(0, 1.66, 0); back.scale.setScalar(0.92); group.add(back);
     const fringe = new THREE.Mesh(personGeo("new THREE.SphereGeometry(0.105, 14, 9)", () => new THREE.SphereGeometry(0.105, 14, 9)), paintedMat(outfit?.hair ?? 0x3a2c22, "hair"));
     fringe.position.set(0.012, 1.755, 0.035); fringe.scale.set(0.95, 0.3, 0.62); fringe.rotation.z = -0.08; group.add(fringe);
     for (const x of [-0.125, 0.125]) {
       const legPivot = new THREE.Group();
       legPivot.name = x < 0 ? "legL" : "legR"; legPivot.position.set(x, 0.88, 0); group.add(legPivot);
-      const thigh = new THREE.Mesh(personGeo("new THREE.CylinderGeometry(0.079, 0.058, 0.44, 11)", () => new THREE.CylinderGeometry(0.079, 0.058, 0.44, 11)), paintedMat(outfit?.pants ?? 0x39435a, "denim"));
-      thigh.position.set(0, -0.22, 0); legPivot.add(thigh);
+      const thigh = new THREE.Mesh(personGeo("thigh-loft", () => limbGeometry(0.44, 0.092, 0.062, { segments: 12 })), paintedMat(outfit?.pants ?? 0x39435a, "denim")); legPivot.add(thigh);
       const knee = new THREE.Group();
       knee.name = x < 0 ? "kneeL" : "kneeR"; knee.position.y = -0.44; legPivot.add(knee);
-      const shin = new THREE.Mesh(personGeo("new THREE.CylinderGeometry(0.056, 0.04, 0.42, 11)", () => new THREE.CylinderGeometry(0.056, 0.04, 0.42, 11)), paintedMat(outfit?.pants ?? 0x39435a, "denim"));
-      shin.position.y = -0.21; knee.add(shin);
+      const shin = new THREE.Mesh(personGeo("shin-loft", () => limbGeometry(0.42, 0.066, 0.042, { segments: 12, bulge: 0.22 })), paintedMat(outfit?.pants ?? 0x39435a, "denim")); knee.add(shin);
       const shoe = new THREE.Mesh(personGeo("new THREE.CapsuleGeometry(0.052, 0.13, 5, 10)", () => new THREE.CapsuleGeometry(0.052, 0.13, 5, 10)), transitMat(outfit?.shoes ?? 0x22242a, 0.72));
       shoe.rotation.x = Math.PI / 2; shoe.scale.set(0.95, 1, 0.7); shoe.position.set(0, -0.405, 0.06); knee.add(shoe);
       const sole = new THREE.Mesh(personGeo("new THREE.CapsuleGeometry(0.05, 0.16, 4, 10)", () => new THREE.CapsuleGeometry(0.05, 0.16, 4, 10)), transitMat(0xd8d2c6, 0.82));
@@ -14428,11 +15213,9 @@ export function createGame(
       armPivot.rotation.z = x < 0 ? -0.13 : 0.13;
       const cap = new THREE.Mesh(personGeo("new THREE.CapsuleGeometry(0.058, 0.09, 6, 12)", () => new THREE.CapsuleGeometry(0.058, 0.09, 6, 12)), coatMat);
       cap.rotation.z = Math.sign(x) * 1.05; cap.scale.z = 0.84; cap.position.x = Math.sign(x)*-0.045; cap.position.y = 0.018; armPivot.add(cap);
-      const upper = new THREE.Mesh(personGeo("new THREE.CylinderGeometry(0.058, 0.045, 0.31, 12)", () => new THREE.CylinderGeometry(0.058, 0.045, 0.31, 12)), coatMat);
-      upper.position.y = -0.155; armPivot.add(upper);
+      const upper = new THREE.Mesh(personGeo("upperarm-loft", () => limbGeometry(0.31, 0.068, 0.05, { segments: 12 })), coatMat); armPivot.add(upper);
       const elbow = new THREE.Group(); elbow.name = x < 0 ? "elbowL" : "elbowR"; elbow.position.y = -0.31; elbow.rotation.x = -0.2; armPivot.add(elbow);
-      const fore = new THREE.Mesh(personGeo("new THREE.CylinderGeometry(0.043, 0.034, 0.29, 12)", () => new THREE.CylinderGeometry(0.043, 0.034, 0.29, 12)), outfit?.shortSleeves ? skinMat : coatMat);
-      fore.position.y = -0.145; elbow.add(fore);
+      const fore = new THREE.Mesh(personGeo("forearm-loft", () => limbGeometry(0.29, 0.052, 0.038, { segments: 12, bulge: 0.2 })), outfit?.shortSleeves ? skinMat : coatMat); elbow.add(fore);
       const cuff = new THREE.Mesh(personGeo("new THREE.CylinderGeometry(0.04, 0.043, 0.055, 10)", () => new THREE.CylinderGeometry(0.04, 0.043, 0.055, 10)), coatMat);
       cuff.position.y = -0.27; elbow.add(cuff);
       const hand = new THREE.Mesh(personGeo("new THREE.SphereGeometry(0.042, 11, 8)", () => new THREE.SphereGeometry(0.042, 11, 8)), skinMat);
@@ -14442,9 +15225,9 @@ export function createGame(
     }
     if (outfit?.coatLong) { const skirt=new THREE.Mesh(new THREE.CylinderGeometry(0.19,0.24,0.46,14,1,true),coatMat); skirt.position.y=0.78; skirt.scale.set(1.08,1,0.78); group.add(skirt); }
     if (outfit?.scarf) { const sc=new THREE.Mesh(new THREE.TorusGeometry(0.105,0.038,8,18),paintedMat(outfit.accent??0xc43a32,"knit")); sc.position.y=1.5; sc.rotation.x=Math.PI/2-0.15; group.add(sc); }
-    if (outfit?.backpack) { const bp=new THREE.Mesh(new THREE.CapsuleGeometry(0.145,0.22,6,12),paintedMat(outfit.bag??0x374151,"knit")); bp.position.set(0,1.18,-0.2); bp.scale.set(1.08,1,0.58); group.add(bp); }
+    if (outfit?.backpack) { const bp=new THREE.Mesh(personGeo("pack-loft",()=>backpackGeometry(14)),paintedMat(outfit.bag??0x374151,"knit")); bp.position.set(0,1.16,-0.205); group.add(bp); }
     if (outfit?.tote && !outfit.backpack) { const tote=new THREE.Mesh(new THREE.BoxGeometry(0.35,0.39,0.12),paintedMat(outfit.bag??0x374151,"knit")); tote.position.set(-0.34,0.86,0); group.add(tote); }
-    if ((outfit?.hairStyle??0)===1) { const long=new THREE.Mesh(new THREE.CapsuleGeometry(0.12,0.34,6,12),paintedMat(outfit?.hair??0x3a2c22,"hair")); long.position.set(0,1.47,-0.07); long.scale.set(1.04,1,0.6); group.add(long); }
+    if ((outfit?.hairStyle??0)===1) { const long=new THREE.Mesh(personGeo("longhair-loft",()=>longHairGeometry(14)),paintedMat(outfit?.hair??0x3a2c22,"hair")); long.position.set(0,1.66,0); long.scale.setScalar(0.92); group.add(long); }
     if ((outfit?.hairStyle??0)===2) { const bun=new THREE.Mesh(new THREE.SphereGeometry(0.072,12,9),paintedMat(outfit?.hair??0x3a2c22,"hair")); bun.position.set(0,1.8,-0.11); group.add(bun); }
     if ((outfit?.hairStyle??0)===4) { const cap=new THREE.Mesh(new THREE.SphereGeometry(0.14,16,10,0,Math.PI*2,0,Math.PI*0.52),paintedMat(outfit?.accent??0xc43a32,"knit")); cap.position.y=1.7; group.add(cap); const brim=new THREE.Mesh(new THREE.BoxGeometry(0.175,0.022,0.15),paintedMat(outfit?.accent??0xc43a32,"knit")); brim.position.set(0,1.71,0.16); group.add(brim); }
     const limbs: Record<string, THREE.Object3D> = {};
@@ -14471,12 +15254,12 @@ export function createGame(
   // catch balance, or accelerate down, settle, breathe, sit, crouch and
   // stand. This runs after role updates so their down-state bookkeeping
   // cannot pop the model over.
-  interface PersonReaction { kind:"flinch"|"stagger"|"fall"; t:number; dur:number; power:number; side:number; baseY:number }
+  interface PersonReaction { kind:"flinch"|"stagger"|"fall"|"thanks"|"wipe"; t:number; dur:number; power:number; side:number; baseY:number }
   const personReactions = new Map<THREE.Group, PersonReaction>();
   const startPersonReaction = (g:THREE.Group, kind:PersonReaction["kind"], power=1, dur?:number) => {
     if (personReactions.get(g)?.kind === "fall" && kind !== "fall") return;
     g.rotation.order = "YXZ";
-    personReactions.set(g,{kind,t:0,dur:dur ?? (kind==="flinch"?0.52:kind==="stagger"?1.05:7.65),power,
+    personReactions.set(g,{kind,t:0,dur:dur ?? (kind==="flinch"?0.52:kind==="stagger"?1.05:kind==="thanks"?2.2:kind==="wipe"?2.4:7.65),power,
       side:(Math.sin(g.position.x*12.9898+g.position.z*78.233)>0?1:-1),baseY:g.position.y});
   };
   const updatePersonReactions = (dt:number) => {
@@ -14489,6 +15272,28 @@ export function createGame(
         g.rotation.x=-0.34*k; g.rotation.z=0.1*r.side*k; g.position.y=r.baseY-0.075*k;
         limb("armL",-1.05*k,-0.38*k-0.07); limb("armR",-0.82*k,0.3*k+0.07);
         limb("legL",0.22*k,-0.08); limb("legR",-0.16*k,0.08);
+      } else if (r.kind === "thanks") {
+        // Tipped, fed, helped: a real nod-bow and a raised hand
+        // back, instrument or not — the corner answers (2026-12-21).
+        const u=r.t/r.dur,k=Math.sin(Math.min(1,u)*Math.PI);
+        const bow=Math.sin(Math.min(1,u*1.7)*Math.PI);
+        g.rotation.x=0.3*bow; g.rotation.z=0.05*r.side*k;
+        g.position.y=r.baseY-0.04*bow;
+        limb("armR",-0.2-2.15*k,0.35*k+Math.sin(r.t*9)*0.22*k);
+        limb("elbowR",-0.25*k);
+        limb("armL",-0.35*k,-0.15);
+      } else if (r.kind === "wipe") {
+        // Splatted: shake it off, both hands up wiping face and
+        // chest in turns, head down against the smell of it.
+        const u=r.t/r.dur,k=Math.sin(Math.min(1,u)*Math.PI)*r.power;
+        g.rotation.x=0.2*k; g.rotation.z=Math.sin(r.t*15)*0.09*k*r.side;
+        g.position.y=r.baseY-0.05*k+Math.abs(Math.sin(r.t*11))*0.02*k;
+        const wipeL=Math.sin(r.t*7.5), wipeR=Math.sin(r.t*7.5+Math.PI);
+        limb("armL",(-1.85+wipeL*0.35)*k,-0.3*k);
+        limb("armR",(-1.85+wipeR*0.35)*k,0.3*k);
+        limb("elbowL",-2.05*k+wipeL*0.3*k);
+        limb("elbowR",-2.05*k+wipeR*0.3*k);
+        limb("legL",0.14*k,-0.09); limb("legR",-0.1*k,0.09);
       } else if (r.kind === "stagger") {
         const u=r.t/r.dur,e=Math.pow(Math.sin(Math.min(1,u)*Math.PI),0.65)*r.power;
         g.rotation.x=(-0.2+Math.sin(r.t*12.5)*0.18)*e;
@@ -14546,7 +15351,7 @@ export function createGame(
   interface Ballplayer {
     g: THREE.Group; role: string; label: string; homeX: number; homeZ: number;
     faceX: number; faceZ: number; health: number; downT: number; hostileT: number;
-    fleeT: number; attackT: number; bumpT: number; phase: number; seed: number;
+    fleeT: number; attackT: number; bumpT: number; phase: number; seed: number; hitT: number;
   }
   let ballplayerPark: string | null = null;
   let ballplayerGroup: THREE.Group | null = null;
@@ -14700,7 +15505,7 @@ export function createGame(
       g.scale.setScalar(1.03 + (i % 4) * 0.018);
       group.add(g);
       ballplayers.push({ g, role: r.role, label: r.label, homeX: x, homeZ: z, faceX, faceZ,
-        health: 130, downT: 0, hostileT: 0, fleeT: 0, attackT: 0, bumpT: 0,
+        health: 130, downT: 0, hostileT: 0, fleeT: 0, attackT: 0, bumpT: 0, hitT: 0,
         phase: i * 1.7, seed: i * 13.7 + (homeTeam ? 3 : 29) });
     });
     ballplayerGroup = group; ballplayerPark = park.id;
@@ -14717,6 +15522,17 @@ export function createGame(
     const t = gameplayTime;
     for (const q of ballplayers) {
       q.attackT -= dt; q.bumpT = Math.max(0, q.bumpT - dt);
+      q.hitT = Math.max(0, q.hitT - dt);
+      // Bodywork is solid before it is dangerous: a creeping or
+      // stopped car parts the nine around it, and anyone already
+      // inside when the player got in is cleared to the edge. A
+      // moving car's hit is swept in the physics step after this,
+      // so this never prevents one (vehiclePeople.ts).
+      if (driving && q.downT <= 0 && sameLevel(q.g.position.y, driving.y, 3) &&
+          Math.hypot(q.g.position.x - driving.x, q.g.position.z - driving.z) < 9) {
+        const clear = pushOutOfCircles(q.g.position.x, q.g.position.z, carCircles(driving));
+        q.g.position.x = clear.x; q.g.position.z = clear.z;
+      }
       if (q.downT > 0) {
         q.downT -= dt;
         if (q.downT <= 0) { q.health = 60; q.fleeT = 5; }
@@ -14740,7 +15556,7 @@ export function createGame(
       };
       if (q.hostileT > 0 && !transitState && !interiorState) {
         q.hostileT -= dt;
-        moveToward(pos.x, pos.z, 4.6, 1.15);
+        moveToward(pos.x, pos.z, 4.6, chaseStopDistance(driving));
         npcMelee(q, q.g, dt, Math.hypot(q.g.position.x - pos.x, q.g.position.z - pos.z),
           1.75, 9, `${q.label[0]?.toUpperCase()}${q.label.slice(1)} at ${park.name} fought back`,
           !driving && sameLevel(q.g.position.y, groundY, 3), 1.05);
@@ -14824,6 +15640,9 @@ export function createGame(
   ];
   const tramGroup = new THREE.Group(); scene.add(tramGroup);
   const tramCabins: THREE.Group[] = [];
+  /** The cabin the player is riding, in world terms, so the camera
+   * clamps to the cabin and not to whichever way the bench faces. */
+  let tramFrame = { x: 0, z: 0, rot: 0 };
   {
     const steel = new GeoBatch();
     TRAM_PTS.forEach(([x, z, h], i) => {
@@ -14939,14 +15758,15 @@ export function createGame(
       tBox(cabin, 0, 1.42, 0, 3.5, 0.16, 10.6, 0xc8102e);
       tBox(cabin, 0, 1.62, 0, 3.0, 0.28, 9.8, 0xe8e9eb);
       for (const sx of [-1.28, 1.28]) { tBox(cabin, sx, -0.95, 0, 0.55, 0.14, 8.6, 0x31556b); tBox(cabin, sx * 1.18, -0.55, 0, 0.1, 0.7, 8.6, 0x274156); }
-      for (let z = -4; z <= 4; z += 2) tBox(cabin, 0, 0.1, z, 0.06, 2.6, 0.06, 0xb9c0c8);
+      for (const z of TRAM_POLES) tBox(cabin, 0, 0.1, z, 0.06, 2.6, 0.06, 0xb9c0c8);
       for (let n = 0; n < 7; n++) {
         const rider = simplePerson(passengerColors[(n * 3 + i) % passengerColors.length] ?? 0x333333,
           [0xe8c39a, 0xc99a78, 0x8a5c40, 0x5f3d2c][n % 4]);
         // Seated on the benches they were standing through: hips on the
         // cushion, feet on the cabin floor.
-        rider.position.set(n % 2 ? 1.22 : -1.22, -1.72, -4 + n * 1.35 + (n > 3 ? 1.2 : 0));
-        rider.rotation.y = n % 2 ? -Math.PI / 2 : Math.PI / 2;
+        const [rx = -1.22, rz = 0] = TRAM_RIDERS[n] ?? [];
+        rider.position.set(rx, -1.72, rz);
+        rider.rotation.y = rx > 0 ? -Math.PI / 2 : Math.PI / 2;
         for (const nm of ["legL", "legR"]) { const o = limbOf(rider, nm); if (o) o.rotation.x = -1.28; }
         for (const nm of ["kneeL", "kneeR"]) { const o = limbOf(rider, nm); if (o) o.rotation.x = 1.22; }
         cabin.add(rider);
@@ -15200,7 +16020,26 @@ export function createGame(
       const next = first.dir.stops[Math.min(first.dir.stops.length - 1, first.index + 1)] ?? first.stop;
       const g = new THREE.Group();
       g.position.set(spot.x, surfaceAt(spot.x, spot.z, 0)?.y ?? 0, spot.z);
-      g.rotation.y = Math.atan2(next.x - prev.x, next.z - prev.z);
+      // The curb decides which way the stop faces, not the route.
+      // Route direction put the shelter on the street side half the
+      // time and its "curb paint" — a raised 13 m yellow box — across
+      // the sidewalk on 86th Street. Local +x is now away from the
+      // nearest roadway, so the shelter stands on the sidewalk and
+      // opens to the street; the paint bar is gone, because a real
+      // bus stop is a sign and a curb, not a yellow beam.
+      let curbN: { x: number; z: number } | null = null;
+      let curbDist = Infinity;
+      for (const tile of tilesNear(spot.x, spot.z, 35)) for (const seg of tile.segments) {
+        if (PED_CLASSES.has(seg.cls) || seg.cls === "service" || Math.max(seg.ay, seg.by) > 3.2) continue;
+        const c = closestOnSegment(spot.x, spot.z, seg.ax, seg.az, seg.bx, seg.bz);
+        if (c.dist < curbDist && c.dist > 0.2) {
+          curbDist = c.dist;
+          curbN = { x: (spot.x - c.x) / c.dist, z: (spot.z - c.z) / c.dist };
+        }
+      }
+      g.rotation.y = curbN && curbDist < 26
+        ? Math.atan2(-curbN.z, curbN.x)
+        : Math.atan2(next.x - prev.x, next.z - prev.z);
       busStopGroup?.add(g);
       const stopLocal = (lx: number, lz: number) => ({
         x: spot.x + lx * Math.cos(g.rotation.y) + lz * Math.sin(g.rotation.y),
@@ -15211,9 +16050,8 @@ export function createGame(
         busStopSolids.push({ ...q, rot: g.rotation.y, hw, hd, top, y: g.position.y });
       };
       stopSolid(0, 0, 0.075, 0.075, 3.4);
-      // Yellow curb paint, sign pole with every route here, shelter where
-      // the stop earns one, and people actually waiting.
-      tBox(g, -0.55, 0.16, 0, 0.38, 0.035, 13, 0xf6c90e);
+      // Sign pole with every route here, shelter where the stop earns
+      // one, and people actually waiting.
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 3.4, 8), transitMat(0x39424a));
       pole.position.y = 1.7; g.add(pole);
       const names = [...new Set(cluster.entries.map((e) => e.route.name))];
@@ -15222,7 +16060,8 @@ export function createGame(
       const flag = textSign(["BUS STOP"], 1.1, 0.32, "#101114", "#ffffff");
       flag.position.set(0, 2.18, 0); flag.rotation.y = Math.PI / 2; g.add(flag);
       const seededStop = Math.abs(hashText(first.stop.id)) % 100;
-      if (names.length >= 3 || seededStop < 34) {
+      const shelterBack = stopLocal(1.9, 0);
+      if ((names.length >= 3 || seededStop < 34) && !buildingAt(shelterBack.x, shelterBack.z)) {
         for (const z of [-2.4, 2.4]) for (const x of [0.55, 1.75]) tBox(g, x, 1.25, z, 0.09, 2.5, 0.09, 0x2c323c);
         tBox(g, 1.15, 2.62, 0, 1.55, 0.12, 5.4, 0x39424a);
         const back = new THREE.Mesh(new THREE.BoxGeometry(0.05, 1.7, 5),
@@ -15651,6 +16490,12 @@ export function createGame(
   let lastTeleportAt = -999;
   let notice: string | null = null;
   let noticeT = 0;
+  let noticeAt: { x: number; z: number } | null = null;
+  /** The exact words the player just closed, and until when the game
+   * keeps them to itself: an X on a closed shutter must not be
+   * answered by the same notice four seconds later because the
+   * player is still standing at the door. */
+  let dismissedNotice: { text: string; until: number } | null = null;
   let setback: string | null = null;
   let setbackT = 0;
   let setbackDetail: string | null = null;
@@ -15720,6 +16565,13 @@ export function createGame(
   let attackAnim: { kind: "punch" | "kick"; t: number } | null = null;
   let eatT = 0;
   let mealT = 0;
+  // The thing a bubble describes, actually happening (visibleActions.ts).
+  let actAnim: { kind: VisibleAction; t: number } | null = null;
+  // Scraping shoes clean is a few seconds of curb work, not a bubble:
+  // cleanliness climbs from where it started as each shoe drags, and
+  // walking off mid-scrape keeps only the cleaning already done.
+  let scrapeFrom = 100;
+  let scrapeSmearAt = 0;
   // Impairment is a state with consequences, not a filter: drink, weed
   // and a nicotine buzz stack differently, bend the controls and the
   // camera, slow the feet, drift the wheel, and make driving a crime
@@ -15822,7 +16674,10 @@ export function createGame(
     ghosts: progress.ghosts ? Object.fromEntries(Object.entries(progress.ghosts).map(([k, v]) => [k, { seconds: v.seconds, path: [...v.path] }])) : undefined,
   });
   const emitProgress = () => options.onProgress?.(cloneProgress());
-  const say = (text: string, seconds = 3.4) => { notice = text; noticeT = seconds; };
+  const say = (text: string, seconds = 3.4, at?: { x: number; z: number }) => {
+    if (dismissedNotice?.text === text && gameplayTime < dismissedNotice.until) return;
+    notice = text; noticeT = seconds; noticeAt = at ?? null;
+  };
   const addScore = (points: number, stat?: string) => {
     progress.score = Math.max(0, Math.round(progress.score + points));
     if (stat) progress.stats[stat] = (progress.stats[stat] ?? 0) + 1;
@@ -16081,10 +16936,10 @@ export function createGame(
       const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.035, 12), pale); knob.position.y = -0.25; g.add(knob);
       const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.027, 0.024, 0.24, 10), new THREE.MeshStandardMaterial({ color: 0x2c2118, roughness: 0.9 })); grip.position.y = -0.12; g.add(grip);
     } else if (id === "dog-poop") {
-      const base = new THREE.Mesh(new THREE.SphereGeometry(0.15, 11, 8), mat);
-      base.scale.set(1.15, 0.5, 1); base.position.y = -0.04; g.add(base);
-      const top = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.16, 9), mat);
-      top.position.y = 0.08; top.rotation.z = 0.25; g.add(top);
+      const base = new THREE.Mesh(new THREE.SphereGeometry(0.11, 11, 8), mat);
+      base.scale.set(1.15, 0.5, 1); base.position.y = -0.03; g.add(base);
+      const top = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.12, 9), mat);
+      top.position.y = 0.06; top.rotation.z = 0.25; g.add(top);
     } else if (id === "tool") {
       const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 0.34, 8),
         new THREE.MeshStandardMaterial({ color: 0x8a622e, roughness: 0.85 })); g.add(handle);
@@ -16218,7 +17073,7 @@ export function createGame(
     const found = nearestStreetPickup();
     if (!found) { say("Nothing close enough to pick up."); return; }
     if (isBulkyItem(found.item) && Object.keys(progress.inventory).some((k) => isBulkyItem(k) && (progress.inventory[k] ?? 0) > 0)) {
-      say("Your hands are already full — THROW what you are carrying, or USE to set it down.", 4);
+      say(`Your hands are already full — THROW what you are carrying, or ${heldVerb(progress.heldItem, !!(progress.heldItem && ITEMS[progress.heldItem]?.edible))} it first.`, 4);
       return;
     }
     if (found.poop) {
@@ -16246,10 +17101,8 @@ export function createGame(
     if ((progress.stats.propsPickedUp ?? 0) >= 3) achievement("Street Furniture, Portable");
     const label = ITEMS[found.item]?.label ?? found.item;
     say(found.item === "dog-poop"
-      ? `Dog poop in hand. Yes, really. Shoes and hands ${cleanliness()}% clean · THROW it, or USE to put it back down.`
-      : ITEMS[found.item]?.edible
-      ? `${label[0]?.toUpperCase()}${label.slice(1)} back in hand, off the ground. USE eats it — your call — HIT swings it, THROW throws it again.`
-      : `${label[0]?.toUpperCase()}${label.slice(1)} in hand · THROW it, swing it, or USE to set it down.`, 4.2);
+      ? `Dog poop in hand. Yes, really. Shoes and hands ${cleanliness()}% clean · THROW it, or SET DOWN to put it back.`
+      : `${label[0]?.toUpperCase()}${label.slice(1)} in hand · ${heldVerb(found.item, !!ITEMS[found.item]?.edible)} ${heldVerbPhrase(heldVerb(found.item, !!ITEMS[found.item]?.edible))}, HIT swings it, THROW throws it.`, 4.2);
     emitProgress();
   };
 
@@ -16260,6 +17113,7 @@ export function createGame(
     | { kind: "train"; u: number; v: number }
     | { kind: "bus"; u: number; v: number }
     | { kind: "ferry"; lx: number; lz: number }
+    | { kind: "tram" }
     | { kind: "interior"; u: number; v: number; fx: number; fz: number; label: string };
   let seatState: SeatState | null = null;
   /** Standing like a New Yorker: one hand on a real pole, rail or strap in the
@@ -16311,6 +17165,10 @@ export function createGame(
       .filter((q) => q.d < 3.6).sort((a, b) => a.d - b.d)[0] ?? null;
   };
   const sitDown = () => {
+    if (transitState?.kind === "tram") {
+      seatState = { kind: "tram" }; handholdState = null;
+      say("On the bench, river going by · energy coming back while the cable does the work.", 3.5); return;
+    }
     if (transitState?.kind === "ferry") {
       const seat = nearestFerryBench(); if (!seat) { say("No deck bench close enough."); return; }
       transitState.lx = seat.lx; transitState.lz = seat.lz;
@@ -16349,8 +17207,31 @@ export function createGame(
     } else if (seat.kind === "ferry" && transitState?.kind === "ferry") {
       transitState.lx = Math.sign(seat.lx || 1) * 3.5; transitState.lz = seat.lz;
     } else if (seat.kind === "interior" && interiorState) {
-      interiorState.u = THREE.MathUtils.clamp(seat.u + seat.fx * 0.9, -interiorState.w / 2 + 0.7, interiorState.w / 2 - 0.7);
-      interiorState.v = THREE.MathUtils.clamp(seat.v + seat.fz * 0.9, -interiorState.d / 2 + 0.7, interiorState.d / 2 - 0.75);
+      // Stand onto clear floor: forward from a pew is the next pew,
+      // forward from a booth is the table. Forward first, then the
+      // sides and behind, at growing reach, first point no obstacle
+      // holds — the old fixed step left the player inside furniture
+      // until collision shoved them somewhere.
+      const s = interiorState;
+      const clear = (u: number, v: number) => Math.abs(u) <= s.w / 2 - 0.7 &&
+        v >= -s.d / 2 + 0.7 && v <= s.d / 2 - 0.75 &&
+        !s.obstacles.some((o) => o.hw && o.hd
+          ? Math.abs(u - o.u) < o.hw + 0.3 && Math.abs(v - o.v) < o.hd + 0.3
+          : Math.hypot(u - o.u, v - o.v) < o.r + 0.3);
+      let placed = false;
+      for (const reach of [0.9, 1.3, 1.8, 2.4]) {
+        if (placed) break;
+        for (const [dx, dz] of [[seat.fx, seat.fz], [-seat.fz, seat.fx], [seat.fz, -seat.fx], [-seat.fx, -seat.fz],
+          [seat.fx - seat.fz, seat.fz + seat.fx], [seat.fx + seat.fz, seat.fz - seat.fx]] as [number, number][]) {
+          const len = Math.hypot(dx, dz) || 1;
+          const u = seat.u + dx / len * reach, v = seat.v + dz / len * reach;
+          if (clear(u, v)) { s.u = u; s.v = v; placed = true; break; }
+        }
+      }
+      if (!placed) {
+        s.u = THREE.MathUtils.clamp(seat.u + seat.fx * 0.9, -s.w / 2 + 0.7, s.w / 2 - 0.7);
+        s.v = THREE.MathUtils.clamp(seat.v + seat.fz * 0.9, -s.d / 2 + 0.7, s.d / 2 - 0.75);
+      }
       syncInteriorPlayer();
     }
   };
@@ -16476,7 +17357,7 @@ export function createGame(
     if (entry && entry.affinity >= 6) achievement("A Regular Somewhere in New York");
     say((id === "clothes"
       ? `New clothes from ${source} · -$${price} · press USE to put them on`
-      : `${def.label[0]?.toUpperCase()}${def.label.slice(1)} from ${source} · -$${price} · it is in your hand — USE it or THROW it`) + regular, 4.5);
+      : `${def.label[0]?.toUpperCase()}${def.label.slice(1)} from ${source} · -$${price} · it is in your hand — ${heldVerb(id, def.edible)} or THROW`) + regular, 4.5);
     audio.cash();
     emitProgress();
     return true;
@@ -16496,7 +17377,7 @@ export function createGame(
     shadowDirty = true;
   };
   const clearTransientEvents = () => {
-    notice = null; noticeT = 0; setback = null; setbackDetail = null; setbackT = 0;
+    notice = null; noticeT = 0; noticeAt = null; setback = null; setbackDetail = null; setbackT = 0;
     attackAnim = null; mealT = 0; showT = 0; eatT = 0; bustT = 0; evasionT = 0; seatState = null; handholdState = null;
     clearPolice(); clearProjectiles(); for (const p of looseProps) disposeGroup(p.group); looseProps.length = 0; personReactions.clear(); clearFare(); deliveryState = null; deliveryBeacon.visible = false; guideTarget = null; clearGhostFigure();
     for (const ped of peds) {
@@ -16506,7 +17387,7 @@ export function createGame(
     }
     for (const body of downedGroups.values()) disposeGroup(body);
     downedGroups.clear();
-    for (const spot of faceSpots.values()) { scene.remove(spot); spot.geometry.dispose(); }
+    for (const spot of faceSpots.values()) disposeGroup(spot);
     faceSpots.clear();
     for (const vendor of allVendors()) for (const q of vendor.people ?? []) { q.health=80; q.downT=0; q.fleeT=0; q.g.rotation.x=0; }
     for (const q of busStopPeople) {
@@ -16722,6 +17603,13 @@ export function createGame(
    * frame, false when the caller should let them play. */
   const updatePerformerCombat = (q: StreetPerformer, dt: number): boolean => {
     q.hitT = Math.max(0, q.hitT - dt);
+    if (driving && q.downT <= 0 && Math.abs(q.g.position.y - driving.y) < 3 &&
+        Math.hypot(q.x - driving.x, q.z - driving.z) < 9) {
+      const clear = pushOutOfCircles(q.x, q.z, carCircles(driving));
+      if (clear.x !== q.x || clear.z !== q.z) {
+        q.x = clear.x; q.z = clear.z; q.g.position.x = q.x; q.g.position.z = q.z;
+      }
+    }
     q.bumpT = Math.max(0, (q.bumpT ?? 0) - dt);
     if (q.downT > 0) {
       q.downT -= dt;
@@ -16746,7 +17634,7 @@ export function createGame(
     if (q.hostileT > 0 && (transitState || interiorState)) return true; // waits outside
     if (q.hostileT > 0) {
       q.hostileT -= dt;
-      const d = move(pos.x, pos.z, 4.4, 1.15);
+      const d = move(pos.x, pos.z, 4.4, chaseStopDistance(driving));
       npcMelee(q, q.g, dt, d, 1.7, 7, `The ${q.label.toLowerCase()} fought back`,
         !driving && sameLevel(q.g.position.y, groundY, 3));
       if (d > 60) q.hostileT = 0;
@@ -16766,7 +17654,25 @@ export function createGame(
   const allPerformers = (): StreetPerformer[] =>
     saxPerformer ? [...streetPerformers, saxPerformer] : streetPerformers;
   const downedGroups = new Map<Ped, THREE.Group>();
-  const faceSpots = new Map<Ped, THREE.Mesh>();
+  const faceSpots = new Map<Ped, THREE.Group>();
+  /** A splat at human scale (2026-12-21: one smooth egg the size of
+   * a torso read as a brown balloon, not a hit). A flattened smear,
+   * a drip running down, and satellite droplets — about 22 cm
+   * across, worn on the chest or face. */
+  const makeSplat = (color: number) => {
+    const g = new THREE.Group();
+    const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.38 });
+    const blob = (r: number, x: number, y: number, sx = 1, sy = 1) => {
+      const m = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), mat);
+      m.scale.set(sx, sy, 0.22); m.position.set(x, y, 0); g.add(m);
+    };
+    blob(0.085, 0, 0, 1.3, 1.05);            // the smear itself
+    blob(0.045, 0.015, -0.13, 0.55, 1.7);   // the drip
+    blob(0.032, -0.1, 0.055); blob(0.026, 0.105, 0.04);
+    blob(0.02, -0.075, -0.085); blob(0.024, 0.09, -0.07);
+    blob(0.015, 0.03, 0.115); blob(0.013, -0.045, 0.1);
+    return g;
+  };
   const damagePed = (ped: Ped, amount: number, cause: string, splat?: number, byPlayer = true) => {
     if ((ped.downT ?? 0) > 0) return;
     ped.health = Math.max(0, (ped.health ?? 100) - amount);
@@ -16787,15 +17693,19 @@ export function createGame(
     }
     if (splat != null) {
       ped.faceSpotT = 18;
+      ped.wipeT = 2.4; // hands up, wiping, shaking it off
       let spot = faceSpots.get(ped);
       if (!spot) {
-        spot = new THREE.Mesh(new THREE.SphereGeometry(0.13, 12, 9),
-          new THREE.MeshStandardMaterial({ color: splat, roughness: 0.55 }));
-        spot.scale.set(1, 1.15, 0.32);
+        spot = makeSplat(splat);
+        spot.scale.setScalar(0.85);
         scene.add(spot); faceSpots.set(ped, spot);
       }
-      (spot.material as THREE.MeshStandardMaterial).color.set(splat);
+      spot.traverse((o) => {
+        const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+        if (m) m.color.set(splat);
+      });
       spot.visible = true;
+      effects.splatBurst(ped.rx, ped.y + 1.5 * ped.scale, ped.rz, splat);
     }
     if (ped.health <= 0) {
       ped.downT = 9; ped.hostileT = 0; ped.fleeT = 0;
@@ -16895,14 +17805,16 @@ export function createGame(
     const def = DOG_BREEDS[Math.abs(seed) % DOG_BREEDS.length] as typeof DOG_BREEDS[number];
     const g = new THREE.Group();
     const long = def.breed === "dachshund" ? 1.5 : def.breed === "corgi" ? 1.2 : 1;
-    const body = new THREE.Mesh(new THREE.SphereGeometry(0.30, 14, 10), transitMat(def.coat, 0.95));
-    body.scale.set(0.78, 0.82, 1.55 * long); body.position.y = 0.56; g.add(body);
-    const chest = new THREE.Mesh(new THREE.SphereGeometry(0.26, 12, 9), transitMat(def.belly, 0.95));
+    const body = new THREE.Mesh(animalBody(0.95 * long, 0.25, 0.27), furMat(def.coat));
+    body.position.y = 0.57; g.add(body);
+    const neck = new THREE.Mesh(new THREE.SphereGeometry(0.17, 12, 9), furMat(def.coat));
+    neck.scale.set(0.82, 1.05, 0.95); neck.position.set(0, 0.7, 0.42 * long); neck.rotation.x = -0.5; g.add(neck);
+    const chest = new THREE.Mesh(new THREE.SphereGeometry(0.26, 12, 9), furMat(def.belly));
     chest.scale.set(0.8, 0.9, 1.0); chest.position.set(0, 0.5, 0.34 * long); g.add(chest);
     const head = new THREE.Group(); head.position.set(0, 0.78, 0.52 * long); g.add(head);
-    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.19, 13, 10), transitMat(def.coat, 0.95));
+    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.19, 13, 10), furMat(def.coat));
     skull.scale.set(0.88, 0.92, 1.05); head.add(skull);
-    const snout = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), transitMat(def.belly, 0.95));
+    const snout = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), furMat(def.belly));
     snout.scale.set(0.85, 0.72, 1.5); snout.position.set(0, -0.05, 0.2); head.add(snout);
     const nose = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), transitMat(0x1a1416, 0.5));
     nose.position.set(0, -0.02, 0.35); head.add(nose);
@@ -16915,7 +17827,7 @@ export function createGame(
       eye.position.set(sx * 0.1, 0.05, 0.15); head.add(eye);
       const ear = new THREE.Mesh(
         def.flop ? new THREE.SphereGeometry(0.1, 9, 7) : new THREE.ConeGeometry(0.075, 0.24, 7),
-        transitMat(def.coat, 0.95));
+        furMat(def.coat));
       if (def.flop) { ear.scale.set(0.45, 1.25, 0.8); ear.position.set(sx * 0.17, -0.02, -0.02); ear.rotation.z = sx * 0.25; }
       else { ear.position.set(sx * 0.11, 0.24, -0.03); ear.rotation.z = sx * -0.18; }
       head.add(ear);
@@ -16924,15 +17836,22 @@ export function createGame(
       transitMat([0xc43a32, 0x24507f, 0x2f855a, 0xd98a32, 0x6e2f5a][Math.abs(seed * 3) % 5] as number, 0.7));
     collar.position.set(0, 0.72, 0.42 * long); collar.rotation.x = Math.PI / 2 - 0.35; g.add(collar);
     const tail = new THREE.Group(); tail.position.set(0, 0.68, -0.48 * long); g.add(tail);
-    const tailMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.055, 0.44, 8), transitMat(def.coat, 0.95));
-    tailMesh.position.set(0, 0.16, -0.1); tailMesh.rotation.x = -0.7; tail.add(tailMesh);
+    const tailMesh = new THREE.Mesh(limbGeometry(0.42, 0.05, 0.024, { segments: 9, bulge: 0.3 }), furMat(def.coat));
+    tailMesh.rotation.x = 2.25; tail.add(tailMesh);
+    const tailTip = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), furMat(def.belly));
+    tailTip.position.set(0, 0.26, -0.31); tail.add(tailTip);
     const legs: THREE.Group[] = [];
     for (const [lx, lz] of [[-0.15, 0.34], [0.15, 0.34], [-0.15, -0.36], [0.15, -0.36]] as [number, number][]) {
       const leg = new THREE.Group();
       leg.position.set(lx, 0.48, lz * long);
-      const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.042, 0.34, 8), transitMat(def.coat, 0.95));
-      upper.position.y = -0.16; leg.add(upper);
-      const paw = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 6), transitMat(def.belly, 0.95));
+      const hind = lz < 0;
+      const upper = new THREE.Mesh(limbGeometry(0.27, hind ? 0.085 : 0.062, 0.04, { segments: 10, bulge: 0.18 }), furMat(def.coat));
+      if (hind) upper.rotation.x = 0.35;
+      leg.add(upper);
+      const lower = new THREE.Mesh(limbGeometry(0.24, 0.04, 0.028, { segments: 9, bulge: 0.15 }), furMat(def.coat));
+      lower.position.set(0, -0.25, hind ? -0.08 : 0); if (hind) lower.rotation.x = -0.3;
+      leg.add(lower);
+      const paw = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 6), furMat(def.belly));
       paw.scale.set(1, 0.6, 1.5); paw.position.set(0, -0.45, 0.04); leg.add(paw);
       g.add(leg); legs.push(leg);
     }
@@ -16979,6 +17898,8 @@ export function createGame(
     g: THREE.Group; x: number; z: number; y: number; scale: number;
     age: number; stepped: boolean; cleanupT: number; abandoned: boolean;
     owner: Ped | null; dogName: string;
+    /** Tires that have been through it, and when the next one may. */
+    tirePasses: number; tireAt: number;
   }
   const dogPoops: DogPoop[] = [];
   const cleanliness = () => THREE.MathUtils.clamp(progress.stats.cleanliness ?? 100, 0, 100);
@@ -16988,12 +17909,12 @@ export function createGame(
   const buildPoopPile = (scale = 1) => {
     const g = new THREE.Group();
     const mat = transitMat(0x4a3220, 0.95);
-    const base = new THREE.Mesh(new THREE.SphereGeometry(0.17, 11, 8), mat);
-    base.scale.set(1.15, 0.42, 1); base.position.y = 0.055; g.add(base);
-    const mid = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 8), transitMat(0x553a24, 0.95));
-    mid.scale.set(1.1, 0.55, 1); mid.position.set(0.02, 0.12, 0.01); g.add(mid);
-    const top = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.14, 9), mat);
-    top.position.set(-0.01, 0.2, 0); top.rotation.z = 0.25; g.add(top);
+    const base = new THREE.Mesh(new THREE.SphereGeometry(0.125, 11, 8), mat);
+    base.scale.set(1.15, 0.42, 1); base.position.y = 0.04; g.add(base);
+    const mid = new THREE.Mesh(new THREE.SphereGeometry(0.088, 10, 8), transitMat(0x553a24, 0.95));
+    mid.scale.set(1.1, 0.55, 1); mid.position.set(0.015, 0.09, 0.01); g.add(mid);
+    const top = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.1, 9), mat);
+    top.position.set(-0.01, 0.145, 0); top.rotation.z = 0.25; g.add(top);
     g.scale.setScalar(scale);
     g.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).castShadow = true; });
     return g;
@@ -17007,7 +17928,8 @@ export function createGame(
     scene.add(g);
     const pile: DogPoop = { g, x, z, y, scale, age: 0, stepped: false,
       cleanupT: opts.cleanupT ?? 0, abandoned: opts.abandoned ?? true,
-      owner: opts.owner ?? null, dogName: opts.dogName ?? "somebody's dog" };
+      owner: opts.owner ?? null, dogName: opts.dogName ?? "somebody's dog",
+      tirePasses: 0, tireAt: 0 };
     dogPoops.push(pile);
     while (dogPoops.length > 30) { const old = dogPoops.shift(); if (old) disposeGroup(old.g); }
     return pile;
@@ -17024,11 +17946,23 @@ export function createGame(
   const dirtyPrints: { g: THREE.Group; t: number }[] = [];
   let lastPrint = { x: 1e9, z: 1e9, side: 1 };
   let poopStepAt = 0;
+  let poopSplatAt = 0;
+  /** Where every road vehicle's wheels were last frame, by the
+   * vehicle itself, so a tire is tested over the ground it covered
+   * and a recycled traffic slot is a jump, not a journey. */
+  const tirePrev = new WeakMap<object, TirePose & { t: number }>();
   const updateDogPoop = (dt: number) => {
+    // Enclosed, the street piles sleep — hidden, unstepped, unsquished
+    // — but the shoes do not: dirty prints track anywhere the player
+    // walks, indoors and on the platform included (shoeTracks.ts).
+    // This update used to not run indoors at all, which is why the
+    // tracks stopped at every door.
+    const enclosed = !!interiorState || transitState?.kind === "station" ||
+      transitState?.kind === "train";
     for (let i = dogPoops.length - 1; i >= 0; i--) {
       const p = dogPoops[i] as DogPoop;
       p.age += dt;
-      p.g.visible = Math.hypot(p.x - pos.x, p.z - pos.z) < 220;
+      p.g.visible = !enclosed && Math.hypot(p.x - pos.x, p.z - pos.z) < 220;
       if (p.cleanupT > 0) {
         // The responsible owner, bag over hand, the whole ritual.
         p.cleanupT -= dt;
@@ -17038,6 +17972,89 @@ export function createGame(
       // Sanitation, rain and time eventually win, even here.
       if (p.age > 540 || Math.hypot(p.x - pos.x, p.z - pos.z) > 700) { removeDogPoop(p); continue; }
     }
+    // The tire (wheels.ts): poop answered shoes and nothing else,
+    // and a pile in the street is mostly a question for rubber.
+    // Every road vehicle there is — yours driven or driverless, a
+    // cab on its own errand, traffic, police, the MTA, cyclists
+    // and delivery scooters — is tested by its drawn wheels swept
+    // over the ground they covered this frame, so a car straddling
+    // a pile leaves it standing, a bicycle must find it with one
+    // narrow line, reverse smears backwards, and a parked vehicle
+    // squishes nothing until it moves. No points, no health, no
+    // toast: a splat if you are close enough to hear it, a pile
+    // flatter than a shoe leaves, and the smear the tread carries
+    // onward. A second pass finishes it; shoes can still find what
+    // is left, and it can still be bagged.
+    if (!enclosed && dogPoops.length) {
+      const poses: { key: object; pose: TirePose; y: number; kind: TireKind }[] = [];
+      for (const car of dynamicCars) {
+        if (car.waterT != null || car.fallen) continue;
+        poses.push({ key: car, pose: { x: car.x, z: car.z, rot: car.rot }, y: car.y,
+          kind: car.vehicleType ?? (car.bus ? "bus" : car.softee ? "softee"
+            : car.police ? "police" : car.suv ? "suv" : "car") });
+      }
+      for (const car of trafficCars) if (car.route)
+        poses.push({ key: car, pose: { x: car.x, z: car.z, rot: car.rot }, y: car.y,
+          kind: car.suv ? "suv" : "car" });
+      for (const unit of police)
+        poses.push({ key: unit, pose: { x: unit.x, z: unit.z, rot: unit.rot },
+          y: unit.y, kind: "police" });
+      for (const bus of buses) if (bus.group.visible)
+        poses.push({ key: bus, y: bus.group.position.y, kind: "bus",
+          pose: { x: bus.group.position.x, z: bus.group.position.z, rot: bus.group.rotation.y } });
+      for (const rider of [...motoTraffic, ...cyclists]) if (rider.g.visible)
+        poses.push({ key: rider, y: rider.g.position.y, kind: rider.type,
+          pose: { x: rider.g.position.x, z: rider.g.position.z, rot: rider.g.rotation.y } });
+      for (const v of poses) {
+        const prev = tirePrev.get(v.key);
+        tirePrev.set(v.key, { ...v.pose, t: gameplayTime });
+        // A stale pose — no piles for a while, an interior, a
+        // teleport — is not last frame, and its sweep is not travel.
+        if (!prev || dt <= 0 || gameplayTime - prev.t > 0.3) continue;
+        const speed = Math.hypot(v.pose.x - prev.x, v.pose.z - prev.z) / dt;
+        if (speed < 0.7) continue;
+        for (const pile of dogPoops) {
+          if (pile.cleanupT > 0 || gameplayTime < pile.tireAt ||
+              Math.abs(pile.y - v.y) > 2.2 ||
+              Math.hypot(pile.x - v.pose.x, pile.z - v.pose.z) > 16) continue;
+          const hit = tireOver(prev, v.pose, v.kind, pile.x, pile.z, 0.18 * pile.scale);
+          if (!hit) continue;
+          pile.tirePasses++;
+          pile.tireAt = gameplayTime + 0.9;
+          const shape = tireSquishShape(hit.halfWidth, speed, pile.tirePasses);
+          pile.g.rotation.y = Math.atan2(hit.dirX, hit.dirZ);
+          pile.g.scale.set(pile.scale * shape.across, pile.scale * shape.height,
+            pile.scale * shape.along);
+          // What the tread carries onward, in short lengths so a
+          // crowned road or a ramp keeps it on the ground it is on.
+          const smear = new THREE.Group();
+          const width = hit.halfWidth * 2 + 0.09;
+          for (let i = 0; i < 3; i++) {
+            const at = shape.smear * (i + 0.5) / 3;
+            const sx = pile.x + hit.dirX * at, sz = pile.z + hit.dirZ * at;
+            const ground = surfaceAt(sx, sz, pile.y)?.y;
+            const y = ground != null && Math.abs(ground - pile.y) < 1.5 ? ground : pile.y;
+            const seg = new THREE.Mesh(new THREE.SphereGeometry(0.5, 9, 6),
+              new THREE.MeshStandardMaterial({ color: 0x4a3220, roughness: 1,
+                transparent: true, opacity: 0.62 - i * 0.16 }));
+            seg.scale.set(width * (1 - i * 0.14), 0.025, shape.smear / 3 + 0.14);
+            seg.position.set(sx, y + 0.018, sz);
+            seg.rotation.y = Math.atan2(hit.dirX, hit.dirZ);
+            smear.add(seg);
+          }
+          scene.add(smear);
+          dirtyPrints.push({ g: smear, t: 55 });
+          while (dirtyPrints.length > 60) {
+            const old = dirtyPrints.shift(); if (old) disposeGroup(old.g);
+          }
+          if (Math.hypot(pile.x - pos.x, pile.z - pos.z) < 24 &&
+              gameplayTime > poopSplatAt) {
+            poopSplatAt = gameplayTime + 0.4;
+            audio.splat();
+          }
+        }
+      }
+    }
     // The step. Points and clean shoes, never health.
     if (!driving && !interiorState && !transitState && !swimming && pos.y <= 0.05 &&
         gameplayTime > poopStepAt) {
@@ -17046,7 +18063,9 @@ export function createGame(
       if (hit) {
         poopStepAt = gameplayTime + 1.2;
         hit.stepped = true;
-        hit.g.scale.set(hit.scale * 1.4, hit.scale * 0.32, hit.scale * 1.4);
+        // A shoe does not unflatten what a tire already did.
+        if (!hit.tirePasses)
+          hit.g.scale.set(hit.scale * 1.4, hit.scale * 0.32, hit.scale * 1.4);
         const before = progress.score;
         addScore(-75, "poopSteps");
         const lost = before - progress.score;
@@ -17057,15 +18076,24 @@ export function createGame(
         emitProgress();
       }
     }
-    // Dirty shoes sign their work for a while.
-    if (cleanliness() < 85 && !driving && !interiorState && !transitState && !swimming &&
-        pos.y <= 0.05 && speedNow > 0.6 && Math.hypot(pos.x - lastPrint.x, pos.z - lastPrint.z) > 0.85) {
+    // Dirty shoes sign their work for a while — anywhere and
+    // everywhere a shoe touches a floor: the Marriott rug, a shop
+    // runner, a station platform, a roof, the street it started on.
+    if (shoeTrackAllowed({
+          dirty: cleanliness() < 85, driving: !!driving, swimming,
+          flying: !!flightState, parachuting: !!parachuteState,
+          riding: !!cycloneRide || !!wheelRide,
+          interior: !!interiorState, transitKind: transitState?.kind ?? null,
+          airY: pos.y, speed: speedNow,
+        }) && Math.hypot(pos.x - lastPrint.x, pos.z - lastPrint.z) > 0.85) {
       lastPrint = { x: pos.x, z: pos.z, side: -lastPrint.side };
       const g = new THREE.Group();
       const print = new THREE.Mesh(new THREE.SphereGeometry(0.11, 9, 6),
-        new THREE.MeshStandardMaterial({ color: 0x4a3220, roughness: 1, transparent: true, opacity: 0.75 }));
-      print.scale.set(0.7, 0.08, 1.5); g.add(print);
-      g.position.set(pos.x + Math.cos(facing) * 0.14 * lastPrint.side, groundY + 0.02,
+        new THREE.MeshStandardMaterial({ color: 0x4a3220, roughness: 1, transparent: true, opacity: 0.75,
+          polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
+      print.scale.set(0.7, 0.08, 1.5); print.renderOrder = 2; g.add(print);
+      g.position.set(pos.x + Math.cos(facing) * 0.14 * lastPrint.side,
+        shoePrintY(groundY, !!interiorState),
         pos.z - Math.sin(facing) * 0.14 * lastPrint.side);
       g.rotation.y = facing;
       scene.add(g);
@@ -17075,7 +18103,12 @@ export function createGame(
     for (let i = dirtyPrints.length - 1; i >= 0; i--) {
       const q = dirtyPrints[i] as typeof dirtyPrints[number];
       q.t -= dt;
-      if (q.t <= 0) { disposeGroup(q.g); dirtyPrints.splice(i, 1); }
+      if (q.t <= 0) { disposeGroup(q.g); dirtyPrints.splice(i, 1); continue; }
+      // Poop fades; it does not pop out of existence.
+      if (q.t < 4) q.g.traverse((o) => {
+        const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+        if (m?.transparent) m.opacity = 0.75 * Math.min(1, q.t / 4);
+      });
     }
   };
   /** One hurt path for a dog, whatever connected. The owner answers —
@@ -17141,7 +18174,12 @@ export function createGame(
   const updateDogs = (dt: number) => {
     const enclosed = !!interiorState || transitState?.kind === "station" || transitState?.kind === "train";
     for (const d of dogs) { d.g.visible = !!d.owner && !enclosed; d.leash.visible = d.g.visible && !d.dropped; }
-    if (enclosed) { for (const q of dogPoops) q.g.visible = false; return; }
+    if (enclosed) {
+      for (const q of dogPoops) q.g.visible = false;
+      // The dogs and their piles sleep indoors; the shoe prints do not.
+      updateDogPoop(dt);
+      return;
+    }
     updateDogPoop(dt);
     dogAssignT -= dt;
     if (dogAssignT <= 0) {
@@ -17331,7 +18369,11 @@ export function createGame(
       d.phase += dt * (2 + moving * 3.4 / d.size);
       const trot = Math.min(1, moving / 2.2);
       d.g.position.set(d.x, d.y + Math.abs(Math.sin(d.phase)) * 0.045 * trot, d.z);
-      d.g.rotation.set(d.squatT > 0 ? -0.17 : 0, d.yaw, d.downT > 0 ? 1.35 : 0, "YXZ");
+      // Petted: the whole dog answers — lean, wiggle, tail, tongue.
+      const adored = d.happyT > 0 && d.downT <= 0 && distPlayer < 3 ? 1 : 0;
+      d.g.rotation.set(d.squatT > 0 ? -0.17 : 0, d.yaw,
+        d.downT > 0 ? 1.35 : adored * (0.09 + Math.sin(d.phase * 3.2) * 0.07), "YXZ");
+      if (adored) d.g.position.y += Math.abs(Math.sin(d.phase * 3.2)) * 0.03;
       if (d.squatT > 0) d.g.position.y = d.y - 0.09 * d.size;
       if (d.downT > 0) d.g.position.y = d.y + 0.1;
       d.legs.forEach((leg, i) => {
@@ -17342,6 +18384,7 @@ export function createGame(
         ? Math.max(0, Math.sin(d.wander * 2.1 + d.seed)) * 0.55 : 0;
       d.head.rotation.x = d.eatT > 0 ? 0.62 + Math.sin(d.phase * 3) * 0.12
         : d.sickT > 0 ? 0.4 : sniff - (d.happyT > 0 ? 0.18 : 0);
+      d.head.rotation.z = adored * Math.sin(d.phase * 1.6) * 0.22;
       const tongue = d.head.getObjectByName("tongue");
       if (tongue) tongue.visible = d.happyT > 0 || moving > 3.4;
       d.tail.rotation.y = Math.sin(d.phase * (d.happyT > 0 ? 3.2 : 1.1)) * (d.happyT > 0 ? 0.85 : 0.3);
@@ -17929,10 +18972,15 @@ export function createGame(
     const id = consumeHeld();
     if (!id) { say("Nothing in hand to throw."); return; }
     const group = itemMesh(id);
-    group.scale.setScalar(isBulkyItem(id) ? 1 : 1.9);
+    group.scale.setScalar(isBulkyItem(id) || id === "dog-poop" ? 1 : 1.9);
     group.traverse((o) => { o.castShadow = true; });
     scene.add(group);
-    const fx = Math.sin(facing), fz = Math.cos(facing);
+    // Where the camera looks, and the player turns to it: stale
+    // facing threw the item wherever the player last walked, often
+    // behind their back after orbiting the camera (aiming.ts).
+    const aim = cameraAim(viewYaw);
+    facing = aimYaw(aim);
+    const fx = aim.x, fz = aim.z;
     projectiles.push({
       id, group, x: pos.x + fx * 0.6, y: groundY + 1.55, z: pos.z + fz * 0.6,
       vx: fx * (id === "trash-can" ? 10.5 : id === "traffic-cone" ? 13 : id === "baseball" ? 30 : id === "baseball-bat" ? 15 : interiorState || transitState ? 9 : 13.5) + (transitState ? 0 : playerVel.x * 0.4),
@@ -17949,14 +18997,17 @@ export function createGame(
   const splatOn = (g: THREE.Group, def: ItemDef) => {
     if (!def.edible && def.splat == null) return;
     const old = g.getObjectByName("thrown-splat");
-    if (old) g.remove(old);
-    const spot = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 9),
-      new THREE.MeshStandardMaterial({ color: def.splat ?? def.color, roughness: 0.5 }));
+    if (old) { g.remove(old); disposeGroup(old as THREE.Group); }
+    const spot = makeSplat(def.splat ?? def.color);
     spot.name = "thrown-splat";
-    spot.scale.set(1.15, 1.3, 0.35);
-    spot.position.set(0, 1.42, 0.19);
+    spot.position.set(0, 1.4, 0.185);
     g.add(spot);
-    setTimeout(() => { spot.parent?.remove(spot); spot.geometry.dispose(); }, 18000);
+    const w = new THREE.Vector3();
+    g.getWorldPosition(w);
+    effects.splatBurst(w.x, w.y + 1.42, w.z, def.splat ?? def.color);
+    // A person wipes and shakes; a cart does not.
+    if (g.userData.limbs) startPersonReaction(g, "wipe", 1);
+    setTimeout(() => { spot.parent?.remove(spot); disposeGroup(spot); }, 18000);
   };
   const thrownSound = (p: Projectile, def: ItemDef) => {
     if (Math.hypot(p.x - pos.x, p.z - pos.z) >= 40) return;
@@ -18194,7 +19245,10 @@ export function createGame(
         addWanted(def.wanted, p.id === "frozen-bagel" ? "assault by frozen bagel" : `throwing a ${def.label}`);
         if (p.id === "frozen-bagel") achievement("Frozen Bagel, Serious Projectile");
         if (p.id === "pizza-slice") achievement("Slice in the Face");
-        if (p.id === "dog-poop") achievement("Weaponized Sidewalk");
+        if (p.id === "dog-poop") {
+          achievement("Weaponized Sidewalk");
+          if ((ped.downT ?? 0) <= 0) say(`Direct hit. ${ped.identity.name} is wiping dog poop off their face and reconsidering every choice that led to this sidewalk.`, 4.5);
+        }
         done = true;
       } else if (!p.enclosed && (() => {
           // One predicate, one neighbor: some()+find() could confirm a
@@ -18301,15 +19355,18 @@ export function createGame(
     return true;
   };
   const witnessesAt = (x: number, z: number) => {
+    // Low and quiet is noticed from less far (footwork.ts), on foot
+    // only: a crouched driver is a car, and cars are not subtle.
+    const seen = detectionRanges(!driving && isLowProfile(crouchBlend), tiptoeNow);
     const policeSaw = police.some((u) =>
-      (Math.hypot(u.x - x, u.z - z) < 72 && lineOfSight(u.x, u.z, x, z)) ||
-      (u.officerOut && Math.hypot(u.officerX - x, u.officerZ - z) < 48 && lineOfSight(u.officerX, u.officerZ, x, z)));
+      (Math.hypot(u.x - x, u.z - z) < seen.policeSaw && lineOfSight(u.x, u.z, x, z)) ||
+      (u.officerOut && Math.hypot(u.officerX - x, u.officerZ - z) < seen.officerSaw && lineOfSight(u.officerX, u.officerZ, x, z)));
     let civilians = 0; const people: Ped[] = [];
     for (const ped of peds.slice(0, pedLimit)) {
       if ((ped.downT ?? 0) > 0) continue;
       const dx = x - ped.rx, dz = z - ped.rz;
       const d = Math.hypot(dx, dz);
-      if (d > 26 || Math.abs(ped.y - groundY) > 5) continue;
+      if (d > seen.civilian || Math.abs(ped.y - groundY) > 5) continue;
       const facingDot = d < 4 ? 1 : (dx * Math.sin(ped.facing) + dz * Math.cos(ped.facing)) / d;
       if (facingDot > -0.15 && lineOfSight(ped.rx, ped.rz, x, z)) { civilians++; people.push(ped); }
     }
@@ -18336,23 +19393,73 @@ export function createGame(
       g.rotation.set(-0.12, ped.yaw, 0);
     });
   };
-  const umbrellaMarkers: THREE.Group[] = [];
-  const updateUmbrellas = (raining: boolean) => {
-    const active = raining ? peds.slice(0, pedLimit).filter((q) => (q.downT ?? 0) <= 0 && Math.hypot(q.rx - pos.x, q.rz - pos.z) < 70).slice(0, phone || lowPower ? 10 : 18) : [];
-    while (umbrellaMarkers.length < active.length) {
-      const g = new THREE.Group();
-      const canopy = new THREE.Mesh(new THREE.ConeGeometry(0.72, 0.28, 14, 1, true),
-        new THREE.MeshStandardMaterial({ color: [0x20242c, 0x6e2230, 0x17456e, 0x2c463a][umbrellaMarkers.length % 4], roughness: 0.8, side: THREE.DoubleSide }));
-      canopy.position.y = 0.32; g.add(canopy);
-      tBox(g, 0, 0, 0, 0.025, 0.75, 0.025, 0x39424a);
-      scene.add(g); umbrellaMarkers.push(g);
+  // Rain umbrellas belong to people, not to list positions: the same
+  // walker keeps the same canopy and colour however the crowd sorts
+  // itself, the shaft rises from a grip the arm actually took, and the
+  // rim clears the crown at every body scale (umbrella.ts).
+  const umbrellaByPed = new Map<Ped, THREE.Group>();
+  const umbrellaPool: THREE.Group[] = [];
+  const makeUmbrella = () => {
+    const g = new THREE.Group();
+    const cloth = new THREE.Mesh(umbrellaCanopyGeometry(),
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62, side: THREE.DoubleSide }));
+    cloth.name = "canopy";
+    g.add(cloth);
+    const metal = new THREE.MeshStandardMaterial({ color: 0x2c3138, roughness: 0.35, metalness: 0.7 });
+    const shaft = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.008, 0.008, UMBRELLA.tipY - UMBRELLA.handleY, 6), metal);
+    shaft.position.y = (UMBRELLA.tipY + UMBRELLA.handleY) / 2;
+    g.add(shaft);
+    // Ribs under the cloth and the crook below the hand
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const from = new THREE.Vector3(0, UMBRELLA.rimY + 0.1, 0);
+      const to = new THREE.Vector3(Math.cos(a) * UMBRELLA.radius, UMBRELLA.rimY - 0.012, Math.sin(a) * UMBRELLA.radius);
+      const rib = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, from.distanceTo(to), 4), metal);
+      rib.position.copy(from).add(to).multiplyScalar(0.5);
+      rib.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), to.sub(from).normalize());
+      g.add(rib);
     }
-    umbrellaMarkers.forEach((g, i) => {
-      const ped = active[i]; g.visible = !!ped;
-      if (!ped) return;
-      g.position.set(ped.handX ?? ped.rx, (ped.handY ?? ped.y+0.9) + 0.42, ped.handZ ?? ped.rz);
-      g.rotation.set(0.18 + Math.sin(gameplayTime * 0.45) * 0.1 * weatherFeel().wind, ped.facing, 0.08);
-    });
+    const crook = new THREE.Mesh(new THREE.TorusGeometry(0.055, 0.011, 6, 12, Math.PI), metal);
+    crook.position.set(0.055, UMBRELLA.handleY, 0);
+    crook.rotation.z = Math.PI;
+    g.add(crook);
+    scene.add(g);
+    return g;
+  };
+  const updateUmbrellas = (raining: boolean) => {
+    const active = raining
+      ? peds.slice(0, pedLimit)
+        .filter((q) => (q.downT ?? 0) <= 0 && (q.hostileT ?? 0) <= 0
+          && carriesUmbrella(q.identity.name)
+          && Math.hypot(q.rx - pos.x, q.rz - pos.z) < 70)
+        .sort((a, b) => Math.hypot(a.rx - pos.x, a.rz - pos.z) - Math.hypot(b.rx - pos.x, b.rz - pos.z))
+        .slice(0, phone || lowPower ? 10 : 18)
+      : [];
+    umbrellaPeople.clear();
+    for (const ped of active) umbrellaPeople.add(ped);
+    for (const [ped, g] of [...umbrellaByPed]) {
+      if (!umbrellaPeople.has(ped)) {
+        g.visible = false; umbrellaByPed.delete(ped); umbrellaPool.push(g);
+      }
+    }
+    const wind = weatherFeel().wind;
+    for (const ped of active) {
+      let g = umbrellaByPed.get(ped);
+      if (!g) {
+        g = umbrellaPool.pop() ?? makeUmbrella();
+        const cloth = g.getObjectByName("canopy") as THREE.Mesh;
+        (cloth.material as THREE.MeshStandardMaterial).color.set(umbrellaColor(ped.identity.name));
+        umbrellaByPed.set(ped, g);
+      }
+      g.visible = ped.handX != null;
+      if (ped.handX == null) continue;
+      const sc = THREE.MathUtils.clamp(ped.scale, 0.88, 1.06);
+      g.scale.setScalar(sc);
+      g.position.set(ped.handX, ped.handY ?? ped.y + 1.01 * sc, ped.handZ ?? ped.rz);
+      const tilt = umbrellaTilt(gameplayTime, wind, ped.phase * 0.13 + ped.gait * 7);
+      g.rotation.set(tilt.pitch, ped.yaw, tilt.roll, "YXZ");
+    }
   };
   const startWitnessPhones = (people: Ped[], why: string, severity: number) => {
     people.slice(0, 7).forEach((ped, i) => {
@@ -18451,6 +19558,10 @@ export function createGame(
       }
     }
     let contact = false;
+    // A crouched player breaks contact sooner (footwork.ts); the units
+    // still drive to where the trouble was, and close up low is not
+    // invisible, so this buys distance, never immunity.
+    const seen = detectionRanges(!driving && isLowProfile(crouchBlend), tiptoeNow);
     for (let unitIndex = 0; unitIndex < police.length; unitIndex++) {
       const unit = police[unitIndex] as PoliceUnit;
       unit.group.visible = !hidden;
@@ -18464,7 +19575,7 @@ export function createGame(
       // A cruiser in the roadway under a bridge has not made contact
       // with the walkway overhead, whatever the plan view says.
       if (sameLevel(unit.y, groundY, 6) &&
-          (playerD0 < 13 || (playerD0 < 68 && lineOfSight(unit.x, unit.z, pos.x, pos.z)))) contact = true;
+          (playerD0 < seen.carClose || (playerD0 < seen.carLos && lineOfSight(unit.x, unit.z, pos.x, pos.z)))) contact = true;
       const wantRot = Math.atan2(dx, dz);
       let diff = wantRot - unit.rot;
       while (diff > Math.PI) diff -= Math.PI * 2;
@@ -18537,7 +19648,7 @@ export function createGame(
           1.8, 7, "An officer fought back",
           progress.wanted >= 1 && unit.officerOut && sameLevel(unit.officerY, groundY, 3));
         if (sameLevel(unit.officerY, groundY, 6) &&
-            (od < 12 || (od < 55 && lineOfSight(unit.officerX, unit.officerZ, pos.x, pos.z)))) contact = true;
+            (od < seen.officerClose || (od < seen.officerLos && lineOfSight(unit.officerX, unit.officerZ, pos.x, pos.z)))) contact = true;
       } else if (driving || playerD > 34) { unit.officerOut = false; unit.parked = false; }
     }
     if (progress.wanted < 1) {
@@ -18561,7 +19672,9 @@ export function createGame(
         let rate = transitState?.kind === "train" ? 0.22 : hidden ? 0.13 : 0.075 + Math.min(0.11, nearest/1100);
         if (crowd >= 7 && speedNow < 3.2) rate += 0.09;
         if (enclosed && speedNow < 3.2) rate += 0.075;
-        if (evasionT < 1.38) say(transitState?.kind==="train"?"Underground and moving — they are losing you.":crowd>=7&&speedNow<3.2?"Laying low in the crowd…":enclosed&&speedNow<3.2?"Out of sight between buildings…":hidden?"Hidden for now — clothes, subway or distance finish it.":"Line of sight broken — keep distance.",3);
+        const lowBonus = driving ? 0 : crouchEvasionBonus(isLowProfile(crouchBlend), speedNow, tiptoeNow);
+        rate += lowBonus;
+        if (evasionT < 1.38) say(transitState?.kind==="train"?"Underground and moving — they are losing you.":crowd>=7&&speedNow<3.2?"Laying low in the crowd…":enclosed&&speedNow<3.2?"Out of sight between buildings…":hidden?"Hidden for now — clothes, subway or distance finish it.":lowBonus>0?(tiptoeNow?"Low and quick on tiptoe — they are losing you.":"Low and quiet — they are losing you."):"Line of sight broken — keep distance.",3);
         progress.wanted = Math.max(0, progress.wanted - dt * rate);
         if (progress.wanted < 0.35) {
           progress.wanted = 0; clearPolice();
@@ -18787,6 +19900,9 @@ export function createGame(
       if (c.kitchenDoor && Math.hypot(u - c.kitchenDoor.u, v - c.kitchenDoor.v) < 2.6) return;
       if (avoid.some((a) => Math.hypot(u - a.u, v - a.v) < (a.r ?? 2.2))) return;
       if (c.props.some((q) => !q.taken && Math.hypot(u - q.u, v - q.v) < 0.75)) return;
+      // Clearance is a gate, not just a score: the best of a bad set
+      // used to stand the sideboard inside an altar or a stage.
+      if (clearance(u, v) < 0.28) return;
       spots.push({ u, v, wall, score: clearance(u, v) - (wall === "back" ? 0.15 : 0) - Math.max(0, v - d / 4) * 0.08 });
     };
     for (let v = -d / 2 + 1.8; v <= d / 2 - 1.8; v += 0.8) {
@@ -18839,7 +19955,21 @@ export function createGame(
       }
     });
     if (!c.seats.length) {
-      const su = spot.u + inward.x * 1.25, sv = spot.v + inward.z * 1.25;
+      // A seat inside furniture is worse than no seat: sitting on the
+      // church's fallback chair left a head above the altar. The
+      // sideboard spot first, then the clearest floor in the room,
+      // and nothing at all when the room has no clear floor.
+      let su = spot.u + inward.x * 1.25, sv = spot.v + inward.z * 1.25;
+      const seatClear = (u: number, v: number) => Math.abs(u) < w / 2 - 0.8 && Math.abs(v) < d / 2 - 0.8 &&
+        !(Math.abs(u) < 2.4 && v > d / 2 - 3.2) && clearance(u, v) >= 0.5;
+      if (!seatClear(su, sv)) {
+        let best: { u: number; v: number; c: number } | null = null;
+        for (let u = -w / 2 + 1.2; u <= w / 2 - 1.2; u += 0.7)
+          for (let v = -d / 2 + 1.2; v <= d / 2 - 1.2; v += 0.7)
+            if (seatClear(u, v) && (!best || clearance(u, v) > best.c)) best = { u, v, c: clearance(u, v) };
+        if (!best) return;
+        su = best.u; sv = best.v;
+      }
       const chair = itemMesh("chair");
       chair.position.set(su, 0.58, sv); chair.rotation.y = Math.atan2(-inward.x, -inward.z); g.add(chair);
       const ob = { u: su, v: sv, r: 0.28 }; obstacles.push(ob);
@@ -18905,7 +20035,9 @@ export function createGame(
   const syncInteriorPlayer = () => {
     if (!interiorState) return;
     const w = interiorWorld(interiorState, interiorState.u, interiorState.v);
-    pos.x = w.x; pos.z = w.z; groundY = 0.12;
+    pos.x = w.x; pos.z = w.z;
+    groundY = roomFloorY(interiorState.group.userData.ramps as RoomRamp[] | undefined,
+      interiorState.u, interiorState.v, INTERIOR_FEET_Y);
     player.root.visible = true;
   };
   const exitInterior = () => {
@@ -19024,9 +20156,11 @@ export function createGame(
    * of them is the exit the trigger already owned. */
   const interiorShell = (g: THREE.Group, w: number, d: number, h: number, wall: number, floor: number,
     entrance: "street" | "elevator" | "door" = "street") => {
-    tBox(g, 0, 0.02, 0, w, 0.2, d, floor);
-    texPlane(g, stationFloorTexture(), w, d, 0, 0.13, 0, 0, -Math.PI / 2, 7);
-    tBox(g, 0, h, 0, w, 0.3, d, 0x3a3f48);
+    const slab = tBox(g, 0, INTERIOR_FLOOR.slab - 0.1, 0, w, 0.2, d, floor);
+    slab.material = slabMat(floor);
+    slab.userData.noMerge = true; // its bias is the point (slabMat)
+    texPlane(g, stationFloorTexture(), w, d, 0, INTERIOR_FLOOR.shell, 0, 0, -Math.PI / 2, 7);
+    tBox(g, 0, h, 0, w, 0.3, d, 0x716c62); // a ceiling, not a void
     tBox(g, 0, h / 2, -d / 2, w, h, 0.35, wall);
     tBox(g, -w / 2, h / 2, 0, 0.35, h, d, wall);
     tBox(g, w / 2, h / 2, 0, 0.35, h, d, wall);
@@ -19047,7 +20181,7 @@ export function createGame(
     // Frame and threshold, every kind.
     for (const sx of [-1, 1]) tBox(g, sx * 1.74, doorH / 2, zWall, 0.14, doorH, 0.42, 0x39424a);
     tBox(g, 0, doorH + 0.07, zWall, 3.62, 0.14, 0.42, 0x39424a);
-    tBox(g, 0, 0.16, zWall - 0.55, 3.3, 0.045, 1.15, 0x2c3138); // entry mat
+    tBox(g, 0, INTERIOR_FLOOR.mat - 0.0225, zWall - ENTRY_MAT_INSET, 3.3, 0.045, ENTRY_MAT_DEPTH, 0x2c3138); // entry mat, its own layer (groundPaint.ts)
     // Whatever stands between the door head and the header is filled:
     // a lit transom on the street, a wall panel anywhere else.
     if (openH - doorH > 0.3) {
@@ -19109,6 +20243,7 @@ export function createGame(
     const chosen: [number,number][] = [];
     const clearSpot = (u:number,v:number) => Math.abs(u)<bounds.w/2-0.65 && Math.abs(v)<bounds.d/2-0.65 &&
       !furniture.some((o)=>o.hw&&o.hd ? Math.abs(u-o.u)<o.hw+0.42&&Math.abs(v-o.v)<o.hd+0.42 : Math.hypot(u-o.u,v-o.v)<o.r+0.42) &&
+      !rampsBlock(g.userData.ramps as RoomRamp[] | undefined, u, v) &&
       !chosen.some(([cu,cv])=>Math.hypot(u-cu,v-cv)<1.12);
     const obstacles: { u: number; v: number; r: number }[] = [];
     const people = (g.userData.people ??= []) as InteriorPerson[];
@@ -19134,7 +20269,11 @@ export function createGame(
         role ? { pants: role.pants, shortSleeves: true } : undefined);
       if (role?.scale) person.scale.setScalar(role.scale);
       role?.dress?.(person);
-      person.position.set(u, 0.13, v); if (!role?.scale) person.scale.setScalar(1.05); person.rotation.y = rot ?? (i % 2 ? Math.PI : 0);
+      person.position.set(u, 0.13, v);
+      // The contact shadow sits on the floor ladder, not 5 cm over
+      // the rug it used to slice (groundPaint.ts).
+      { const blob = person.getObjectByName("contact-blob");
+        if (blob) blob.position.y = (INTERIOR_FLOOR.runner + 0.003 - 0.13) / (role?.scale ?? 1.05); } if (!role?.scale) person.scale.setScalar(1.05); person.rotation.y = rot ?? (i % 2 ? Math.PI : 0);
       g.add(person);
       const obstacle = { u, v, r: 0.34 }; obstacles.push(obstacle);
       people.push({ g: person, obstacle, health: 80, downT: 0, fleeT: 0, hostileT: 0, attackT: 0, phase: i * 1.7, staff: role?.staff ?? i < 2, homeU:u, homeV:v, waitT:i*0.22, seed:i*37+11 });
@@ -19309,8 +20448,21 @@ export function createGame(
       weekday: Math.max(0, ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].indexOf(date.weekday)),
       month: date.month, day: date.day, holiday: !!liveCity?.holiday,
     }, customHour);
+    // An exact date is judged on its own weekday and holiday: a
+    // Sunday closure on the Sunday you picked, "Dec 25 off" on
+    // Christmas, the bank shut on Thanksgiving.
+    if (timeMode === "custom" && customDate) {
+      clock.weekday = sceneWeekday(customDate);
+      clock.month = customDate.month;
+      clock.day = customDate.day;
+      clock.holiday = !!holidayName(customDate);
+    }
     if (raw) {
-      const state = evaluateOpeningHours(raw, clock);
+      // Day/Dusk carry no weekday the player can see, so their hours
+      // are the hour across the week (openingHours.ts); Live and an
+      // exact time keep the real day.
+      const state = timeMode === "day" || timeMode === "dusk"
+        ? typicalDayState(raw, clock) : evaluateOpeningHours(raw, clock);
       if (state !== "unknown") return { state, raw: formatOpeningHours(raw) };
     }
     // Day/Dusk never block on missing data; an exact chosen hour, like
@@ -19516,6 +20668,19 @@ export function createGame(
       : royalSeafood ? [0xe8d8c4,0x6e2f35,"#6e1224"]
       : palette[kind] ?? identityPalettes[identitySeed%identityPalettes.length] as [number,number,string];
     interiorShell(g, w, d, h, wall, floor);
+    // A floor for the room it is. Every shop used to stand on station
+    // concrete, which is half of why a salon and a wine store read as
+    // sets: marble under the polish wall, boards under the bottles,
+    // terrazzo at the pharmacy, carpet in the dark of a theatre.
+    {
+      const floorKind = ["nail_salon","beauty_salon","hotel","bank","museum","courthouse","mall","department_store"].includes(kind) ? "marble"
+        : ["theatre","cinema","place_of_worship","library"].includes(kind) ? "carpet"
+        : ["pharmacy","hospital","clinic","laundry","supermarket","convenience","deli","bakery","fast_food"].includes(kind) ? "terrazzo"
+        : ["parking_garage","warehouse","construction","fitness_centre","sports_centre"].includes(kind) ? null
+        : rest?.tier === "bar" || kind === "alcohol" ? "darkplank"
+        : identitySeed % 3 === 0 ? "herringbone" : identitySeed % 3 === 1 ? "plank" : "wideplank";
+      if (floorKind) texPlane(g, homeFloorTexture(floorKind, identitySeed), w - 0.2, d - 0.2, 0, INTERIOR_FLOOR.finish, 0, 0, -Math.PI / 2, 6);
+    }
     const signW = Math.min(10.5, w - 2);
     tBox(g, 0, h - 1.05, -d / 2 + 0.78, signW + 0.24, 1.32, 0.12, 0x20242c);
     for (const x of [-signW / 2 + 0.5, signW / 2 - 0.5]) tBox(g, x, h - 0.28, -d / 2 + 0.78, 0.06, 0.55, 0.06, 0x39424a);
@@ -19524,7 +20689,13 @@ export function createGame(
     const obstacles: {u:number;v:number;r:number;hw?:number;hd?:number}[] = [];
     const solid=(u:number,v:number,r:number)=>obstacles.push({u,v,r});
     const solidRect=(u:number,v:number,hw:number,hd:number)=>obstacles.push({u,v,r:Math.max(hw,hd),hw,hd});
-    const chair=(x:number,z:number,c=0x39424a,ry=0)=>{const q=new THREE.Group();q.position.set(x,0.12,z);q.rotation.y=ry;g.add(q);tBox(q,0,0.48,0,0.58,0.12,0.55,c);tBox(q,0,0.88,0.28,0.58,0.85,0.1,c);for(const a of[-0.23,0.23])for(const b of[-0.2,0.2])tBox(q,a,0.23,b,0.06,0.46,0.06,0x2c3138);
+    const chair=(x:number,z:number,c=0x39424a,ry=0)=>{const q=new THREE.Group();q.position.set(x,0.12,z);q.rotation.y=ry;g.add(q);
+      // Cushions with a crown, a back that curves, turned legs: a chair
+      // somebody upholstered, not two slabs on sticks
+      const cushion=(y:number,zz:number,sx:number,sy:number,sz:number,rx=0)=>{const m=new THREE.Mesh(new THREE.SphereGeometry(0.5,14,10),transitMat(c,0.92));m.scale.set(sx,sy,sz);m.position.set(0,y,zz);m.rotation.x=rx;q.add(m);};
+      cushion(0.5,-0.02,0.6,0.17,0.58); cushion(0.92,0.27,0.58,0.82,0.16,-0.1);
+      tBox(q,0,0.42,0.02,0.54,0.07,0.5,0x2c2620);
+      for(const a of[-0.24,0.24])for(const b of[-0.2,0.22]){const leg=new THREE.Mesh(new THREE.CylinderGeometry(0.021,0.028,0.46,8),transitMat(0x3a2e22,0.7));leg.position.set(a,0.22,b);leg.rotation.z=a>0?-0.06:0.06;q.add(leg);}
       const ob={u:x,v:z,r:0.27}; obstacles.push(ob);
       const prop: ChaosProp={item:"chair",label:"chair",g:q,u:x,v:z,obstacle:ob};
       chaosOf(g).props.push(prop); addRoomSeat(g,"chair",x,z,-Math.sin(ry),-Math.cos(ry),prop); return q;};
@@ -19532,7 +20703,9 @@ export function createGame(
       const t=new THREE.Mesh(new THREE.CylinderGeometry(r,r,0.09,18),transitMat(c));t.position.y=0.82;tg.add(t);
       tBox(tg,0,0.42,0,0.12,0.8,0.12,0x39424a);const ob={u:x,v:z,r:r+0.12};obstacles.push(ob);
       chaosOf(g).tables.push({g:tg,cloth:null,items:[],u:x,v:z,r,state:"set",obstacle:ob});};
-    const counter=(label:string,x=0,z=-d/2+2.3,c=0x5a4634)=>{tBox(g,x,0.65,z,7.2,1.1,1.1,c);tBox(g,x,1.24,z,7.4,0.1,1.25,0xd8d2c4);const b=textSign([label],3.2,0.5,"#20242c","#ffffff");b.position.set(x,0.72,z+0.68);g.add(b); // counter front, never staff faces
+    const counter=(label:string,x=0,z=-d/2+2.3,c=0x5a4634)=>{tBox(g,x,0.65,z,7.2,1.1,1.1,c);tBox(g,x,1.24,z,7.4,0.1,1.25,0xd8d2c4);for(let i=0;i<9;i++)tBox(g,x-3.2+i*0.8,0.65,z+0.57,0.06,0.92,0.04,0x2c2620); // panelled front
+      tBox(g,x,0.18,z+0.72,7.0,0.05,0.05,0xc9a45c); // brass foot rail
+      const b=textSign([label],2.2,0.36,"#20242c","#ffffff");b.position.set(x,0.98,z+0.68);g.add(b); // counter front, never staff faces
       tBox(g,x+2.65,1.52,z-0.18,0.62,0.44,0.07,0x20242c);
       addRoomFixture(g,"computer",/reception|front|tellers|postal|tickets/i.test(label)?"desk computer":"register",x+2.65,z+0.85,roomScreen(g,x+2.65,1.52,z-0.12,0.54,0.36,0));
       solidRect(x,z,3.7,0.65);return z;};
@@ -19542,7 +20715,7 @@ export function createGame(
     let restSeat = { seatU: 0, seatV: 3.55, mealU: 0, mealV: 2.2 };
     const lname = place.name.toLowerCase();
     const cuisine = `${place.sub ?? ""} ${traitValue(place, "cuisine") ?? ""} ${rest?.grade?.cuisine ?? ""} ${traitValue(place, "overture_kind") ?? ""}`.toLowerCase();
-    const booth=(x:number,z:number,c=0x6e2f35)=>{for(const s of[-1,1]){tBox(g,x+s*1.05,0.62,z,0.55,0.75,1.7,c);tBox(g,x+s*1.35,1.05,z,0.16,1.6,1.7,c);addRoomSeat(g,"booth",x+s*1.05,z,-s,0);}tBox(g,x,0.82,z,1.35,0.1,1.5,0xe4d6c2);tBox(g,x,0.4,z,0.22,0.78,0.9,0x39424a);solidRect(x,z,1.45,0.9);};
+    const booth=(x:number,z:number,c=0x6e2f35)=>{for(const s of[-1,1]){tBox(g,x+s*1.05,0.37,z,0.55,0.5,1.7,c);tBox(g,x+s*1.35,1.05,z,0.16,1.6,1.7,c);addRoomSeat(g,"booth",x+s*1.05,z,-s,0);}tBox(g,x,0.82,z,1.35,0.1,1.5,0xe4d6c2);tBox(g,x,0.4,z,0.22,0.78,0.9,0x39424a);solidRect(x,z,1.45,0.9);};
     const stools=(z:number,n=7,c=0xc43a32)=>{for(let i=0;i<n;i++){const x=-4.5+i*(9/Math.max(1,n-1));const q=new THREE.Group();q.position.set(x,0.12,z);g.add(q);const seat=new THREE.Mesh(new THREE.CylinderGeometry(0.34,0.34,0.14,16),transitMat(c));seat.position.y=0.66;q.add(seat);tBox(q,0,0.32,0,0.1,0.64,0.1,0x9aa1ab);const ob={u:x,v:z,r:0.24};obstacles.push(ob);const prop:ChaosProp={item:"stool",label:"stool",g:q,u:x,v:z,obstacle:ob};chaosOf(g).props.push(prop);addRoomSeat(g,"stool",x,z,0,-1,prop);}};
     const inChinatown = Math.hypot(place.x + 906, place.z - 4621) < 650 || Math.hypot(place.x - 13118, place.z + 181) < 700;
     const chineseFood = food && (/chinese|cantonese|dim_sum|dim sum|sichuan|shanghai|taiwanese|hotpot|hot_pot/.test(cuisine) ||
@@ -19725,13 +20898,30 @@ export function createGame(
         }
       }
       chaosOf(g).bottles.push({ u: -w / 2 + 1.7, v: -0.4 }, { u: w / 2 - 1.7, v: -0.4 });
-      for (const x of [-3.2, 3.2]) { tBox(g, x, 0.8, 1.2, 1.0, 1.6, 5.2, 0x4a3220); solidRect(x, 1.2, 0.58, 2.65); }
+      for (const x of [-3.2, 3.2]) {
+        // Gondolas with wine in them, not bare dark blocks: shelves
+        // both sides, bottles shoulder to shoulder with labels and
+        // capsules. Direct boxes, so the room merges them into one mesh.
+        tBox(g, x, 0.8, 1.2, 0.34, 1.6, 5.2, 0x3a2a1c);
+        tBox(g, x, 1.66, 1.2, 1.05, 0.07, 5.3, 0x5a4230);
+        for (const side of [-1, 1]) for (let r = 0; r < 3; r++) {
+          const y = 0.28 + r * 0.48;
+          tBox(g, x + side * 0.34, y, 1.2, 0.42, 0.045, 5.2, 0x5a4230);
+          for (let i = 0; i < 21; i++) {
+            const z = -1.15 + i * 0.235, glass = [0x1e3a26,0x2a1c10,0x4a3418,0x24382e,0x3a2a12][(i + r * 2 + (side > 0 ? 1 : 0)) % 5] as number;
+            tBox(g, x + side * 0.36, y + 0.17, z, 0.11, 0.3, 0.11, glass);
+            tBox(g, x + side * 0.36, y + 0.38, z, 0.045, 0.13, 0.045, glass);
+            tBox(g, x + side * 0.42, y + 0.16, z, 0.02, 0.13, 0.085, i % 4 ? 0xe8e0cc : 0xc9a45c);
+          }
+        }
+        solidRect(x, 1.2, 0.58, 2.65);
+      }
       chair(0, 4.4, 0x33261e, Math.PI);
     } else if (kind === "nightclub" || kind === "amusement_arcade") {
       const arcade = kind === "amusement_arcade";
       detail = arcade ? "Arcade · cabinets · pinball · prizes" : "Nightclub · dance floor · DJ · bar · couches";
       counter(arcade ? "TOKENS" : "BAR", 0, -d / 2 + 2.0, 0x20242c); actionV = -d / 2 + 3.6;
-      tBox(g, 0, 0.16, 1.2, 8.5, 0.05, 6.5, arcade ? 0x241e33 : 0x1d2433);
+      tBox(g, 0, INTERIOR_FLOOR.carpet - 0.025, 1.2, 8.5, 0.05, 6.5, arcade ? 0x241e33 : 0x1d2433);
       if (arcade) {
         for (let i = 0; i < 12; i++) {
           const side = i < 6 ? -1 : 1, z = -2.6 + (i % 6) * 1.35, x = side * (w / 2 - 0.85);
@@ -19794,8 +20984,8 @@ export function createGame(
         : chineseFood ? "Round tables · dim-sum carts · live seafood tanks" : "Seafood room · live tanks · round tables";
       actionV = d/2-2.2; actionU = asianJewels ? -w/2+3 : royalSeafood ? w/2-3 : variant%2 ? w/2-2.4 : -w/2+2.4;
       // Carpet / floor inlay is part of the room, not the shell default.
-      tBox(g,0,0.145,0,w-1.2,0.035,d-1.2,royalSeafood?0x7a3540:asianJewels?0x8a7a5c:[0x6e4a3a,0x3f5a52,0x74624a,0x4c5566][variant] as number);
-      tBox(g,0,0.17,0,w*0.55,0.02,d*0.52,trimColor);
+      tBox(g,0,INTERIOR_FLOOR.carpet-0.0175,0,w-1.2,0.035,d-1.2,royalSeafood?0x7a3540:asianJewels?0x8a7a5c:[0x6e4a3a,0x3f5a52,0x74624a,0x4c5566][variant] as number);
+      tBox(g,0,INTERIOR_FLOOR.inlay-0.01,0,w*0.55,0.02,d*0.52,trimColor);
       tBox(g,actionU,0.65,d/2-1.35,1.8,1.15,0.8,0x4a1c20); solidRect(actionU,d/2-1.35,0.95,0.45);
       const host=textSign([place.localName || "歡迎", asianJewels ? "TAKE A NUMBER" : royalSeafood ? "HOST · 號" : "HOST"],2.4,0.72,"#6e1224","#ffd166");
       host.position.set(actionU,1.78,d/2-0.95); host.rotation.y=Math.PI; g.add(host);
@@ -19962,7 +21152,7 @@ export function createGame(
       detail="Diner · chrome counter · booths · pie case";counter("DINER COUNTER",0,-4,0x9aa1ab);stools(-2.7,8,0xc43a32);
       for(const x of[-5.5,5.5])for(const z of[-0.5,2.2,4.7])booth(x,z,0x2f6a72);
       tBox(g,6.5,1.1,-4,1.4,2.2,1,0xc43a32);for(let i=0;i<5;i++)tBox(g,6.5,0.5+i*0.38,-3.45,1,0.16,0.12,[0xffd166,0xc2184d,0xe4d6c2][i%3] as number);
-      tBox(g,-6.7,0.9,4.6,1.2,1.8,0.8,0x31556b);const arch=new THREE.Mesh(new THREE.TorusGeometry(0.55,0.09,8,18,Math.PI),transitMat(0xffd166));arch.position.set(-6.7,1.8,4.15);g.add(arch);
+      solidRect(6.5,-4,0.76,0.56);tBox(g,-6.7,0.9,4.6,1.2,1.8,0.8,0x31556b);solidRect(-6.7,4.6,0.66,0.46);const arch=new THREE.Mesh(new THREE.TorusGeometry(0.55,0.09,8,18,Math.PI),transitMat(0xffd166));arch.position.set(-6.7,1.8,4.15);g.add(arch);
     } else if (!/ramen|noodle/.test(`${lname} ${cuisine}`) && (/sushi|sashimi|omakase/.test(lname)||/sushi|sashimi|omakase/.test(cuisine)) && food && rest?.tier !== "bar") {
       detail="Sushi bar · chef counter · chilled case";counter("SUSHI BAR",0,-3.6,0x34241a);stools(-2.2,8,0x20242c);
       const caseG=new THREE.Mesh(new THREE.BoxGeometry(6.5,0.55,0.7),new THREE.MeshStandardMaterial({color:0x9fc0d4,transparent:true,opacity:0.32}));caseG.position.set(0,1.55,-3.7);g.add(caseG);
@@ -19981,14 +21171,14 @@ export function createGame(
       for(const x of[-3,3])table(x,2.5,0.7);
     } else if ((/bagel/.test(lname)||kind==="bakery") && food && rest?.tier !== "bar") {
       detail=kind==="bakery"?"Bakery cases · ovens · coffee":"Bagel baskets · toasters · schmear counter";counter("COUNTER",0,-3.8,0x6a4a2c);
-      for(let r=0;r<3;r++)for(let i=0;i<8;i++){const x=-5.2+i*1.45,z=-5.2; tBox(g,x,0.8+r*0.75,z,1.15,0.35,0.65,0x8a622e);for(let j=0;j<4;j++){const b=new THREE.Mesh(new THREE.TorusGeometry(0.13,0.06,7,14),transitMat([0xd8a45c,0xb97a35,0xe4c15c][(i+j)%3] as number));b.rotation.x=Math.PI/2;b.position.set(x-0.35+j*0.24,1.05+r*0.75,z+0.15);g.add(b);}}
+      for(let r=0;r<3;r++)for(let i=0;i<8;i++){const x=-5.2+i*1.45,z=-5.2; tBox(g,x,0.8+r*0.75,z,1.15,0.35,0.65,0x8a622e);for(let j=0;j<4;j++){const b=new THREE.Mesh(new THREE.TorusGeometry(0.13,0.06,7,14),transitMat([0xd8a45c,0xb97a35,0xe4c15c][(i+j)%3] as number));b.rotation.x=Math.PI/2;b.position.set(x-0.35+j*0.24,1.05+r*0.75,z+0.15);g.add(b);}}solidRect(0,-5.2,6.2,0.42);
       for(const x of[-4,0,4]){table(x,2);chair(x-1,2);chair(x+1,2);}
     } else if (/starbucks|coffee|espresso|cafe|café/.test(lname) && food && rest?.tier !== "bar") {
       detail="Espresso bar · menu boards · communal tables";counter("ESPRESSO",-1,-3.8,/starbucks/.test(lname)?0x14532d:0x4a3220);
       for(const x of[-4,0,4]){const m=textSign(["MENU","coffee · tea · pastry"],2.8,1,"#20242c","#ffffff");m.position.set(x,2.65,-5.45);g.add(m);}
       for(const x of[-3.5,0.5]){tBox(g,x,1.45,-4.7,1.4,0.75,0.8,0x9aa1ab);tBox(g,x,1.15,-4.25,0.8,0.25,0.2,0x20242c);}
       for(const x of[-3.6,3.6]){tBox(g,x,0.82,1.5,4.4,0.12,1.4,0x6a4a2c);solidRect(x,1.5,2.2,0.75);for(let i=0;i<4;i++){chair(x-1.6+i*1.05,0.45,0x39424a,0);chair(x-1.6+i*1.05,2.55,0x39424a,Math.PI);}}
-      for(const x of[-5.5,5.5]){tBox(g,x,0.55,4,2.4,0.7,1,0x31556b);solid(x,4,1.1);}
+      for(const x of[-5.5,5.5]){tBox(g,x,0.55,4,2.4,0.7,1,0x31556b);solidRect(x,4,1.25,0.55);}
     } else if (/katz|deli|delicatessen/.test(lname) && food && rest?.tier !== "bar") {
       detail="Long deli counter · ticket line · hanging meats";counter("DELI",0,-3.4,0x6e2230);
       for(let i=0;i<10;i++){const m=new THREE.Mesh(new THREE.CapsuleGeometry(0.18,0.65,5,10),transitMat(i%2?0x7a2e2a:0x9e4a35));m.position.set(-5.5+i*1.2,2.55,-5.2);g.add(m);}
@@ -20002,27 +21192,30 @@ export function createGame(
       for(const x of[-3.15,3.15]){table(x,1.7,0.68,0xe8e2d4);chair(x,0.75,0xc43a32,0);chair(x,2.65,0xc43a32,Math.PI);} // wide queue aisle to the counter
     } else if (/apple store|^apple\b/.test(lname)) {
       detail="Glass, pale wood tables, devices in rows";actionV=0;
-      for(const x of[-4.5,0,4.5])for(const z of[-2.5,1.5]){tBox(g,x,0.82,z,3.4,0.14,1.5,0xc9a878);for(const s of[-1.4,1.4])tBox(g,x+s,0.4,z,0.15,0.8,1.2,0xb9bdc4);for(let i=0;i<6;i++){tBox(g,x-1.3+i*0.52,1.12,z-0.3,0.38,0.5,0.05,0x20242c);tBox(g,x-1.3+i*0.52,1.12,z-0.26,0.32,0.42,0.02,[0x9fd4e8,0xffd166,0xc2184d,0x2f855a][i%4] as number);}solid(x,z,1.3);}
+      for(const x of[-4.5,0,4.5])for(const z of[-2.5,1.5]){tBox(g,x,0.82,z,3.4,0.14,1.5,0xc9a878);for(const s of[-1.4,1.4])tBox(g,x+s,0.4,z,0.15,0.8,1.2,0xb9bdc4);for(let i=0;i<6;i++){tBox(g,x-1.3+i*0.52,1.12,z-0.3,0.38,0.5,0.05,0x20242c);tBox(g,x-1.3+i*0.52,1.12,z-0.26,0.32,0.42,0.02,[0x9fd4e8,0xffd166,0xc2184d,0x2f855a][i%4] as number);}solidRect(x,z,1.75,0.8);}
       tBox(g,0,2.6,-5.7,9,2.4,0.12,0x20242c);
     } else if (/nike|adidas|foot locker|jd sports/.test(lname) || kind==="sports") {
       detail="Shoe wall · kit racks · benches";counter("CHECKOUT",0,-4.4,0x20242c);
       for(let r=0;r<5;r++)for(let i=0;i<14;i++)tBox(g,-6.5+i,0.65+r*0.55,-5.65,0.62,0.22,0.28,[0xc43a32,0xffffff,0x20242c,0x2b6cb0,0xffd166][(i+r)%5] as number);
-      for(const x of[-4,0,4]){tBox(g,x,1.7,1,2.8,0.08,0.08,0x9aa1ab);for(let i=0;i<8;i++)tBox(g,x-1.15+i*0.33,1.15,1,0.26,1.05,0.12,[0x20242c,0xc43a32,0x2f855a,0xe4e0d4][i%4] as number);tBox(g,x,0.45,3.2,2.4,0.25,0.7,0x39424a);solid(x,1,1.1);}
+      for(const x of[-4,0,4]){tBox(g,x,1.7,1,2.8,0.08,0.08,0x9aa1ab);for(let i=0;i<8;i++)tBox(g,x-1.15+i*0.33,1.15,1,0.26,1.05,0.12,[0x20242c,0xc43a32,0x2f855a,0xe4e0d4][i%4] as number);tBox(g,x,0.45,3.2,2.4,0.25,0.7,0x39424a);solidRect(x,1,1.45,0.3);solidRect(x,3.2,1.25,0.4);addRoomSeat(g,"bench",x,3.2,0,-1);}
     } else if (theatreLike) {
       // A lobby you enter, then the house: raked seats, aisles, proscenium,
       // curtain and a stage that actually performs when you take a seat.
       detail = kind==="cinema" ? "Lobby · auditorium · screen · take a seat for the film" : "Lobby · auditorium · stage · take a seat for the show";
       actionV=d/2-3.2; actionU=-7.5;
-      tBox(g,-7.5,0.7,d/2-1.5,5.2,1.2,1,0x3a2430); solid(-7.5,d/2-1.5,1.7);
+      tBox(g,-7.5,0.7,d/2-1.5,5.2,1.2,1,0x3a2430); solidRect(-7.5,d/2-1.5,2.65,0.56);
       const box=textSign(["BOX OFFICE","Tickets · souvenirs"],4.6,0.9,"#20242c","#ffd166");box.position.set(-7.5,2.5,d/2-0.35);box.rotation.y=Math.PI;g.add(box);
-      tBox(g,7.5,0.7,d/2-1.5,5,1.2,1,0x3a2430);solid(7.5,d/2-1.5,1.7);
+      tBox(g,7.5,0.7,d/2-1.5,5,1.2,1,0x3a2430);solidRect(7.5,d/2-1.5,2.55,0.56);
       for(let i=0;i<8;i++)tBox(g,5.6+i*0.55,1.45,d/2-1.5,0.36,0.42,0.5,[0xc43a32,0xffd166,0x2b6cb0,0xe4d6c2][i%4] as number);
       const merch=textSign(["SOUVENIRS"],3.6,0.65,"#20242c","#ffffff");merch.position.set(7.5,2.5,d/2-0.35);merch.rotation.y=Math.PI;g.add(merch);
       for(let row=0;row<7;row++){const z=6.5-row*1.55,y=0.15+row*0.03;tBox(g,0,y,z,19,0.18,1.25,row%2?0x34202a:0x2c1a24);for(let i=-8;i<=8;i++){if(Math.abs(i)<1||Math.abs(Math.abs(i)-5)<0.5)continue;const seatColor=kind==="cinema"?0x24304a:0x6e2230;const sx=i*1.05;
             tBox(g,sx,y+0.52,z,0.82,0.18,0.72,seatColor); // upholstered cushion
             tBox(g,sx,y+0.92,z+0.38,0.82,0.92,0.18,seatColor); // high theatre back
             tBox(g,sx-0.47,y+0.72,z,0.11,0.14,0.72,0x2b211d);tBox(g,sx+0.47,y+0.72,z,0.11,0.14,0.72,0x2b211d);
-            tBox(g,sx,y+0.24,z+0.18,0.58,0.42,0.16,0x241a18);}solidRect(-6,z,4.2,0.55);solidRect(6,z,4.2,0.55);}
+            tBox(g,sx,y+0.24,z+0.18,0.58,0.42,0.16,0x241a18);}solidRect(-6,z,4.2,0.55);solidRect(6,z,4.2,0.55);addRoomSeat(g,"theatre seat",-2.1,z,0,-1);addRoomSeat(g,"theatre seat",2.1,z,0,-1);}
+      // The rake is walked, not waded: a ramp per row down the
+      // centre aisle (roomStairs.ts), seats and stage untouched.
+      ((g.userData.ramps ??= []) as RoomRamp[]).push(...theatreAisleRamps(INTERIOR_FEET_Y));
       tBox(g,0,0.55,-8.2,18,1.1,5.2,0x4a3220); solidRect(0,-8.2,9,2.6); // stage
       for(const x of[-9.4,9.4]){tBox(g,x,3.8,-6.2,1.1,7.6,1,0x8a6a35);tBox(g,x,7.3,-6.2,1.5,0.5,1.3,0xc9a45c);}
       tBox(g,0,7.35,-6.2,20,0.8,1,0x8a6a35);
@@ -20042,18 +21235,64 @@ export function createGame(
       g.userData.show={curtains,performers,spots,backdrop};
       peopleSpots=[[-7.5,d/2-0.7,Math.PI],[7.5,d/2-0.7,Math.PI],[-2.2,8.8,2.8],[2.4,8.4,-2.6],[0,0.5,Math.PI]];
     } else if (["nail_salon","beauty_salon"].includes(kind)) {
-      counter("RECEPTION",0,-4.2,0xe8c8d2); actionV=-2.6;
-      for(const x of[-5.2,-1.8,1.8,5.2]){tBox(g,x,0.78,-0.6,1.7,0.12,0.85,0xf2e6ea);tBox(g,x,0.4,-0.6,1.4,0.7,0.65,0xb98a98);chair(x,-1.55,0x7a2e4d,0);chair(x,0.35,0xe8c8d2,Math.PI);for(let i=0;i<7;i++)tBox(g,x-0.6+i*0.2,0.96,-0.85,0.1,0.22,0.1,[0xc2184d,0xff7a9e,0x7a3a6e,0x2b6cb0,0xd98a32][i%5] as number);tBox(g,x+0.65,1.25,-0.35,0.08,0.7,0.08,0x39424a);tBox(g,x+0.45,1.62,-0.35,0.5,0.08,0.22,0xfff2cf);solid(x,-0.6,0.95);}
-      for(const x of[-5,0,5]){chair(x,3.4,0x7a2e4d,Math.PI);tBox(g,x,0.28,2.55,1.2,0.5,0.8,0xd9e6ea);solid(x,3,0.9);} // pedicure chairs + basins
-      shelves([0xc2184d,0xff7a9e,0xf3d9df,0x7a3a6e,0x2b6cb0],"POLISH WALL");
+      // The salon at the standard the street outside sets: marble floor
+      // (above), a pale stone reception, glass manicure tops with lamps
+      // and bottles at bottle scale, pedicure thrones with water in the
+      // basins, and a polish wall that is hundreds of small bottles in
+      // colour order — not giant coloured boxes. Bottles are direct
+      // boxes, so the room merges them; people, seats and solids are
+      // exactly where they were.
+      counter("RECEPTION",0,-4.2,0xe6d5da); actionV=-2.6;
+      tBox(g,0,0.65,-3.6,7.0,0.86,0.06,0xf2e9ec); // stone front
+      for(let i=0;i<7;i++) tBox(g,-3+i,0.65,-3.55,0.035,0.8,0.03,0xc9a45c); // brass inlay
+      const polish=[0x8e1224,0xc2184d,0xe04a72,0xff7a9e,0xf3b8c8,0xf7e3e8,0xd98a32,0xb3540a,0x7a3a6e,0x4a2c6e,0x2b6cb0,0x14504e,0x2f855a,0x39424a,0x17181c];
+      const bottle=(x:number,y:number,z:number,c:number)=>{tBox(g,x,y+0.055,z,0.07,0.11,0.07,c);tBox(g,x,y+0.145,z,0.038,0.075,0.038,0x17181c);};
+      for(const x of[-5.2,-1.8,1.8,5.2]){
+        tBox(g,x,0.8,-0.6,1.7,0.05,0.85,0xdfe9ec); // glass top
+        tBox(g,x,0.42,-0.6,0.5,0.72,0.6,0xe6d5da); // stone pedestal
+        tBox(g,x,0.06,-0.6,1.1,0.06,0.7,0xc7ccd3);
+        chair(x,-1.55,0x7a2e4d,0); chair(x,0.35,0xd9b8c4,Math.PI);
+        for(let i=0;i<9;i++) bottle(x-0.68+i*0.11,0.83,-0.92,polish[(i*2+Math.round(x+6))%polish.length] as number);
+        tBox(g,x-0.15,0.86,-0.55,0.5,0.03,0.34,0xf7f2ee); // towel
+        tBox(g,x+0.55,0.92,-0.82,0.34,0.16,0.26,0xf2e6ea); // UV lamp
+        tBox(g,x+0.55,0.86,-0.68,0.28,0.05,0.04,0x7a5af0);
+        const arm=new THREE.Mesh(new THREE.CylinderGeometry(0.018,0.018,0.85,8),transitMat(0x9aa1ab,0.35));
+        arm.position.set(x+0.72,1.2,-0.35); arm.rotation.z=0.5; g.add(arm);
+        const head=new THREE.Mesh(new THREE.ConeGeometry(0.13,0.18,14,1,true),
+          new THREE.MeshStandardMaterial({color:0x2c2f35,roughness:0.4,metalness:0.3,side:THREE.DoubleSide}));
+        head.position.set(x+0.5,1.58,-0.35); head.rotation.z=-0.4; g.add(head);
+        const glow=new THREE.Mesh(new THREE.SphereGeometry(0.045,8,6),new THREE.MeshBasicMaterial({color:0xfff0d0}));
+        glow.position.set(x+0.46,1.52,-0.35); g.add(glow);
+        solid(x,-0.6,0.95);
+      }
+      for(const x of[-5,0,5]){
+        chair(x,3.4,0x7a2e4d,Math.PI);
+        tBox(g,x,0.24,2.55,1.15,0.44,0.78,0xf2e9ec); // basin shell
+        tBox(g,x,0.45,2.55,0.95,0.05,0.6,0x7fc4c9); // water
+        tBox(g,x,0.52,2.95,0.7,0.07,0.18,0x2c2620); // footrest
+        for(const sx of[-0.62,0.62]) tBox(g,x+sx,0.72,3.3,0.14,0.09,0.8,0x5c2438); // arms
+        solid(x,3,0.9);
+      }
+      for(const side of[-1,1]){
+        const x=side*(w/2-0.42);
+        tBox(g,x,1.7,-1,0.14,3.1,7.6,0xf2e9ec); // pale wall panel
+        for(let r=0;r<6;r++){
+          const y=0.55+r*0.46;
+          tBox(g,x-side*0.16,y,-1,0.3,0.03,7.4,0xcfe0e4); // glass shelf
+          for(let i=0;i<34;i++) bottle(x-side*0.17,y+0.02,-4.55+i*0.215,polish[(i+((r*5)%polish.length))%polish.length] as number);
+        }
+        solidRect(x,-1,0.35,3.85);
+      }
+      const wall=textSign(["POLISH WALL"],2.6,0.42,"#7a2e4d","#ffffff");
+      wall.position.set(-w/2+0.62,3.55,-1); wall.rotation.y=Math.PI/2; g.add(wall);
       detail="Nail salon · manicure tables · pedicure chairs · reception";
     } else if (kind==="hairdresser"||kind==="massage") {
       counter("RECEPTION");shelves([0x2b6cb0,0xe4e0d4,0x39424a,0xc9a45c]);
-      for(const x of[-5,-1.7,1.7,5]){if(kind==="massage"){tBox(g,x,0.72,0.5,1,0.22,2.4,0xe8e2d4);tBox(g,x,0.35,0.5,0.8,0.6,2,0x6a6258);}else{chair(x,0.5,0x20242c,Math.PI);tBox(g,x,1.8,-0.45,1.25,1.9,0.08,0x9fc0d4);tBox(g,x,0.8,-0.25,1.3,0.12,0.45,0x39424a);}solid(x,0.5,0.9);}
+      for(const x of[-5,-1.7,1.7,5]){if(kind==="massage"){tBox(g,x,0.72,0.5,1,0.22,2.4,0xe8e2d4);tBox(g,x,0.35,0.5,0.8,0.6,2,0x6a6258);}else{chair(x,0.5,0x20242c,Math.PI);tBox(g,x,1.8,-0.45,1.25,1.9,0.08,0x9fc0d4);tBox(g,x,0.8,-0.25,1.3,0.12,0.45,0x39424a);}solidRect(x,0.5,kind==="massage"?0.56:0.72,kind==="massage"?1.26:0.72);}
     } else if (kind==="laundry") {
       counter("WASH & FOLD");
-      for(const side of[-1,1])for(let i=0;i<6;i++){const z=-3.5+i*1.25;tBox(g,side*6.7,0.75,z,1.1,1.5,1.05,0xdde3e8);const door=new THREE.Mesh(new THREE.CylinderGeometry(0.38,0.38,0.08,20),transitMat(0x31556b));door.rotation.z=Math.PI/2;door.position.set(side*6.05,0.78,z);g.add(door);tBox(g,side*6.05,1.35,z,0.06,0.18,0.7,0x20242c);}
-      for(const x of[-3,0,3]){tBox(g,x,0.9,1.8,2.2,0.1,1,0xd8d2c4);for(const a of[-0.95,0.95])for(const b of[-0.38,0.38])tBox(g,x+a,0.43,1.8+b,0.09,0.86,0.09,0x6b7c84);solid(x,1.8,1);}
+      for(const side of[-1,1])for(let i=0;i<6;i++){const z=-3.5+i*1.25;tBox(g,side*6.7,0.75,z,1.1,1.5,1.05,0xdde3e8);const door=new THREE.Mesh(new THREE.CylinderGeometry(0.38,0.38,0.08,20),transitMat(0x31556b));door.rotation.z=Math.PI/2;door.position.set(side*6.05,0.78,z);g.add(door);tBox(g,side*6.05,1.35,z,0.06,0.18,0.7,0x20242c);}for(const side of[-1,1])solidRect(side*6.7,-0.4,0.62,3.75);
+      for(const x of[-3,0,3]){tBox(g,x,0.9,1.8,2.2,0.1,1,0xd8d2c4);for(const a of[-0.95,0.95])for(const b of[-0.38,0.38])tBox(g,x+a,0.43,1.8+b,0.09,0.86,0.09,0x6b7c84);solidRect(x,1.8,1.16,0.56);}
     } else if (["fitness_centre","sports_centre"].includes(kind)) {
       const courtGym = kind === "sports_centre" || /ymca|recreation|basketball|gymnasium|sports|athletic|field house|fieldhouse/.test(lname);
       if (courtGym) {
@@ -20061,8 +21300,8 @@ export function createGame(
         // bleachers and a ball that shoots — the same game as the Garden
         // and every school gym, because anyone may walk into this one.
         counter("FRONT DESK",0,d/2-1.6,0x20242c); actionV=d/2-3.2;
-        tBox(g,0,0.16,-1,17.5,0.06,10.5,0xc8a06a);
-        texPlane(g,basketballCourtTexture(),17.5,10.5,0,0.21,-1,0,-Math.PI/2);
+        tBox(g,0,INTERIOR_FLOOR.carpet-0.03,-1,17.5,0.06,10.5,0xc8a06a);
+        texPlane(g,basketballCourtTexture(),17.5,10.5,0,INTERIOR_FLOOR.inlay,-1,0,-Math.PI/2);
         for(const sx of[-1,1]){
           tBox(g,sx*8.4,2.4,-1,0.18,4.8,0.18,0x39424a);
           tBox(g,sx*7.95,3.85,-1,0.9,0.14,0.14,0x39424a);
@@ -20083,24 +21322,24 @@ export function createGame(
         for(const [rx,rz] of [[0,0],[Math.PI/2,0],[0,Math.PI/2]] as [number,number][]){
           const seam=new THREE.Mesh(new THREE.TorusGeometry(0.242,0.008,5,28),transitMat(0x2c1c12));
           seam.rotation.set(rx,0,rz); ball.add(seam); }
-        ball.position.set(0,0.43,1.2); g.add(ball);
+        ball.position.set(0,INTERIOR_FLOOR.inlay+0.24,1.2); g.add(ball);
         g.userData.basketball=ball;
-        g.userData.court={hoops:[{u:-7.15,v:-1},{u:7.15,v:-1}],minU:-8.8,maxU:8.8,minV:-6.2,maxV:4.2,label:"Gym",stat:"basketball",floor:0.43};
+        g.userData.court={hoops:[{u:-7.15,v:-1},{u:7.15,v:-1}],minU:-8.8,maxU:8.8,minV:-6.2,maxV:4.2,label:"Gym",stat:"basketball",floor:INTERIOR_FLOOR.inlay+0.24};
         detail=`${place.name} · basketball court · bleachers · front desk`;
       } else {
         counter("FRONT DESK",0,-6.2,0x20242c);actionV=-4.6;
-        for(const x of[-7.5,-4.6,4.6,7.5]){tBox(g,x,0.25,-2,1.1,0.25,2.4,0x20242c);tBox(g,x,1.25,-3,1.1,1.4,0.15,0x31556b);solid(x,-2,1);}
-        for(const x of[-6,-2,2,6]){tBox(g,x,1.2,2.5,0.18,2.4,0.18,0x39424a);tBox(g,x,2.35,2.5,2.4,0.12,0.12,0x9aa1ab);for(const s of[-1,1]){const plate=new THREE.Mesh(new THREE.CylinderGeometry(0.48,0.48,0.12,18),transitMat(0x20242c));plate.rotation.z=Math.PI/2;plate.position.set(x+s*1.05,2.35,2.5);g.add(plate);}solid(x,2.5,1.1);}
-        for(let i=0;i<10;i++)tBox(g,-6.5+i*1.4,0.35,5.5,0.7,0.35,0.35,0x20242c);
+        for(const x of[-7.5,-4.6,4.6,7.5]){tBox(g,x,0.25,-2,1.1,0.25,2.4,0x20242c);tBox(g,x,1.25,-3,1.1,1.4,0.15,0x31556b);solidRect(x,-2,0.62,1.28);}
+        for(const x of[-6,-2,2,6]){tBox(g,x,1.2,2.5,0.18,2.4,0.18,0x39424a);tBox(g,x,2.35,2.5,2.4,0.12,0.12,0x9aa1ab);for(const s of[-1,1]){const plate=new THREE.Mesh(new THREE.CylinderGeometry(0.48,0.48,0.12,18),transitMat(0x20242c));plate.rotation.z=Math.PI/2;plate.position.set(x+s*1.05,2.35,2.5);g.add(plate);}solidRect(x,2.5,1.22,0.36);}
+        for(let i=0;i<10;i++)tBox(g,-6.5+i*1.4,0.35,5.5,0.7,0.35,0.35,0x20242c);solidRect(-0.2,5.5,6.7,0.32);
       }
     } else if (kind==="bank") {
       counter("TELLERS",0,-4.4,0x39424a);for(const x of[-4,0,4])tBox(g,x,1.8,-4.4,2.4,1.3,0.07,0x9fc0d4);
       for(const x of[-5,5]){tBox(g,x,1.1,1,1.2,2.2,0.7,0x24507a);tBox(g,x,1.55,0.6,0.8,0.65,0.08,0x9fd4e8);solid(x,1,0.8);}
-      for(const x of[-2.5,2.5]){tBox(g,x,0.8,2.8,2.4,0.1,1,0xd8d2c4);for(const a of[-1.05,1.05])for(const b of[-0.38,0.38])tBox(g,x+a,0.38,2.8+b,0.09,0.76,0.09,0x39424a);chair(x,3.8);solid(x,2.8,1);}
+      for(const x of[-2.5,2.5]){tBox(g,x,0.8,2.8,2.4,0.1,1,0xd8d2c4);for(const a of[-1.05,1.05])for(const b of[-0.38,0.38])tBox(g,x+a,0.38,2.8+b,0.09,0.76,0.09,0x39424a);chair(x,3.8);solidRect(x,2.8,1.26,0.56);}
     } else if (["hotel","hostel"].includes(kind)) {
       counter("RECEPTION",0,-6,0x4a3220);actionV=-4.4;
-      tBox(g,0,0.16,1,8,0.08,6,0x6e2f35);
-      for(const [x,z] of [[-5,0],[5,0],[-5,4],[5,4]] as [number,number][]){tBox(g,x,0.55,z,3,0.7,1.1,0x31556b);tBox(g,x,1,z+0.5,3,0.9,0.18,0x243c4f);solid(x,z,1.4);}
+      tBox(g,0,INTERIOR_FLOOR.carpet-0.04,1,8,0.08,6,0x6e2f35);
+      for(const [x,z] of [[-5,0],[5,0],[-5,4],[5,4]] as [number,number][]){tBox(g,x,0.55,z,3,0.7,1.1,0x31556b);tBox(g,x,1,z+0.5,3,0.9,0.18,0x243c4f);solidRect(x,z+0.05,1.56,0.64);addRoomSeat(g,"couch",x,z-0.05,0,-1);}
       // Gold-framed art flanking reception, flush to the back wall.
       // At z=-4 these stood free in mid-lobby with no collider — the
       // floating slab a player clipped through (2026-12-19).
@@ -20111,15 +21350,38 @@ export function createGame(
       table(0,1.5,0.9,0xc9a45c);
     } else if (["library","books","stationery"].includes(kind)) {
       counter(kind==="library"?"CIRCULATION":"BOOKS",0,-d/2+2.2,0x4a3220);shelves([0x6e2230,0x17456e,0x14532d,0xc9a45c,0xe4d6c2]);
-      for(const x of[-3.8,3.8]){tBox(g,x,1.35,0.5,0.65,2.7,5.5,0x4a3220);for(let y=0.5;y<2.6;y+=0.52)for(let i=0;i<10;i++)tBox(g,x,y+0.18,-1.8+i*0.5,0.72,0.38,0.32,[0x6e2230,0x17456e,0x14532d,0xc9a45c][(i+Math.round(y*2))%4] as number);solid(x,0.5,1.2);}
+      for(const x of[-3.8,3.8]){tBox(g,x,1.35,0.5,0.65,2.7,5.5,0x4a3220);for(let y=0.5;y<2.6;y+=0.52)for(let i=0;i<10;i++)tBox(g,x,y+0.18,-1.8+i*0.5,0.72,0.38,0.32,[0x6e2230,0x17456e,0x14532d,0xc9a45c][(i+Math.round(y*2))%4] as number);solidRect(x,0.5,0.44,2.82);}
       for(const x of[-3,3]){table(x,4.6,1,0x6a4a2c);chair(x-1.2,4.6);chair(x+1.2,4.6);}
     } else if (["museum","gallery"].includes(kind)) {
       counter("ADMISSIONS",0,-6,0x39424a);actionV=-4.4;
       for(const [x,z,c] of [[-6,-1,0xc43a32],[-2,1,0x31556b],[2,-1,0xc9a45c],[6,1,0x2f855a]] as [number,number,number][]){tBox(g,x,0.55,z,1.2,1.1,1.2,0xe8e2d4);const art=new THREE.Mesh(new THREE.TorusKnotGeometry(0.42,0.13,48,8),transitMat(c));art.position.set(x,1.65,z);g.add(art);solid(x,z,0.9);}
       for(const x of[-6,0,6])tBox(g,x,2.4,-7.6,3.4,2.2,0.12,[0x31556b,0xc47a35,0x6e2230][Math.abs(x/6)] ?? 0x31556b as number);
     } else if (kind==="place_of_worship") {
-      tBox(g,0,0.8,-6,5,1.2,1.4,0xe8e2d4);tBox(g,0,2.6,-7.4,3.2,3.6,0.15,0x31556b);for(const x of[-1.2,0,1.2])tBox(g,x,2.6,-7.28,0.7,3.2,0.06,[0xc43a32,0xffd166,0x2b6cb0][Math.round(x+1.2)] ?? 0x2b6cb0 as number);
-      for(let r=0;r<5;r++)for(const x of[-4.5,4.5]){tBox(g,x,0.55,-2.5+r*1.6,6,0.5,0.7,0x5a4030);tBox(g,x,1,-2.1+r*1.6,6,0.8,0.15,0x5a4030);solid(x,-2.5+r*1.6,1.5);}
+      // The altar is stone and the pews are pews: full rectangular
+      // colliders, real seat and back heights, and a seat at each pew
+      // end. The altar used to have no collider at all and each six
+      // metre pew a 1.5 m circle, so the player walked through both,
+      // the congregation stood inside the altar, and the room's one
+      // fallback chair was placed in it — sitting left a head and
+      // shoulders above the stone (2026-12-21).
+      tBox(g,0,0.62,-6,4.4,1.05,1.15,0xe8e2d4);tBox(g,0,1.18,-6,4.7,0.09,1.3,0xf2ecdf);
+      tBox(g,0,0.16,-5.1,6.4,0.2,1.1,0x8a7a68); // chancel step
+      solidRect(0,-6,2.3,0.68);
+      for(const x of[-3.1,3.1]){tBox(g,x,0.75,-6,0.12,1.5,0.12,0xc9a45c);const fl=new THREE.Mesh(new THREE.SphereGeometry(0.07,10,8),new THREE.MeshBasicMaterial({color:0xffd98a}));fl.position.set(x,1.62,-6);g.add(fl);solid(x,-6,0.2);}
+      tBox(g,0,2.6,-7.4,3.2,3.6,0.15,0x31556b);for(const x of[-1.2,0,1.2])tBox(g,x,2.6,-7.28,0.7,3.2,0.06,[0xc43a32,0xffd166,0x2b6cb0][Math.round(x+1.2)] ?? 0x2b6cb0 as number);
+      for(let r=0;r<5;r++)for(const x of[-4.5,4.5]){
+        const z=-2.5+r*1.6;
+        tBox(g,x,0.5,z,6,0.11,0.56,0x6a4a30); // seat at sitting height
+        tBox(g,x,0.84,z+0.34,6,0.68,0.1,0x5a4030); // back, top just over a metre
+        tBox(g,x,1.2,z+0.34,6.05,0.07,0.16,0x4a3424); // cap rail
+        for(const e of[-2.94,2.94])tBox(g,x+e,0.58,z+0.06,0.12,1.05,0.78,0x4a3424); // pew ends
+        for(const e of[-1.5,0,1.5])tBox(g,x+e,0.24,z,0.09,0.44,0.5,0x4a3424);
+        tBox(g,x,0.16,z-0.55,5.8,0.09,0.3,0x6e2f35); // kneeler
+        solidRect(x,z+0.02,3.05,0.48);
+        addRoomSeat(g,"pew",x-Math.sign(x)*2.2,z+0.02,0,-1);
+        addRoomSeat(g,"pew",x+Math.sign(x)*1.6,z+0.02,0,-1);
+      }
+      peopleSpots=[[-3.4,-4.6,0.4],[3.6,-4.8,-0.4],[0,5.6,Math.PI],[-8.2,1.5,1.4],[8.2,3.2,-1.4]];
       actionV=-4.2;detail="Quiet inside · pews · stained glass";
     } else if (kind === "hospital") {
       detail = "Emergency department · triage · waiting · treatment bays · elevators to the wards";
@@ -20174,15 +21436,15 @@ export function createGame(
       wallSign(kind === "dentist" ? "OPERATORIES" : "EXAM ROOMS", 0, 3.2, -d / 2 + 0.3, 4.2, 0, "#17657a");
     } else if (["clothes","shoes","department_store","mall"].includes(kind)) {
       counter("CHECKOUT");shelves([0xc43a32,0x31556b,0xe4d6c2,0x2f855a,0x20242c]);
-      for(const x of[-4,0,4]){tBox(g,x,1.7,1.5,2.8,0.08,0.08,0x9aa1ab);for(const s of[-1.3,1.3])tBox(g,x+s,0.85,1.5,0.08,1.7,0.08,0x39424a);for(let i=0;i<8;i++)tBox(g,x-1.15+i*0.33,1.15,1.5,0.26,1.05,0.12,[0xc43a32,0x31556b,0xe4d6c2,0x2f855a,0xd98a32][i%5] as number);solid(x,1.5,1.2);}
-      for(const x of[-5.5,5.5]){const m=simplePerson(0xc43a32,0xe8c39a);m.position.set(x,0.35,4);g.add(m);tBox(g,x,0.17,4,0.9,0.25,0.9,0xd8d2c4);}
+      for(const x of[-4,0,4]){tBox(g,x,1.7,1.5,2.8,0.08,0.08,0x9aa1ab);for(const s of[-1.3,1.3])tBox(g,x+s,0.85,1.5,0.08,1.7,0.08,0x39424a);for(let i=0;i<8;i++)tBox(g,x-1.15+i*0.33,1.15,1.5,0.26,1.05,0.12,[0xc43a32,0x31556b,0xe4d6c2,0x2f855a,0xd98a32][i%5] as number);solidRect(x,1.5,1.46,0.32);}
+      for(const x of[-5.5,5.5]){const m=simplePerson(0xc43a32,0xe8c39a);m.position.set(x,0.35,4);g.add(m);tBox(g,x,0.17,4,0.9,0.25,0.9,0xd8d2c4);solid(x,4,0.56);}
     } else if (["electronics","music"].includes(kind)) {
       counter("COUNTER",0,-4.2,0x20242c);shelves([0x20242c,0x31556b,0x9fd4e8,0xc43a32]);
-      for(const x of[-4,0,4]){tBox(g,x,0.75,1.2,2.8,1.1,1,0x20242c);for(let i=0;i<4;i++){tBox(g,x-1+i*0.68,1.55,1.05,0.55,0.42,0.06,0x9fd4e8);tBox(g,x-1+i*0.68,1.32,1.25,0.5,0.06,0.35,0x39424a);}solid(x,1.2,1.2);}
+      for(const x of[-4,0,4]){tBox(g,x,0.75,1.2,2.8,1.1,1,0x20242c);for(let i=0;i<4;i++){tBox(g,x-1+i*0.68,1.55,1.05,0.55,0.42,0.06,0x9fd4e8);tBox(g,x-1+i*0.68,1.32,1.25,0.5,0.06,0.35,0x39424a);}solidRect(x,1.2,1.46,0.56);}
     } else if (["hardware","repair","car_repair","bicycle","car_dealership"].includes(kind)) {
       counter(kind==="car_repair"?"SERVICE":"COUNTER");shelves([0xd98a32,0x39424a,0xc43a32,0x9aa1ab]);
-      for(const x of[-3.5,3.5]){tBox(g,x,0.9,1.5,3.2,0.15,1.2,0x6a4a2c);for(let i=0;i<6;i++)tBox(g,x-1.2+i*0.48,1.12,1.5,0.3,0.22,0.5,[0xc43a32,0x39424a,0xd98a32][i%3] as number);solid(x,1.5,1.2);}
-      if(kind==="car_repair"||kind==="car_dealership"){tBox(g,3.9,0.65,4,1.9,0.65,4.4,0x31556b);tBox(g,3.9,1.15,3.8,1.7,0.55,2.2,0x1b2838);for(const [x,z] of [[3,2.6],[4.8,2.6],[3,5.4],[4.8,5.4]] as [number,number][]){const wh=new THREE.Mesh(new THREE.CylinderGeometry(0.38,0.38,0.22,16),transitMat(0x171a20));wh.rotation.z=Math.PI/2;wh.position.set(x,0.4,z);g.add(wh);}solid(3.9,4,1.6);}
+      for(const x of[-3.5,3.5]){tBox(g,x,0.9,1.5,3.2,0.15,1.2,0x6a4a2c);for(let i=0;i<6;i++)tBox(g,x-1.2+i*0.48,1.12,1.5,0.3,0.22,0.5,[0xc43a32,0x39424a,0xd98a32][i%3] as number);solidRect(x,1.5,1.66,0.66);}
+      if(kind==="car_repair"||kind==="car_dealership"){tBox(g,3.9,0.65,4,1.9,0.65,4.4,0x31556b);tBox(g,3.9,1.15,3.8,1.7,0.55,2.2,0x1b2838);for(const [x,z] of [[3,2.6],[4.8,2.6],[3,5.4],[4.8,5.4]] as [number,number][]){const wh=new THREE.Mesh(new THREE.CylinderGeometry(0.38,0.38,0.22,16),transitMat(0x171a20));wh.rotation.z=Math.PI/2;wh.position.set(x,0.4,z);g.add(wh);}solidRect(3.9,4,1.02,2.26);}
     } else if (kind==="florist") {
       counter("FLOWERS");for(const [x,z] of [[-5,0],[-2,2],[1,0],[4,2],[6,-1]] as [number,number][]){tBox(g,x,0.45,z,1.3,0.9,1.3,0x39424a);for(let i=0;i<14;i++){const f=new THREE.Mesh(new THREE.SphereGeometry(0.13,8,6),transitMat([0xc2184d,0xffd166,0xff7a9e,0xe4e0d4,0x7a3a6e][i%5] as number));f.position.set(x+Math.cos(i*2.4)*0.45,1.15+(i%3)*0.14,z+Math.sin(i*2.4)*0.45);g.add(f);}solid(x,z,0.9);}
     } else if (food && rest) {
@@ -20238,7 +21500,7 @@ export function createGame(
       };
       if (rest.tier === "fine" || rest.tier === "upscale") {
         const fine = rest.tier === "fine";
-        tBox(g, 0, 0.16, 0, w - 1.4, 0.04, d - 1.4, fine ? 0x6e5c4c : 0x54443a); // carpet
+        tBox(g, 0, INTERIOR_FLOOR.carpet - 0.02, 0, w - 1.4, 0.04, d - 1.4, fine ? 0x6e5c4c : 0x54443a); // carpet
         // Host stand and coat check by the door; nobody orders at a counter.
         actionU = -3.4; actionV = d / 2 - 2.4;
         tBox(g, -3.4, 0.62, d / 2 - 1.5, 1.5, 1.24, 0.7, 0x33261e);
@@ -20291,7 +21553,7 @@ export function createGame(
         const style = rest.barStyle ?? "dive";
         const cocktail = style === "cocktail";
         const wood = cocktail ? 0x2c242c : 0x4a3220;
-        tBox(g, 0, 0.15, 0, w - 0.8, 0.035, d - 0.8, cocktail ? 0x241e28 : 0x3a2a1e); // dark floor, low light
+        tBox(g, 0, INTERIOR_FLOOR.carpet - 0.0175, 0, w - 0.8, 0.035, d - 0.8, cocktail ? 0x241e28 : 0x3a2a1e); // dark floor, low light
         // The long bar down the west wall, back bar behind it, taps on it.
         const barX = -w / 2 + 1.75, barLen = d - 3.2;
         tBox(g, barX, 0.62, -0.4, 0.95, 1.15, barLen, wood);
@@ -20528,7 +21790,7 @@ export function createGame(
           : /mediterranean|greek|turkish|middle/.test(c) ? { accent: 0x2b6a8a, cloth: 0xf2eee0, sign: "KITCHEN" }
           : /seafood/.test(c) ? { accent: 0x2b5a72, cloth: 0xe8eef0, sign: "RAW BAR" }
           : { accent: 0x6e4a2c, cloth: 0xece2d0, sign: "DINING ROOM" };
-        tBox(g, 0, 0.155, 0, w - 1.2, 0.035, d - 1.2, theme.accent);
+        tBox(g, 0, INTERIOR_FLOOR.carpet - 0.0175, 0, w - 1.2, 0.035, d - 1.2, theme.accent);
         actionU = -3.2; actionV = d / 2 - 2.3;
         tBox(g, -3.2, 0.62, d / 2 - 1.4, 1.3, 1.2, 0.65, 0x4a3220);
         solidRect(-3.2, d / 2 - 1.4, 0.72, 0.4);
@@ -20752,14 +22014,14 @@ export function createGame(
       // Gym at the back of the other side: court floor, hoop, folded bleachers.
       const gs = -flip;
       roomSign(rooms && !rooms.gym ? (rooms.auditorium ? "AUDITORIUM" : "MULTIPURPOSE") : "GYMNASIUM", gs * 8.6, -6.4);
-      tBox(g, gs * 8.7, 0.16, -3.6, 9.4, 0.05, 8.6, 0xc8a06a);
-      for (let i = 0; i < 7; i++) tBox(g, gs * 8.7, 0.195, -7.4 + i * 1.25, 9.4, 0.012, 0.06, 0xa87f4e);
-      tBox(g, gs * 8.7, 0.2, -3.6, 8.6, 0.014, 0.12, 0xf2eee4);
-      tBox(g, gs * 8.7, 0.2, -7.5, 8.6, 0.014, 0.12, lockerC);
-      tBox(g, gs * 8.7, 0.2, 0.3, 8.6, 0.014, 0.12, lockerC);
+      tBox(g, gs * 8.7, INTERIOR_FLOOR.carpet - 0.025, -3.6, 9.4, 0.05, 8.6, 0xc8a06a);
+      for (let i = 0; i < 7; i++) tBox(g, gs * 8.7, INTERIOR_FLOOR.inlay - 0.006, -7.4 + i * 1.25, 9.4, 0.012, 0.06, 0xa87f4e);
+      tBox(g, gs * 8.7, INTERIOR_FLOOR.inlay + 0.006 - 0.007, -3.6, 8.6, 0.014, 0.12, 0xf2eee4);
+      tBox(g, gs * 8.7, INTERIOR_FLOOR.inlay + 0.006 - 0.007, -7.5, 8.6, 0.014, 0.12, lockerC);
+      tBox(g, gs * 8.7, INTERIOR_FLOOR.inlay + 0.006 - 0.007, 0.3, 8.6, 0.014, 0.12, lockerC);
       const circle = new THREE.Mesh(new THREE.RingGeometry(1.55, 1.72, 36),
         new THREE.MeshStandardMaterial({ color: 0xf2eee4, roughness: 0.8, side: THREE.DoubleSide }));
-      circle.rotation.x = -Math.PI / 2; circle.position.set(gs * 8.7, 0.21, -3.6); g.add(circle);
+      circle.rotation.x = -Math.PI / 2; circle.position.set(gs * 8.7, INTERIOR_FLOOR.inlay + 0.012, -3.6); g.add(circle);
       tBox(g, gs * 8.7, 4.6, -d / 2 + 0.7, 0.18, 1.6, 0.18, 0x39424a);
       tBox(g, gs * 8.7, 3.55, -d / 2 + 1.15, 1.8, 1.1, 0.08, 0xf2eee4);
       tBox(g, gs * 8.7, 3.35, -d / 2 + 1.22, 0.7, 0.55, 0.04, 0xc43a32);
@@ -20775,11 +22037,11 @@ export function createGame(
         const seam = new THREE.Mesh(new THREE.TorusGeometry(0.242, 0.008, 5, 28), transitMat(0x2c1c12));
         seam.rotation.set(rx, 0, rz); ball.add(seam);
       }
-      ball.position.set(gs * 7.2, 0.43, -5.2); g.add(ball);
+      ball.position.set(gs * 7.2, INTERIOR_FLOOR.inlay + 0.24, -5.2); g.add(ball);
       g.userData.basketball = ball;
       g.userData.court = { hoops: [{ u: gs * 8.7, v: -d / 2 + 1.55 }],
         minU: Math.min(gs * 4.2, gs * 13.2), maxU: Math.max(gs * 4.2, gs * 13.2),
-        minV: -8.2, maxV: 0.8, label: "Gym", stat: "basketball", floor: 0.43 };
+        minV: -8.2, maxV: 0.8, label: "Gym", stat: "basketball", floor: INTERIOR_FLOOR.inlay + 0.24 };
       for (let i = 0; i < 3; i++) {
         tBox(g, gs * (12.9 - i * 0.55), 0.35 + i * 0.42, -3.6, 0.9, 0.18, 7.4, i % 2 ? 0x5a6672 : lockerC);
         tBox(g, gs * (12.9 - i * 0.55), 0.18 + i * 0.21, -3.6, 0.14, 0.36 + i * 0.42, 7.4, 0x39424a);
@@ -20968,9 +22230,9 @@ export function createGame(
       }
       for (let i = 0; i < 9; i++) {
         const x = -12 + i * 3.0;
-        tBox(g, x, 0.16, -7.4, 0.1, 0.025, 4.8, 0xf2eee4);
+        tBox(g, x, INTERIOR_FLOOR.carpet - 0.0125, -7.4, 0.1, 0.025, 4.8, 0xf2eee4);
         if (i % 4 !== 2 && x < 8) parkedCarBody(x + 1.45, -7.2, 0, [0x31556b,0xb9bdc4,0x20242c,0x6e2230,0x2f5a3a][i % 5] as number);
-        tBox(g, x, 0.16, 3.8, 0.1, 0.025, 4.8, 0xf2eee4);
+        tBox(g, x, INTERIOR_FLOOR.carpet - 0.0125, 3.8, 0.1, 0.025, 4.8, 0xf2eee4);
         if (i % 3 !== 1 && x > -7) parkedCarBody(x + 1.45, 3.8, Math.PI, [0xe4e0d4,0x17456e,0x8a6a48,0x39424a][i % 4] as number);
       }
       const ramp = tBox(g, 8.5, 1.15, 7.6, 8.5, 0.22, 3.4, 0x6d767e); ramp.rotation.z = -0.18;
@@ -21069,7 +22331,7 @@ export function createGame(
       // Retail that really is retail: grocery, pharmacy, gifts, sports.
       counter("CHECKOUT");
       shelves(kind==="pharmacy"?[0xe4e0d4,0x2f855a,0x9fd4e8,0xc43a32]:[0xc43a32,0x2b6cb0,0xd8a45c,0x2f855a,0xe4e0d4]);
-      for(const x of[-3.8,3.8]){tBox(g,x,0.75,1.8,2.4,1.3,0.8,0x39424a);for(let i=0;i<6;i++)tBox(g,x-0.9+i*0.36,1.55,1.8,0.28,0.42,0.55,[0xc43a32,0x2b6cb0,0xd8a45c,0x2f855a][i%4] as number);solid(x,1.8,1.15);}
+      for(const x of[-3.8,3.8]){tBox(g,x,0.75,1.8,2.4,1.3,0.8,0x39424a);for(let i=0;i<6;i++)tBox(g,x-0.9+i*0.36,1.55,1.8,0.28,0.42,0.55,[0xc43a32,0x2b6cb0,0xd8a45c,0x2f855a][i%4] as number);solidRect(x,1.8,1.26,0.46);}
     }
     // Vertical circulation where a real New York building of this size
     // has it. Small storefronts stay one room; hotels, libraries, museums,
@@ -21100,15 +22362,19 @@ export function createGame(
         // and had no collider. Flush corner pilasters keep the rhythm.
         for(const z of[-d/2+0.45,d/2-0.45]) tBox(g,side*(w/2-0.2),h/2,z,0.1,h-0.4,0.42,seed%2?0x6a6258:0x39424a);
       }
-      for(let i=0;i<3+(seed>>3)%4;i++){const z=-d/2+2+i*((d-4)/Math.max(1,2+(seed>>3)%4));tBox(g,0,h-0.22,z,w-0.8,0.18,0.24,seed%2?0x4a3a2c:0x39424a);}
-      tBox(g,(seed%3-1)*1.4,0.19,0,w*(0.34+(seed%4)*0.07),0.018,d*(0.3+(seed>>4)%4*0.06),accent);
+      for(let i=0;i<3+(seed>>3)%4;i++){const z=-d/2+2+i*((d-4)/Math.max(1,2+(seed>>3)%4));tBox(g,0,h-0.18,z,w-0.8,0.11,0.16,seed%2?0x5a4a3a:0x4c5158);}
+      // No accent slab on the floor: a giant orange rectangle was the loudest fake thing in the wine store
       if((place.traits??[]).length){
         const board=textSign([place.name,(place.traits??[]).slice(0,3).join(" · ").replace(/_/g," ")],4.6,0.9,"#101820","#ffffff");
         board.position.set(-w/2+0.3,2.75,d/4);board.rotation.y=Math.PI/2;g.add(board);
       }
-      if((place.traits??[]).some(t=>/wheelchair:yes/.test(t))) tBox(g,2.1,0.2,d/2-1.2,1.5,0.08,1.5,0x2b6cb0);
+      if((place.traits??[]).some(t=>/wheelchair:yes/.test(t))) tBox(g,2.45,INTERIOR_FLOOR.mat-0.02,d/2-1.2,1.5,0.04,1.5,0x2b6cb0); // a pad, not an ankle-high slab, and clear of the runner
       if((place.traits??[]).some(t=>/internet_access/.test(t))) {const wf=textSign(["WI-FI"],1.1,0.42,"#17456e","#ffffff");wf.position.set(w/2-0.3,3.25,-d/4);wf.rotation.y=-Math.PI/2;g.add(wf);}
-      tBox(g,0,0.225,d/2-2.2,2.2+(seed%3)*0.5,0.05,4.2,accent);
+      // The runner stops short of the entry mat and keeps its own
+      // layer: the two tops used to be the same 0.1825, overlapping
+      // for a metre, which was Pinky's flickering welcome mat.
+      { const span=shopRunnerSpan(d);
+        tBox(g,0,INTERIOR_FLOOR.runner-0.0125,span.center,2.2+(seed%3)*0.5,0.025,span.length,0x40382f); }
       const plaque=textSign([
         place.localName || place.name,
         [place.address, (place.sub ?? kind).replace(/_/g," ")].filter(Boolean).join(" · ") || kindLabel(kind),
@@ -21124,11 +22390,11 @@ export function createGame(
       for (let i=0;i<pendants;i++) {
         const x=(i-(pendants-1)/2)*3.2, z=((seed>>i)%3-1)*1.6;
         tBox(g,x,h-0.45,z,0.04,0.9,0.04,0x20242c);
-        const shade=new THREE.Mesh(new THREE.ConeGeometry(0.42,0.42,16,1,true),
-          new THREE.MeshStandardMaterial({color:accent,roughness:0.6,side:THREE.DoubleSide}));
+        const shade=new THREE.Mesh(new THREE.ConeGeometry(0.24,0.26,16,1,true),
+          new THREE.MeshStandardMaterial({color:0x2c2f35,roughness:0.42,metalness:0.35,side:THREE.DoubleSide}));
         shade.position.set(x,h-1.05,z); g.add(shade);
-        const bulb=new THREE.Mesh(new THREE.SphereGeometry(0.1,10,8),new THREE.MeshBasicMaterial({color:0xffe2b0}));
-        bulb.position.set(x,h-1.22,z); g.add(bulb);
+        const bulb=new THREE.Mesh(new THREE.SphereGeometry(0.065,10,8),new THREE.MeshBasicMaterial({color:0xffe2b0}));
+        bulb.position.set(x,h-1.16,z); g.add(bulb);
       }
       for (const x of [-2.4,2.4]) {
         tBox(g,x,0.32,d/2-0.8,0.62,0.64,0.62,0x4a3220);
@@ -21289,7 +22555,7 @@ export function createGame(
       for (const x of [-10,-3.5,3.5,10]) for (const z of [-5,1.5,7]) { tBox(g,x,2.8,z,0.72,5.6,0.72,0x9aa1ab); obstacles.push({u:x,v:z,r:0.52}); }
       for (let i=0;i<9;i++) {
         const x=-12+i*3;
-        tBox(g,x,0.16,-7.2,0.1,0.025,4.8,0xf2eee4); tBox(g,x,0.16,3.8,0.1,0.025,4.8,0xf2eee4);
+        tBox(g,x,INTERIOR_FLOOR.carpet-0.0125,-7.2,0.1,0.025,4.8,0xf2eee4); tBox(g,x,INTERIOR_FLOOR.carpet-0.0125,3.8,0.1,0.025,4.8,0xf2eee4);
         if (i%3!==0) { tBox(g,x+1.45,0.58,-7.2,1.85,0.62,4.55,[0x31556b,0xb9bdc4,0x20242c,0x6e2230][i%4] as number); tBox(g,x+1.45,1.08,-7.35,1.65,0.58,2.25,0x1b2838); rect(x+1.45,-7.2,1,2.35); }
         if (i%4!==1) { tBox(g,x+1.45,0.58,3.8,1.85,0.62,4.55,[0xe4e0d4,0x17456e,0x39424a][i%3] as number); tBox(g,x+1.45,1.08,3.65,1.65,0.58,2.25,0x1b2838); rect(x+1.45,3.8,1,2.35); }
       }
@@ -21314,7 +22580,7 @@ export function createGame(
       detail = "Training floor · racks · cardio · mats · elevator behind you";
       for (const x of [-7,-3.5,3.5,7]) { tBox(g,x,0.25,-4,1.1,0.25,2.4,0x20242c); tBox(g,x,1.25,-5,1.1,1.4,0.15,0x31556b); rect(x,-4,0.7,1.3); }
       for (const x of [-6,-2,2,6]) { tBox(g,x,1.2,1.5,0.18,2.4,0.18,0x39424a); tBox(g,x,2.35,1.5,2.4,0.12,0.12,0x9aa1ab); rect(x,1.5,1.2,0.35); }
-      for (let i=0;i<8;i++) tBox(g,-6+i*1.7,0.18,5.2,1.25,0.08,2.2,[0x31556b,0x6e2230,0x2f5a3a][i%3] as number);
+      for (let i=0;i<8;i++) tBox(g,-6+i*1.7,INTERIOR_FLOOR.inlay-0.04,5.2,1.25,0.08,2.2,[0x31556b,0x6e2230,0x2f5a3a][i%3] as number);
     } else {
       detail = kind === "warehouse" ? "Mezzanine · cage storage · dock below" : kind === "construction" ? "Working deck · scaffold · materials · hoist behind you" : `${title.toLowerCase()} · desks · rooms · elevator behind you`;
       for (const x of [-7.5,-3.8,3.8,7.5]) for (const z of [-4.5,0,4.5]) {
@@ -21338,27 +22604,6 @@ export function createGame(
     audio.chirp();
     say(`Elevator ding — ${title.toLowerCase()} at ${parent.name}.`, 3.6);
   };
-  const LANDMARK_INTERIORS = [
-    { id: "grand-central", name: "Grand Central Terminal", kind: "grand-central", x: 700, z: 676, cx: 688, cz: 635, w: 84, d: 76, h: 24, detail: "Main concourse · celestial ceiling · clock · Oyster Bar", nx: 0, nz: 1, snapped: false },
-    { id: "grand-central-west", name: "Grand Central Terminal", kind: "grand-central", x: 612, z: 635, cx: 688, cz: 635, w: 84, d: 76, h: 24, detail: "Vanderbilt Avenue entrance · main concourse", nx: -1, nz: 0, snapped: false },
-    { id: "grand-central-east", name: "Grand Central Terminal", kind: "grand-central", x: 768, z: 635, cx: 688, cz: 635, w: 84, d: 76, h: 24, detail: "Lexington Avenue entrance · main concourse", nx: 1, nz: 0, snapped: false },
-    { id: "penn", name: "Penn Station", kind: "penn", x: -616, z: 911, cx: -616, cz: 877, w: 76, d: 64, h: 13, detail: "Concourse · Amtrak · NJ Transit · LIRR", nx: 0, nz: 1, snapped: false },
-    { id: "penn-east", name: "Penn Station", kind: "penn", x: -560, z: 868, cx: -616, cz: 877, w: 76, d: 64, h: 13, detail: "Seventh Avenue entrance · concourse · Amtrak · NJ Transit · LIRR", nx: 1, nz: 0, snapped: false },
-    { id: "penn-west", name: "Penn Station", kind: "penn", x: -738, z: 868, cx: -616, cz: 877, w: 76, d: 64, h: 13, detail: "Eighth Avenue entrance · concourse · Amtrak · NJ Transit · LIRR", nx: -1, nz: 0, snapped: false },
-    { id: "msg", name: "Madison Square Garden", kind: "msg", x: -676, z: 912, cx: -676, cz: 878, w: 84, d: 64, h: 22, detail: "Arena bowl · court · scoreboard", nx: 0, nz: 1, snapped: false },
-    // 350 Fifth Avenue: the signed east-facade lobby portal, snapped to
-    // the mapped Empire State footprint when its tile loads. It was the
-    // one major tower with a model and a landmark wish but no door, so a
-    // player on West 32nd had nothing to find and no pill to follow.
-    // Seed on the mapped Fifth Avenue wall itself (OSM way 34633854,
-    // read 2026-12-17: east edge (28.7,1121.5)-(57.6,1069.4), midpoint
-    // (43.2,1095.5), outward (0.87,0.48)). The old axis-aligned seed sat
-    // 30 m north of the wall's middle on a rotated grid, close enough to
-    // the West 34th facade for the snap to argue about it.
-    { id: "empire", name: "Empire State Building", kind: "empire", x: 43.2, z: 1095.5, cx: -13, cz: 1064, w: 58, d: 46, h: 11, detail: "350 Fifth Avenue · Art Deco lobby · observatory elevators", nx: 0.87, nz: 0.48, snapped: false },
-    { id: "amnh", name: "American Museum of Natural History", kind: "amnh", x: 1085, z: -2572, cx: 950, cz: -2572, w: 64, d: 50, h: 14, detail: "200 Central Park West · Theodore Roosevelt Memorial Hall · dinosaurs", nx: 1, nz: 0, snapped: false },
-    { id: "hayden", name: "Hayden Planetarium", kind: "hayden", x: 1027, z: -2690, cx: 1027, cz: -2605, w: 46, d: 40, h: 16, detail: "Rose Center for Earth and Space · glass cube · planetarium sphere", nx: 0, nz: -1, snapped: false },
-  ];
   const landmarkDoorGroup = new THREE.Group();
   scene.add(landmarkDoorGroup);
   const landmarkDoorMeshes = new Map<string, THREE.Group>();
@@ -21395,11 +22640,11 @@ export function createGame(
       tBox(g, i * 1.72 + (i < 0 ? 0.58 : -0.58), 2.05, 0.46, 0.07, 1.45, 0.07, 0xc7ccd3);
     }
     tBox(g, 0, 0.07, 0.85, 9.4, 0.14, 1.15, 0x8d867c); // threshold
-    if (door.kind === "penn") {
-      // A blue station mat and arrows on the sidewalk: the entrance is
+    if (door.kind === "penn" || door.kind === "grand-central") {
+      // A station mat and arrows on the sidewalk: the entrance is
       // findable at street level, not only if the camera happens to tilt
       // up to the sign. It stops well short of the roadway.
-      tBox(g, 0, 0.035, 3.25, 4.6, 0.07, 4.7, 0x17456e);
+      tBox(g, 0, 0.035, 3.25, 4.6, 0.07, 4.7, door.kind === "penn" ? 0x17456e : 0x1d4a42);
       for (const x of [-2.05, 2.05]) tBox(g, x, 0.08, 3.25, 0.22, 0.05, 4.7, 0xffb020);
       for (const z of [2.0, 3.4, 4.8]) {
         tBox(g, -0.42, 0.09, z, 0.18, 0.05, 1.0, 0xffffff);
@@ -21534,7 +22779,16 @@ export function createGame(
     const g = new THREE.Group();
     g.position.set(door.cx, 0, door.cz); scene.add(g);
     interiorShell(g, w, d, h, door.kind === "msg" ? 0x39424a : 0xd8cdb8, 0x8a8274);
-    const obstacles: { u: number; v: number; r: number }[] = [];
+    const obstacles: { u: number; v: number; r: number; hw?: number; hd?: number }[] = [];
+    // Long furniture gets its real rectangle. These rooms guarded a
+    // 5.5 m Penn bench with a 1.4 m circle, a 7 m Grand Central bench
+    // with 1.6, ten-metre ticket counters with 2.4 — so the player
+    // (and the concourse people, who avoid the same list) stood with
+    // their legs inside either end, exactly the outdoor bench bug
+    // fixed a pass ago and missed indoors. Sitting still works: the
+    // seat verb places the player, and standing steps clear.
+    const solidRect = (u: number, v: number, hw: number, hd: number) =>
+      obstacles.push({ u, v, r: Math.max(hw, hd), hw, hd });
     {
       const wallTex = door.kind === "empire" ? empireLobbyWallTexture()
         : door.kind === "grand-central" || door.kind === "amnh" || door.kind === "hayden" ? grandCentralWallTexture()
@@ -21545,7 +22799,7 @@ export function createGame(
       texPlane(g, wallTex, d, h, w / 2 - 0.24, h / 2, 0, -Math.PI / 2, 0, repeats);
       const frontW = w / 2 - 1.8;
       for (const sx of [-1, 1]) texPlane(g, wallTex, frontW, h, sx * (1.8 + frontW / 2), h / 2, d / 2 - 0.24, Math.PI, 0, [1.4, 1]);
-      if (door.kind !== "msg") texPlane(g, marbleFloorTexture(), w, d, 0, 0.17, 0, 0, -Math.PI / 2, 10);
+      if (door.kind !== "msg") texPlane(g, marbleFloorTexture(), w, d, 0, INTERIOR_FLOOR.finish, 0, 0, -Math.PI / 2, 10);
     }
     let actionU = 0, actionV = -d / 2 + 8;
     if (door.kind === "grand-central") {
@@ -21575,10 +22829,13 @@ export function createGame(
         }
       }
       for (const x of [-27, -13, 13, 27]) for (const z of [-14, 10]) {
-        tBox(g, x, 0.55, z, 7, 0.18, 0.9, 0x5a4634);
-        tBox(g, x, 1.02, z - 0.5, 7, 0.8, 0.16, 0x4a3826);
+        tBox(g, x, 0.55, z, 7, 0.18, 0.62, 0x5a4634);
+        tBox(g, x, 1.02, z - 0.36, 7, 0.8, 0.16, 0x4a3826);
         for (const dx of [-3.1, 0, 3.1]) tBox(g, x + dx, 0.24, z, 0.22, 0.48, 0.7, 0x2f3338);
-        obstacles.push({ u: x, v: z, r: 1.6 });
+        solidRect(x, z - 0.05, 3.5, 0.55);
+        // A bench you can sit on, anywhere along it: seats face out
+        // from the backrest, and standing steps clear of the rect.
+        for (const dx of [-2.4, 0, 2.4]) addRoomSeat(g, "concourse bench", x + dx, z, 0, 1);
       }
       // The great arched windows, glowing down both long walls.
       for (const sx of [-1, 1]) for (const z of [-24, -8, 8, 24]) {
@@ -21593,7 +22850,7 @@ export function createGame(
       for (const x of [-28, -9, 9]) {
         tBox(g, x, 0.7, -d / 2 + 4.2, 11, 1.2, 1.3, 0x6a5638);
         tBox(g, x, 1.45, -d / 2 + 3.7, 11, 0.35, 0.25, 0xb8923a);
-        obstacles.push({ u: x, v: -d / 2 + 4.2, r: 2.2 });
+        solidRect(x, -d / 2 + 4.2, 5.5, 0.7);
       }
       // The four-faced clock over the information booth.
       const booth = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 4.5, 1.25, 20), transitMat(0x6a5638));
@@ -21610,10 +22867,43 @@ export function createGame(
       const board = textSign(["DEPARTURES · SIMULATED BOARD", "Harlem · Hudson · New Haven"], 18, 2.6, "#101820", "#ffb020");
       board.position.set(0, 7.5, -d / 2 + 1); g.add(board);
       for (const x of [-24, 24]) {
-        const ramp = tBox(g, x, 1.1, 24, 7, 0.35, 18, 0xb8a888);
-        ramp.rotation.x = x < 0 ? 0.12 : -0.12;
-        tBox(g, x - 3.7, 1.8, 24, 0.25, 1.2, 18, 0x8a7a5c);
-        tBox(g, x + 3.7, 1.8, 24, 0.25, 1.2, 18, 0x8a7a5c);
+        // The grand staircases, built as stairs. What stood here was
+        // one sloped slab per side — tilted opposite ways, rails
+        // floating level beside it, ending in mid-air — and the flat
+        // concourse floor walked straight through it, so the player
+        // crossed it buried to the head. Real steps now, rising to a
+        // landing against the wall, balustrade following the slope,
+        // and walkable: a smooth height over the treads and across
+        // the landing (roomStairs.ts), rails solid at the sides. The
+        // solid version read as an invisible wall at the foot of a
+        // staircase that plainly invited you up.
+        const steps = 13, rise = 0.24, run = 1.05, z0 = 18.5, top = steps * rise;
+        for (let i = 0; i < steps; i++) {
+          const h = rise * (i + 1);
+          tBox(g, x, h / 2, z0 + run * (i + 0.5), 7, h, run + 0.04, i % 2 ? 0xc0b096 : 0xb8a888);
+        }
+        const zTop = z0 + run * steps;
+        tBox(g, x, top / 2, (zTop + d / 2) / 2, 7.6, top, d / 2 - zTop, 0xb8a888); // the landing
+        tBox(g, x, top + 0.06, (zTop + d / 2) / 2, 7.8, 0.12, d / 2 - zTop + 0.2, 0x8a7a5c);
+        const slope = Math.atan2(top, run * steps);
+        for (const sx of [-3.65, 3.65]) {
+          const rail = tBox(g, x + sx, top / 2 + 1.02, z0 + run * steps / 2, 0.22, 0.14,
+            Math.hypot(top, run * steps) + 0.6, 0x8a7a5c);
+          rail.rotation.x = -slope;
+          for (let i = 0; i <= 8; i++) {
+            const t = i / 8, zz = z0 + run * steps * t, base = top * t;
+            tBox(g, x + sx, base + 0.5, zz, 0.09, 1.0, 0.09, 0x77664c);
+          }
+          tBox(g, x + sx, 0.65, z0 - 0.25, 0.34, 1.3, 0.34, 0x8a7a5c); // newel
+          tBox(g, x + sx, top + 0.55, (zTop + d / 2) / 2, 0.18, 0.12, d / 2 - zTop, 0x8a7a5c);
+          for (let i = 0; i < 4; i++)
+            tBox(g, x + sx, top + 0.27, zTop + 0.4 + i * 1.3, 0.08, 0.55, 0.08, 0x77664c);
+        }
+        for (const sx of [-3.65, 3.65])
+          solidRect(x + sx, (z0 - 0.4 + d / 2) / 2, 0.18, (d / 2 - z0 + 0.4) / 2);
+        ((g.userData.ramps ??= []) as RoomRamp[]).push({
+          u: x, hw: 3.35, v0: z0 - 0.3, v1: zTop, end: d / 2, y0: INTERIOR_FEET_Y, y1: top + INTERIOR_FEET_Y,
+        });
       }
       const oyster = textSign(["GRAND CENTRAL OYSTER BAR", "Counter · game economy"], 13, 1.7, "#174e5a", "#f0d9a0");
       oyster.position.set(27, 4.4, -d / 2 + 1); g.add(oyster);
@@ -21627,19 +22917,19 @@ export function createGame(
         const base = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.3, 0.06, 12), transitMat(0x39424a));
         base.position.set(x, 0.2, -d / 2 + 6.4); g.add(base);
       }
-      obstacles.push({ u: 27, v: -d / 2 + 5, r: 3 });
+      solidRect(27, -d / 2 + 5, 6.5, 0.75);
       actionU = 27; actionV = -d / 2 + 8.5;
     } else if (door.kind === "penn") {
       // Not marble and not Grand Central: dark concourse floor, low
       // steel beams, and the track gates the whole room serves.
-      tBox(g, 0, 0.2, 0, w - 2, 0.06, d - 2, 0x3d434c);
+      tBox(g, 0, INTERIOR_FLOOR.carpet - 0.03, 0, w - 2, 0.06, d - 2, 0x3d434c);
       for (let z = -28; z <= 28; z += 8) tBox(g, 0, h - 1.1, z, w - 4, 0.55, 0.7, 0x2b2f37);
       const gates = textSign(["TRACKS 1–21", "Down the escalators · simulated board"], 20, 2.2, "#101820", "#ffb020");
       gates.position.set(0, 4.6, d / 2 - 1); gates.rotation.y = Math.PI; g.add(gates);
       for (let x = -27; x <= 27; x += 6) {
         tBox(g, x, 1.15, d / 2 - 4.5, 4.6, 0.3, 3.2, 0x39424a);
         tBox(g, x, 2.0, d / 2 - 3.1, 4.6, 0.5, 0.25, 0xf6c90e);
-        obstacles.push({ u: x, v: d / 2 - 4.5, r: 1.8 });
+        solidRect(x, d / 2 - 4.5, 2.3, 1.6);
       }
       for (const x of [-30, -18, 18, 30]) for (let z = -22; z <= 22; z += 11) {
         const col = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.95, h - 1, 12), transitMat(0xb9c0c8));
@@ -21651,13 +22941,14 @@ export function createGame(
         const sign = textSign([String(label), "Tickets · waiting room"], 10, 1.5, String(color), "#ffffff");
         sign.position.set(Number(x), 4.2, -d / 2 + 1); g.add(sign);
         tBox(g, Number(x), 0.7, -d / 2 + 5, 10, 1.2, 1.3, 0x39424a);
-        obstacles.push({ u: Number(x), v: -d / 2 + 5, r: 2.4 });
+        solidRect(Number(x), -d / 2 + 5, 5, 0.7);
       });
       for (let x = -24; x <= 24; x += 8) for (const z of [-6, 4, 14]) {
-        tBox(g, x, 0.55, z, 5.5, 0.18, 0.8, 0x31556b);
+        tBox(g, x, 0.55, z, 5.5, 0.18, 0.6, 0x31556b);
         tBox(g, x, 1, z - 0.45, 5.5, 0.8, 0.15, 0x274156);
         for (const dx of [-2.4, 0, 2.4]) tBox(g, x + dx, 0.24, z, 0.2, 0.48, 0.62, 0x2f3338);
-        obstacles.push({ u: x, v: z, r: 1.4 });
+        solidRect(x, z - 0.05, 2.75, 0.5);
+        for (const dx of [-1.8, 0, 1.8]) addRoomSeat(g, "waiting bench", x + dx, z, 0, 1);
       }
       for (const z of [-18, -2, 14]) {
         const hanging = textSign(["PENN STATION", "Amtrak · NJ Transit · LIRR · simulated board"], 13, 1.7, "#101820", "#ffb020");
@@ -21670,7 +22961,7 @@ export function createGame(
         tBox(g, sx * (w / 2 - 3.4), 0.65, z, 1.0, 1.1, 9.5, 0x39424a);
         const shop = textSign([label], 8.5, 1.0, sx < 0 ? "#17456e" : "#5a2c6e", "#ffffff");
         shop.position.set(sx * (w / 2 - 3.05), 4.1, z); shop.rotation.y = sx < 0 ? Math.PI / 2 : -Math.PI / 2; g.add(shop);
-        obstacles.push({ u: sx * (w / 2 - 3), v: z, r: 2.2 });
+        solidRect(sx * (w / 2 - 2.75), z, 1.2, 5.5);
       }
       for (let x = -30; x <= 30; x += 6) for (const z of [-24, -8, 8, 24]) tBox(g, x, h - 0.45, z, 3.4, 0.1, 0.7, 0xfff2cf);
       actionU = 0; actionV = -d / 2 + 8.5;
@@ -21705,19 +22996,20 @@ export function createGame(
       // Security desk in the middle, observatory tickets at the far end.
       tBox(g, 0, 0.65, 4, 9, 1.15, 1.5, 0x39424a);
       tBox(g, 0, 1.32, 4, 9.4, 0.16, 1.8, 0xb8923a);
-      obstacles.push({ u: 0, v: 4, r: 2.4 });
+      solidRect(0, 4, 4.7, 0.9);
       const security = textSign(["SECURITY · BUILDING LOBBY"], 7.5, 0.85, "#20242c", "#ffffff");
       security.position.set(0, 2.2, 4.85); g.add(security);
       tBox(g, 0, 0.7, -d / 2 + 6.2, 13, 1.25, 1.6, 0x3a2f22);
       tBox(g, 0, 1.42, -d / 2 + 6.2, 13.5, 0.16, 1.9, 0xe8c987);
-      obstacles.push({ u: 0, v: -d / 2 + 6.2, r: 3.0 });
+      solidRect(0, -d / 2 + 6.2, 6.75, 0.95);
       const tickets = textSign(["OBSERVATORY", "Tickets · game economy"], 10, 1.5, "#241c14", "#e8c987");
       tickets.position.set(0, 3.2, -d / 2 + 5.2); g.add(tickets);
       for (const x of [-16, 16]) {
-        tBox(g, x, 0.55, 10, 6.5, 0.18, 0.9, 0x5a4634);
-        tBox(g, x, 1.0, 9.5, 6.5, 0.75, 0.16, 0x4a3826);
+        tBox(g, x, 0.55, 10, 6.5, 0.18, 0.62, 0x5a4634);
+        tBox(g, x, 1.0, 9.64, 6.5, 0.75, 0.16, 0x4a3826);
         for (const dx of [-2.9, 0, 2.9]) tBox(g, x + dx, 0.24, 10, 0.22, 0.48, 0.7, 0x2f3338);
-        obstacles.push({ u: x, v: 10, r: 1.5 });
+        solidRect(x, 9.95, 3.25, 0.55);
+        for (const dx of [-2.2, 0, 2.2]) addRoomSeat(g, "lobby bench", x + dx, 10, 0, 1);
       }
       for (let x = -20; x <= 20; x += 10) for (const z of [-14, 0, 14]) tBox(g, x, h - 0.5, z, 3.2, 0.12, 0.8, 0xffe2b0);
       actionU = 0; actionV = -d / 2 + 10;
@@ -21759,7 +23051,7 @@ export function createGame(
         // Sauropod skeleton: legs, spine, ribs, long neck and tail, in
         // bone-colored merged boxes over a low plinth.
         tBox(g, 0, 0.3, -2, 30, 0.6, 8, 0x8d867c);
-        obstacles.push({ u: 0, v: -2, r: 4.2 });
+        solidRect(0, -2, 15, 4);
         for (const [ox, oz] of [[-7, -4.5], [-7, 0.5], [6, -4.5], [6, 0.5]] as [number, number][])
           tBox(g, ox, 2.6, oz, 0.55, 5.2, 0.55, 0xd8cdb8);
         for (let i = 0; i <= 12; i++) {
@@ -21773,11 +23065,11 @@ export function createGame(
         for (const x of [-22, -14, 14, 22]) {
           tBox(g, x, 1.1, -d / 2 + 4.5, 6, 2.2, 1.4, 0x39424a);
           tBox(g, x, 1.5, -d / 2 + 4.5, 5.4, 1.5, 1.55, 0x9fc4d8);
-          obstacles.push({ u: x, v: -d / 2 + 4.5, r: 1.8 });
+          solidRect(x, -d / 2 + 4.5, 3, 0.8);
         }
       }
       tBox(g, 0, 0.7, d / 2 - 7, 12, 1.25, 1.6, 0x39424a);
-      obstacles.push({ u: 0, v: d / 2 - 7, r: 2.6 });
+      solidRect(0, d / 2 - 7, 6, 0.85);
       const desk = textSign([hayden ? "PLANETARIUM TICKETS" : "MUSEUM ADMISSION", "Game economy"], 10, 1.4, "#20242c", "#ffffff");
       desk.position.set(0, 2.8, d / 2 - 7.9); desk.rotation.y = Math.PI; g.add(desk);
       actionU = 0; actionV = d / 2 - 11;
@@ -21786,23 +23078,15 @@ export function createGame(
       // lower bowl and upper tier with aisles, a vomitory tunnel from the
       // entrance so you see the court instead of the back of blue slabs,
       // ribbon board, banners and a four-sided scoreboard over center court.
-      tBox(g, 0, 0.16, 0, 38, 0.1, 23, 0x2c3e5a); // apron
-      tBox(g, 0, 0.23, 0, 28.65, 0.08, 15.24, 0xc89858); // court
-      texPlane(g, basketballCourtTexture(), 28.65, 15.24, 0, 0.34, 0, 0, -Math.PI / 2);
-      for (let x=-13.5;x<=13.6;x+=1.5) tBox(g,x,0.285,0,0.045,0.012,15.24,0xb3824a); // floorboards
-      tBox(g,0,0.3,0,0.14,0.02,15.24,0xffffff);
-      for (const z of [-7.55,7.55]) tBox(g,0,0.3,z,28.65,0.02,0.14,0xffffff);
-      for (const x of [-14.25,14.25]) tBox(g,x,0.3,0,0.14,0.02,15.24,0xffffff);
-      const circle = new THREE.Mesh(new THREE.TorusGeometry(1.8, 0.055, 6, 36), transitMat(0x24507f));
-      circle.rotation.x = Math.PI / 2; circle.position.y = 0.31; g.add(circle);
-      const mid = new THREE.Mesh(new THREE.CircleGeometry(1.75,36), transitMat(0x2b5f8f));
-      mid.rotation.x=-Math.PI/2; mid.position.y=0.295; g.add(mid);
+      // On the one floor ladder (groundPaint.ts): the court used to
+      // top out at 0.34, shin-deep on everyone playing on it. The
+      // boards, keys, arcs and circles are painted in the court
+      // texture itself; the old 3D copies sat hidden under that
+      // opaque plane, except fat torus rings poking through it.
+      tBox(g, 0, INTERIOR_FLOOR.finish - 0.05, 0, 38, 0.1, 23, 0x2c3e5a); // apron
+      tBox(g, 0, INTERIOR_FLOOR.carpet - 0.04, 0, 28.65, 0.08, 15.24, 0xc89858); // court
+      texPlane(g, basketballCourtTexture(), 28.65, 15.24, 0, INTERIOR_FLOOR.inlay, 0, 0, -Math.PI / 2);
       for (const sx of [-1,1]) {
-        tBox(g,sx*11.4,0.3,0,5.8,0.02,4.9,0x24507f); // key
-        const ft=new THREE.Mesh(new THREE.TorusGeometry(1.8,0.05,6,28),transitMat(0xffffff));
-        ft.rotation.x=Math.PI/2; ft.position.set(sx*8.5,0.32,0); g.add(ft);
-        const arc=new THREE.Mesh(new THREE.TorusGeometry(6.75,0.055,6,36,Math.PI*0.92),transitMat(0xffffff));
-        arc.rotation.x=Math.PI/2; arc.rotation.z=sx>0?Math.PI*0.54:-Math.PI*0.46; arc.position.set(sx*12.7,0.32,0); g.add(arc);
         // Hoop stanchion, glass, rim, net hint
         tBox(g,sx*15.6,1.7,0,0.7,3.4,0.7,0x22262e);
         tBox(g,sx*14.4,3.75,0,2.2,0.16,0.16,0x39424a);
@@ -21887,12 +23171,12 @@ export function createGame(
         tBox(g, x, 0.65, d / 2 - 3.2, 8.2, 1.1, 0.9, 0x17456e);
         const shop = textSign([label], 7.5, 0.95, "#17456e", "#ffffff");
         shop.position.set(x, 3.9, d / 2 - 2.9); shop.rotation.y = Math.PI; g.add(shop);
-        obstacles.push({ u: x, v: d / 2 - 3, r: 2.0 });
+        solidRect(x, d / 2 - 2.8, 4.5, 0.95);
       }
       const stand=textSign(["CONCESSIONS","Game economy"],7,1.2,"#17456e","#ffffff");
       stand.position.set(11,3.4,d/2-2.2); stand.rotation.y=Math.PI; g.add(stand);
       tBox(g,11,0.7,d/2-2.4,8,1.2,1.3,0x39424a);
-      obstacles.push({u:11,v:d/2-2.4,r:2.0});
+      solidRect(11, d / 2 - 2.4, 4, 0.7);
       // A real ball at center court and spares on a rack: the court is
       // playable, not a diorama. The HUD offers the shot anywhere on the
       // floor or apron.
@@ -21906,8 +23190,8 @@ export function createGame(
           seam.rotation.set(rx,0,rz); ball.add(seam); }
         ball.position.set(u,y,v); g.add(ball); return ball;
       };
-      g.userData.basketball=makeBall(0,0.58,2.6);
-      g.userData.court={hoops:[{u:-12.95,v:0},{u:12.95,v:0}],minU:-17.5,maxU:17.5,minV:-10.5,maxV:10.5,label:"Garden",stat:"garden",floor:0.58};
+      g.userData.basketball=makeBall(0,INTERIOR_FLOOR.inlay+0.24,2.6);
+      g.userData.court={hoops:[{u:-12.95,v:0},{u:12.95,v:0}],minU:-17.5,maxU:17.5,minV:-10.5,maxV:10.5,label:"Garden",stat:"garden",floor:INTERIOR_FLOOR.inlay+0.24};
       for(const x of[-1.1,1.1]) tBox(g,16.8+x,0.65,9.6,0.08,1.3,0.08,0x39424a);
       tBox(g,16.8,1.08,9.6,2.5,0.08,0.55,0x39424a);
       for(const x of[-0.75,0,0.75]) makeBall(16.8+x,1.36,9.6);
@@ -21916,7 +23200,7 @@ export function createGame(
     { // Accessible concourse/arena things, not a sideboard behind the bowl
       const ku = actionU + (door.kind === "msg" ? -5 : 4.5), kv = actionV + 1.5;
       tBox(g, ku, 0.52, kv, 3.2, 0.95, 0.85, 0x39424a);
-      obstacles.push({ u: ku, v: kv, r: 0.75 });
+      solidRect(ku, kv, 1.6, 0.45);
       addRoomProp(g, "souvenir", "souvenir", ku - 1.1, kv, 1.12);
       addRoomProp(g, "mug", "mug", ku - 0.35, kv, 1.12);
       addRoomProp(g, "book", "program", ku + 0.4, kv, 1.12);
@@ -21925,7 +23209,7 @@ export function createGame(
       addRoomFixture(g, "computer", "information computer", ku + 1.2, kv + 1.0, roomScreen(g, ku + 1.2, 1.35, kv - 0.1, 0.6, 0.4, 0));
       addRoomFixture(g, "coffee", "coffee machine", ku - 1.5, kv + 1.0);
       tBox(g, ku, 0.48, kv + 2.4, 2.6, 0.55, 0.8, 0x31556b);
-      obstacles.push({ u: ku, v: kv + 2.4, r: 0.65 });
+      solidRect(ku, kv + 2.4, 1.3, 0.4);
       addRoomSeat(g, "concourse bench", ku, kv + 2.4, 0, -1);
     }
     const people: [number, number, number?][] = [];
@@ -22006,7 +23290,15 @@ export function createGame(
       for (let i = 0; i < 10; i++) {
         tBox(body, -1.35 + i * 0.3, 1.05, 1.05, 0.24, 0.65, 0.06, [0xe4e0d4, 0xc43a32, 0x2b6cb0, 0xd8a45c][i % 4] as number);
         tBox(body, -1.35 + i * 0.3, 1.85, 1.05, 0.24, 0.5, 0.06, [0x2f855a, 0xe4e0d4, 0xf2b705, 0x6e2f35][i % 4] as number);
+        tBox(body, -1.35 + i * 0.3, 1.28, 1.09, 0.19, 0.09, 0.02, 0x20242c); // mastheads
+        tBox(body, -1.35 + i * 0.3, 0.95, 1.09, 0.17, 0.2, 0.02, 0x8d939d); // front photos
       }
+      for (let i = 0; i < 5; i++) tBox(body, -1.2 + i * 0.6, 0.32, 1.12, 0.48, 0.34, 0.36, 0xd8d2c4); // paper stacks
+      const fridge = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.7, 0.6),
+        new THREE.MeshStandardMaterial({ color: 0x9fc0d4, transparent: true, opacity: 0.45, roughness: 0.15 }));
+      fridge.position.set(1.95, 0.95, 0.5); body.add(fridge);
+      for (let r = 0; r < 4; r++) for (let i = 0; i < 5; i++)
+        tBox(body, 1.72 + i * 0.12, 0.45 + r * 0.38, 0.5, 0.09, 0.24, 0.09, [0xc22e2e, 0x2b6cb0, 0xf2b705, 0x14504e][(i + r) % 4] as number);
     } else {
       tBox(body, 0, 0.82, 0, 2.5, 1.15, 1.25, 0xb9c0c8);
       tBox(body, 0, 1.45, 0, 2.65, 0.12, 1.4, 0x8d939d);
@@ -22037,6 +23329,8 @@ export function createGame(
       for (const [x, z] of [[-0.95, 0.55], [0.95, 0.55], [-0.95, -0.55], [0.95, -0.55]] as [number, number][]) {
         const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.12, 12), transitMat(0x141519));
         wheel.rotation.z = Math.PI / 2; wheel.position.set(x, 0.24, z); body.add(wheel);
+        const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.14, 12), transitMat(0xc7ccd3, 0.35));
+        hub.rotation.z = Math.PI / 2; hub.position.set(x, 0.24, z); body.add(hub);
       }
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 2.4, 8), transitMat(0x39424a));
       pole.position.set(0, 2.2, -0.2); body.add(pole);
@@ -22044,6 +23338,46 @@ export function createGame(
         new THREE.MeshStandardMaterial({ color: def.color, roughness: 0.85, side: THREE.DoubleSide }));
       umbrella.position.set(0, 3.25, -0.2); body.add(umbrella);
       tBox(body, 1.45, 1.15, 0.2, 0.35, 1.5, 0.7, 0x39424a); // cooler / tank
+      // A working cart, not a steel box: panel seams, steam pans with
+      // lids and handles, condiment bottles, cans in ice, the propane
+      // tank, umbrella ribs and a valance, hubcaps on the wheels
+      for (let i = 0; i < 6; i++) tBox(body, -1.05 + i * 0.42, 0.82, 0.64, 0.025, 1.05, 0.02, 0x6d767e);
+      tBox(body, 0, 1.32, 0.65, 2.4, 0.05, 0.04, 0xd6dbe1);
+      for (let i = 0; i < 4; i++) {
+        const x = -0.88 + i * 0.52;
+        tBox(body, x, 1.54, -0.42, 0.44, 0.06, 0.36, 0xc7ccd3);
+        const lid = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 8), transitMat(0xd6dbe1, 0.32));
+        lid.scale.set(1, 0.28, 0.78); lid.position.set(x, 1.58, -0.42); body.add(lid);
+        tBox(body, x, 1.67, -0.42, 0.16, 0.035, 0.05, 0x39424a);
+      }
+      [0xc22e2e, 0xf2b705, 0xe4e0d4, 0x2f855a, 0xc22e2e].forEach((c, i) => {
+        const b = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.05, 0.2, 10), transitMat(c, 0.5));
+        b.position.set(0.72 + i * 0.13, 1.62, 0.58); body.add(b);
+        const cap2 = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.09, 8), transitMat(0xf2eee4, 0.5));
+        cap2.position.set(0.72 + i * 0.13, 1.76, 0.58); body.add(cap2);
+      });
+      tBox(body, -1.0, 1.56, 0.55, 0.55, 0.12, 0.34, 0xdfe9ec); // ice
+      for (let i = 0; i < 8; i++) {
+        const can = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.13, 10),
+          transitMat([0xc22e2e, 0x2b6cb0, 0xc7ccd3, 0x14504e][i % 4] as number, 0.35));
+        can.position.set(-1.2 + (i % 4) * 0.14, 1.66, 0.48 + Math.floor(i / 4) * 0.15); body.add(can);
+      }
+      const tank = new THREE.Mesh(new THREE.CapsuleGeometry(0.17, 0.42, 6, 12), transitMat(0xd6dbe1, 0.45));
+      tank.position.set(-1.48, 0.45, -0.3); body.add(tank);
+      tBox(body, -1.48, 0.92, -0.3, 0.12, 0.1, 0.12, 0x39424a);
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2;
+        const rib = tBox(body, Math.cos(a) * 0.92, 3.12, -0.2 + Math.sin(a) * 0.92, 0.025, 0.025, 1.8, 0x39424a);
+        rib.rotation.y = -a + Math.PI / 2; rib.rotation.x = 0.14;
+        if (i % 2 === 0) {
+          const panel = new THREE.Mesh(new THREE.ConeGeometry(1.87, 0.55, 4, 1, true, a, Math.PI / 6),
+            new THREE.MeshStandardMaterial({ color: 0xf2eee4, roughness: 0.85, side: THREE.DoubleSide }));
+          panel.position.set(0, 3.255, -0.2); body.add(panel);
+        }
+      }
+      const valance = new THREE.Mesh(new THREE.CylinderGeometry(1.84, 1.84, 0.17, 24, 1, true),
+        new THREE.MeshStandardMaterial({ color: def.color, roughness: 0.85, side: THREE.DoubleSide }));
+      valance.position.set(0, 2.94, -0.2); body.add(valance);
     }
     const sign = textSign([def.sign, "Game prices · walk up"], 2.9, 0.72, "#20242c", "#ffffff");
     sign.position.set(0, 2.55, 0.78); body.add(sign);
@@ -22058,7 +23392,13 @@ export function createGame(
       }
     }
     vendor.people = [];
-    const seller = simplePerson(0xe4e0d4, 0x8a5c40);
+    const seller = simplePerson(0xe4e0d4, 0x8a5c40, { hairStyle: 4, accent: def.color, shortSleeves: true });
+    { // the apron every cart seller actually wears
+      const apron = tBox(seller, 0, 1.05, 0.145, 0.34, 0.72, 0.025, 0xf2eee4);
+      apron.rotation.x = 0.05;
+      tBox(seller, 0, 1.38, 0.15, 0.3, 0.05, 0.03, 0xd8d2c4);
+      tBox(seller, 0.08, 0.88, 0.165, 0.14, 0.16, 0.02, 0xd8d2c4); // pocket
+    }
     seller.position.set(0.3, 0, -1.05); g.add(seller);
     vendor.people.push({ g: seller, health: 100, downT: 0, fleeT: 0, dx: 0, dz: 1, phase: 0 });
     const busy = sceneHour >= 7 && sceneHour < 9.5 || sceneHour >= 11.5 && sceneHour < 14.5;
@@ -22280,7 +23620,7 @@ export function createGame(
         // A person under a blanket, never a pill: shoulders, chest,
         // hips, a bent knee, shins, folds, drape, arm and shoes.
         const blanket=new THREE.Group();blanket.name="blanket";g.add(blanket);
-        const cloth=transitMat([0x31556b,0x6e2f35,0x3d5a34][seed%3] as number);
+        const cloth=new THREE.MeshStandardMaterial({color:[0x31556b,0x6e2f35,0x3d5a34][seed%3] as number,roughness:0.96,map:clothingTexture("knit")});
         const lump=(x:number,y:number,z:number,sx:number,sy:number,sz:number,ry=0)=>{const m=new THREE.Mesh(new THREE.SphereGeometry(0.5,14,10),cloth);m.position.set(x,y,z);m.scale.set(sx,sy,sz);m.rotation.y=ry;blanket.add(m);return m;};
         const chest=lump(0,0.3,-0.38,0.92,0.48,0.78);chest.name="chest";
         lump(-0.24,0.34,-0.62,0.42,0.34,0.42);lump(0.24,0.34,-0.62,0.42,0.34,0.42); // shoulders
@@ -22301,9 +23641,17 @@ export function createGame(
         }
         tBox(g, 0, 0.18, -1.0, 0.55, 0.18, 0.4, 0xe8e2d4); // pillow
         if (kind === "encampment") {
-          const tent = new THREE.Mesh(new THREE.ConeGeometry(1.55, 1.5, 4),
-            new THREE.MeshStandardMaterial({ color: [0x2f5a6b, 0x3d5a34, 0x6b5a3d][seed % 3] as number, roughness: 0.92 }));
-          tent.position.set(-1.7, 0.75, -0.4); tent.rotation.y = Math.PI / 4; tent.scale.set(1, 1, 1.35); g.add(tent);
+          // A dome tent kept tidy: nylon with seams, crossed poles, a
+          // rainfly edge — somebody's home, drawn like one
+          const tent = new THREE.Mesh(new THREE.SphereGeometry(1.25, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2),
+            new THREE.MeshStandardMaterial({ color: [0x2f5a6b, 0x3d5a34, 0x6b5a3d][seed % 3] as number, roughness: 0.88, map: clothingTexture("jacket"), side: THREE.DoubleSide }));
+          tent.position.set(-1.7, 0.04, -0.4); tent.scale.set(0.95, 1.05, 1.3); g.add(tent);
+          for (const ry of [0, Math.PI / 2]) {
+            const pole = new THREE.Mesh(new THREE.TorusGeometry(1.28, 0.016, 6, 22, Math.PI), transitMat(0x39424a, 0.4));
+            pole.position.set(-1.7, 0.05, -0.4); pole.rotation.y = ry;
+            pole.scale.set(ry ? 1.3 : 0.95, 1.05, 1); g.add(pole);
+          }
+          tBox(g, -1.7, 0.05, -0.4, 2.5, 0.06, 3.3, 0x39424a); // ground tarp
           tBox(g, -1.7, 0.55, 0.62, 0.75, 1.05, 0.08, 0x20262e);
           tBox(g, 1.5, 0.45, 0.7, 0.7, 0.9, 0.5, 0x8a7a5c);
         }
@@ -22691,13 +24039,9 @@ export function createGame(
   };
   const seasonTheme = () => {
     if (seasonMode !== "auto") return seasonMode;
-    const d = nyDate();
-    if ((d.month === 12 && d.day >= 1) || (d.month === 1 && d.day <= 6)) return "holiday";
-    const n = d.month * 100 + d.day;
-    if (n >= 320 && n < 621) return "spring";
-    if (n >= 621 && n < 922) return "summer";
-    if (n >= 922 && n < 1221) return "autumn";
-    return "winter";
+    // A chosen date dresses the city for that date; the boundaries
+    // are sceneDate.ts's one copy, shared with the panel's label.
+    return seasonForDate(timeMode === "custom" && customDate ? customDate : nyDate());
   };
   /** One season decision for ground, sky and decorations. Auto follows
    * the real New York date and live weather, so ground snow and falling
@@ -22708,6 +24052,10 @@ export function createGame(
     const theme = seasonTheme();
     if (seasonMode === "winter" || seasonMode === "holiday") return { theme, groundSnow: true, falling: "snow" as const };
     if (seasonMode !== "auto") return { theme, groundSnow: false, falling: null };
+    // A chosen date invents no weather: today's rain does not fall
+    // on a picked July afternoon, and Christmas is not promised
+    // snow the feed never said. Manual Winter still snows.
+    if (timeMode === "custom" && customDate) return { theme, groundSnow: false, falling: null };
     const w = liveCity?.weather?.description.toLowerCase() ?? "";
     if (/snow|sleet/.test(w)) return { theme, groundSnow: true, falling: "snow" as const };
     if (/rain|drizzle|shower|thunder/.test(w)) return { theme, groundSnow: false, falling: "rain" as const };
@@ -22718,6 +24066,19 @@ export function createGame(
   // Decorations hung on knockable props, re-posed from the prop's own
   // matrix every frame: bump the lamp and the wreath goes over with it.
   let seasonAttachments: { prop: Knockable; group: THREE.Group }[] = [];
+  // Snow caps, instanced per kind but posed from each prop's own
+  // matrix every frame: the cap tips with the basket and sheds past
+  // fifty degrees, never a disc floating where the basket stood.
+  let seasonCaps: { mesh: THREE.InstancedMesh; props: Knockable[]; local: THREE.Matrix4 }[] = [];
+  const poseSeasonCaps = () => {
+    const gone = new THREE.Matrix4().makeScale(0, 0, 0);
+    for (const cap of seasonCaps) {
+      cap.props.forEach((prop, i) => cap.mesh.setMatrixAt(i,
+        snowCapVisible(prop.state, prop.angle)
+          ? propMatrix(prop).multiply(cap.local) : gone));
+      cap.mesh.instanceMatrix.needsUpdate = true;
+    }
+  };
   let seasonCenter = { x: 1e9, z: 1e9 };
   let seasonBuilt = "";
   const rebuildSeason = () => {
@@ -22729,13 +24090,16 @@ export function createGame(
     const trees: { x: number; z: number; h: number }[] = [];
     const lamps: { x: number; z: number; prop: Knockable }[] = [];
     seasonAttachments = [];
-    const ledges: { x: number; z: number; y: number; s: number }[] = [];
+    const capped: Knockable[] = [];
+    seasonCaps = [];
     for (const tile of tiles.values()) for (const p of tile.knockables) {
       if (p.state !== "up" || Math.hypot(p.x - pos.x, p.z - pos.z) > 285) continue;
       if (p.kind === "tree" && trees.length < 95) trees.push({ x: p.x, z: p.z, h: p.height });
       if (p.kind === "lamp" && lamps.length < 75) lamps.push({ x: p.x, z: p.z, prop: p });
-      if ((p.kind === "hydrant" || p.kind === "trash" || p.kind === "busStop" || p.kind === "mailbox") && ledges.length < 90)
-        ledges.push({ x: p.x, z: p.z, y: Math.max(0.7, p.height), s: p.kind === "busStop" ? 2.4 : 0.55 });
+      // Real kind names only: the shelter is "bus_stop", and there
+      // is no mailbox prop — the old list named both wrong, so the
+      // one roof in the list never got its snow.
+      if (snowCapSpec(p.kind) && capped.length < 110) capped.push(p);
     }
     const matrix = new THREE.Matrix4();
     const quat = new THREE.Quaternion();
@@ -22760,7 +24124,10 @@ export function createGame(
         spots.length);
       spots.forEach((q, i) => {
         const m = new THREE.Matrix4().compose(
-          new THREE.Vector3(q.x, 0.435 + (i % 5) * 0.008, q.z),
+          // On the surface sampled under the patch, centimetres up —
+          // the old fixed 43 cm sliced walkers off at the shin and
+          // floated leaf litter over the sidewalk (weatherMotion.ts).
+          new THREE.Vector3(q.x, groundPatchY(surfaceAt(q.x, q.z, 0)?.y ?? 0.06, i), q.z),
           new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), q.rot),
           new THREE.Vector3(q.s, 1, q.s * 0.72));
         mesh.setMatrixAt(i, m);
@@ -22768,6 +24135,21 @@ export function createGame(
       mesh.frustumCulled = false; mesh.renderOrder = 2;
       seasonGroup?.add(mesh);
     };
+    // The season is a painting, never a second canopy (foliage.ts):
+    // broadleaf cards repaint, the dark core browns with them, pines
+    // stay green. No spheres, cones or domes are hung over a tree.
+    {
+      const canopy = seasonalCanopy(theme);
+      const leafMap = foliageTexture(canopy.texture);
+      if (shared.foliage.map !== leafMap) {
+        shared.foliage.map = leafMap; shared.foliage.needsUpdate = true;
+        if (foliageDepth) { foliageDepth.map = leafMap; foliageDepth.needsUpdate = true; }
+        shadowDirty = true;
+      }
+      shared.foliage.color.set(0xffffff);
+      shared.canopyCore.color.set(canopy.coreTint);
+    }
+    shared.tuft.color.set(theme === "winter" || theme === "holiday" ? 0xb8b0a0 : theme === "autumn" ? 0xd8b878 : 0xffffff);
     // Clothing follows the same season decision as trees and light.
     // Skin, hair and identity stay put; coats, scarves, shorts and colors
     // change, and the stored appearance changes with them so a fallen
@@ -22798,60 +24180,61 @@ export function createGame(
       });
       for(const m of pedPartMeshes) if(m.instanceColor)m.instanceColor.needsUpdate=true;
     }
-    const species=(t:{x:number;z:number})=>seeded(Math.round(t.x*3+t.z*7));
     if (theme === "spring") {
-      addInstanced(new THREE.SphereGeometry(1, 10, 8), trees.flatMap((t, i) => [0, 1, 2].map((k) => ({
-        x: t.x + Math.cos(i + k * 2.1) * 1.15, y: Math.min(t.h - 0.6, 7) + (k - 1) * 0.55, z: t.z + Math.sin(i + k * 2.1) * 1.15,
-        s: 1.15, color: (species(t)<0.30?[0xe8b7c8,0xf2d7df,0xd98aa8]:species(t)<0.45?[0xf2eee4,0xe4d6c2,0xd8e2c8]:[0x7aa85c,0x9ab86a,0x5a7f46,0xb8c47a])[(i+k)%4] as number, flat: 0.78,
-      }))));
-      addInstanced(new THREE.SphereGeometry(0.32, 8, 6), lamps.flatMap((l, i) => [0, 1, 2, 3].map((k) => ({
-        x: l.x + Math.cos(k * 1.7 + i) * 0.55, y: 0.42, z: l.z + Math.sin(k * 1.7 + i) * 0.55,
-        s: 1, color: [0xc45a7a, 0xf2b705, 0xffffff, 0x7a4a9a][(i + k) % 4] as number,
-      }))));
+      // Blossom lives in the leaf painting; the ground gets the petals.
+      addPatches(trees.flatMap((t, i) => [0, 1].map((k) => ({
+        x: t.x + (seeded(i * 3 + k) - 0.5) * 4, z: t.z + (seeded(i * 5 + k) - 0.5) * 4,
+        s: 2.2 + seeded(i + k) * 2, rot: seeded(i * 7 + k) * 6.28,
+      }))), 0xe6c8d2, 0.5);
     } else if (theme === "summer") {
-      addInstanced(new THREE.SphereGeometry(1,10,8), trees.flatMap((t,i)=>[0,1,2,3].map(k=>({
-        x:t.x+Math.cos(i*1.4+k*1.7)*1.2,y:Math.min(t.h-0.5,7.2)+(k%2)*0.65,z:t.z+Math.sin(i*1.4+k*1.7)*1.2,
-        s:1.25+species(t)*0.35,color:[0x2f5a2e,0x3d6a34,0x4a7c2f,0x5f7f3a,0x245a34][Math.floor(species(t)*5+k)%5] as number,flat:0.82}))));
       addInstanced(new THREE.ConeGeometry(1.45,0.55,12), lamps.filter((_,i)=>i%3===0).map((l,i)=>({x:l.x+2.2,y:2.55,z:l.z+0.8,s:1,color:[0xc43a32,0xf2eee4,0x31556b,0xf2b705][i%4] as number})));
+      addInstanced(new THREE.CylinderGeometry(0.03,0.03,2.5,6), lamps.filter((_,i)=>i%3===0).map((l)=>({x:l.x+2.2,y:1.3,z:l.z+0.8,s:1,color:0x3a3f46})));
       addInstanced(new THREE.BoxGeometry(0.75, 1.5, 0.08), lamps.map((l, i) => ({
         x: l.x, y: 5.6, z: l.z, s: 1, color: [0x2b6cb0, 0xf2b705, 0x2f855a, 0xc43a32][i % 4] as number,
       })));
-      addInstanced(new THREE.SphereGeometry(0.42, 9, 7), lamps.map((l, i) => ({
-        x: l.x + 0.7, y: 0.5, z: l.z, s: 1, color: i % 2 ? 0x3d6a34 : 0xc45a7a, flat: 0.75,
-      })));
     } else if (theme === "autumn") {
-      addInstanced(new THREE.SphereGeometry(1, 10, 8), trees.flatMap((t, i) => [0, 1, 2, 3].map((k) => ({
-        x: t.x + Math.cos(i * 1.3 + k * 1.7) * 1.25, y: Math.min(t.h - 0.7, 7) + (k % 2) * 0.7, z: t.z + Math.sin(i * 1.3 + k * 1.7) * 1.25,
-        s: species(t)>0.88?0.55:1.2, color: (species(t)<0.28?[0xa53a22,0xc43a32,0x7a2a22]:species(t)<0.58?[0xc45a1e,0xd98a22,0xb06a2c]:species(t)<0.82?[0xe0b13a,0xc9a45c,0x9a8a3a]:[0x6b4a2c,0x5a4634,0x7a5c42])[(i+k)%3] as number, flat: 0.8,
-      }))));
       addPatches(trees.flatMap((t, i) => [0, 1, 2].map((k) => ({
         x: t.x + (seeded(i * 3 + k) - 0.5) * 5, z: t.z + (seeded(i * 5 + k) - 0.5) * 5,
         s: 3.2 + seeded(i + k) * 3, rot: seeded(i * 7 + k) * 6.28,
       }))), 0xb06a2c, 0.9);
-      addInstanced(new THREE.SphereGeometry(0.28,10,8), lamps.filter((_,i)=>i%2===0).flatMap((l)=>[0,1,2].map(k=>({x:l.x+0.8+k*0.42,y:0.55,z:l.z+0.5+(k%2)*0.3,s:0.8+k*0.18,color:k===2?0xe4d6c2:0xd96a1e,flat:0.82}))));
-      addInstanced(new THREE.BoxGeometry(0.9,0.45,0.55), lamps.filter((_,i)=>i%4===0).map(l=>({x:l.x+1.2,y:0.55,z:l.z-0.5,s:1,color:0xc9a45c})));
+      addInstanced(new THREE.SphereGeometry(0.28,10,8), lamps.filter((_,i)=>i%2===0).flatMap((l)=>[0,1,2].map(k=>({x:l.x+0.8+k*0.42,y:0.3,z:l.z+0.5+(k%2)*0.3,s:0.8+k*0.18,color:k===2?0xe4d6c2:0xd96a1e,flat:0.82}))));
+      addInstanced(new THREE.BoxGeometry(0.9,0.45,0.55), lamps.filter((_,i)=>i%4===0).map(l=>({x:l.x+1.2,y:0.3,z:l.z-0.5,s:1,color:0xc9a45c})));
     } else {
-      // Bare winter structure over the base canopy: dark branch fans,
-      // a few evergreens keeping their green, no summer leaves invented.
-      addInstanced(new THREE.ConeGeometry(1.25,3.6,7), trees.map(t=>({x:t.x,y:Math.min(t.h-0.6,7),z:t.z,s:species(t)<0.16?1:0.82,color:species(t)<0.16?0x1d4030:0x4a3d34,flat:1})));
+      // Winter structure is the tree itself: twig-heavy cards, real
+      // branches, a brown-dark core. The brown cones that used to
+      // stand in for bare crowns are gone.
       // Snow only when the season state says snow: drifts with eaten
-      // edges under trees and along curbs, small domes through the canopy
-      // instead of one cap, and a layer on hydrants, baskets and shelters.
+      // edges under trees and along curbs, lying on the sampled
+      // ground, and a thin cap on hydrants and baskets. No white
+      // domes in the canopy — snow on a bare tree is a line on the
+      // branches, not a bubble.
       if (state.groundSnow) {
         addPatches([...trees, ...lamps].flatMap((t, i) => [0, 1, 2].map((k) => ({
           x: t.x + (seeded(i * 11 + k * 3) - 0.5) * 7, z: t.z + (seeded(i * 13 + k * 5) - 0.5) * 7,
           s: 4.5 + seeded(i * 7 + k) * 5, rot: seeded(i * 17 + k) * 6.28,
         }))), 0xffffff);
-        addInstanced(new THREE.SphereGeometry(1, 10, 8), trees.flatMap((t, i) => [0, 1, 2, 3, 4].map((k) => ({
-          x: t.x + Math.cos(i * 1.7 + k * 1.35) * (0.5 + (k % 3) * 0.55),
-          y: Math.min(t.h - 0.4, 7.4) - (k % 3) * 0.55,
-          z: t.z + Math.sin(i * 1.7 + k * 1.35) * (0.5 + (k % 3) * 0.55),
-          s: 0.72 + seeded(i + k) * 0.5, color: 0xf2f5f8, flat: 0.32,
-        }))), 0.65);
-        addInstanced(new THREE.SphereGeometry(1, 10, 7), [
-          ...ledges.map((q) => ({ x: q.x, y: q.y + 0.05, z: q.z, s: q.s, color: 0xf2f5f8, flat: 0.18 })),
-          ...lamps.map((q) => ({ x: q.x, y: 5.05, z: q.z, s: 0.55, color: 0xf2f5f8, flat: 0.25 })),
-        ], 0.65);
+        // Caps sized by their prop and attached to it (weatherMotion.ts): a small dome on a hydrant, snow over the basket's bag,
+        // a slab on the shelter roof. One instanced mesh per kind, so
+        // winter costs three draws, not ninety.
+        const snowMat = new THREE.MeshStandardMaterial({ color: 0xf2f5f8, roughness: 0.65 });
+        for (const kind of ["hydrant", "trash", "bus_stop"]) {
+          const spec = snowCapSpec(kind);
+          const props = capped.filter((q) => q.kind === kind)
+            .slice(0, kind === "bus_stop" ? 24 : 90);
+          if (!spec || !props.length) continue;
+          const geo = spec.shape === "slab"
+            ? new THREE.BoxGeometry(...spec.size)
+            : roughen(new THREE.SphereGeometry(1, 12, 8), 0.07, 7);
+          const mesh = new THREE.InstancedMesh(geo, snowMat, props.length);
+          mesh.frustumCulled = false;
+          mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+          seasonGroup?.add(mesh);
+          seasonCaps.push({ mesh, props, local: new THREE.Matrix4().compose(
+            new THREE.Vector3(0, spec.y, 0), new THREE.Quaternion(),
+            spec.shape === "slab" ? new THREE.Vector3(1, 1, 1)
+              : new THREE.Vector3(spec.radius, spec.radius * spec.squash, spec.radius)) });
+        }
+        poseSeasonCaps();
       }
       if (theme === "holiday") {
         // Each wreath is a child of its lamp's transform, lights and bow
@@ -22895,7 +24278,7 @@ export function createGame(
         const geo = new THREE.BufferGeometry();
         geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pts), 3));
         geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(colors), 3));
-        const lights = new THREE.Points(geo, new THREE.PointsMaterial({ size: 0.18, vertexColors: true }));
+        const lights = new THREE.Points(geo, new THREE.PointsMaterial({ size: 0.22, vertexColors: true, map: softCircleTexture(), transparent: true, depthWrite: false }));
         lights.frustumCulled = false;
         seasonGroup.add(lights);
       }
@@ -23000,7 +24383,7 @@ export function createGame(
       label: dest.label, from, x: dest.x, z: dest.z,
       seconds: dist / 7 + 75, pay: Math.round(14 + dist / 45),
     };
-    say(`Delivery from ${from} to ${dest.label} · $${deliveryState.pay}, +$10 if you beat the clock. Follow the blue beacon.`, 6);
+    say(`Picked up at ${from} · +$10 if you beat the clock. Blue beacon.`, 3.5);
     audio.chirp();
   };
   const updateDelivery = (dt: number) => {
@@ -23087,20 +24470,23 @@ export function createGame(
     } else {
       const vendor = allVendors().map((v) => ({ v, d: Math.hypot(v.x - pos.x, v.z - pos.z) }))
         .filter((q) => q.d < 220).sort((a, b) => a.d - b.d)[0];
-      let shop: { name: string; x: number; z: number; d: number } | null = null;
+      let shop: { name: string; x: number; z: number; d: number; what: string } | null = null;
       for (const tile of tilesNear(pos.x, pos.z, 320)) for (const q of tile.places) {
         if (ENTERABLE_EXCLUDE.has(q.place.kind) || isInformationBoard(q.place) || /^citi ?bike\b/i.test(q.place.name)) continue;
-        const service = placeService(q.place.kind, q.place.name);
-        if (!poiItem(q.place.name, q.place.kind) && !(service && service.price > 0)) continue;
+        // Earn means paid, and only where the work is real: never a
+        // delivery out of a temple or a shift at an ATM.
+        const work = venueWork(q.place.kind, q.place.name);
+        if (!work.delivery && !work.shift?.paid) continue;
         const d = Math.hypot(q.x - pos.x, q.z - pos.z);
-        if (d < 340 && (!shop || d < shop.d)) shop = { name: q.place.name, x: q.x, z: q.z, d };
+        if (d < 340 && (!shop || d < shop.d)) shop = { name: q.place.name, x: q.x, z: q.z, d,
+          what: work.delivery && work.shift?.paid ? "Shift or delivery" : work.delivery ? "Delivery run" : work.shift?.label ?? "Work" };
       }
       const taxi = trafficCars.filter((c) => c.route && c.taxi)
         .map((c) => ({ c, d: Math.hypot(c.x - pos.x, c.z - pos.z) })).filter((q) => q.d < 180)
         .sort((a, b) => a.d - b.d)[0];
       const options = [
         vendor ? { label: `Work the ${vendor.v.label}`, d: vendor.d, x: vendor.v.x, z: vendor.v.z } : null,
-        shop ? { label: `Shift or delivery at ${shop.name}`, d: shop.d, x: shop.x, z: shop.z } : null,
+        shop ? { label: `${shop.what} at ${shop.name}`, d: shop.d, x: shop.x, z: shop.z } : null,
         taxi && !driving ? { label: "Taxi — get in, fares pay", d: taxi.d + 25, x: taxi.c.x, z: taxi.c.z } : null,
       ].filter((q): q is NonNullable<typeof q> => !!q).sort((a, b) => a.d - b.d);
       const best = options[0];
@@ -23136,23 +24522,17 @@ export function createGame(
     if (!dest) { say("No landmark in dash range — busk here, or work a cart or store shift.", 4.5); return; }
     const dist = Math.hypot(dest.x - pos.x, dest.z - pos.z);
     deliveryState = { label: dest.name, from: "Landmark dash", x: dest.x, z: dest.z, seconds: dist / 6 + 70, pay: Math.round(12 + dist / 38) };
-    say(`Landmark dash to ${dest.name} · $${deliveryState.pay}, +$10 if you beat the clock. Follow the blue beacon.`, 6);
+    say("Landmark dash · +$10 if you beat the clock. Blue beacon.", 3.5);
     audio.chirp();
   };
   const updateFare = (dt: number) => {
     nearMissCooldown = Math.max(0, nearMissCooldown - dt);
     if (!driving?.taxi) {
-      if (fareState) {
-        fareState.seconds -= dt;
-        fareBeacon.visible = !interiorState && !transitState;
-        fareBeacon.position.set(fareState.x, surfaceAt(fareState.x, fareState.z, 0)?.y ?? 0, fareState.z);
-        if (fareState.seconds <= 0) {
-          say(fareState.phase === "pickup" ? "Taxi fare failed — they took the subway." : "Taxi fare failed — the passenger got out and walked.", 4.5);
-          clearFare();
-          oppCache = { t: -9, x: 0, z: 0, value: null, target: null };
-          emitProgress();
-        }
-      } else fareBeacon.visible = false;
+      // Out of the cab, out of the fare — the banner ×'s own
+      // cancellation, message and all, whichever door the player
+      // left by (stabilize.ts). No FARE pill timing a pedestrian.
+      if (fareEndsWithoutTaxi({ inTaxi: false, hasFare: !!fareState })) cancelMission();
+      fareBeacon.visible = false;
       return;
     }
     if (!fareState) {
@@ -23171,7 +24551,11 @@ export function createGame(
         seconds: 75, passenger, collisions: 0, nearMisses: 0, total: 0,
         startX: pos.x, startZ: pos.z, waitedS: 0,
       };
-      say(`Fare waiting at ${pick.place.name}`, 4);
+      // No toast: the FARE pill appears with the name, arrow,
+      // distance and clock, and a second box saying the name again
+      // was the double UI in the 2026-12-21 screenshot. The chirp
+      // is the announcement; toasts are for what the pill lacks.
+
       audio.chirp();
     }
     const fare = fareState;
@@ -23224,7 +24608,7 @@ export function createGame(
       fare.total = Math.hypot(dest.x - pos.x, dest.z - pos.z);
       fare.seconds = fare.total / 13 + 48;
       fare.passenger.visible = false;
-      say(`“${dest.name}, and step on it.”`, 4.5);
+      say("“Step on it.”", 2.2); // the pill already renamed itself to the destination
       audio.cash();
     } else if (fare.phase === "dropoff" && d < 18 && speedNow < 4.5) {
       const timeBonus = Math.round(fare.seconds * 8);
@@ -23340,7 +24724,7 @@ export function createGame(
     if (hours.state === "closed" && !force) {
       if (gameplayTime > closedNoticeAt) {
         closedNoticeAt = gameplayTime + 4;
-        say(`${place.name} is closed at this time (${hours.raw}). Change Day/Dusk/Live, or force the shutter and take the consequences.`, 4.5);
+        say(`${place.name} is closed at this time${hours.raw ? ` (${hours.raw})` : ""}. Change Day/Dusk/Live, or force the shutter and take the consequences.`, 4.5, { x, z });
       }
       interiorCooldown = gameplayTime + 0.7;
       return false;
@@ -23530,7 +24914,7 @@ export function createGame(
     memoryTimer = 0.8;
     // Somebody you punched does not share a sidewalk with you again.
     for (const ped of peds.slice(0, pedLimit)) {
-      if ((ped.downT ?? 0) > 0 || (ped.hostileT ?? 0) > 0 || (ped.fleeT ?? 0) > 0 || ped.cross) continue;
+      if (!ped.route || (ped.downT ?? 0) > 0 || (ped.hostileT ?? 0) > 0 || (ped.fleeT ?? 0) > 0 || ped.cross) continue;
       const entry = memoryOf(pedMemoryKey(ped));
       if (!entry || entry.affinity > -3) continue;
       const d = Math.hypot(ped.rx - pos.x, ped.rz - pos.z);
@@ -23623,6 +25007,10 @@ export function createGame(
   interface StreetClosure { x: number; z: number; name: string; full: boolean; nx: number; nz: number; width: number }
   let streetClosures: StreetClosure[] = [];
   let eventColliders: {x:number;z:number;r:number}[] = [];
+  // The people inside a permitted closure are people, not dressing:
+  // the barricades were solid to a bumper and the crowd behind them
+  // was not. Same body and update as the fair crowd.
+  let eventPeople: typeof fairPeople = [];
   let eventGroup: THREE.Group | null = null;
   let eventCenter = { x: 1e9, z: 1e9 };
   let eventKey = "";
@@ -23646,7 +25034,7 @@ export function createGame(
     if (key === eventKey && Math.hypot(pos.x - eventCenter.x, pos.z - eventCenter.z) < 130) return;
     eventKey = key; eventCenter = { x: pos.x, z: pos.z };
     if (eventGroup) { disposeGroup(eventGroup); eventGroup = null; }
-    streetClosures = []; eventColliders = []; eventCones = [];
+    streetClosures = []; eventColliders = []; eventCones = []; eventPeople = [];
     if (!liveCity?.events.length) return;
     const now = nyClock().now;
     const segments: Segment[] = [];
@@ -23723,6 +25111,8 @@ export function createGame(
           person.position.set(best.x + dx * along + nx * off, y, best.z + dz * along + nz * off);
           person.rotation.y = Math.atan2(dx, dz) + (i % 2 ? 0.5 : -0.5);
           group.add(person);
+          eventPeople.push({ g: person, x: person.position.x, z: person.position.z, y,
+            health: 90, downT: 0, fleeT: 0, dx: 0, dz: 0, phase: i * 1.37 + placed, hitT: 0 });
         }
         // Bunting over the closed block, because New York does that.
         for (const along of [-12, 0, 12]) {
@@ -23816,7 +25206,7 @@ export function createGame(
       then: { label: dest.label, x: dest.x, z: dest.z, seconds: dist / 8.5 + 55 },
       elapsed: 0,
     };
-    say(`Pizza run — pick up at ${shop.name}, then ${dest.label} before it goes cold. $${deliveryState.pay} plus the tip if you're fast. Blue beacon.`, 6.5);
+    say(`Pizza run — then ${dest.label} before it goes cold, tip if you're fast.`, 4);
     audio.chirp();
   };
   const startGhostRace = () => {
@@ -23862,8 +25252,8 @@ export function createGame(
       scene.add(ghostFigure);
     }
     say(ghost
-      ? `Ghost race to ${dest.label} — your best is ${Math.round(ghost.seconds)} seconds, and there you go. Beat yourself.`
-      : `Ghost race to ${dest.label} — first run sets the ghost. Every run after, you race you.`, 6);
+      ? `Ghost race — your best is ${Math.round(ghost.seconds)} seconds, and there you go. Beat yourself.`
+      : "Ghost race — first run sets the ghost. Every run after, you race you.", 4);
     audio.chirp();
   };
   const startBusRace = () => {
@@ -23885,7 +25275,7 @@ export function createGame(
       bus, busStopDist: bus.path.stopDists[stopIndex] ?? Infinity, elapsed: 0,
     };
     const alert = alertForRoute("bus", bus.route.id, bus.route.name);
-    say(`Beat the ${bus.route.name} to ${stop.name} — it has traffic and stops, you have legs${alert ? `. The MTA says: ${alert.headline}` : ""}. Blue beacon.`, 7);
+    say(`Beat the ${bus.route.name} — it has traffic and stops, you have legs${alert ? `. The MTA says: ${alert.headline}` : ""}.`, alert ? 6 : 3.5);
     audio.chirp();
   };
   /** Per-frame race life: the ghost runs its old line, the bus is watched,
@@ -24665,7 +26055,7 @@ export function createGame(
   const dressHomeRoom = (g: THREE.Group, w: number, d: number, h: number,
     floor: HomeFloorKind, floorVariant: number, wall: HomeWallKind, wallVariant: number,
     accent?: { kind: HomeWallKind; variant: number; side: -1 | 1 }) => {
-    texPlane(g, homeFloorTexture(floor, floorVariant), w - 0.3, d - 0.3, 0, 0.165, 0, 0, -Math.PI / 2,
+    texPlane(g, homeFloorTexture(floor, floorVariant), w - 0.3, d - 0.3, 0, INTERIOR_FLOOR.finish, 0, 0, -Math.PI / 2,
       floor === "carpet" || floor === "hex" ? 3.2 : 4.6);
     const wallTex = homeWallTexture(wall, wallVariant);
     const repeats = (span: number): [number, number] => [Math.max(1, span / 4.4), wall === "wainscot" ? 1 : Math.max(0.7, h / 3.2)];
@@ -24779,7 +26169,7 @@ export function createGame(
       tenement ? "tile" : grand ? "wainscot" : home.typology === "loft" ? "brick" : fin.wall,
       fin.wallVariant);
     if (grand || home.typology === "tower") {
-      texPlane(g, homeRugTexture(fin.rugVariant), Math.min(7.5, w - 4), 4.6, 0, 0.185, 0.6, 0, -Math.PI / 2);
+      texPlane(g, homeRugTexture(fin.rugVariant), Math.min(7.5, w - 4), 4.6, 0, INTERIOR_FLOOR.inlay, 0.6, 0, -Math.PI / 2);
     }
     const obstacles: InteriorState["obstacles"] = [];
     // The record, on the wall where a directory would be.
@@ -24957,7 +26347,7 @@ export function createGame(
     // A woven runner down the hall where the building type has one,
     // doors with real numbers on them.
     if (!tenement && home.typology !== "loft") {
-      texPlane(g, homeRugTexture(fin.rugVariant), w - 2.4, 2.3, 0, 0.185, 0, 0, -Math.PI / 2, [3, 1]);
+      texPlane(g, homeRugTexture(fin.rugVariant), w - 2.4, 2.3, 0, INTERIOR_FLOOR.inlay, 0, 0, -Math.PI / 2, [3, 1]);
     }
     for (let i = 0; i < Math.min(4, Math.floor(w / 5)); i++) {
       const x = -w / 2 + 3 + i * 5.2;
@@ -25202,11 +26592,11 @@ export function createGame(
         new THREE.MeshBasicMaterial({ color: 0xfff0d0 }));
       lamp.position.set(nx, 0.95, nz); g.add(lamp);
       texPlane(g, homeRugTexture((fin.rugVariant + 3 + i) % 8), across ? 3.2 : 2.7, across ? 2.7 : 3.2,
-        x, 0.18, z + (across ? 0.4 : 0.5), 0, -Math.PI / 2);
+        x, INTERIOR_FLOOR.inlay, z + (across ? 0.4 : 0.5), 0, -Math.PI / 2);
     };
     const bathAt = (side: number, z: number) => {
       const x = side * (w / 2 - 1.55);
-      texPlane(g, homeTileTexture(fin.tileVariant), 2.9, 3.4, x, 0.185, z, 0, -Math.PI / 2, 1.4);
+      texPlane(g, homeTileTexture(fin.tileVariant), 2.9, 3.4, x, INTERIOR_FLOOR.carpet, z, 0, -Math.PI / 2, 1.4);
       solid(x, z - 1.05, 0.32, 2.6, 0.62, 1.05, 0xf2f4f6);
       tBox(g, x, 0.6, z - 1.05, 2.35, 0.1, 0.85, 0xcfe0ea);
       texPlane(g, homeTileTexture(fin.tileVariant), 2.9, 2.2, side * (w / 2 - 0.3), 1.35, z - 1.05,
@@ -25289,7 +26679,7 @@ export function createGame(
     const livingAt = (x: number, z: number, facing: 1 | -1) => {
       // Sofa, woven rug, and what this home faces: a screen, a fireplace
       // wall, or the windows. Sectional, pair of chairs, or one good sofa.
-      texPlane(g, homeRugTexture(fin.rugVariant), 4.8, 3.6, x, 0.185, z, 0, -Math.PI / 2);
+      texPlane(g, homeRugTexture(fin.rugVariant), 4.8, 3.6, x, INTERIOR_FLOOR.inlay, z, 0, -Math.PI / 2);
       const sofaZ = z - facing * 1.25;
       solid(x, sofaZ, 0.45, 2.7, 0.62, 1.05, fin.sofa);
       tBox(g, x, 0.82, sofaZ - facing * 0.42, 2.7, 0.8, 0.26, fin.sofa);
@@ -25390,7 +26780,7 @@ export function createGame(
       bedAt(-w / 4, -d / 2 + 1.9, 0);
       deskAt(w / 4, -d / 2 + 1.2);
       living = [0, 0.6];
-      texPlane(g, homeRugTexture(fin.rugVariant), 3.4, 2.8, 0, 0.185, 0.6, 0, -Math.PI / 2);
+      texPlane(g, homeRugTexture(fin.rugVariant), 3.4, 2.8, 0, INTERIOR_FLOOR.inlay, 0.6, 0, -Math.PI / 2);
       solid(-w / 4, 0.8, 0.44, 1.5, 0.66, 0.95, fin.sofa);
       tBox(g, -w / 4, 0.8, 1.25, 1.5, 0.75, 0.2, fin.sofa);
       solid(w / 2 - 0.6, d / 2 - 2.2, 0.48, 0.74, 0.95, 2.4, fin.cabinet);
@@ -25855,7 +27245,8 @@ export function createGame(
       if (pile && pile.p.cleanupT <= 0) {
         if (!title || pile.dist < 2.8) {
           title = "Dog poop";
-          detail = pile.p.stepped ? "Already stepped in. Yours, probably"
+          detail = pile.p.tirePasses ? "A tire found it first — flat, smeared, and still poop"
+            : pile.p.stepped ? "Already stepped in. Yours, probably"
             : pile.p.abandoned ? `${pile.p.dogName === "somebody's dog" ? "Somebody" : `${pile.p.dogName}'s owner`} did not pick this up · -75 points if your shoe finds it`
             : "Fresh evidence";
         }
@@ -25937,8 +27328,8 @@ export function createGame(
         title = shop.place.name;
         const grade = matchedFoodGrade(shop.place);
         detail = hours.state === "closed"
-          ? `CLOSED at this time · ${hours.raw} · change Day/Dusk/Live or force it`
-          : `${kindLabel(resolvedPlaceKind(shop.place))} · ${hours.state === "open" ? `open · ${hours.raw}` : "walk through the door"}${grade ? ` · DOHMH grade ${grade.grade}${grade.score != null ? `, score ${grade.score}` : ""}, inspected ${grade.date}` : ""}`;
+          ? `CLOSED at this time${hours.raw ? ` · ${hours.raw}` : ""} · change Day/Dusk/Live or force it`
+          : `${kindLabel(resolvedPlaceKind(shop.place))} · ${hours.state === "open" ? `open${hours.raw ? ` · ${hours.raw}` : ""}` : "walk through the door"}${grade ? ` · DOHMH grade ${grade.grade}${grade.score != null ? `, score ${grade.score}` : ""}, inspected ${grade.date}` : ""}`;
       }
       actions.push(hours.state === "closed"
         ? { id: `breakin:${shop.place.id}`, label: `Force the shutter · break in` }
@@ -25996,7 +27387,7 @@ export function createGame(
       if (near) {
         const dir = ["south", "south-east", "east", "north-east", "north", "north-west", "west", "south-west"][
           Math.round(((Math.atan2(near.d.x - pos.x, near.d.z - pos.z) + Math.PI * 2) % (Math.PI * 2)) / (Math.PI / 4)) % 8];
-        const guide = `${near.d.name} signed entrance ${Math.round(near.dist)} m ${dir}`;
+        const guide = `${near.d.name} — ${near.d.detail.split(" · ")[0]} ${Math.round(near.dist)} m ${dir}`;
         if (!title) { title = near.d.name; detail = `${guide} — walk through the doors`; }
         else if (!detail.includes(near.d.name)) detail = detail ? `${detail} · ${guide}` : guide;
       }
@@ -26213,6 +27604,71 @@ export function createGame(
     syncInteriorPlayer();
     say(`The kitchen at ${parent.name}. “Behind! Hot! — who are you?”`, 4);
   };
+  /** Put the body where the action happens and play it. Seated actions
+   * take a real seat in the room — the pew, the stacks chair, the
+   * lobby couch, the salon chair; counter work faces the counter;
+   * talking faces a person; training takes the floor. No seat in the
+   * room means looking, never sitting on air. */
+  const stageVisibleAction = (s: InteriorState, want: VisibleAction) => {
+    const faceLocal = (fx: number, fz: number) => {
+      facing = Math.atan2(fx * Math.cos(s.rot) + fz * Math.sin(s.rot),
+        -fx * Math.sin(s.rot) + fz * Math.cos(s.rot));
+    };
+    let kind = want;
+    if (SEATED_ACTIONS.has(kind)) {
+      const seats = chaosOf(s.group).seats.filter((q) => !q.prop?.taken);
+      const prefer = kind === "quiet" ? /pew/ : kind === "rest" ? /couch|booth/ : /chair|pew|couch|booth|bench/;
+      const seat = [...seats].sort((a, b) =>
+        (prefer.test(b.label) ? 6 : 0) - (prefer.test(a.label) ? 6 : 0) +
+        Math.hypot(a.u - s.u, a.v - s.v) - Math.hypot(b.u - s.u, b.v - s.v))[0];
+      if (seat) {
+        s.u = seat.u; s.v = seat.v;
+        seatState = { kind: "interior", u: seat.u, v: seat.v, fx: seat.fx, fz: seat.fz, label: seat.label };
+        handholdState = null; faceLocal(seat.fx, seat.fz);
+        camYaw = facing + Math.PI; viewYaw = camYaw;
+      } else kind = "look";
+    } else if (kind === "talk") {
+      const people = (s.group.userData.people ?? []) as InteriorPerson[];
+      const q = people.filter((x) => x.downT <= 0)
+        .sort((a, b) => Math.hypot(a.obstacle.u - s.u, a.obstacle.v - s.v) -
+          Math.hypot(b.obstacle.u - s.u, b.obstacle.v - s.v))[0];
+      if (q) {
+        const dx = s.u - q.obstacle.u, dz = s.v - q.obstacle.v;
+        const d = Math.hypot(dx, dz) || 1;
+        s.u = THREE.MathUtils.clamp(q.obstacle.u + dx / d * 1.15, -s.w / 2 + 0.7, s.w / 2 - 0.7);
+        s.v = THREE.MathUtils.clamp(q.obstacle.v + dz / d * 1.15, -s.d / 2 + 0.7, s.d / 2 - 0.75);
+        faceLocal(-dx / d, -dz / d);
+        q.g.rotation.y = Math.atan2(dx / d, dz / d); // they turn to you
+      } else { s.u = s.actionU; s.v = s.actionV; faceLocal(0, -1); }
+      seatState = null;
+    } else if (kind === "train" || kind === "play" || kind === "sing") {
+      s.u = 0; s.v = Math.min(1.2, s.d / 2 - 3); seatState = null; faceLocal(0, 1);
+      camYaw = facing + Math.PI; viewYaw = camYaw;
+    } else if (kind === "wash") {
+      s.u = -Math.min(4.4, s.w / 2 - 2.4); s.v = -0.4; seatState = null; faceLocal(-1, 0);
+    } else if (kind === "look" || kind === "browse") {
+      seatState = null; // where you stand is where you look from
+    } else {
+      s.u = s.actionU; s.v = s.actionV; seatState = null; faceLocal(0, -1);
+    }
+    actAnim = { kind, t: ACTION_SECONDS[kind] };
+    syncInteriorPlayer();
+  };
+  /** The street's social verbs, seen happening (2026-12-21: tipping
+   * a performer and petting a dog were bubbles only). Face whoever
+   * it is, step to arm's length when the ground there is real and
+   * clear, and play the gesture; their half — the nod back, the
+   * tail, the lean — is theirs. Movement ends it, like every act. */
+  const socialGesture = (kind: VisibleAction, x: number, z: number, reach = 1.35) => {
+    const dx = pos.x - x, dz = pos.z - z, d = Math.hypot(dx, dz) || 1;
+    if (!interiorState && !driving && d > reach + 0.25) {
+      const nx = x + dx / d * reach, nz = z + dz / d * reach;
+      if (!buildingAt(nx, nz) && validSurface(nx, nz, groundY)) { pos.x = nx; pos.z = nz; }
+    }
+    facing = Math.atan2(x - pos.x, z - pos.z);
+    seatState = null;
+    actAnim = { kind, t: ACTION_SECONDS[kind] };
+  };
   const chaosAction = (id: string): boolean => {
     const s = interiorState;
     if (!s) return false;
@@ -26282,7 +27738,7 @@ export function createGame(
     if (id === "interior:grab-prop" && prop) {
       if (isBulkyItem(prop.item) && Object.keys(progress.inventory).some((k) =>
         isBulkyItem(k) && (progress.inventory[k] ?? 0) > 0)) {
-        say("Your hands are already full — THROW what you are carrying, or USE to set it down.", 4);
+        say(`Your hands are already full — THROW what you are carrying, or ${heldVerb(progress.heldItem, !!(progress.heldItem && ITEMS[progress.heldItem]?.edible))} it first.`, 4);
         return true;
       }
       prop.taken = true; prop.g.visible = false;
@@ -26293,9 +27749,7 @@ export function createGame(
         rememberMe(`place:${s.id}`, s.name, "shopkeeper", -2, `You took the ${prop.label}`);
         addWanted(0.1, `taking things at ${s.name}`);
       }
-      say(ITEMS[prop.item]?.edible
-        ? `${prop.label[0]?.toUpperCase()}${prop.label.slice(1)} back in hand, off the floor. USE eats it, HIT swings it, THROW throws it again.`
-        : `${prop.label[0]?.toUpperCase()}${prop.label.slice(1)} in hand. USE sets it down, HIT swings it, THROW throws it — indoors too.`, 4);
+      say(`${prop.label[0]?.toUpperCase()}${prop.label.slice(1)} in hand. ${heldVerb(prop.item, !!ITEMS[prop.item]?.edible)} ${heldVerbPhrase(heldVerb(prop.item, !!ITEMS[prop.item]?.edible))}, HIT swings it, THROW throws it — indoors too.`, 4);
       emitProgress(); return true;
     }
     if (id === "interior:pull-cloth" && table?.cloth) {
@@ -26410,14 +27864,20 @@ export function createGame(
         actions.push({ id: "interior:service", label: service.price ? `${service.label} $${service.price} · +${service.score} score${service.health ? ` · +${service.health} health` : ""}` : `${service.label} · free` });
       }
     }
-    // Do anything, go anywhere: every enterable place can put you to
-    // work — counter, kitchen, stacks, office, precinct desk, sanctuary
-    // broom — and every one can send you out on a delivery.
+    // Work a venue would actually have (venueWork.ts): deliveries
+    // leave kitchens, shops, pharmacies and docks — never a temple
+    // or a hotel lobby — shifts name the job, and worship offers
+    // the service and the pantry instead of wages.
     actions.unshift(...verticalActions, ...chaosActions(s));
-    actions.push(
-      { id: "interior:shift", label: `Work a shift here · +$${26 + (Math.abs(hashText(s.name)) % 19)}` },
-      { id: "interior:delivery", label: deliveryState ? `Delivering to ${deliveryState.label}` : "Take a delivery run · paid on arrival" },
-    );
+    const work = venueWork(s.kind, s.name);
+    if (work.extra === "service")
+      actions.push({ id: "interior:worship-service", label: "Stay for the service · free" });
+    if (work.shift)
+      actions.push({ id: "interior:shift", label: work.shift.paid
+        ? `${work.shift.label} · +$${26 + (Math.abs(hashText(s.name)) % 19)}`
+        : `${work.shift.label} · volunteer` });
+    if (work.delivery)
+      actions.push({ id: "interior:delivery", label: deliveryState ? `Delivering to ${deliveryState.label}` : "Take a delivery run · paid on arrival" });
     if (deliveryState) actions.push({ id: "mission:cancel", label: "Cancel the delivery run · no pay" });
     return actions;
   };
@@ -26428,17 +27888,19 @@ export function createGame(
     return {
       title: s.name,
       detail: currentCourt()
-        ? `On the court · ${currentCourt()?.label} ${progress.stats[`${currentCourt()?.stat}Points`] ?? 0} points · ${progress.stats[`${currentCourt()?.stat}Makes`] ?? 0}/${progress.stats[`${currentCourt()?.stat}Attempts`] ?? 0} shooting${gardenShot ? " · shot in the air" : " · nearest hoop, three beyond the arc"}`
+        ? `On the court · ${currentCourt()?.label} ${progress.stats[`${currentCourt()?.stat}Points`] ?? 0} points · ${progress.stats[`${currentCourt()?.stat}Makes`] ?? 0}/${progress.stats[`${currentCourt()?.stat}Attempts`] ?? 0} shooting${gardenShot ? " · shot in the air" : " · the hoop you are facing, three beyond the arc"}`
         : actions.length ? s.detail : `${s.detail} · walk to the counter or back out the door`,
       actions, selected: 0,
     };
   };
   const startShot = (ball: THREE.Object3D, fromU: number, fromV: number,
     hoops: { u: number; v: number }[], label: string, stat: string, floor: number,
-    toFacing: (dx: number, dz: number) => number) => {
+    toFacing: (dx: number, dz: number) => number,
+    aim: { x: number; z: number }) => {
     if (gardenShot || !hoops.length) return;
-    const hoop = [...hoops].sort((a, b) =>
-      Math.hypot(a.u - fromU, a.v - fromV) - Math.hypot(b.u - fromU, b.v - fromV))[0] as { u: number; v: number };
+    // The rim in front of the camera, not the nearest one: nearest
+    // sent every shot from past half court behind the player's back.
+    const hoop = pickHoop(hoops, fromU, fromV, aim) as { u: number; v: number };
     const dist = Math.hypot(hoop.u - fromU, hoop.v - fromV);
     const points = dist >= 6.7 ? 3 : 2;
     // Generous close, honest deep: a layup nearly always drops, center
@@ -26464,14 +27926,17 @@ export function createGame(
     if (s && court) {
       const ball = s.group.userData.basketball as THREE.Object3D | undefined;
       if (ball) startShot(ball, s.u, s.v, court.hoops, court.label, court.stat, court.floor,
-        (dx, dz) => Math.atan2(dx * Math.cos(s.rot) + dz * Math.sin(s.rot), -dx * Math.sin(s.rot) + dz * Math.cos(s.rot)));
+        (dx, dz) => Math.atan2(dx * Math.cos(s.rot) + dz * Math.sin(s.rot), -dx * Math.sin(s.rot) + dz * Math.cos(s.rot)),
+        (() => { const a = cameraAim(viewYaw);
+          return { x: a.x * Math.cos(s.rot) - a.z * Math.sin(s.rot),
+                   z: a.x * Math.sin(s.rot) + a.z * Math.cos(s.rot) }; })());
       return;
     }
     const outdoor = nearestOutdoorCourt();
     if (outdoor) {
       outdoorBall.visible = true;
       startShot(outdoorBall, pos.x, pos.z, outdoor.hoops.map((h) => ({ u: h.x, v: h.z })),
-        "Court", "basketball", 0.28, (dx, dz) => Math.atan2(dx, dz));
+        "Court", "basketball", 0.28, (dx, dz) => Math.atan2(dx, dz), cameraAim(viewYaw));
     }
   };
   const updateGardenShot = (dt: number) => {
@@ -26528,7 +27993,7 @@ export function createGame(
       if (q) {
         transitProps.splice(transitProps.indexOf(q), 1); q.parent.remove(q.group);
         giveItem(q.item); pickedUpFood(q.item);
-        say(ITEMS[q.item]?.edible ? `${ITEMS[q.item]?.label} back in hand, off the floor. USE eats it, HIT swings it, THROW throws it again.` : `${ITEMS[q.item]?.label ?? q.item} back in hand.`, 3.6); emitProgress();
+        say(`${ITEMS[q.item]?.label ?? q.item} back in hand. ${heldVerb(q.item, !!ITEMS[q.item]?.edible)} ${heldVerbPhrase(heldVerb(q.item, !!ITEMS[q.item]?.edible))}, HIT swings it, THROW throws it again.`, 3.6); emitProgress();
       }
       return true;
     }
@@ -26612,6 +28077,7 @@ export function createGame(
         const held = heldId ? ITEMS[heldId] : undefined;
         if (!heldId || !held?.edible) { say("Nothing edible in hand — a cart or a deli nearby sells dog happiness.", 4); return true; }
         consumeHeld();
+        socialGesture("pet", d.x, d.z, 1.0); // down at dog height, hand out
         feedDog(d, heldId);
         return true;
       }
@@ -26622,6 +28088,8 @@ export function createGame(
           `“Careful, ${d.name} will lean on you and then you live here now.”`,
           `“${d.name} is friendly. The pigeons have a different lawyer.”`,
         ];
+        socialGesture("talk", owner.rx, owner.rz, 1.5);
+        owner.pauseLook = { x: pos.x, z: pos.z };
         say(`${owner.identity.name}: ${lines[Math.abs(d.seed + Math.floor(gameplayTime / 30)) % lines.length]}`, 5);
         rememberMe(pedMemoryKey(owner), owner.identity.name, "person", 1, `Asked about ${d.name}`, true);
         // The conversation is always there; the points are not a
@@ -26632,6 +28100,7 @@ export function createGame(
         return true;
       }
       d.happyT = 7; d.fleeT = 0;
+      socialGesture("pet", d.x, d.z, 1.0); // crouch, hand working; the dog leans in
       const fresh = gameplayTime > d.petAt;
       d.petAt = gameplayTime + 120;
       if (owner) rememberMe(pedMemoryKey(owner), owner.identity.name, "person", 2, `Petted ${d.name}`, true);
@@ -26648,8 +28117,14 @@ export function createGame(
     }
     if (id === "poop-clean" || id === "poop-callout" || id === "scrape-shoes") {
       if (id === "scrape-shoes") {
-        setCleanliness(100);
-        say("Curb, tree pit, a little shuffle on the asphalt. Shoes clean, lesson kept.", 4);
+        // Seen, not just said: each shoe drags on the curb in turn,
+        // brown smears fade where the sole worked, and the clean
+        // percentage climbs as it happens. The bubble stays.
+        scrapeFrom = cleanliness();
+        scrapeSmearAt = 0;
+        seatState = null;
+        actAnim = { kind: "scrape", t: ACTION_SECONDS.scrape };
+        say("Curb, tree pit, a little shuffle on the asphalt. Scraping them clean…", 4);
         emitProgress(); return true;
       }
       const near = nearestDogPoop(5);
@@ -26672,6 +28147,7 @@ export function createGame(
         }
         emitProgress(); return true;
       }
+      socialGesture("pet", pile.x, pile.z, 0.9); // down with the bag, not a bubble
       removeDogPoop(pile);
       addScore(60, "poopCleaned");
       progress.stats.goodwill = (progress.stats.goodwill ?? 0) + 6;
@@ -26711,10 +28187,12 @@ export function createGame(
         const heldId = progress.heldItem;
         if (!heldId || !catFood(heldId)) { say("Nothing in hand a cat would call food — the deli right here can fix that.", 4); return true; }
         consumeHeld();
+        socialGesture("pet", cat.x, cat.z, 1.0);
         feedCat(cat, heldId);
         return true;
       }
       cat.happyT = 9; audio.meow();
+      socialGesture("pet", cat.x, cat.z, 1.0);
       const fresh = gameplayTime > cat.petAt; cat.petAt = gameplayTime + 180;
       if (fresh) {
         addScore(40, "catsPetted");
@@ -26724,13 +28202,16 @@ export function createGame(
       emitProgress(); return true;
     }
     if (id === "chess-watch" || id === "chess-play") {
+      const board = [...chessSpots].sort((a, b) => Math.hypot(a.x - pos.x, a.z - pos.z) - Math.hypot(b.x - pos.x, b.z - pos.z))[0];
       if (id === "chess-watch") {
+        if (board) socialGesture("look", board.x, board.z, 1.6);
         addScore(20, "chessWatched");
         say("Blitz. Pieces slam, the clock slams harder, a queen goes for a rook and two pawns and nobody blinks. This is a contact sport here.", 5.5);
         emitProgress(); return true;
       }
       if (progress.cash < 5) { say("“Five dollars. The board is free, the lesson isn't.”", 4); return true; }
       progress.cash -= 5; audio.cash();
+      if (board) socialGesture("play", board.x, board.z, 1.1); // pieces and clock, both hands
       const roll = seeded(Math.floor(gameplayTime * 7) + (progress.stats.chessGames ?? 0) * 131);
       progress.stats.chessGames = (progress.stats.chessGames ?? 0) + 1;
       if (roll > 0.78) {
@@ -26767,13 +28248,22 @@ export function createGame(
         a.tz = a.hz + (seeded(a.seed + n + 9) - 0.5) * 2.6;
         a.wait = 7; n++;
       }
+      socialGesture("scatter", pos.x + fx * 3.2, pos.z + fz * 3.2, 99);
       addScore(30, "pigeonsFed");
       say(`${n} pigeons, one ${ITEMS[heldId]?.label}, zero manners. You are the mayor of this plaza now.`, 4.5);
       emitProgress(); return true;
     }
     if (id === "performer-tip") {
       if(progress.cash<5) say("Nothing to drop in the case.",3);
-      else {progress.cash-=5;audio.cash();addScore(60,"buskersTipped");say("Five in the case. The next chorus is yours.",3.5);emitProgress();}
+      else {
+        progress.cash-=5;audio.cash();addScore(60,"buskersTipped");
+        const q=streetPerformers.filter(x=>x.downT<=0&&x.hostileT<=0)
+          .sort((a,b)=>Math.hypot(a.x-pos.x,a.z-pos.z)-Math.hypot(b.x-pos.x,b.z-pos.z))[0];
+        if(q){ socialGesture("tip",q.x,q.z,1.5);
+          q.g.rotation.y=Math.atan2(pos.x-q.x,pos.z-q.z); // they see it land
+          startPersonReaction(q.g,"thanks"); }
+        say("Five in the case. A nod, a hand raised — the next chorus is yours.",3.5);emitProgress();
+      }
       return true;
     }
     if (id === "sax-tip") {
@@ -26781,6 +28271,8 @@ export function createGame(
       else {
         progress.cash -= 5; audio.cash();
         rememberMe("person:the Tuesday sax player", "The Tuesday sax player", "person", 2, "Tipped the case", true);
+        if (saxPerformer) { socialGesture("tip", saxPerformer.x, saxPerformer.z, 1.5);
+          startPersonReaction(saxPerformer.g, "thanks"); }
         addScore(70, "buskersTipped");
         achievement("Tuesdays in the Square");
         say("Five in the case. He nods without missing the phrase — Tuesdays.", 4.5);
@@ -26816,6 +28308,8 @@ export function createGame(
         progress.stats.goodwill = (progress.stats.goodwill ?? 0) + Math.round(goodwill * scale);
         addScore(gained);
         if ((progress.stats.neighborsHelped ?? 0) >= 5) achievement("New York Looks After Its Own");
+        socialGesture("offer", n.x, n.z, 1.3);
+        startPersonReaction(n.person, "thanks");
         say(`${text} +${gained} score · goodwill ${progress.stats.goodwill}.`, 4.5); emitProgress();
       };
       if (what === "food") {
@@ -26949,7 +28443,9 @@ export function createGame(
       return true;
     }
     if (id.startsWith("interior:buy:")) {
+      const had = progress.heldItem;
       buyItem(id.slice(13), s.name, `place:${s.id}`, "shopkeeper");
+      if (progress.heldItem !== had) stageVisibleAction(s, "counter");
       return true;
     }
     if (id === "interior:outfit") {
@@ -26957,6 +28453,7 @@ export function createGame(
       if (progress.cash < 45) { say(`A new outfit is $45 and you have $${progress.cash} — busk, shift, deliver or dash first. Nothing charged.`,5); return true; }
       progress.cash -= 45; audio.cash();
       applyOutfit(s.name);
+      stageVisibleAction(s, "browse"); // racks, mirror, new look on
       say(`${notice ?? "New outfit on"} · -$45 · $${progress.cash} left.`, 5);
       emitProgress(); return true;
     }
@@ -27004,23 +28501,43 @@ export function createGame(
       }
       emitProgress(); return true;
     }
+    if (id === "interior:worship-service") {
+      // Seated with everyone else, the hour kept properly. Score
+      // once per house; the seat is always there.
+      stageVisibleAction(s, "quiet");
+      const fresh = !freeServicesDone.has(`worship:${s.id}`);
+      freeServicesDone.add(`worship:${s.id}`);
+      progress.health = Math.min(100, progress.health + 10);
+      if (fresh) addScore(80, "servicesAttended");
+      say(`The service at ${s.name} — singing, readings, the whole room breathing together, and coffee after if you want it.${fresh ? " +80" : ""}`, 5.5);
+      emitProgress(); return true;
+    }
     if (id === "interior:shift") {
+      const shift = venueWork(s.kind, s.name).shift;
+      if (!shift) return true; // a stale card from another room
       if (gameplayTime < shiftCooldown) {
-        say(`No shift going for another ${Math.ceil(shiftCooldown - gameplayTime)} sec — a delivery or a taxi fare pays meanwhile.`, 4);
+        say(`Nothing going here for another ${Math.ceil(shiftCooldown - gameplayTime)} sec — a delivery from a kitchen or a taxi fare pays meanwhile.`, 4);
       } else {
-        const pay = 26 + (Math.abs(hashText(s.name)) % 19);
+        const pay = shift.paid ? 26 + (Math.abs(hashText(s.name)) % 19) : 0;
         progress.cash += pay;
-        rememberMe(`place:${s.id}`, s.name, "shopkeeper", 2, "Worked a shift", true);
+        rememberMe(`place:${s.id}`, s.name, "shopkeeper", 2, shift.paid ? "Worked a shift" : "Volunteered", true);
         shiftCooldown = gameplayTime + 100;
         progress.health = Math.max(12, progress.health - 4);
         addScore(120, "shifts");
-        say(`Shift done at ${s.name} · +$${pay}. New York runs on this.`, 5);
-        audio.cash();
+        if (!shift.paid) progress.stats.goodwill = (progress.stats.goodwill ?? 0) + 8;
+        stageVisibleAction(s, "work");
+        say(shift.paid
+          ? `${shift.note} · +$${pay} at ${s.name}. New York runs on this.`
+          : `${shift.note} · goodwill ${progress.stats.goodwill}.`, 5);
+        if (shift.paid) audio.cash();
         if ((progress.stats.shifts ?? 0) >= 3) achievement("On the Books");
       }
       emitProgress(); return true;
     }
-    if (id === "interior:delivery") { startDelivery(s.name); return true; }
+    if (id === "interior:delivery") {
+      if (venueWork(s.kind, s.name).delivery) startDelivery(s.name);
+      return true;
+    }
     if (id === "interior:service") {
       const spend = (amount: number) => {
         if (progress.cash < amount) { say("Not enough cash — drive a taxi fare, work a shift in a store, or take a delivery run."); return false; }
@@ -27028,10 +28545,11 @@ export function createGame(
       };
       if (s.kind === "bank" || s.kind === "atm") {
         if (gameplayTime < bankCooldown) say("The bank has seen enough of you for a minute.");
-        else { progress.cash += 60; bankCooldown = gameplayTime + 75; audio.cash(); say(`Withdrew $60 game cash · $${progress.cash} in your pocket.`, 4.5); }
+        else { progress.cash += 60; bankCooldown = gameplayTime + 75; audio.cash(); stageVisibleAction(s, "counter"); say(`Withdrew $60 game cash · $${progress.cash} in your pocket.`, 4.5); }
       } else if (s.kind === "hotel" || s.kind === "hostel") {
         if (spend(35)) {
           progress.health = 100; swimEnergy = 100;
+          stageVisibleAction(s, "rest");
           addScore(40, "rests"); say(`Slept in the city · -$35 · health 100 · energy back.`, 4.5);
         }
       } else if (["theatre", "cinema", "arts_centre", "nightclub"].includes(s.kind)) {
@@ -27043,32 +28561,37 @@ export function createGame(
             facing = s.rot + Math.PI; camYaw = facing + Math.PI; viewYaw = camYaw;
             syncInteriorPlayer();
             say(`Ticket in hand, seat in the house at ${s.name}. House lights down — a game presentation, not tonight's real production · -$25`, 6);
-          } else say(`A night at ${s.name} — game presentation, real address · -$25 · +220 score.`, 5);
+          } else { stageVisibleAction(s, s.kind === "nightclub" ? "sing" : "look"); say(`A night at ${s.name} — game presentation, real address · -$25 · +220 score.`, 5); }
         }
       } else if (["gym", "fitness_centre"].includes(s.kind)) {
-        if (spend(12)) { progress.health = Math.min(100, progress.health + 18); swimEnergy = 100; addScore(120, "training"); say(`Trained · -$12 · +120 score · health ${Math.round(progress.health)}. The street feels smaller.`, 4.5); }
+        if (spend(12)) { progress.health = Math.min(100, progress.health + 18); swimEnergy = 100; stageVisibleAction(s, "train"); addScore(120, "training"); say(`Trained · -$12 · +120 score · health ${Math.round(progress.health)}. The street feels smaller.`, 4.5); }
       } else if (["library", "museum", "gallery", "school", "college", "university"].includes(s.kind)) {
+        stageVisibleAction(s, serviceStaging(s.kind, s.kind === "library" ? "Read in the stacks" : s.kind === "museum" || s.kind === "gallery" ? "Look at the work" : "Learn something"));
         addScore(140, "learning"); achievement("Real Places, Real Things"); say(`${s.name} taught you something about New York · +140 score.`, 4.5);
       } else if (["pharmacy", "chemist", "hospital", "clinic", "doctors"].includes(s.kind)) {
-        if (spend(18)) { progress.health = Math.min(100, progress.health + 55); say(`Patched up · -$18 · health ${Math.round(progress.health)}.`, 4.5); }
+        if (spend(18)) { progress.health = Math.min(100, progress.health + 55); stageVisibleAction(s, s.kind === "pharmacy" || s.kind === "chemist" ? "counter" : "treat"); say(`Patched up · -$18 · health ${Math.round(progress.health)}.`, 4.5); }
       } else if (s.kind === "grand-central") {
-        addScore(90, "landmarksInside"); say("Celestial ceiling, clock, ramps — Grand Central doing its job.");
+        stageVisibleAction(s, "look"); addScore(90, "landmarksInside"); say("Celestial ceiling, clock, ramps — Grand Central doing its job.");
       } else if (s.kind === "penn") {
-        addScore(60, "landmarksInside"); say("Simulated departures. The real railroad is still out there.");
+        stageVisibleAction(s, "look"); addScore(60, "landmarksInside"); say("Simulated departures. The real railroad is still out there.");
       } else if (s.kind === "msg") {
-        addScore(90, "landmarksInside"); say("The Garden bowl, presented as a game — not tonight's event.");
+        stageVisibleAction(s, "look"); addScore(90, "landmarksInside"); say("The Garden bowl, presented as a game — not tonight's event.");
       } else if (s.kind === "empire") {
-        addScore(90, "landmarksInside"); say("350 Fifth Avenue — marble, brass elevator banks and the observatory desks, presented as a game lobby.");
+        stageVisibleAction(s, "look"); addScore(90, "landmarksInside"); say("350 Fifth Avenue — marble, brass elevator banks and the observatory desks, presented as a game lobby.");
       } else if (s.kind === "amnh" || s.kind === "hayden") {
-        addScore(120, "landmarksInside"); say(s.kind === "hayden" ? "The sphere, the seats and the stars — a game presentation of the Hayden Planetarium." : "The memorial hall and its sauropod — a game presentation of the museum.");
+        stageVisibleAction(s, s.kind === "hayden" ? "rest" : "look"); addScore(120, "landmarksInside"); say(s.kind === "hayden" ? "The sphere, the seats and the stars — a game presentation of the Hayden Planetarium." : "The memorial hall and its sauropod — a game presentation of the museum.");
       } else {
         const service = placeService(s.kind, s.name);
         if (!service) {
           say(`Nothing to buy or book at ${s.name} — look around, or head back out.`, 4);
         } else if (!service.price && freeServicesDone.has(`${s.name}|${s.kind}`)) {
-          say(`${service.note}. (Already counted — no score for standing here twice.)`, 4);
+          // No score twice, but the thing still happens: the pew is
+          // still there to sit in.
+          stageVisibleAction(s, serviceStaging(s.kind, service.label));
+          say(`${service.note}. (Already counted — no score twice, but it is still yours to do.)`, 4);
         } else if (!service.price || spend(service.price)) {
           if (!service.price) freeServicesDone.add(`${s.name}|${s.kind}`);
+          stageVisibleAction(s, serviceStaging(s.kind, service.label));
           addScore(service.score, "services");
           progress.health = Math.min(100, progress.health + service.health);
           if (service.price) audio.cash();
@@ -27422,7 +28945,7 @@ export function createGame(
   };
   const updateGameplay = (dt: number) => {
     gameplayTime += dt;
-    noticeT -= dt; if (noticeT <= 0) notice = null;
+    noticeT -= dt; if (noticeT <= 0) { notice = null; noticeAt = null; }
     if (downState) {
       downState.t += dt; setbackT = Math.max(setbackT, 0.5);
       // finishSquareOne keeps the down beat alive through its
@@ -27432,6 +28955,29 @@ export function createGame(
     playerHurtCooldown -= dt; impactCooldown -= dt; playerHurtT = Math.max(0, playerHurtT - dt);
     if (attackAnim) { attackAnim.t -= dt; if (attackAnim.t <= 0) attackAnim = null; }
     eatT = Math.max(0, eatT - dt);
+    if (actAnim?.kind === "scrape") {
+      const u = THREE.MathUtils.clamp(1 - actAnim.t / ACTION_SECONDS.scrape, 0, 1);
+      setCleanliness(scrapeFrom + (100 - scrapeFrom) * u);
+      // The evidence comes off on the ground and fades there.
+      if (gameplayTime >= scrapeSmearAt && !interiorState && !transitState) {
+        scrapeSmearAt = gameplayTime + 0.42;
+        const side = Math.floor(u * 4) % 2 ? 1 : -1;
+        const smear = new THREE.Group();
+        const blob = new THREE.Mesh(new THREE.SphereGeometry(0.11, 9, 6),
+          new THREE.MeshStandardMaterial({ color: 0x4a3220, roughness: 1, transparent: true, opacity: 0.7 }));
+        blob.scale.set(0.75, 0.08, 1.7); smear.add(blob);
+        smear.position.set(
+          pos.x + Math.sin(facing) * 0.42 + Math.cos(facing) * 0.15 * side,
+          groundY + 0.02,
+          pos.z + Math.cos(facing) * 0.42 - Math.sin(facing) * 0.15 * side);
+        smear.rotation.y = facing;
+        scene.add(smear);
+        dirtyPrints.push({ g: smear, t: 3.6 });
+        while (dirtyPrints.length > 60) { const old = dirtyPrints.shift(); if (old) disposeGroup(old.g); }
+      }
+    }
+    if (actAnim) { actAnim.t -= dt; if (actAnim.t <= 0) { actAnim = null;
+      player.head.rotation.y = 0; player.head.rotation.z = 0; player.torso.rotation.y = 0; player.torso.rotation.z = 0; } }
     if (!started) return;
     // An interior owns the player's position for as long as it exists.
     // Street recovery used to see "inside a building", teleport pos to
@@ -27446,7 +28992,7 @@ export function createGame(
       const s = interiorState;
       const interiorPeopleNow = (s.group.userData.people ?? []) as InteriorPerson[];
       const peopleObstacles = new Set(interiorPeopleNow.map(q=>q.obstacle));
-      const roomClear=(u:number,v:number)=>Math.abs(u)<s.w/2-0.65&&Math.abs(v)<s.d/2-0.65&&!s.obstacles.some((o)=>!peopleObstacles.has(o as {u:number;v:number;r:number})&&(o.hw&&o.hd?Math.abs(u-o.u)<o.hw+0.32&&Math.abs(v-o.v)<o.hd+0.32:Math.hypot(u-o.u,v-o.v)<o.r+0.34));
+      const roomClear=(u:number,v:number)=>Math.abs(u)<s.w/2-0.65&&Math.abs(v)<s.d/2-0.65&&!rampsBlock(s.group.userData.ramps as RoomRamp[] | undefined,u,v)&&!s.obstacles.some((o)=>!peopleObstacles.has(o as {u:number;v:number;r:number})&&(o.hw&&o.hd?Math.abs(u-o.u)<o.hw+0.32&&Math.abs(v-o.v)<o.hd+0.32:Math.hypot(u-o.u,v-o.v)<o.r+0.34));
       for (const q of interiorPeopleNow) {
         q.attackT -= dt;
         if (q.downT > 0) {
@@ -27661,21 +29207,30 @@ export function createGame(
     {
       const falling = seasonState().falling;
       const outside = !transitState && !interiorState;
-      precipitation.visible = !!falling && outside;
+      precipitation.points.visible = !!falling && outside;
       if (falling && outside) {
         const wf = weatherFeel();
         const gust = wf.wind * (0.7 + Math.sin(gameplayTime * 0.45) * 0.3 + Math.sin(gameplayTime * 1.7) * 0.12);
-        const mat = precipitation.material as THREE.PointsMaterial;
+        const mat = precipitation.points.material as THREE.PointsMaterial;
         mat.color.set(falling === "snow" ? 0xffffff : 0xaec9de);
-        mat.size = falling === "snow" ? 0.22 : wf.heavy ? 0.17 : 0.12;
-        mat.opacity = wf.heavy ? 0.95 : 0.75;
-        // Slant and drift with the gusts; snow swirls, rain drives.
-        precipitation.rotation.z = gust * (falling === "snow" ? 0.35 : 0.28);
-        precipitation.rotation.y = gameplayTime * 0.05 * gust;
-        precipitation.position.set(
-          pos.x + Math.sin(gameplayTime * 0.45) * 6 * gust,
-          groundY - ((gameplayTime * (falling === "snow" ? 3.2 + gust * 2 : wf.heavy ? 16 : 11)) % 24) + 2,
-          pos.z + Math.cos(gameplayTime * 0.31) * 4 * gust);
+        mat.size = falling === "snow" ? 0.2 : wf.heavy ? 0.15 : 0.11;
+        mat.opacity = wf.heavy ? 0.95 : falling === "snow" ? 0.88 : 0.75;
+        // Only ever down (weatherMotion.ts): the phase is integrated
+        // from a positive speed, each flake wraps alone, sway is
+        // sideways, and the field is never rotated as one body. The
+        // old elapsed-time-times-gusting-speed ran backwards whenever
+        // a gust eased, which is the snow the player saw rising.
+        precipitation.phase = advanceFall(precipitation.phase, dt, fallSpeed(falling, wf.heavy, gust));
+        const attr = precipitation.points.geometry.getAttribute("position") as THREE.BufferAttribute;
+        const arr = attr.array as Float32Array;
+        for (let i = 0; i < 650; i++) {
+          arr[i * 3] = (precipitation.base[i * 3] ?? 0) + flakeSway(i, gameplayTime, falling, gust);
+          arr[i * 3 + 1] = fallingY(precipitation.base[i * 3 + 1] ?? 0, precipitation.phase);
+          arr[i * 3 + 2] = precipitation.base[i * 3 + 2] ?? 0;
+        }
+        attr.needsUpdate = true;
+        precipitation.points.rotation.set(0, 0, 0);
+        precipitation.points.position.set(pos.x, groundY - 0.5, pos.z);
         if (wf.storm && Math.random() < dt * 0.06) shake = Math.max(shake, 0.12); // thunder in the chest
       }
       updateUmbrellas(falling === "rain" && outside);
@@ -27696,7 +29251,7 @@ export function createGame(
         const spot = faceSpots.get(ped);
         if (spot) {
           spot.visible = (ped.faceSpotT ?? 0) > 0 && (ped.downT ?? 0) <= 0;
-          spot.position.set(ped.rx + Math.sin(ped.facing) * 0.13, ped.y + 1.62 * ped.scale, ped.rz + Math.cos(ped.facing) * 0.13);
+          spot.position.set(ped.rx + Math.sin(ped.facing) * 0.115, ped.y + 1.6 * ped.scale, ped.rz + Math.cos(ped.facing) * 0.115);
           spot.rotation.y = ped.facing;
         }
       }
@@ -27728,7 +29283,7 @@ export function createGame(
       for (const ped of peds) ped.vehicleHitT = Math.max(0, (ped.vehicleHitT ?? 0) - dt);
       for (const vendor of allVendors()) for (const q of vendor.people ?? []) q.hitT = Math.max(0, (q.hitT ?? 0) - dt);
       for (const u of police) u.hitT = Math.max(0, (u.hitT ?? 0) - dt);
-      for (const q of fairPeople) {
+      for (const q of [...fairPeople, ...eventPeople]) {
         q.hitT = Math.max(0, q.hitT - dt); q.phase += dt * (q.fleeT > 0 ? 11 : 1.2);
         if (q.downT > 0) { q.downT -= dt; if (q.downT <= 0) { q.health = 55; q.fleeT = 5; } }
         else if (q.fleeT > 0) {
@@ -27812,6 +29367,7 @@ export function createGame(
       if (tram.dwelling >= 0) {
         const cabin = tram.dwelling === platform.end ? 0 : 1;
         transitState = { kind: "tram", cabin, from: platform.end };
+        seatState = { kind: "tram" };
         player.root.visible = true; blob.visible = false;
         achievement("Tram, Walked On");
       }
@@ -27911,6 +29467,179 @@ export function createGame(
       player.head.rotation.x = -0.55;
       return;
     }
+    if (actAnim && !driving && !transitState) {
+      // The action itself: seated kinds keep the real seat pose under
+      // bowed head, book, recline or outstretched arm; standing kinds
+      // work, train, sing, browse, talk or take the room in. Movement
+      // ends it, the way movement stands you up.
+      const a = actAnim.kind, t = gameplayTime;
+      player.head.rotation.y = 0; player.head.rotation.z = 0;
+      player.torso.rotation.y = 0; player.torso.rotation.z = 0;
+      player.armL.joint.rotation.z = -0.14; player.armR.joint.rotation.z = 0.14;
+      const breath = Math.sin(t * 1.4) * 0.02;
+      if (interiorState && SEATED_ACTIONS.has(a) && seatState?.kind === "interior") {
+        const r = interiorState.rot, seat = seatState;
+        facing = Math.atan2(seat.fx * Math.cos(r) + seat.fz * Math.sin(r), -seat.fx * Math.sin(r) + seat.fz * Math.cos(r));
+        player.root.rotation.y = facing;
+        const pose = seatPose(/stool/.test(seat.label) ? 0.72 : 0.52);
+        player.legL.joint.rotation.x = pose.thigh; player.legR.joint.rotation.x = pose.thigh;
+        player.legL.mid.rotation.x = pose.shin; player.legR.mid.rotation.x = pose.shin;
+        player.root.position.y -= pose.drop;
+        player.root.position.x += Math.sin(facing) * pose.forward;
+        player.root.position.z += Math.cos(facing) * pose.forward;
+        if (a === "quiet") {
+          player.torso.rotation.x = 0.22 + breath; player.head.rotation.x = 0.34;
+          player.armL.joint.rotation.x = -0.42; player.armR.joint.rotation.x = -0.42;
+          player.armL.joint.rotation.z = 0.28; player.armR.joint.rotation.z = -0.28;
+          player.armL.mid.rotation.x = -0.9; player.armR.mid.rotation.x = -0.9;
+        } else if (a === "read") {
+          const turn = Math.max(0, Math.sin(t * 0.55)) ** 6;
+          player.torso.rotation.x = 0.16; player.head.rotation.x = 0.3 + Math.sin(t * 0.8) * 0.05;
+          player.head.rotation.y = Math.sin(t * 0.8) * 0.14;
+          player.armL.joint.rotation.x = -0.55; player.armL.mid.rotation.x = -1.05;
+          player.armR.joint.rotation.x = -0.55 - turn * 0.35; player.armR.mid.rotation.x = -1.05 + turn * 0.55;
+        } else if (a === "rest") {
+          player.torso.rotation.x = -0.14 + breath * 1.6; player.head.rotation.x = -0.22;
+          player.head.rotation.z = 0.12;
+          player.armL.joint.rotation.x = -0.18; player.armR.joint.rotation.x = -0.18;
+          player.armL.mid.rotation.x = -0.5; player.armR.mid.rotation.x = -0.5;
+          player.legL.mid.rotation.x = pose.shin - 0.35; player.legR.mid.rotation.x = pose.shin - 0.2;
+        } else if (a === "treat") {
+          player.torso.rotation.x = 0.08; player.head.rotation.x = 0.12; player.head.rotation.y = 0.4;
+          player.armR.joint.rotation.x = -0.7; player.armR.joint.rotation.z = 0.55; player.armR.mid.rotation.x = -0.15;
+          player.armL.joint.rotation.x = -0.3; player.armL.mid.rotation.x = -0.7;
+        } else { // groom: still, head tilted to the work
+          player.torso.rotation.x = 0.05;
+          player.head.rotation.x = 0.08 + Math.sin(t * 0.7) * 0.1;
+          player.head.rotation.z = Math.sin(t * 0.45) * 0.16;
+          player.armL.joint.rotation.x = -0.35; player.armR.joint.rotation.x = -0.35;
+          player.armL.mid.rotation.x = -0.75; player.armR.mid.rotation.x = -0.75;
+        }
+        return;
+      }
+      player.root.rotation.y = facing;
+      if (a === "train") {
+        const k = (Math.sin(t * 2.6) + 1) / 2;
+        player.root.position.y -= k * 0.34;
+        player.legL.joint.rotation.x = -k * 1.15; player.legR.joint.rotation.x = -k * 1.15;
+        player.legL.mid.rotation.x = k * 1.7; player.legR.mid.rotation.x = k * 1.7;
+        player.torso.rotation.x = 0.12 + k * 0.3; player.head.rotation.x = -k * 0.18;
+        player.armL.joint.rotation.x = -0.4 - k * 0.9; player.armR.joint.rotation.x = -0.4 - k * 0.9;
+        player.armL.mid.rotation.x = -0.6 + k * 0.4; player.armR.mid.rotation.x = -0.6 + k * 0.4;
+      } else if (a === "play") {
+        const k = Math.sin(t * 5.2);
+        player.torso.rotation.x = 0.2; player.head.rotation.x = 0.14;
+        player.armL.joint.rotation.x = -0.85 + k * 0.12; player.armR.joint.rotation.x = -0.85 - k * 0.12;
+        player.armL.mid.rotation.x = -0.55 + k * 0.3; player.armR.mid.rotation.x = -0.55 - k * 0.3;
+        player.root.position.y += Math.abs(Math.sin(t * 2.6)) * 0.03;
+      } else if (a === "sing") {
+        player.torso.rotation.x = -0.06 + Math.sin(t * 2.2) * 0.07;
+        player.torso.rotation.y = Math.sin(t * 1.1) * 0.22;
+        player.head.rotation.x = -0.14 + Math.sin(t * 4.4) * 0.06;
+        player.armR.joint.rotation.x = -0.9; player.armR.mid.rotation.x = -2.0;
+        player.armL.joint.rotation.x = -0.5 + Math.sin(t * 2.2) * 0.5;
+        player.armL.joint.rotation.z = -0.6; player.armL.mid.rotation.x = -0.4;
+      } else if (a === "wash") {
+        const k = (Math.sin(t * 1.9) + 1) / 2;
+        player.torso.rotation.x = 0.15 + k * 0.35; player.head.rotation.x = 0.2;
+        player.armL.joint.rotation.x = -0.6 - k * 0.5; player.armR.joint.rotation.x = -0.6 - (1 - k) * 0.5;
+        player.armL.mid.rotation.x = -0.4; player.armR.mid.rotation.x = -0.4;
+        player.root.position.y -= k * 0.08;
+      } else if (a === "work") {
+        const k = Math.sin(t * 3.1);
+        player.torso.rotation.x = 0.14; player.torso.rotation.y = Math.sin(t * 0.78) * 0.5;
+        player.head.rotation.x = 0.18;
+        player.armR.joint.rotation.x = -0.8 + k * 0.25; player.armR.mid.rotation.x = -0.5 - Math.abs(k) * 0.5;
+        player.armL.joint.rotation.x = -0.7 - k * 0.2; player.armL.mid.rotation.x = -0.65;
+      } else if (a === "browse") {
+        const k = (Math.sin(t * 1.2) + 1) / 2;
+        player.torso.rotation.y = Math.sin(t * 0.6) * 0.35;
+        player.head.rotation.x = -0.1 + k * 0.3; player.head.rotation.y = Math.sin(t * 0.6) * 0.2;
+        player.armR.joint.rotation.x = -0.4 - k * 0.85; player.armR.mid.rotation.x = -0.35;
+        player.armL.joint.rotation.x = -0.3; player.armL.mid.rotation.x = -0.8;
+      } else if (a === "talk") {
+        const k = Math.sin(t * 3.4), j = Math.sin(t * 2.3 + 1);
+        player.torso.rotation.x = 0.06; player.head.rotation.x = Math.sin(t * 1.7) * 0.09;
+        player.armR.joint.rotation.x = -0.55 + k * 0.22; player.armR.mid.rotation.x = -0.9 + j * 0.35;
+        player.armL.joint.rotation.x = -0.45 + j * 0.18; player.armL.mid.rotation.x = -0.8 + k * 0.25;
+      } else if (a === "counter") {
+        const k = Math.max(0, Math.sin(t * 2.4)) ** 3;
+        player.torso.rotation.x = 0.12; player.head.rotation.x = 0.16;
+        player.armR.joint.rotation.x = -0.75 - k * 0.3; player.armR.mid.rotation.x = -0.3 + k * 0.2;
+        player.armL.joint.rotation.x = -0.5; player.armL.mid.rotation.x = -0.9;
+      } else if (a === "tip" || a === "pet" || a === "offer" || a === "scatter" || a === "scrape") {
+        // Street gestures on their own clock: bend and drop the bill
+        // then a hand raised back; down at dog height with the hand
+        // working; an arm out with the gift; crumbs swept in an arc.
+        const u = THREE.MathUtils.clamp(1 - actAnim.t / ACTION_SECONDS[a], 0, 1);
+        const hold = Math.sin(u * Math.PI) ** 0.35;
+        if (a === "tip") {
+          const bend = Math.sin(Math.min(1, u / 0.62) * Math.PI);
+          const wave = THREE.MathUtils.clamp((u - 0.56) / 0.18, 0, 1) * Math.sin(Math.min(1, (u - 0.56) / 0.44) * Math.PI);
+          player.torso.rotation.x = 0.44 * bend; player.head.rotation.x = 0.2 * bend - 0.1 * wave;
+          player.root.position.y -= 0.12 * bend;
+          player.legL.joint.rotation.x = -0.35 * bend; player.legR.joint.rotation.x = -0.2 * bend;
+          player.legL.mid.rotation.x = 0.55 * bend; player.legR.mid.rotation.x = 0.35 * bend;
+          player.armR.joint.rotation.x = (-0.15 - 0.7 * bend) * (1 - wave) - 2.45 * wave;
+          player.armR.joint.rotation.z = 0.14 + 0.45 * wave + Math.sin(t * 10) * 0.18 * wave;
+          player.armR.mid.rotation.x = -0.12 - 0.2 * wave;
+          player.armL.joint.rotation.x = -0.2 * bend; player.armL.mid.rotation.x = -0.5;
+        } else if (a === "pet") {
+          player.root.position.y -= 0.4 * hold;
+          player.legL.joint.rotation.x = -1.35 * hold; player.legL.mid.rotation.x = 1.9 * hold;
+          player.legR.joint.rotation.x = -0.78 * hold; player.legR.mid.rotation.x = 1.25 * hold;
+          player.torso.rotation.x = 0.34 * hold;
+          player.head.rotation.x = 0.24 * hold + Math.sin(t * 2.3) * 0.05 * hold;
+          player.head.rotation.z = Math.sin(t * 1.6) * 0.1 * hold;
+          player.armR.joint.rotation.x = (-0.95 + Math.sin(t * 4.6) * 0.15) * hold;
+          player.armR.mid.rotation.x = -0.25 + Math.cos(t * 4.6) * 0.18 * hold;
+          player.armL.joint.rotation.x = -0.62 * hold; player.armL.mid.rotation.x = -0.3;
+        } else if (a === "offer") {
+          player.torso.rotation.x = 0.13 * hold;
+          player.head.rotation.x = 0.1 * hold + Math.sin(u * Math.PI * 2) * 0.08;
+          player.armR.joint.rotation.x = -1.08 * hold; player.armR.mid.rotation.x = -0.08;
+          player.armL.joint.rotation.x = -0.3 * hold; player.armL.mid.rotation.x = -0.7;
+        } else if (a === "scrape") {
+          // One shoe out front, toe down, dragged back along the curb
+          // edge in short strokes; then the other shoe. Weight on the
+          // standing leg, eyes on the work, arms out for balance.
+          const strokes = u * 4;
+          const side = Math.floor(strokes) % 2;
+          const drag = Math.sin((strokes % 1) * Math.PI * 2);
+          const work = side ? player.legR : player.legL;
+          const stand = side ? player.legL : player.legR;
+          work.joint.rotation.x = (-0.52 + drag * 0.24) * hold;
+          work.mid.rotation.x = (0.34 - drag * 0.14) * hold;
+          stand.joint.rotation.x = 0.1 * hold;
+          stand.mid.rotation.x = 0.14 * hold;
+          player.root.position.y -= 0.045 * hold;
+          player.torso.rotation.x = 0.2 * hold;
+          player.torso.rotation.z = (side ? -1 : 1) * 0.09 * hold;
+          player.head.rotation.x = 0.42 * hold;
+          player.armL.joint.rotation.z = -0.55 * hold;
+          player.armR.joint.rotation.z = 0.55 * hold;
+          player.armL.joint.rotation.x = -0.25 * hold;
+          player.armR.joint.rotation.x = -0.25 * hold;
+          player.armL.mid.rotation.x = -0.35;
+          player.armR.mid.rotation.x = -0.35;
+        } else {
+          const sweep = Math.sin(t * 3.6);
+          player.torso.rotation.x = 0.18 * hold; player.torso.rotation.y = sweep * 0.4 * hold;
+          player.head.rotation.x = 0.22 * hold;
+          player.armR.joint.rotation.x = -0.85 * hold;
+          player.armR.joint.rotation.z = 0.14 + sweep * 0.65 * hold;
+          player.armR.mid.rotation.x = -0.2 - Math.abs(sweep) * 0.3 * hold;
+          player.armL.joint.rotation.x = -0.55 * hold; player.armL.mid.rotation.x = -1.0;
+        }
+      } else { // look: the room, slowly
+        player.torso.rotation.y = Math.sin(t * 0.42) * 0.42;
+        player.head.rotation.y = Math.sin(t * 0.42 + 0.5) * 0.3;
+        player.head.rotation.x = -0.16 + Math.sin(t * 0.84) * 0.14;
+        player.armL.joint.rotation.x = -0.12; player.armR.joint.rotation.x = -0.12;
+        player.armL.mid.rotation.x = -0.45; player.armR.mid.rotation.x = -0.45;
+      }
+      return;
+    }
     if (seatState) {
       const seat = seatState;
       if (seat.kind === "bench") facing = Math.atan2(seat.fx, seat.fz);
@@ -27926,13 +29655,19 @@ export function createGame(
         facing = Math.atan2(seat.fx * Math.cos(r) + seat.fz * Math.sin(r), -seat.fx * Math.sin(r) + seat.fz * Math.cos(r));
       } else if (transitState?.kind === "bus") facing = transitState.vehicle.group.rotation.y;
       player.root.rotation.y = facing;
-      player.legL.joint.rotation.x = -1.32; player.legR.joint.rotation.x = -1.32;
-      player.legL.mid.rotation.x = 1.32; player.legR.mid.rotation.x = 1.32;
+      // On the seat, not in it (seating.ts): pelvis resting on the
+      // slab, thighs near level, shins clear of the front edge. The
+      // old flat 0.40 m drop buried the legs in every bench.
+      const pose = seatPose(seat.kind === "bus" ? 0.46 : seat.kind === "tram" ? 0.48 : seat.kind === "interior" && /stool/.test(seat.label) ? 0.72 : 0.52);
+      player.legL.joint.rotation.x = pose.thigh; player.legR.joint.rotation.x = pose.thigh;
+      player.legL.mid.rotation.x = pose.shin; player.legR.mid.rotation.x = pose.shin;
       player.torso.rotation.x = 0.06; player.head.rotation.x = -0.04;
       player.armL.joint.rotation.x = -0.32; player.armR.joint.rotation.x = -0.32;
       player.armL.joint.rotation.z = -0.16; player.armR.joint.rotation.z = 0.16;
       player.armL.mid.rotation.x = -0.64; player.armR.mid.rotation.x = -0.64;
-      player.root.position.y -= seat.kind === "bus" ? 0.34 : 0.4;
+      player.root.position.y -= pose.drop;
+      player.root.position.x += Math.sin(facing) * pose.forward;
+      player.root.position.z += Math.cos(facing) * pose.forward;
       return;
     }
     if (handholdState && (transitState?.kind === "train" || transitState?.kind === "bus")) {
@@ -28227,7 +29962,7 @@ export function createGame(
   // screenshots of 49 St are black rectangles with a menu on them.
   const interiorLight = new THREE.AmbientLight(0xfff2df, 0);
   scene.add(interiorLight);
-  const interiorFill = new THREE.HemisphereLight(0xdfe8f5, 0x5a5348, 0);
+  const interiorFill = new THREE.HemisphereLight(0xfff0dc, 0x453e36, 0);
   scene.add(interiorFill);
   interface StationService { route: TransitRoute; dir: TransitDirection; side: number; stopIndex: number; kind: "local" | "express" | "all" }
   interface StationSlot {
@@ -28254,6 +29989,7 @@ export function createGame(
     scene.remove(group);
     const cachedMats = new Set<THREE.Material>([
       ...transitMats.values(), ...personMats.values(), ...texPlaneMats.values(),
+      ...slabMats.values(),
       ...faceMats.values(), ...Object.values(shared),
       ...(entranceViewMat ? [entranceViewMat] : []),
       ...(entranceTransomMat ? [entranceTransomMat] : []),
@@ -29476,7 +31212,8 @@ export function createGame(
         fielder: "\u201cBest grass in the city. Don't tell the grounds crew I said so.\u201d",
       };
       say(lines[q.role] ?? lines.fielder as string, 4.5);
-      startPersonReaction(q.g, "flinch", 0.22);
+      socialGesture("talk", q.g.position.x, q.g.position.z, 1.6);
+      startPersonReaction(q.g, "thanks");
       return;
     }
     if (id === "first-pitch" || id === "run-bases") {
@@ -29500,7 +31237,7 @@ export function createGame(
     if (id === "take-baseball" || id === "take-bat") {
       const item = id === "take-bat" ? "baseball-bat" : "baseball";
       giveItem(item);
-      say(item === "baseball-bat" ? "Bat in hand. HIT swings it, THROW throws it, USE sets it down." : "Baseball in hand. THROW pitches it for real; it stays where it lands.", 4);
+      say(item === "baseball-bat" ? "Bat in hand. HIT swings it, THROW throws it, SET DOWN sets it down." : "Baseball in hand. THROW pitches it for real; it stays where it lands.", 4);
       emitProgress(); return;
     }
     if (id === "citibike") { useCitiBike(); return; }
@@ -29688,9 +31425,13 @@ export function createGame(
     for (let i = 0; i < 7; i++) for (const sx of [-1, 1]) {
       const bz = [-18, -12, -6, 6, 12, 18, 18][i] as number;
       if (i < 6) {
-        tBox(g, sx * 5.8, 8.95, bz, 3.2, 0.18, 1.0, 0x6a4a2c);
-        tBox(g, sx * 5.8, 8.65, bz, 2.9, 0.45, 0.7, dark);
-        tBox(g, sx * 7.25, 9.35, bz, 0.14, 0.85, 1.0, 0x6a4a2c);
+        // A bench along the deck, backrest inboard: it was built
+        // sideways (3.2 m across the deck, 1 m along it) with the
+        // backrest at the rail, so sitting faced the sitter into
+        // the backrest. Now the seat faces the harbor it is for.
+        tBox(g, sx * 5.8, 8.95, bz, 0.62, 0.18, 3.2, 0x6a4a2c);
+        tBox(g, sx * 5.8, 8.65, bz, 0.5, 0.45, 2.9, dark);
+        tBox(g, sx * 5.42, 9.35, bz, 0.14, 0.85, 3.2, 0x6a4a2c);
       }
       const ring = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.13, 8, 18), transitMat(0xe07830));
       ring.position.set(sx * 8.35, 9.7, -21 + i * 7); ring.rotation.y = Math.PI / 2; g.add(ring);
@@ -29974,9 +31715,10 @@ export function createGame(
   const buildRat = (seed: number) => {
     const g = new THREE.Group();
     const fur = [0x6a5e52, 0x7a6a58, 0x5c5148, 0x86745e][Math.abs(seed) % 4] as number;
-    const body = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), transitMat(fur, 0.95));
-    body.scale.set(0.82, 0.72, 1.65); body.position.y = 0.14; g.add(body);
-    const head = new THREE.Mesh(new THREE.ConeGeometry(0.095, 0.24, 9), transitMat(fur, 0.95));
+    const coat = furMat(fur);
+    const body = new THREE.Mesh(animalBody(0.52, 0.13, 0.12), coat);
+    body.position.y = 0.14; g.add(body);
+    const head = new THREE.Mesh(new THREE.ConeGeometry(0.095, 0.24, 9), coat);
     head.rotation.x = Math.PI / 2; head.position.set(0, 0.15, 0.34); g.add(head);
     for (const sx of [-1, 1]) {
       const ear = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), transitMat(0x8a6a62));
@@ -30195,6 +31937,7 @@ export function createGame(
     g: THREE.Group; x: number; z: number; y: number;
     phase: "walk" | "wait" | "serve" | "leave";
     t: number; seed: number; cone: THREE.Group | null;
+    health: number; downT: number; hitT: number;
   }
   let iceCreamTruck: {
     car: DynamicCar; songT: number; serving: boolean;
@@ -30206,23 +31949,38 @@ export function createGame(
   const buildCat = (seed: number) => {
     const g = new THREE.Group();
     const fur = [0xd98a32, 0x2c2622, 0x8b9096, 0xe4ded2, 0x5c4a34][Math.abs(seed) % 5] as number;
-    const body = new THREE.Mesh(new THREE.SphereGeometry(0.19, 12, 9), transitMat(fur, 0.95));
-    body.scale.set(0.82, 0.78, 1.5); body.position.y = 0.24; g.add(body);
+    const coat = furMat(fur, Math.abs(seed) % 5 === 0 || Math.abs(seed) % 5 === 2);
+    const body = new THREE.Mesh(animalBody(0.58, 0.155, 0.165), coat);
+    body.position.y = 0.26; g.add(body);
+    const chest = new THREE.Mesh(new THREE.SphereGeometry(0.11, 11, 8), furMat(0xf0e9dc));
+    chest.scale.set(0.8, 1, 0.8); chest.position.set(0, 0.3, 0.24); g.add(chest);
     // One head group — skull, ears and eyes together — so eating can
     // dip the whole head to the food without leaving the ears behind.
     const head = new THREE.Group(); head.position.set(0, 0.42, 0.3); g.add(head);
-    head.add(new THREE.Mesh(new THREE.SphereGeometry(0.13, 12, 9), transitMat(fur, 0.95)));
+    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.13, 14, 10), coat);
+    skull.scale.set(0.98, 0.9, 0.92); head.add(skull);
+    const muzzle = new THREE.Mesh(new THREE.SphereGeometry(0.07, 10, 8), furMat(0xf0e9dc));
+    muzzle.scale.set(1.05, 0.72, 0.85); muzzle.position.set(0, -0.045, 0.095); head.add(muzzle);
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.016, 7, 6), transitMat(0xc46a7a, 0.6));
+    nose.position.set(0, -0.03, 0.155); head.add(nose);
     for (const sx of [-1, 1]) {
-      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.14, 6), transitMat(fur, 0.95));
+      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.14, 6), coat);
       ear.position.set(sx * 0.08, 0.14, -0.02); head.add(ear);
       const eye = new THREE.Mesh(new THREE.SphereGeometry(0.02, 7, 6),
         new THREE.MeshBasicMaterial({ color: 0x2f6e3a }));
       eye.position.set(sx * 0.055, 0.03, 0.11); head.add(eye);
-      for (const sz of [-1, 1]) tBox(g, sx * 0.1, 0.09, sz * 0.18, 0.055, 0.18, 0.07, fur);
+      for (const sz of [-1, 1]) {
+        const leg = new THREE.Mesh(limbGeometry(0.24, sz < 0 ? 0.055 : 0.04, 0.026, { segments: 9, bulge: 0.16 }), coat);
+        leg.position.set(sx * 0.1, 0.24, sz * 0.19); g.add(leg);
+        const paw = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 6), furMat(0xf0e9dc));
+        paw.scale.set(1, 0.55, 1.5); paw.position.set(sx * 0.1, 0.02, sz * 0.19 + 0.03); g.add(paw);
+      }
     }
     const tail = new THREE.Group(); tail.position.set(0, 0.34, -0.28); g.add(tail);
-    const tailMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.032, 0.42, 7), transitMat(fur, 0.95));
-    tailMesh.position.set(0, 0.18, -0.06); tailMesh.rotation.x = -0.35; tail.add(tailMesh);
+    const tailMesh = new THREE.Mesh(limbGeometry(0.44, 0.032, 0.02, { segments: 9, bulge: 0.4 }), coat);
+    tailMesh.rotation.x = 2.7; tail.add(tailMesh);
+    const tip = new THREE.Mesh(new THREE.SphereGeometry(0.032, 8, 6), furMat(0xf0e9dc));
+    tip.position.set(0, 0.4, -0.17); tail.add(tip);
     return { g, head, tail };
   };
   const buildRealNy = (tilesHere: TileRuntime[], plazaPts: { x: number; z: number }[]) => {
@@ -30603,7 +32361,7 @@ export function createGame(
           const y = validSurface(start.x, start.z, car.y)?.y ?? car.y;
           g.position.set(start.x, y, start.z);
           scene.add(g);
-          truck.customers.push({ g, x: start.x, z: start.z, y, phase: "walk", t: 0, seed, cone: null });
+          truck.customers.push({ g, x: start.x, z: start.z, y, phase: "walk", t: 0, seed, cone: null, health: 90, downT: 0, hitT: 0 });
         }
       }
       // The line itself: walk to your spot, wait your turn, get the
@@ -30611,7 +32369,12 @@ export function createGame(
       const line = truck.customers.filter((c) => c.phase !== "leave");
       for (let i = truck.customers.length - 1; i >= 0; i--) {
         const c = truck.customers[i] as SofteeCustomer;
-        c.t += dt;
+        c.t += dt; c.hitT = Math.max(0, c.hitT - dt);
+        if (c.downT > 0) {
+          c.downT -= dt;
+          if (c.downT <= 0) { c.health = 55; c.phase = "leave"; c.t = 0; }
+          continue;
+        }
         const queueIndex = line.indexOf(c);
         let tx = c.x, tz = c.z, moving = false;
         if (c.phase === "leave") {
@@ -30723,12 +32486,59 @@ export function createGame(
   const rebuildStreetLife=()=>{
     while(streetLifeGroup.children.length) { const c=streetLifeGroup.children[0] as THREE.Group; streetLifeGroup.remove(c); disposeGroup(c); }
     animals=[];streetPerformers=[];streetLifeSolids=[];
-    const day=sceneHour>6&&sceneHour<20.5; if(!day){bodegaCats=[];chessSpots=[];return;} // the truck is a vehicle; night parks it, never deletes it
+    const day=sceneHour>6&&sceneHour<20.5;
     const tilesHere=tilesNear(pos.x,pos.z,300);
     const trees=tilesHere.flatMap(t=>t.knockables.filter(q=>q.kind==="tree"&&q.state==="up")).filter(q=>Math.hypot(q.x-pos.x,q.z-pos.z)<240);
     const benches=tilesHere.flatMap(t=>t.benches).filter(q=>Math.hypot(q.x-pos.x,q.z-pos.z)<220);
     const plazaPts=tilesHere.flatMap(t=>t.plazas.map(q=>({x:q.pts.reduce((a,p)=>a+p[0],0)/Math.max(1,q.pts.length),z:q.pts.reduce((a,p)=>a+p[1],0)/Math.max(1,q.pts.length)}))).filter(q=>Math.hypot(q.x-pos.x,q.z-pos.z)<240);
     const anchors=[...plazaPts,...benches.map(q=>({x:q.x+2,z:q.z+1})),...trashBags.slice(0,8).map(q=>({x:q.x+2,z:q.z}))].filter(q=>isDry(q.x,q.z)&&!buildingAt(q.x,q.z));
+    // The white punctuation (pigeonSpecks.ts): only where pigeons
+    // actually gather — benches and plazas, the flock's own roosts —
+    // speckled day and night, because the evidence does not clock
+    // out with the birds. Not everywhere: trash lines and station
+    // entrances lost their specks, and the density is capped hard
+    // (few anchors, few specks each) so a plaza reads signed, not
+    // snowed on (2026-12-21). One instanced mesh for the whole
+    // pool, deterministic per anchor, no per-frame cost.
+    {
+      const speckAnchors=[...benches,...plazaPts]
+        .filter(q=>isDry(q.x,q.z)&&!buildingAt(q.x,q.z))
+        .sort((a,b)=>Math.hypot(a.x-pos.x,a.z-pos.z)-Math.hypot(b.x-pos.x,b.z-pos.z))
+        .slice(0,phone||lowPower?8:12);
+      const perAnchor=phone||lowPower?8:12;
+      const specks=new THREE.InstancedMesh(
+        new THREE.SphereGeometry(1,7,5),
+        new THREE.MeshStandardMaterial({color:0xffffff,roughness:1,
+          polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-4}),
+        Math.max(1,speckAnchors.length*perAnchor));
+      const m4=new THREE.Matrix4(), quat=new THREE.Quaternion(),
+        eul=new THREE.Euler(), scl=new THREE.Vector3(), at=new THREE.Vector3(),
+        col=new THREE.Color();
+      let n=0;
+      for(const a of speckAnchors){
+        const anchorY=validSurface(a.x,a.z,0)?.y;
+        if(anchorY==null) continue;
+        const seed=Math.round(a.x*13+a.z*17);
+        for(const speck of pigeonSpecks(seed,perAnchor)){
+          const x=a.x+speck.dx, z=a.z+speck.dz;
+          if(buildingAt(x,z)) continue;
+          const y=validSurface(x,z,anchorY)?.y; // dry ground only, as drawn
+          if(y==null||Math.abs(y-anchorY)>1.2) continue;
+          eul.set(0,speck.rot,0); quat.setFromEuler(eul);
+          at.set(x,y+0.012,z); scl.set(speck.r,0.012,speck.r*speck.stretch);
+          m4.compose(at,quat,scl); specks.setMatrixAt(n,m4);
+          const [r,g,b]=pigeonSpeckColor(speck.tone);
+          specks.setColorAt(n,col.setRGB(r,g,b));
+          n++;
+        }
+      }
+      specks.count=n; specks.renderOrder=1; specks.frustumCulled=false;
+      specks.instanceMatrix.needsUpdate=true;
+      if(specks.instanceColor) specks.instanceColor.needsUpdate=true;
+      if(n) streetLifeGroup.add(specks);
+      else { specks.dispose(); specks.geometry.dispose(); (specks.material as THREE.Material).dispose(); }
+    }
+    if(!day){bodegaCats=[];chessSpots=[];return;} // the truck is a vehicle; night parks it, never deletes it
     const flockCap=phone||lowPower?3:5, per=phone||lowPower?6:9;
     anchors.slice(0,flockCap).forEach((a,f)=>{
       for(let i=0;i<per;i++){const seed=Math.round(a.x*3+a.z*5)+f*101+i*17;const g=buildPigeon(seed);streetLifeGroup.add(g);
@@ -30747,10 +32557,68 @@ export function createGame(
       // Buckets and the open case belong to the spot, not the body: a
       // fight or a flight leaves them standing where the music was.
       const props=new THREE.Group();props.position.copy(g.position);props.rotation.y=g.rotation.y;streetLifeGroup.add(props);
-      if(i%4===1){for(const dx of[-.45,0,.45]){const b=new THREE.Mesh(new THREE.CylinderGeometry(.24,.2,.48,12),transitMat(0xe4e0d4));b.position.set(dx,.24,.65);props.add(b);}streetSolid(a.x,a.z,g.rotation.y,y,0,.65,.72,.26,.48);}
-      else if(i%4===2){const gt=new THREE.Mesh(new THREE.SphereGeometry(.3,12,9),transitMat(0x8a5c32));gt.scale.set(1,1.2,.32);gt.position.set(.12,1,.28);gt.rotation.z=-.5;g.add(gt);tBox(g,.48,1.32,.28,.65,.07,.06,0x4a3220);}
-      else {const sax=new THREE.Mesh(new THREE.ConeGeometry(.13,.65,10),transitMat(0xc9a45c));sax.position.set(.18,1.05,.3);sax.rotation.z=.5;g.add(sax);}
+      const brass=new THREE.MeshStandardMaterial({color:0xc9a45c,roughness:0.28,metalness:0.75});
+      if(i%4===1){
+        // Buckets with rims, handles and worn heads; sticks in hand
+        [-.48,0,.48].forEach((dx,k)=>{
+          const b=new THREE.Mesh(new THREE.CylinderGeometry(.25,.2,.48,16,1,true),
+            new THREE.MeshStandardMaterial({color:[0xe4e0d4,0x2b6cb0,0xe4e0d4][k] as number,roughness:0.6,side:THREE.DoubleSide}));
+          b.position.set(dx,.24,.65);props.add(b);
+          const head=new THREE.Mesh(new THREE.CylinderGeometry(.245,.245,.025,16),transitMat(0xd8cfbc,0.8));
+          head.position.set(dx,.485,.65);props.add(head);
+          const rim=new THREE.Mesh(new THREE.TorusGeometry(.25,.018,7,20),transitMat(0xc7ccd3,0.4));
+          rim.rotation.x=Math.PI/2;rim.position.set(dx,.49,.65);props.add(rim);
+        });
+        const crate=tBox(props,0,.22,.05,.55,.44,.55,0x31556b); void crate;
+        streetSolid(a.x,a.z,g.rotation.y,y,0,.65,.72,.26,.48);
+      } else if(i%4===2){
+        // A guitar: figure-eight body, soundhole, bridge, neck, headstock
+        const gt=new THREE.Group();gt.position.set(.1,1.02,.3);gt.rotation.set(-0.12,-0.25,-0.42);g.add(gt);
+        const wood=new THREE.MeshStandardMaterial({color:0x9a6a38,roughness:0.42,map:detailTexture()});
+        const lower=new THREE.Mesh(new THREE.SphereGeometry(.27,16,12),wood);
+        lower.scale.set(1,1.12,.3);lower.position.y=-.12;gt.add(lower);
+        const upper=new THREE.Mesh(new THREE.SphereGeometry(.2,14,10),wood);
+        upper.scale.set(1,1.05,.3);upper.position.y=.16;gt.add(upper);
+        const hole=new THREE.Mesh(new THREE.CylinderGeometry(.075,.075,.02,16),transitMat(0x17100a));
+        hole.rotation.x=Math.PI/2;hole.position.set(0,.1,.065);gt.add(hole);
+        tBox(gt,0,-.14,.075,.17,.035,.02,0x2c1c10);
+        tBox(gt,0,.52,.01,.075,.55,.035,0x4a3220);
+        tBox(gt,0,.86,.01,.1,.16,.04,0x2c1c10);
+        for(let k=0;k<4;k++) tBox(gt,-.027+k*.018,.35,.075,.006,.85,.006,0xd6dbe1);
+      } else if(i%4===3){
+        // The singer's stand and mic, a small amp at their feet
+        const stand=new THREE.Mesh(new THREE.CylinderGeometry(.014,.014,1.55,8),transitMat(0x20242c,0.4));
+        stand.position.set(.18,.78,.55);stand.rotation.x=0.1;props.add(stand);
+        for(let k=0;k<3;k++){const a2=k/3*Math.PI*2;
+          const leg=tBox(props,.18+Math.cos(a2)*.18,.05,.55+Math.sin(a2)*.18,.03,.03,.4,0x20242c);leg.rotation.y=-a2;}
+        const mic=new THREE.Mesh(new THREE.SphereGeometry(.055,10,8),transitMat(0x39424a,0.5));
+        mic.scale.set(1,1.35,1);mic.position.set(.18,1.6,.47);mic.rotation.x=0.5;props.add(mic);
+        tBox(props,-.62,.24,.35,.52,.46,.34,0x20242c);
+        tBox(props,-.62,.24,.53,.44,.36,.03,0x4a4238);
+        const cone=new THREE.Mesh(new THREE.CylinderGeometry(.14,.14,.03,16),transitMat(0x17181c));
+        cone.rotation.x=Math.PI/2;cone.position.set(-.62,.22,.55);props.add(cone);
+      } else {
+        // A saxophone, not a brass cone: body tube, bow, bell, neck,
+        // mouthpiece and a row of pearl keys
+        const sx=new THREE.Group();sx.position.set(.16,1.02,.32);sx.rotation.set(0.08,-0.2,0.16);g.add(sx);
+        const tube=new THREE.Mesh(new THREE.CylinderGeometry(.032,.042,.62,12),brass);
+        tube.position.y=-.05;sx.add(tube);
+        const bow=new THREE.Mesh(new THREE.TorusGeometry(.09,.04,9,14,Math.PI),brass);
+        bow.position.set(.07,-.36,0);bow.rotation.z=Math.PI;sx.add(bow);
+        const bellTube=new THREE.Mesh(new THREE.CylinderGeometry(.04,.05,.3,12),brass);
+        bellTube.position.set(.16,-.24,.02);bellTube.rotation.z=-0.25;sx.add(bellTube);
+        const bell=new THREE.Mesh(new THREE.ConeGeometry(.13,.18,16,1,true),
+          new THREE.MeshStandardMaterial({color:0xd8b46a,roughness:0.24,metalness:0.8,side:THREE.DoubleSide}));
+        bell.position.set(.2,-.05,.06);bell.rotation.set(0.7,0,-0.4);sx.add(bell);
+        const neck=new THREE.Mesh(new THREE.TorusGeometry(.1,.022,8,12,Math.PI*0.8),brass);
+        neck.position.set(-.04,.32,0);neck.rotation.z=0.4;sx.add(neck);
+        tBox(sx,-.14,.4,-.02,.05,.04,.16,0x17181c);
+        for(let k=0;k<7;k++){const key=new THREE.Mesh(new THREE.CylinderGeometry(.026,.026,.014,10),transitMat(0xf2eee4,0.35));
+          key.rotation.x=Math.PI/2;key.position.set(.01,.18-k*.075,.045);sx.add(key);}
+      }
       tBox(props,0,.07,1.05,.85,.12,.45,0x20242c); // open case
+      tBox(props,0,.14,1.05,.78,.035,.38,0x6e1224); // velvet
+      for(let k=0;k<6;k++) tBox(props,-.28+k*.11,.17,1.0+(k%2)*.1,.14,.012,.065,k%3?0x7a9a6a:0xc7ccd3);
       streetSolid(a.x,a.z,g.rotation.y,y,0,1.05,.43,.23,.14); // low, but not a hologram
       streetLifeGroup.add(g);streetPerformers.push({g,x:a.x,z:a.z,homeX:a.x,homeZ:a.z,label:labels[i%4] as string,seed:i*71+Math.round(a.x),health:100,downT:0,hostileT:0,fleeT:0,phase:i*1.7,hitT:0});
     });
@@ -30789,7 +32657,7 @@ export function createGame(
     for(const a of animals){
       const dist=Math.hypot(a.x-pos.x,a.z-pos.z);a.g.visible=dist<170;if(!a.g.visible)continue;
       a.wait-=dt;
-      const scared=dist<(driving?11:a.kind==="pigeon"?4.6:5.5);
+      const scared=dist<(driving?11:a.kind==="pigeon"?4.6:5.5)||dynamicCars.some((c)=>c.rollOut&&Math.hypot(c.vx,c.vz)>2&&Math.hypot(a.x-c.x,a.z-c.z)<11); // a driverless car empties the plaza too
       if(a.kind==="pigeon"&&scared&&a.flyT<=0){a.flyT=2.6+seeded(a.seed+Math.floor(transitTime))*1.6;const away=Math.atan2(a.x-pos.x,a.z-pos.z)+(seeded(a.seed)-.5)*1.4;a.tx=a.hx+Math.sin(away)*16;a.tz=a.hz+Math.cos(away)*16;}
       if(a.flyT>0){
         a.flyT-=dt;const dx=a.tx-a.x,dz=a.tz-a.z,d=Math.hypot(dx,dz)||1;
@@ -30862,7 +32730,7 @@ export function createGame(
           produce.position.set(x - 1.4 + k * 0.7, 1.38, (k % 2 ? 0.35 : -0.35)); g.add(produce);
         }
       }
-      const sign = textSign([m.name, `${m.days ?? "Farmers market"}${m.hours ? ` · ${m.hours}` : ""}`], 6.5, 1.0, "#1d3a28", "#e8f2e2");
+      const sign = textSign([m.name, `${m.days ?? "Farmers market"}${m.hours ? ` · ${formatOpeningHours(m.hours)}` : ""}`], 6.5, 1.0, "#1d3a28", "#e8f2e2");
       sign.position.set(0, 3.5, 2.2); g.add(sign);
       for (const x of [-2.8, 2.8]) tBox(g, x, 1.75, 2.2, 0.1, 3.5, 0.1, 0x39424a);
       for (let i = 0; i < 6; i++) liveSolids.push({ x: m.x - 12.5 + i * 5, z: m.z, rot: 0, hw: 1.9, hd: 0.8 });
@@ -30870,7 +32738,7 @@ export function createGame(
     }
     const signed = [
       ...(near.gardens?.nearest ?? []).map((q) => ({ ...q, label: "GreenThumb garden", bg: "#1d3a28" })),
-      ...near.restrooms.map((q) => ({ ...q, label: `Public restroom${q.hours ? ` · ${q.hours}` : ""}`, bg: "#171c24" })),
+      ...near.restrooms.map((q) => ({ ...q, label: `Public restroom${q.hours ? ` · ${formatOpeningHours(q.hours)}` : ""}`, bg: "#171c24" })),
       ...(near.pops?.nearest ?? []).map((q) => ({ ...q, label: `Public space${q.type ? ` · ${q.type}` : ""}`, bg: "#2c3a5a" })),
     ].filter((q) => q.distM < 620).slice(0, 10);
     for (const q of signed) {
@@ -30905,8 +32773,12 @@ export function createGame(
     // clip through the ceiling or shadow it black.
     {
       const under = (transitState?.kind === "station" && !stationVisual?.elevated) || (transitState?.kind === "train" && trainRideY < -1) || !!interiorState;
-      interiorLight.intensity = under || transitState?.kind === "train" ? 0.92 : 0;
-      interiorFill.intensity = under ? 0.78 : 0;
+      // Same total light the black-station fix earned, redistributed:
+      // flat ambient was why a salon read as coloured boxes, so the
+      // shaped hemisphere — warm ceiling, darker floor bounce — carries
+      // the room and ambient only fills
+      interiorLight.intensity = under || transitState?.kind === "train" ? 0.52 : 0;
+      interiorFill.intensity = under ? 1.18 : 0;
       for (const tile of tiles.values()) tile.group.visible = !under;
       sky.visible = !under; river.visible = !under; ground.visible = !under; shoreGroup.visible = !under;
       if (under) stars.visible = false;
@@ -30925,14 +32797,27 @@ export function createGame(
     if (transitState?.kind === "waitingTram" && tram.dwelling >= 0) {
       const cabin = tram.dwelling === transitState.end ? 0 : 1;
       transitState = { kind: "tram", cabin, from: transitState.end };
-      player.root.visible = true; // standing in the cabin, looking out
+      seatState = { kind: "tram" };
+      player.root.visible = true; // on the bench, looking out
     } else if (transitState?.kind === "tram") {
       const p = cabinPoints[transitState.cabin] as ReturnType<typeof tramPoint>;
-      pos.x = p.x; pos.z = p.z; groundY = p.y - 1.4; facing = p.rot;
+      // A place in the cabin, not its centre point: the centre is
+      // the middle stanchion, and the ride was a pole through the
+      // head. Seated is the bench seat facing the aisle and the far
+      // glass; standing is the aisle beside a pole (seating.ts).
+      const rot = p.rot + (transitState.cabin ? Math.PI : 0);
+      tramFrame = { x: p.x, z: p.z, rot };
+      const spot = seatState?.kind === "tram" ? TRAM_SEAT : TRAM_AISLE;
+      pos.x = p.x + spot.x * Math.cos(rot) + spot.z * Math.sin(rot);
+      pos.z = p.z - spot.x * Math.sin(rot) + spot.z * Math.cos(rot);
+      groundY = p.y - 1.4;
+      // Bench faces the aisle (+x local); standing faces the way
+      // the cabin is travelling.
+      facing = seatState?.kind === "tram" ? rot + Math.PI / 2 : p.rot + (transitState.from ? Math.PI : 0);
       const atEnd = transitState.cabin === 0 ? tram.dwelling : tram.dwelling >= 0 ? 1 - tram.dwelling : -1;
       if (atEnd >= 0 && atEnd !== transitState.from) {
         const end = TRAM_PTS[atEnd ? TRAM_PTS.length - 1 : 0] as [number, number, number];
-        transitState = null; player.root.visible = true;
+        transitState = null; seatState = null; player.root.visible = true;
         // Step onto the terminal platform itself, then walk down its
         // real stairs; the button never teleports past the structure.
         pos.x = end[0]; pos.z = end[1]; pos.y = 0; vy = 0;
@@ -31325,7 +33210,8 @@ export function createGame(
       return { title: "Roosevelt Island Tram", detail: "Waiting for the next red cabin", actions: [{ id: "cancel-wait", label: "Never mind" }] };
     }
     if (transitState?.kind === "tram") {
-      return { title: "Roosevelt Island Tram", detail: transitState.from ? "Crossing to East 59th Street" : "Crossing to Roosevelt Island", actions: [] };
+      return { title: "Roosevelt Island Tram", detail: transitState.from ? "Crossing to East 59th Street" : "Crossing to Roosevelt Island",
+        actions: [seatState?.kind === "tram" ? { id: "stand-seat", label: "Stand at the glass" } : { id: "sit-seat", label: "Take the bench seat" }] };
     }
     if (transitState?.kind === "waitingFerry") {
       const wanted = transitState.end;
@@ -31407,7 +33293,7 @@ export function createGame(
     const outdoorCourt = !transitState ? nearestOutdoorCourt() : null;
     if (outdoorCourt) return {
       title: "Basketball court",
-      detail: `Court ${progress.stats.basketballPoints ?? 0} points · ${progress.stats.basketballMakes ?? 0}/${progress.stats.basketballAttempts ?? 0} shooting${gardenShot ? " · shot in the air" : " · nearest hoop, three beyond the arc"}`,
+      detail: `Court ${progress.stats.basketballPoints ?? 0} points · ${progress.stats.basketballMakes ?? 0}/${progress.stats.basketballAttempts ?? 0} shooting${gardenShot ? " · shot in the air" : " · the hoop you are facing, three beyond the arc"}`,
       actions: gardenShot ? [] : [{ id: "shoot-court", label: "Shoot the basketball" }],
       selected: 0,
     };
@@ -31670,6 +33556,21 @@ export function createGame(
     }
     if (car === driving && !reduced) shake = Math.max(shake, s * 1.15);
     if (car === driving) recordImpact(kind, x, z, nx, nz, s);
+    else if (car.kind === "dynamic" && (car as DynamicCar).rollOut && s >= 0.12) {
+      // The car you bailed out of is still yours: buildings, cars and
+      // street furniture it barrels into report at the driven numbers
+      // from whoever saw it, once per crash, not once per frame.
+      const roll = (car as DynamicCar).rollOut as { topple: number; crashAt?: number };
+      if (gameplayTime - (roll.crashAt ?? -9) > 0.9) {
+        roll.crashAt = gameplayTime;
+        const r = driverlessCrashReport(kind, s);
+        reportCrime(x, z, r.why, r);
+        if (Math.hypot(x - pos.x, z - pos.z) < 70)
+          say(kind === "building" ? "Your driverless car just found a building. Everyone saw whose it was."
+            : kind === "car" ? "Your driverless car plowed into traffic. Phones out, everywhere."
+            : "Your driverless car is taking the street furniture with it.", 3.5);
+      }
+    }
   };
 
   // Scuffs left on walls, so a building remembers you too
@@ -31892,7 +33793,7 @@ export function createGame(
       scatterNeighborProps(n, dx, dz, Math.min(2.4, 0.25 + sp * 0.22));
       damageCar(car, n.x, n.z, Math.min(0.12, sp * 0.008));
       impactFeedback(car, n.x, n.z, -dx, -dz, Math.min(0.8, sp / 14), "prop");
-      if (car === driving) {
+      if (car === driving || (car.kind === "dynamic" && (car as DynamicCar).rollOut)) {
         if (sp < 2) { n.person.rotation.x = 0; startPersonReaction(n.person, "flinch", 1); say("You nudged their belongings. “Hey — watch it. This is my stuff.”", 4); }
         else hurtNeighbor(n, Math.min(85, 18 + sp * 6), dx, dz, "driving into an encampment", true);
       } else if (sp >= 2) { n.fleeT = 6; n.person.rotation.x = 0; }
@@ -31940,7 +33841,7 @@ export function createGame(
           if (q.vendor && (q.vendor.hitCool ?? 0) <= 0) {
             q.vendor.hitCool = 1.4;
             const sp2 = Math.hypot(preV.x, preV.z) || 1;
-            damageVendor(q.vendor, Math.min(0.85, hit * 0.075), preV.x / sp2, preV.z / sp2, car === driving);
+            damageVendor(q.vendor, Math.min(0.85, hit * 0.075), preV.x / sp2, preV.z / sp2, car === driving || (car.kind === "dynamic" && !!(car as DynamicCar).rollOut));
           } else if (car === driving && !q.vendor) say("Solid. It stays put.", 2.4);
         }
         if (car.kind === "traffic") car.stunned = Math.max(car.stunned, 0.8);
@@ -32071,7 +33972,8 @@ export function createGame(
           const amount = impactAmount(impact, 0.92);
           damageCar(a, px, pz, amount * (b.mass / totalMass) * 1.7);
           damageCar(b, px, pz, amount * (a.mass / totalMass) * 1.7);
-          impactFeedback(a === driving || b === driving ? (driving as CarBody) : a, px, pz, nx, nz, amount + impact / 24, "car");
+          impactFeedback(a === driving || b === driving ? (driving as CarBody)
+            : (a.kind === "dynamic" && (a as DynamicCar).rollOut ? a : b.kind === "dynamic" && (b as DynamicCar).rollOut ? b : a), px, pz, nx, nz, amount + impact / 24, "car");
           for (const car of [a, b]) {
             if (car.kind === "traffic") {
               car.stunned = Math.max(car.stunned, 1.1 + impact * 0.22);
@@ -32152,6 +34054,7 @@ export function createGame(
       }
     }
     for (const a of seasonAttachments) a.group.matrix.copy(propMatrix(a.prop));
+    if (seasonCaps.length) poseSeasonCaps();
     let conesMoved = false;
     for (const c of constructionCones) {
       if (!stepTrafficCone(c, dt)) continue;
@@ -32695,7 +34598,12 @@ export function createGame(
   // --- driving ---------------------------------------------------------------------
   const driveCar = (dt: number) => {
     const car = driving as DynamicCar;
-    const gas = pedals.gas || performance.now() < gasTapUntil || keyActive("KeyW") || keyActive("ArrowUp");
+    // Shift is gas here the way it is run on foot and throttle in the
+    // plane (2026-12-21): the pinky already lives there, and Space
+    // under the thumb is brake-and-reverse, so both pedals sit under
+    // one hand without leaving WASD. W and Up are unchanged.
+    const gas = pedals.gas || performance.now() < gasTapUntil || keyActive("KeyW") || keyActive("ArrowUp") ||
+      keyActive("ShiftLeft") || keyActive("ShiftRight"); // tap-buffered like W, so a blip between slow frames still counts
     const brake = pedals.brake || keyActive("KeyS") || keyActive("ArrowDown") || keyActive("Space");
     const steerWant = THREE.MathUtils.clamp(
       touchSteer + (reduced ? 0 : Math.sin(performance.now() / 620) * 0.22 * impairmentLevel()) +
@@ -32756,8 +34664,10 @@ export function createGame(
     car.pitchV += (THREE.MathUtils.clamp(accel * 0.004, -0.05, 0.05) - car.pitch) * dt * 6;
     car.rollV += (THREE.MathUtils.clamp(steer * vf * (vt?0.035:0.0045), vt?-0.55:-0.07, vt?0.55:0.07) - car.roll) * dt * 6;
     // Wedged detection: the player is asking the car to move, the engine
-    // lives, and nothing happens. Holding the handbrake does not count.
-    const wantMove = gas || pedals.brake || keyActive("KeyS") || keyActive("ArrowDown");
+    // lives, and nothing happens. Space counts: stopped, Space is
+    // reverse, not a handbrake — holding it against a wall used to be
+    // the one wedged case the Reset button never appeared for.
+    const wantMove = gas || brake;
     if (wantMove && !car.damage.dead && Math.hypot(car.vx, car.vz) < 0.5) stuckTimer += dt;
     else stuckTimer = Math.max(0, stuckTimer - dt * 2.5);
   };
@@ -32766,10 +34676,17 @@ export function createGame(
    * surface, preferring the level the car is already on, stopped and
    * pointed along the road. A car wedged in a ramp junction or shoved
    * somewhere geometry cannot explain gets its road back. */
-  const resetCarToRoad = (): boolean => {
+  const resetCarToRoad = (announce = false): boolean => {
     const car = driving;
     if (!car) return false;
     if (car.waterT != null) { say("No reset out of the river — GET OUT and swim to shore.", 4); return false; }
+    const fromX = car.x, fromZ = car.z;
+    // Two radii (recovery.ts): the block first, then far enough for
+    // the middle of a park or a beach, where the old single search
+    // gave up without a word. Gravity's automatic call stays silent;
+    // a press of R or the Reset button always gets an answer.
+    for (const radius of RECOVERY_RADII) {
+    const placed = ((): boolean => {
     // Recovery is a placement, so it gets placement rules: the whole
     // body clear of buildings, plazas, LinkNYC/street furniture, parked
     // rows and live vehicles. The old nearest-centreline point could put
@@ -32777,17 +34694,17 @@ export function createGame(
     // Rank nearby segments first, then test a bounded set of positions
     // along and across each real roadway.
     const segments: { seg: Segment; t: number; dist: number; score: number }[] = [];
-    for (const tile of tilesNear(car.x, car.z, 160)) {
+    for (const tile of tilesNear(car.x, car.z, radius + 30)) {
       for (const seg of tile.segments) {
         if (PED_CLASSES.has(seg.cls) || seg.cls === "runway" || seg.cls === "taxiway") continue;
         const c = closestOnSegment(car.x, car.z, seg.ax, seg.az, seg.bx, seg.bz);
-        if (c.dist > 130) continue;
+        if (c.dist > radius) continue;
         const y = seg.ay + (seg.by - seg.ay) * c.t + roadSurfaceY(seg.cls);
-        segments.push({ seg, t: c.t, dist: c.dist, score: c.dist + Math.abs(y - car.y) * 2.4 });
+        segments.push({ seg, t: c.t, dist: c.dist, score: recoveryLevelScore(c.dist, y, car.y) });
       }
     }
     segments.sort((a, b) => a.score - b.score);
-    let best: { x: number; z: number; y: number; rot: number; score: number } | null = null;
+    let best: { x: number; z: number; y: number; rot: number; score: number; name: string | null } | null = null;
     for (const { seg, t, score: segmentScore } of segments.slice(0, 28)) {
       const dx = seg.bx - seg.ax, dz = seg.bz - seg.az;
       const len = Math.hypot(dx, dz);
@@ -32816,7 +34733,7 @@ export function createGame(
           if (vehicleThere) continue;
           const score = segmentScore + Math.abs(shift) * 0.55 + Math.abs(lateral) * 0.35 +
             Math.hypot(x - car.x, z - car.z) * 0.12;
-          if (!best || score < best.score) best = { x, z, y, rot, score };
+          if (!best || score < best.score) best = { x, z, y, rot, score, name: seg.name };
         }
       }
       // The nearest clear road is enough; do not scan the borough for a
@@ -32825,21 +34742,33 @@ export function createGame(
     }
     if (!best) return false;
     car.x = best.x; car.z = best.z; car.y = best.y; car.rot = best.rot;
-    car.vx = 0; car.vz = 0; car.vy = 0; car.unsupportedT = 0; car.angVel = 0; car.pitchV = 0; car.rollV = 0;
+    // Upright, not just stopped: pitch and roll themselves, not only
+    // their velocities — a bike reset mid-lean used to stay leaned.
+    car.vx = 0; car.vz = 0; car.vy = 0; car.unsupportedT = 0; car.angVel = 0;
+    car.pitch = 0; car.roll = 0; car.pitchV = 0; car.rollV = 0;
     pos.x = car.x; pos.z = car.z; groundY = car.y;
     stuckTimer = 0;
     streamTimer = 1;
+    if (announce) say(recoveryLandedMessage("vehicle", best.name,
+      Math.hypot(car.x - fromX, car.z - fromZ), car.damage.dead), 3.6);
     return true;
+    })();
+    if (placed) return true;
+    }
+    if (announce) say(RECOVERY_NO_ROAD, 4);
+    return false;
   };
 
   /** Swept driven-vehicle contact with people. Each body circle is a
    * segment from before the physics substep to after it, so neither
    * pedestrian separation nor speed can erase a hit. Neighbors stay
    * vehicle-solid in collideProps and are deliberately not targets. */
-  const collideDrivenPeople = (prev: { x: number; z: number; rot: number; vx: number; vz: number }) => {
-    const car = driving; if (!car) return;
+  const collideDrivenPeople = (prev: { x: number; z: number; rot: number; vx: number; vz: number },
+      car: DynamicCar | null = driving) => {
+    if (!car) return;
     const speed = Math.hypot(prev.vx, prev.vz);
-    if (speed <= 0.55) return;
+    const driverless = car !== driving;
+    if (!peopleSweepApplies(driverless ? "rollout" : "driven", speed)) return;
     const before = carCircles({ ...car, x: prev.x, z: prev.z, rot: prev.rot });
     const after = carCircles(car);
     const contact = (x: number, z: number) => {
@@ -32850,15 +34779,56 @@ export function createGame(
       return null;
     };
     const vehicle = car.vehicleType ?? (car.taxi ? "taxi" : "car");
-    const amount = speed < 2 ? 24 : speed < 4.5 ? 62 : Math.min(130, 55 + speed * 7);
+    const amount = vehicleHitDamage(speed);
     const consequence = (x: number, z: number, wanted: number, why: string) => {
       car.vx *= car.vehicleType ? 0.45 : 0.72; car.vz *= car.vehicleType ? 0.45 : 0.72;
       damageCar(car, x, z, Math.min(0.16, 0.025 + speed * 0.008));
       audio.thud(Math.min(0.9, 0.35 + speed * 0.05));
-      addWanted(wanted, why);
-      if (fareState) fareState.collisions += 2;
-      if (car.vehicleType && speed > 6) damagePlayer(6, "The bike nearly went down");
+      addWanted(wanted, driverless ? `${why} with a driverless car` : why);
+      if (!driverless && fareState) fareState.collisions += 2;
+      if (!driverless && car.vehicleType && speed > 6) damagePlayer(6, "The bike nearly went down");
     };
+    // Including you, once the door moment is over (exitMomentum.ts,
+    // tuned between the two playtests: the door spot used to be the
+    // trap, then a long grace with a clearance test at expiry let
+    // a sprint straight into your own car shoulder through). The
+    // wider landing and the corridor you never land in keep a
+    // normal bail safe; contact inside the door moment shoulders
+    // you aside, and after it the vehicle answers like any other
+    // ton of steel — run back into it, cut into its line, drift or
+    // let its arc find you and it connects, priced by the speed
+    // between you: a brush along it at nearly its own pace shoves,
+    // it does not run you over. Everyone else in this sweep pays
+    // driven prices from the first frame, grace or not.
+    if (driverless && car.rollOut && !driving && !interiorState && !transitState && !flightState &&
+        !parachuteState && !swimming && Math.abs(groundY - car.y) < 3) {
+      const gap = Math.min(...after.map((c) =>
+        Math.hypot(pos.x - c.x, pos.z - c.z) - (c.r + 0.38)));
+      if (gap > BAIL_CLEAR_M) car.rollOut.playerClear = true;
+      if (!car.rollOut.playerArmed &&
+          bailGraceOver(car.rollOut.bailT ?? 0, !!car.rollOut.playerClear))
+        car.rollOut.playerArmed = true;
+      if (speed > 2 && contact(pos.x, pos.z)) {
+        const mine = Math.hypot(exitSlide.x, exitSlide.z) > 0.3 ? exitSlide : playerVel;
+        const hurt = car.rollOut.playerArmed
+          ? ownVehicleHitDamage({ x: prev.vx, z: prev.vz }, mine) : 0;
+        if (hurt && damagePlayer(hurt,
+            `Your own ${car.vehicleType ? "riderless" : "driverless"} ${vehicle} came back for you`)) {
+          exitSlide.x = prev.vx * 0.55; exitSlide.z = prev.vz * 0.55;
+          // Two wheels lose the argument too, the way they do in the
+          // rest of this sweep.
+          const keep = car.vehicleType ? 0.45 : 0.72;
+          car.vx *= keep; car.vz *= keep; audio.thud(0.8);
+        } else {
+          // Shouldered aside, then the street's own rules: never
+          // left inside a parked row or a wall by the shove.
+          const clear = pushOutOfCircles(pos.x, pos.z, after);
+          if (clear.x !== pos.x || clear.z !== pos.z) {
+            pos.x = clear.x; pos.z = clear.z; collide();
+          }
+        }
+      }
+    }
     for (const ped of peds.slice(0, pedLimit)) {
       if ((ped.downT ?? 0) > 0 || (ped.vehicleHitT ?? 0) > 0 || Math.abs(ped.y - car.y) >= 3) continue;
       const c = contact(ped.rx, ped.rz); if (!c) continue;
@@ -32866,7 +34836,7 @@ export function createGame(
       damagePed(ped, amount, `hit by your ${vehicle}`);
       ped.escVX += prev.vx * 0.55; ped.escVZ += prev.vz * 0.55;
       consequence(c.x, c.z, speed < 2 ? 0.42 : 1.15, "hitting a pedestrian");
-      say(speed < 2 ? `You clipped ${ped.identity.name} with the ${vehicle}.` : `${ped.identity.name} is down — hit by your ${vehicle}.`, 3.5);
+      say(driverless ? `${ped.identity.name} is down — your driverless ${vehicle} did that, and the block saw you bail.` : speed < 2 ? `You clipped ${ped.identity.name} with the ${vehicle}.` : `${ped.identity.name} is down — hit by your ${vehicle}.`, 3.5);
     }
     for (const vendor of allVendors()) {
       if (Math.hypot(vendor.x - car.x, vendor.z - car.z) > 14) continue;
@@ -32893,7 +34863,7 @@ export function createGame(
       if (q.health <= 0) { q.downT = 8; startPersonReaction(q.g, "fall", 1.2, 7.65); }
       else { q.fleeT = 6; startPersonReaction(q.g, "stagger", 1.15); }
       consequence(c.x, c.z, 1.15, "hitting someone at the street fair");
-      say("You drove into the fair crowd. Everyone saw that.", 3.5);
+      say(driverless ? "Your driverless car went into the fair crowd. Everyone saw that." : "You drove into the fair crowd. Everyone saw that.", 3.5);
     }
     for (const u of police) {
       if (!u.officerOut || (u.downT ?? 0) > 0 || (u.hitT ?? 0) > 0 ||
@@ -32904,7 +34874,7 @@ export function createGame(
       if (u.health <= 0) { u.downT = 9; u.health = 70; startPersonReaction(u.officer, "fall", 1.25, 8.62); }
       else startPersonReaction(u.officer, "stagger", 1.2);
       consequence(c.x, c.z, 1.8, "hitting a police officer with a vehicle");
-      say("You hit an officer. Every unit in the city heard that.", 4);
+      say(driverless ? "Your driverless car hit an officer. Every unit in the city heard that." : "You hit an officer. Every unit in the city heard that.", 4);
     }
     for (const q of allPerformers()) {
       if (q.downT > 0 || q.hitT > 0 || Math.abs(q.g.position.y - car.y) >= 3) continue;
@@ -32935,6 +34905,91 @@ export function createGame(
       e.hitT = 1.4; e.t = 0; e.angry = false; e.dx = prev.vx / speed; e.dz = prev.vz / speed;
       consequence(c.x, c.z, 1.05, "hitting a pedestrian");
       say(`You hit them again with the ${vehicle}.`, 3.5);
+    }
+    // Everyone the sweep used to miss (vehiclePeople.ts): the nine
+    // on the field, the crowd inside a permitted closure, the Softee
+    // line, the waiting fare, the bodega cat. Same swept contact,
+    // same damage curve, same heat as the street — a stadium is not
+    // a place where a car turns to smoke. Interiors, stations and
+    // transit keep their own people because no driven vehicle can
+    // be in the room with them; the tiers' crowd is points above a
+    // wall no car can climb; pigeons already scatter from the car.
+    const thrown = (x: number, z: number, c: { x: number; z: number }) => {
+      const ax = x - c.x, az = z - c.z, ad = Math.hypot(ax, az) || 1;
+      const k = vehicleKnockback(speed);
+      return { x: x + prev.vx / speed * k + ax / ad * 0.7,
+        z: z + prev.vz / speed * k + az / ad * 0.7 };
+    };
+    for (const q of ballplayers) {
+      if (q.downT > 0 || q.hitT > 0 || !sameLevel(q.g.position.y, car.y, 3)) continue;
+      const c = contact(q.g.position.x, q.g.position.z); if (!c) continue;
+      q.hitT = 1.4; q.health -= amount; q.hostileT = 0;
+      const clear = thrown(q.g.position.x, q.g.position.z, c);
+      q.g.position.x = clear.x; q.g.position.z = clear.z;
+      const parkName = BALLPARK_GROUNDS.find((b) => b.id === ballplayerPark)?.name ?? "the ballpark";
+      if (q.health <= 0) {
+        q.downT = 9; q.fleeT = 0;
+        startPersonReaction(q.g, "fall", 1.2, 8.62);
+        say(`${q.label[0]?.toUpperCase()}${q.label.slice(1)} is down on the field at ${parkName} — hit by your ${vehicle}. Forty thousand people saw it.`, 4.5);
+      } else {
+        q.fleeT = 7;
+        startPersonReaction(q.g, speed < 2 ? "flinch" : "stagger", 1.15);
+        say(speed < 2 ? `You clipped ${q.label} with the ${vehicle}. The crowd is on its feet.`
+          : `You hit ${q.label} with your ${vehicle} at ${parkName}. The nine scatter.`, 4);
+      }
+      // Nobody charges a moving car: the rest of the nine get clear,
+      // and the law the crowd called is the consequence that follows.
+      for (const o of ballplayers) if (o !== q && o.downT <= 0 &&
+          Math.hypot(o.g.position.x - car.x, o.g.position.z - car.z) < 55) {
+        o.hostileT = 0; o.fleeT = Math.max(o.fleeT, 6);
+      }
+      consequence(c.x, c.z, speed < 2 ? 0.65 : q.role === "umpire" ? 1.8 : 1.6,
+        `hitting ${q.label} with a vehicle at ${parkName}`);
+    }
+    for (const q of eventPeople) {
+      if (q.downT > 0 || q.hitT > 0 || Math.abs(q.y - car.y) >= 3) continue;
+      const c = contact(q.x, q.z); if (!c) continue;
+      q.hitT = 1.4; q.health -= amount; q.dx = prev.vx / speed; q.dz = prev.vz / speed;
+      const clear = thrown(q.x, q.z, c); q.x = clear.x; q.z = clear.z;
+      q.g.position.set(q.x, q.y, q.z);
+      if (q.health <= 0) { q.downT = 8; startPersonReaction(q.g, "fall", 1.2, 7.65); }
+      else { q.fleeT = 6; startPersonReaction(q.g, "stagger", 1.15); }
+      consequence(c.x, c.z, 1.3, "driving into a closed street's crowd");
+      say(driverless ? "Your driverless car went through the barricades into the crowd. Everyone saw that." : "You drove through the barricades into the crowd. Everyone saw that.", 3.5);
+    }
+    for (const q of iceCreamTruck?.customers ?? []) {
+      if (q.downT > 0 || q.hitT > 0 || Math.abs(q.y - car.y) >= 3) continue;
+      const c = contact(q.x, q.z); if (!c) continue;
+      q.hitT = 1.4; q.health -= amount;
+      const clear = thrown(q.x, q.z, c); q.x = clear.x; q.z = clear.z;
+      q.g.position.set(q.x, q.y, q.z);
+      if (q.health <= 0) { q.downT = 8; startPersonReaction(q.g, "fall", 1.2, 7.65); }
+      else { q.phase = "leave"; q.t = 0; startPersonReaction(q.g, "stagger", 1.15); }
+      consequence(c.x, c.z, 1.2, "hitting someone in the ice-cream line");
+      say("You hit someone waiting for a cone. The jingle stops.", 3.5);
+    }
+    for (const q of bodegaCats) {
+      if (q.fleeT > 0 || Math.abs(q.y - car.y) >= 3) continue;
+      if (!contact(q.x, q.z)) continue;
+      // A cat is faster than a bumper: gone under the shelves, and
+      // the counterman still saw you try.
+      scareCat(q, `driving at a bodega cat`);
+    }
+    if (fareState?.phase === "pickup" && fareState.passenger.visible &&
+        Math.abs(fareState.passenger.position.y - car.y) < 3) {
+      const fare = fareState;
+      const c = contact(fare.passenger.position.x, fare.passenger.position.z);
+      if (c) {
+        const clear = thrown(fare.passenger.position.x, fare.passenger.position.z, c);
+        fare.passenger.position.x = clear.x; fare.passenger.position.z = clear.z;
+        if (speed < 3.5) startPersonReaction(fare.passenger, "stagger", 1.15);
+        else startPersonReaction(fare.passenger, "fall", 1.2, 7.65);
+        consequence(c.x, c.z, 1.3, "hitting your own fare");
+        const passenger = fare.passenger;
+        fareState = null; fareBeacon.visible = false; fareTimer = 7;
+        window.setTimeout(() => disposeGroup(passenger), 7000);
+        say("That was your fare. The ride is cancelled, and the block is calling it in.", 4.5);
+      }
     }
   };
   /** Real water is a physical outcome, not a reset: splash, float,
@@ -32980,17 +35035,35 @@ export function createGame(
         car.x += car.vx * dt;
         car.z += car.vz * dt;
         car.rot += car.angVel * dt;
-        // Locked wheels and bent metal: a shoved car scrubs to a stop
-        const scrub = Math.max(0, 1 - dt * 2.6);
-        car.vx *= scrub;
-        car.vz *= scrub;
-        car.angVel *= Math.max(0, 1 - dt * 3.6);
-        if (speed < 0.12) {
-          car.vx = 0;
-          car.vz = 0;
-          car.angVel = 0;
+        if (car.rollOut) {
+          // Left moving, on its wheels (exitMomentum.ts): engine
+          // braking and rolling resistance, not the wreck scrub
+          // below. Everything after this — decks, barriers, walls,
+          // parked rows, traffic — is the ordinary physics, so a
+          // driverless car meets the street it was left on.
+          car.rollOut.bailT = (car.rollOut.bailT ?? 0) + dt;
+          const rolled = stepVehicleRollOut(car,
+            car.vehicleType ? "two-wheeler" : car.bus ? "bus" : "car", dt);
+          car.vx = rolled.vx; car.vz = rolled.vz; car.angVel = rolled.angVel;
+          if (car.rollOut.topple && Math.hypot(car.vx, car.vz) < TOPPLE_MPS) {
+            // A riderless two-wheeler only stands by habit: as the
+            // roll runs out it goes over and slides on its side.
+            car.fallen = car.rollOut.topple;
+            car.rollOut = null;
+          } else if (rolled.stopped) car.rollOut = null;
+        } else {
+          // Locked wheels and bent metal: a shoved car scrubs to a stop
+          const scrub = Math.max(0, 1 - dt * 2.6);
+          car.vx *= scrub;
+          car.vz *= scrub;
+          car.angVel *= Math.max(0, 1 - dt * 3.6);
+          if (speed < 0.12) {
+            car.vx = 0;
+            car.vz = 0;
+            car.angVel = 0;
+          }
         }
-      }
+      } else car.rollOut = null;
     }
     /** Gravity, always: an unsupported car falls to the real surface
      * below, lands with damage by fall speed, and a car with no surface
@@ -33483,7 +35556,10 @@ export function createGame(
           // The modeled ballpark walls/railings govern; the raw mapped
           // footprint would seal the gate and field it replaces.
           if (p.hidden || p.name === "Yankee Stadium" || p.name === "Citi Field") continue;
-          if (groundY > p.height - 0.6 || (p.minHeight ?? 0) > groundY + 2.2) continue;
+          // Headroom is the body's, not a constant (footwork.ts): a
+          // mapped underside a standing player collides with is a
+          // duck-under once the crouch is actually down.
+          if (groundY > p.height - 0.6 || (p.minHeight ?? 0) > groundY + headroomM(crouchBlend)) continue;
           if (pos.x < p.minX - radius || pos.x > p.maxX + radius || pos.z < p.minZ - radius || pos.z > p.maxZ + radius) continue;
           const c = closestOnBuilding(pos.x, pos.z, p);
           if (pointInBuilding(pos.x, pos.z, p)) {
@@ -33616,14 +35692,38 @@ export function createGame(
     clampRegion(pos, 4);
     atEdge = nearRegionEdge(pos.x, pos.z);
   };
-  const doJump = () => {
+  /** A real mapped ceiling over a crouched player: the part whose
+   * underside they ducked under. Asked only while the body is down
+   * and trying to come up, never as a per-frame tax on walking. */
+  const lowCeilingHere = () => {
+    if (interiorState || transitState) return false;
+    for (const tile of tilesNear(pos.x, pos.z, SEAM_REACH)) {
+      for (const q of polysNear(tile, pos.x, pos.z)) {
+        if (q.hidden || !ceilingBlocksStanding(q.minHeight ?? 0, q.height, groundY)) continue;
+        if (pos.x < q.minX || pos.x > q.maxX || pos.z < q.minZ || pos.z > q.maxZ) continue;
+        if (pointInBuilding(pos.x, pos.z, q)) return true;
+      }
+    }
+    return false;
+  };
+  const doJump = (repeat = false) => {
     // JUMP is advertised indoors and in transit, so it jumps there too
     // (a little lower under a ceiling). Only a vehicle, the water and
     // the Cyclone take it away — and none of those show the button.
-    if (started && !driving && !parachuteState && !swimming && !cycloneRide && pos.y <= 0.001) {
-      if (roofRide) leaveRoof(); // absolute height kept, street becomes the floor
-      vy = interiorState || transitState ? 5.8 : 7.4;
-    }
+    // One press, one jump (footwork.ts): the old handler never checked
+    // auto-repeat, so a held Space bunny-hopped across Manhattan. A
+    // repeat is nothing; a fresh press in the air is buffered for the
+    // landing; the next jump always takes a release and a new press.
+    const press = jumpPress({
+      repeat,
+      canJump: started && !driving && !parachuteState && !swimming && !cycloneRide && !downState,
+      grounded: pos.y <= 0.001,
+    });
+    if (press === "buffer") { jumpBufferedUntil = performance.now() + JUMP_BUFFER_MS; return; }
+    if (press !== "jump") return;
+    jumpBufferedUntil = 0;
+    if (roofRide) leaveRoof(); // absolute height kept, street becomes the floor
+    vy = interiorState || transitState ? 5.8 : 7.4;
   };
 
   type Enterable =
@@ -33678,11 +35778,29 @@ export function createGame(
     return best;
   };
 
-  const exitCar = () => {
+  /** Out of the vehicle. A deliberate exit keeps momentum both ways
+   * (exitMomentum.ts): the vehicle rolls on with every metre per
+   * second it had, the player runs the same speed off on foot. A
+   * placement exit — a teleport, a recenter — is not a bail-out:
+   * the old scrub stands, and no slide follows the player across
+   * town to arrive running. */
+  const exitCar = (momentum = true) => {
     if (!driving) return;
     const car = driving;
     driving = null;
-    car.vx *= 0.3; car.vz *= 0.3; car.angVel *= 0.4;
+    const exitSpeed = Math.hypot(car.vx, car.vz);
+    exitSlide.x = 0; exitSlide.z = 0;
+    if (!momentum) {
+      car.vx *= 0.3; car.vz *= 0.3; car.angVel *= 0.4; car.rollOut = null;
+    } else if (car.waterT == null && exitSpeed > 0.5) {
+      car.rollOut = { topple: car.vehicleType && exitSpeed > TOPPLE_MPS
+        ? (steerNow < -0.1 ? -1 : 1) : 0 };
+      car.angVel *= 0.55; // the wheel straightens in nobody's hands
+      const carried = playerExitVelocity(car.vx, car.vz);
+      exitSlide.x = carried.x; exitSlide.z = carried.z;
+    }
+    // In the water the hull keeps its way under the water drag and
+    // the splash stops the swimmer; at a creep nothing carries.
     touchSteer = 0; steerNow = 0;
     pedals.gas = false; pedals.brake = false;
     player.root.visible = true;
@@ -33696,7 +35814,13 @@ export function createGame(
       return;
     }
     const fx = Math.sin(car.rot), fz = Math.cos(car.rot);
-    const spots = vehicleExitOffsets(car.vehicleType ? "two-wheeler" : car.bus ? "bus" : "car")
+    // Moving, the spots widen with the speed and the corridor the
+    // vehicle is travelling into is not on the list at all
+    // (exitMomentum.ts); a teleport exit has already scrubbed the
+    // speed, so its placement is the shipped one.
+    const spots = movingExitOffsets(
+        vehicleExitOffsets(car.vehicleType ? "two-wheeler" : car.bus ? "bus" : "car"),
+        momentum ? exitSpeed : 0, car.vx * fx + car.vz * fz)
       .map((o) => [car.x + rx * o.side + fx * o.along, car.z + rz * o.side + fz * o.along] as [number, number]);
     // Same level, not merely valid: on a narrow bridge walkway the old
     // 2.4 m car-door spots were over the railing and the road below
@@ -33707,12 +35831,27 @@ export function createGame(
     const curbSpots = car.y <= 4 && !car.vehicleType
       ? [-4.6, 4.6, -3.4, 3.4].map((side) => [car.x + rx * side, car.z + rz * side] as [number, number])
       : [];
+    // A wider bail must not land inside the parked row and be
+    // squeezed back into the car it just left: a spot inside any
+    // bodywork, this vehicle's included, is a last resort, never a
+    // preference. Ordinary exits gain the same honesty.
+    const bodyworkAt = (x: number, z: number) =>
+      dynamicCars.some((q) => Math.abs(q.y - car.y) < 2.4 &&
+        carCircles(q).some((c) => Math.hypot(x - c.x, z - c.z) < c.r + 0.38)) ||
+      trafficCars.some((q) => !!q.route && Math.abs(q.y - car.y) < 2.4 &&
+        carCircles(q).some((c) => Math.hypot(x - c.x, z - c.z) < c.r + 0.38)) ||
+      (car.y <= 4 && tilesNear(x, z, 8).some((tile) =>
+        parkedNear(tile, x, z, 1).some((q) => !q.extracted &&
+          carCircles(q).some((c) => Math.hypot(x - c.x, z - c.z) < c.r + 0.38))));
     const candidates = [...spots, ...curbSpots].flatMap(([x, z]) => {
       if (!loadedAt(x, z) || (car.y <= 4 && buildingAt(x, z))) return [];
       const surface = sameLevelSurface(x, z, car.y);
-      return surface ? [{ x, z, y: surface.y, road: !!surface.seg && !PED_CLASSES.has(surface.seg.cls) }] : [];
+      return surface ? [{ x, z, y: surface.y, blocked: bodyworkAt(x, z),
+        road: !!surface.seg && !PED_CLASSES.has(surface.seg.cls) }] : [];
     });
-    const found = (car.y <= 4 ? candidates.find((c) => !c.road) : undefined) ?? candidates[0];
+    const found = (car.y <= 4 ? candidates.find((c) => !c.blocked && !c.road) : undefined) ??
+      candidates.find((c) => !c.blocked) ??
+      (car.y <= 4 ? candidates.find((c) => !c.road) : undefined) ?? candidates[0];
     pos.x = found?.x ?? car.x; pos.z = found?.z ?? car.z; pos.y = 0; vy = 0;
     groundY = found?.y ?? car.y;
     facing = car.rot;
@@ -33781,7 +35920,8 @@ export function createGame(
     roofRide = null;
     driving = car;
     car.claimed = true;
-    car.fallen = 0; car.roll = 0; car.rollV = 0;
+    car.fallen = 0; car.roll = 0; car.rollV = 0; car.rollOut = null;
+    exitSlide.x = 0; exitSlide.z = 0;
     car.group.visible = true;
     car.vx = 0; car.vz = 0; car.angVel = 0;
     pos.x = car.x; pos.z = car.z; pos.y = 0; vy = 0;
@@ -34030,10 +36170,41 @@ export function createGame(
       const m=new THREE.Mesh(new THREE.TorusGeometry(r,0.055,8,14,Math.PI*0.95),mat(c));
       m.position.set(0,r-0.02,z); m.rotation.y=Math.PI/2; m.rotation.x=0; m.scale.x=1; g.add(m); return m; };
     if (bike) {
-      box(0,0.62,0,0.06,0.06,1.0,color,-0.08); box(0,0.45,0.28,0.05,0.7,0.05,color,0.5);
-      box(0,0.48,-0.25,0.05,0.65,0.05,color,-0.45); box(0,0.92,-0.32,0.24,0.07,0.3,0x22242a);
-      box(0,1.02,wb-0.05,0.55,0.05,0.05,0x2a2d33);
-      if (type==="citibike") { box(0,0.78,wb+0.12,0.42,0.28,0.08,0x1d4e89); box(0,0.35,-wb,0.1,0.45,0.5,0x1d4e89); }
+      // A bicycle is tubes in triangles, not three boxes: diamond frame,
+      // fork, stays, saddle, bars, crank, chain and pedals
+      const bb:[number,number,number]=[0,0.34,-0.04], seatT:[number,number,number]=[0,0.9,-0.27],
+        headT:[number,number,number]=[0,0.96,0.4], headB:[number,number,number]=[0,0.82,0.45];
+      const tube=(a:[number,number,number],b:[number,number,number],r=0.021,c=color)=>rod(a[0],a[1],a[2],b[0],b[1],b[2],r,c);
+      tube(seatT,headT,0.023); tube(bb,headB,0.025); tube(bb,seatT,0.022); tube(headB,headT,0.028);
+      for(const sx of[-0.035,0.035]){
+        rod(sx,0.88,-0.27,sx*1.4,0.38,-wb,0.011,color);       // seat stays
+        rod(sx,0.34,-0.04,sx*1.4,0.38,-wb,0.011,color);       // chain stays
+        rod(sx,0.84,0.44,sx*1.4,0.38,wb,0.013,color);         // fork
+      }
+      rod(0,0.9,-0.27,0,0.98,-0.3,0.016,0x9aa1ab);             // seat post
+      sph(0,1.0,-0.3,0.14,0x22242a,0.72,0.24,1.25);           // saddle
+      rod(0,0.96,0.4,0,1.04,0.36,0.018,0x30343c);              // stem
+      rod(-0.27,1.05,0.34,0.27,1.05,0.34,0.014,0x9aa1ab);      // bars
+      for(const sx of[-1,1]){ rod(sx*0.27,1.05,0.34,sx*0.29,1.04,0.24,0.017,0x17181c);
+        rod(sx*0.2,1.05,0.34,sx*0.22,0.99,0.4,0.008,0x30343c); } // grips, levers
+      const ring=new THREE.Mesh(new THREE.CylinderGeometry(0.105,0.105,0.014,20),mat(0x3c4046));
+      ring.rotation.z=Math.PI/2; ring.position.set(0.035,0.34,-0.04); g.add(ring);
+      rod(0.045,0.43,-0.06,0.045,0.42,-wb+0.03,0.008,0x22242a); // chain
+      rod(0.045,0.26,-0.02,0.045,0.34,-wb+0.03,0.008,0x22242a);
+      for(const sx of[-1,1]){ rod(sx*0.03,0.34,-0.04,sx*0.09,0.34+sx*0.15,-0.04+sx*0.06,0.011,0x30343c);
+        box(sx*0.11,0.34+sx*0.16,-0.04+sx*0.06,0.09,0.025,0.13,0x17181c); } // cranks, pedals
+      fender(-wb,wr+0.055,type==="citibike"?0x1d4e89:0x30343c);
+      fender(wb,wr+0.055,type==="citibike"?0x1d4e89:0x30343c);
+      if (type==="citibike") {
+        // The blue workhorse: front rack, skirt guard, chainguard, dock tongue
+        for(const sx of[-0.17,0.17]){ rod(sx,0.72,wb+0.02,sx,0.72,wb+0.3,0.011,0x30343c);
+          rod(sx,0.72,wb+0.28,sx*0.3,0.4,wb,0.01,0x30343c); }
+        for(let i=0;i<5;i++) rod(-0.17,0.72,wb+0.04+i*0.06,0.17,0.72,wb+0.04+i*0.06,0.008,0x30343c);
+        box(0,0.52,-wb+0.06,0.05,0.3,0.52,0x1d4e89);
+        sph(0.05,0.36,-0.2,0.16,0x1d4e89,0.22,0.72,1.7);
+        box(0,0.86,0.18,0.07,0.16,0.3,0x1d4e89);
+      }
+      if(delivery){ box(0,0.78,-wb-0.08,0.52,0.48,0.44,0x24382e); box(0,0.78,-wb+0.15,0.54,0.13,0.04,0xd8dde2); }
     } else if (type==="scooter") {
       // A Vespa, not a box: curved leg shield, floorboard, bulbous rear
       // body with side cowls, stepped seat, headset with lamp and mirrors.
@@ -34142,6 +36313,32 @@ export function createGame(
     }
     return dockCounts.get(dock.name)??0;
   };
+  // Groups keyed by name and place: the feed really does hold two
+  // "Clinton St & Grand St" docks sixteen metres apart, and a name
+  // alone let one retire the other.
+  const dockKey=(name:string,x:number,z:number)=>`${name}|${x}|${z}`;
+  const buildDockGroup=(name:string,x:number,z:number,cap:number)=>{
+    const g=new THREE.Group(); g.position.set(x,surfaceAt(x,z,0)?.y??0,z);
+    const rail=new THREE.Mesh(new THREE.BoxGeometry(Math.min(16,cap*0.45),0.55,0.35),new THREE.MeshStandardMaterial({color:0x39424a,roughness:0.6}));
+    rail.position.y=0.35; g.add(rail);
+    const sign=new THREE.Mesh(new THREE.BoxGeometry(1.4,2.0,0.18),new THREE.MeshStandardMaterial({color:0x1d6fb8,roughness:0.5}));
+    sign.position.set(-Math.min(16,cap*0.45)/2-1,1.1,0); g.add(sign);
+    const shown=displayedDockBikes(dockCounts.get(name)??5);
+    for(let i=0;i<shown;i++){ const b=twoWheelerGroup("citibike",0x1d6fb8);
+      b.position.set(-6+i*1.45,0,0.85); b.rotation.y=0; g.add(b); }
+    g.userData.dock={name,x,z,cap,shown};
+    scene.add(g); dockGroups.set(dockKey(name,x,z),g);
+    return g;
+  };
+  /** A standing dock whose shown count changed, rebuilt in place the
+   * same frame — never disposed to wait for a timer. */
+  const refreshDockGroup=(name:string,x:number,z:number,cap:number)=>{
+    const g=dockGroups.get(dockKey(name,x,z));
+    if(!g) return;
+    if(!dockGroupStale((g.userData.dock as {shown:number}).shown,dockCounts.get(name)??5)) return;
+    disposeGroup(g); dockGroups.delete(dockKey(name,x,z));
+    buildDockGroup(name,x,z,cap);
+  };
   const dockDetail=(dock:{name:string;cap:number})=>{
     const live=liveCity?.citibike.find(d=>d.name===dock.name);
     const bikes=dockBikes(dock);
@@ -34159,7 +36356,7 @@ export function createGame(
       dockCounts.set(dock.name,Math.min(dock.cap,dockBikes(dock)+1));
       disposeGroup(bike.group);
       dynamicCars.splice(dynamicCars.indexOf(bike),1);
-      const g=dockGroups.get(dock.name); if(g){disposeGroup(g); dockGroups.delete(dock.name);}
+      refreshDockGroup(dock.name,dock.x,dock.z,dock.cap);
       say(`Citi Bike returned at ${dock.name} · ${dockBikes(dock)} bikes docked.`,4);
       audio.chirp();
       return true;
@@ -34169,7 +36366,7 @@ export function createGame(
     if(!dock) return false;
     if(dockBikes(dock)<=0){ say(`${dock.name} has no bikes available right now.`,4); return true; }
     dockCounts.set(dock.name,dockBikes(dock)-1);
-    const g=dockGroups.get(dock.name); if(g){disposeGroup(g); dockGroups.delete(dock.name);}
+    refreshDockGroup(dock.name,dock.x,dock.z,dock.cap);
     const bike=makeTwoWheeler("citibike",dock.x,dock.z+1.5,surfaceAt(dock.x,dock.z,0)?.y??0,0);
     bike.claimed=true;
     enterDynamic(bike);
@@ -34366,7 +36563,7 @@ export function createGame(
           const closing = -((rvx - o.vx) * nx + (rvz - o.vz) * nz);
           const rel = Math.hypot(rvx - o.vx, rvz - o.vz);
           if (closing > 2.1 || rel > 5.5) {
-            const byPlayer = o.car != null && o.car === driving;
+            const byPlayer = o.car != null && (o.car === driving || !!o.car.rollOut);
             knockRider(rider, o.vx * 0.7 + nx * 3.2, o.vz * 0.7 + nz * 3.2);
             if (o.car) { o.car.vx *= 0.72; o.car.vz *= 0.72; damageCar(o.car, b.x, b.z, impactAmount(Math.max(closing, 2.4), 0.55)); }
             if (o.traffic) { o.traffic.speed = 0; o.traffic.stunned = Math.max(o.traffic.stunned, 1.6); }
@@ -34375,7 +36572,7 @@ export function createGame(
             if (byPlayer) {
               if (fareState) fareState.collisions++;
               reportCrime(rx, rz, "hitting a rider", { police: 1.2, crowd: 0.85, some: 0.5, none: 0.12 });
-              say("You put a rider down. The bike is on its side.", 3.5);
+              say(o.car === driving ? "You put a rider down. The bike is on its side." : "Your driverless car put a rider down. The bike is on its side.", 3.5);
             }
             done = true;
           } else {
@@ -34852,20 +37049,16 @@ export function createGame(
     for(let i=cyclists.length-1;i>=0;i--){ const c=cyclists[i] as typeof cyclists[number];
       if(Math.hypot(c.g.position.x-pos.x,c.g.position.z-pos.z)>560||(Math.hypot(c.g.position.x-pos.x,c.g.position.z-pos.z)>320&&!inPlayerView(c.g.position.x,c.g.position.z))){ disposeGroup(c.g); cyclists.splice(i,1); } }
     // Real Citi Bike docks near the player
+    // 280 m in, 420 m out, as always — the hysteresis was never the
+    // pop; the live refresh disposing every dock was (stabilize.ts).
     for(const [name,x,z,cap] of CITI_DOCKS){ if(cap<=0) continue; const d=Math.hypot(x-pos.x,z-pos.z);
-      if(d<280&&!dockGroups.has(name)&&loadedAt(x,z)){
+      const key=dockKey(name,x,z);
+      if(d<280&&!dockGroups.has(key)&&loadedAt(x,z)){
         const live=liveCity?.citibike.find(d=>d.name===name);
         if(live) dockCounts.set(name,live.renting?live.bikes:0);
         else if(!dockCounts.has(name)) dockCounts.set(name,Math.max(3,Math.floor(cap*0.55)));
-        const g=new THREE.Group(); g.position.set(x,surfaceAt(x,z,0)?.y??0,z);
-        const rail=new THREE.Mesh(new THREE.BoxGeometry(Math.min(16,cap*0.45),0.55,0.35),new THREE.MeshStandardMaterial({color:0x39424a,roughness:0.6}));
-        rail.position.y=0.35; g.add(rail);
-        const sign=new THREE.Mesh(new THREE.BoxGeometry(1.4,2.0,0.18),new THREE.MeshStandardMaterial({color:0x1d6fb8,roughness:0.5}));
-        sign.position.set(-Math.min(16,cap*0.45)/2-1,1.1,0); g.add(sign);
-        for(let i=0;i<Math.min(9,dockCounts.get(name)??5);i++){ const b=twoWheelerGroup("citibike",0x1d6fb8);
-          b.position.set(-6+i*1.45,0,0.85); b.rotation.y=0; g.add(b); }
-        scene.add(g); dockGroups.set(name,g);
-      } else if(d>420&&dockGroups.has(name)){ disposeGroup(dockGroups.get(name) as THREE.Group); dockGroups.delete(name); } }
+        buildDockGroup(name,x,z,cap);
+      } else if(d>420&&dockGroups.has(key)){ disposeGroup(dockGroups.get(key) as THREE.Group); dockGroups.delete(key); } }
   };
   const buildCycloneTrain=()=>{
     const train=new THREE.Group(); const cars:THREE.Group[]=[];
@@ -35029,14 +37222,19 @@ export function createGame(
     }
     rideState = null;
     if (r.plan.mode === "own") {
-      // Ending GPS from the driver's seat never stops the car for you.
-      if (r.phase !== "manual") { r.car.vx = 0; r.car.vz = 0; r.car.angVel = 0; }
+      // Ending GPS from the driver's seat never stops the car for
+      // you: the kinematic ride was writing its real velocity onto
+      // the car every frame, so the wheel comes back at road speed
+      // and the car coasts or drives from there. Arrival is already
+      // at a standstill before this runs.
       say(why === "arrived"
         ? `GPS: you have arrived at ${r.plan.label}. Free, because the car was already yours. The wheel is yours again.`
         : "GPS off. The wheel is yours.", 4.5);
     } else {
+      // Out early at speed is a bail-out like any other: the player
+      // runs it off and the cab rolls on under its driver's braking
+      // instead of stopping dead in the lane. Arrival speed is zero.
       if (driving === r.car) exitCar();
-      r.car.vx = 0; r.car.vz = 0;
       // The driver does not evaporate at the curb: the car waits a beat
       // in the world and is pruned like any other dynamic car.
       say(why === "arrived"
@@ -36749,7 +38947,8 @@ export function createGame(
     // Exit first, reset last: leaving a water vehicle deliberately puts
     // the player in the river, and that side effect must never survive a
     // teleport or respawn onto land (the invisible swimmer on Water St).
-    if (driving) exitCar();
+    if (driving) exitCar(false);
+    exitSlide.x = 0; exitSlide.z = 0;
     swimming = false; swimEnergy = 100; blob.visible = true; lastGroundY = 0;
     player.root.visible = true; player.root.rotation.set(0, facing, 0);
     player.torso.rotation.set(0, 0, 0); player.head.rotation.set(0, 0, 0);
@@ -36888,9 +39087,13 @@ export function createGame(
         : /\b(american museum of natural history|museum of natural history|natural history museum|amnh)\b/.test(askedLabel) ? "amnh" : null;
       if (kind) {
         snapLandmarkDoors(true);
+        // Grand Central by name means the 42nd Street front, never
+        // whichever sliver a centroid happened to sit nearest — the
+        // Depew Place service side is a door you find, not the arrival.
         const door = LANDMARK_INTERIORS.filter((d) => d.kind === kind &&
             Math.hypot(d.cx - x, d.cz - z) < 300)
-          .sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z))[0];
+          .sort((a, b) => (a.id === "grand-central" ? -1 : b.id === "grand-central" ? 1 : 0) ||
+            Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z))[0];
         if (door) for (const out of [10, 8, 12, 6, 14, 4.5]) for (const side of [0, 2, -2, 4, -4]) {
           const px = door.x + door.nx * out + door.nz * side;
           const pz = door.z + door.nz * out - door.nx * side;
@@ -37309,14 +39512,135 @@ export function createGame(
     } else pickupStreetProp();
     sendHud();
   };
+
+  /** R on foot: the nearest clear street, path or walkway, preferring
+   * the level you are on (recovery.ts). A walker wedged in geometry, a
+   * roof with no way down, the middle of a park — the same placement
+   * honesty as the car's: loaded, dry, outside every footprint, on a
+   * real surface, sidewalk before asphalt. The stars come with you. */
+  const resetFootToStreet = (): boolean => {
+    const fromX = pos.x, fromZ = pos.z, fromY = groundY;
+    for (const radius of RECOVERY_RADII) {
+      const segments: { seg: Segment; t: number; score: number }[] = [];
+      for (const tile of tilesNear(pos.x, pos.z, radius + 30)) {
+        for (const seg of tile.segments) {
+          if (seg.cls === "runway" || seg.cls === "taxiway" || seg.cls === "steps") continue;
+          const c = closestOnSegment(pos.x, pos.z, seg.ax, seg.az, seg.bx, seg.bz);
+          if (c.dist > radius) continue;
+          const y = seg.ay + (seg.by - seg.ay) * c.t + roadSurfaceY(seg.cls);
+          segments.push({ seg, t: c.t, score: recoveryLevelScore(c.dist, y, fromY) +
+            (HIGHWAY_CLASSES.has(seg.cls) ? 50 : seg.cls === "service" ? 12 : 0) });
+        }
+      }
+      segments.sort((a, b) => a.score - b.score);
+      type FootBest = { x: number; z: number; y: number; score: number; name: string | null };
+      // A holder, not a bare let: TypeScript narrows a null-initialized
+      // let assigned only inside nested loops to never after them.
+      const holder: { best: FootBest | null } = { best: null };
+      for (const { seg, t, score: segmentScore } of segments.slice(0, 30)) {
+        const dx = seg.bx - seg.ax, dz = seg.bz - seg.az;
+        const len = Math.hypot(dx, dz);
+        if (len < 4) continue;
+        const ux = dx / len, uz = dz / len, nx = -uz, nz = ux;
+        const ped = PED_CLASSES.has(seg.cls);
+        for (const shift of [0, -6, 6, -14, 14, -26, 26]) {
+          const at = t * len + shift;
+          if (at < 1.5 || at > len - 1.5) continue;
+          const y = seg.ay + (seg.by - seg.ay) * (at / len) + roadSurfaceY(seg.cls);
+          // Sidewalk before asphalt at grade; on a deck, inside the
+          // railing and nowhere else; a path is its own middle.
+          const offsets: [number, number][] = ped
+            ? [[0, 0], [1, 1], [-1, 1]]
+            : y > 4
+              ? [[Math.max(0, seg.width / 2 - 1.2), 0], [-Math.max(0, seg.width / 2 - 1.2), 0], [0, 6]]
+              : [[seg.width / 2 + 1.7, 0], [-(seg.width / 2 + 1.7), 0],
+                 [seg.width / 2 + 0.6, 2], [-(seg.width / 2 + 0.6), 2], [0, 9]];
+          for (const [off, offPenalty] of offsets) {
+            const x = seg.ax + ux * at + nx * off;
+            const z = seg.az + uz * at + nz * off;
+            if (!loadedAt(x, z) || memorialPoolAt(x, z)) continue;
+            if (y <= 4 && (!isDry(x, z) || buildingAt(x, z))) continue;
+            const surface = validSurface(x, z, y);
+            if (!surface || Math.abs(surface.y - y) > 2.2) continue;
+            const score = segmentScore + Math.abs(shift) * 0.4 + offPenalty +
+              Math.hypot(x - fromX, z - fromZ) * 0.1;
+            if (!holder.best || score < holder.best.score) holder.best = { x, z, y: surface.y, score, name: seg.name };
+          }
+        }
+        if (holder.best && segmentScore > holder.best.score + 18) break;
+      }
+      const best = holder.best;
+      if (!best) continue;
+      seatState = null; handholdState = null; roofRide = null;
+      exitSlide.x = 0; exitSlide.z = 0;
+      pos.x = best.x; pos.z = best.z; pos.y = 0; vy = 0; groundY = best.y;
+      footStuckT = 0;
+      if (groundY <= 4) collide(); // a deck's railing is the boundary, not a shove
+      streamTimer = 1; signsDirty = true;
+      say(recoveryLandedMessage("foot", best.name, Math.hypot(pos.x - fromX, pos.z - fromZ)), 3.6);
+      return true;
+    }
+    say(RECOVERY_NO_ROAD, 4);
+    return false;
+  };
+
+  /** One press of R, answered in every context (recovery.ts): a reset
+   * where a reset is honest — vehicle, street, the room's door, the
+   * station mezzanine — and plain words naming the way out where it
+   * would erase the river, a fall, a ride or a driver's wheel. */
+  const recoverPlayer = () => {
+    const decision = recoveryDecision({
+      started, down: !!downState,
+      flying: !!flightState || flightPending, parachuting: !!parachuteState,
+      onRide: !!cycloneRide || !!wheelRide, climbing: !!climbState,
+      swimming, driving: !!driving,
+      passenger: !!driving && rideKinematicCar() === driving,
+      vehicleInWater: driving?.waterT != null,
+      interior: !!interiorState, interiorBusy: mealT > 0 || showT > 0,
+      transit: transitState?.kind ?? null,
+      airborne: pos.y > 0.05,
+    });
+    if (decision.kind === "none") return;
+    if (decision.kind === "refuse") { say(decision.message, 3.8); sendHud(); return; }
+    if (decision.kind === "vehicle") resetCarToRoad(true);
+    else if (decision.kind === "foot") resetFootToStreet();
+    else if (decision.kind === "interior" && interiorState) {
+      // The same solved door point the room spawned you at: clear of
+      // the furniture, reachable from the threshold (interiorEntry.ts).
+      const s = interiorState;
+      const entry = findInteriorEntry({ w: s.w, d: s.d, obstacles: s.obstacles, actionU: s.actionU, actionV: s.actionV });
+      seatState = null; handholdState = null;
+      s.u = entry.u; s.v = entry.v; s.enteredAt = gameplayTime;
+      pos.y = 0; vy = 0;
+      syncInteriorPlayer();
+      say(`Back at the door of ${s.name}.`, 3.2);
+    } else if (decision.kind === "station" && transitState?.kind === "station") {
+      // The mezzanine point the station itself uses when it changes
+      // your service: known walkable, turnstiles and stairs in sight.
+      seatState = null; handholdState = null;
+      transitState.u = -20; transitState.v = 0;
+      transitState.y = stationHeight(-20, 0) ?? transitState.y;
+      pos.y = 0; vy = 0;
+      syncStationPlayer();
+      faceStation(1, 0);
+      say("Back on the mezzanine — stairs, turnstiles and the street from here.", 3.6);
+    }
+    sendHud();
+  };
+
   const GAME_KEYS = new Set([
     "KeyW", "KeyA", "KeyS", "KeyD", "KeyF", "KeyR", "KeyJ", "KeyK", "KeyG", "KeyT", "KeyH", "KeyN", "KeyP", "Enter", "Space",
     "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ShiftLeft", "ShiftRight",
+    "ControlLeft", "ControlRight", "KeyC",
   ]);
   const onKeyDown = (e: KeyboardEvent) => {
     // Typing an address is not driving: form fields keep their keys.
     const target = e.target as HTMLElement | null;
     if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
+    // A panel or the map has the city paused (hudLayers.ts): game keys
+    // do nothing behind it — no driving off while reading, no R or F
+    // landing unseen. The shell's own M and the panel's Tab still work.
+    if (worldPaused(started, uiHold, phone, explicitPause)) return;
     if (GAME_KEYS.has(e.code)) {
       // A game key is never a button press. Enter with the day/dusk
       // toggle focused used to enter the car AND change the time of day;
@@ -37328,7 +39652,9 @@ export function createGame(
       }
     }
     if (e.code === "Space" && !e.repeat && parachuteState?.phase === "freefall") openParachute();
-    else if (e.code === "Space" && !flightState && !parachuteState) doJump();
+    // Repeat included on purpose: doJump decides, and a held Space
+    // is one jump, never a bunny hop (footwork.ts).
+    else if (e.code === "Space" && !flightState && !parachuteState) doJump(e.repeat);
     if (e.code === "Tab" && !e.repeat) {
       const hud = transitHud();
       if (hud && hud.actions.length > 1) {
@@ -37353,7 +39679,7 @@ export function createGame(
       if (decision === "card" && chosen) { transitAction(chosen.id); sendHud(); }
       else toggleCar();
     }
-    if (e.code === "KeyR" && !e.repeat && driving) resetCarToRoad();
+    if (e.code === "KeyR" && !e.repeat) recoverPlayer();
     if (!e.repeat && started && !flightState && !parachuteState) {
       if (e.code === "KeyJ") attack("punch");
       else if (e.code === "KeyK") attack("kick");
@@ -37428,10 +39754,45 @@ export function createGame(
     });
   }, 450);
 
+  // Desktop pointer lock (pointerLock.ts): a plain click on the live
+  // city captures the mouse or trackpad as the camera, cursor hidden.
+  // Esc is Chrome's own release, banner and all; a panel, the map or
+  // the pause sheet releases it too (setUiHold), and a refusal — an
+  // embedded pane, or Chrome's second of cooldown after Esc — leaves
+  // the drag camera under the same click, no error, no dead mouse.
+  let lockAnnounced = false;
+  // Optional, and remembered: some players want the drag camera and
+  // their cursor, and an embedded pane may make capture awkward.
+  // The switch lives in the City Guide's Controls; this only reads
+  // what it saved, so a rebuilt city keeps the player's call.
+  let mouseCapture = true;
+  try { mouseCapture = localStorage.getItem("rwnyc-mouse-capture") !== "off"; } catch { /* no storage: capture stays on */ }
+  const pointerLocked = () => document.pointerLockElement === el;
+  const onPointerLockChange = () => {
+    if (pointerLocked()) {
+      focusGame();
+      if (!lockAnnounced) {
+        lockAnnounced = true;
+        say("Mouse captured — move to look around, scroll to zoom, Esc releases it. Esc again pauses.", 4.5);
+        sendHud();
+      }
+    } else {
+      // The cursor is back; no camera drag may survive the trip.
+      resetCameraTouch(cameraTouch);
+    }
+  };
+  document.addEventListener("pointerlockchange", onPointerLockChange);
   const onPointerDown = (e: PointerEvent) => {
     if (started) audio.unlock();
     // Clicking the game means playing the game: keyboard included.
     focusGame();
+    if (pointerLockWanted({ started, mobile: phone, uiHeld: uiHold,
+        locked: pointerLocked(), pointerType: e.pointerType, button: e.button, enabled: mouseCapture })) {
+      try {
+        const asked = el.requestPointerLock() as unknown as Promise<void> | undefined;
+        asked?.catch(() => { /* refused or cooling down: the drag below still works */ });
+      } catch { /* no pointer lock here: the drag below still works */ }
+    }
     e.preventDefault();
     let captured = false;
     try { el.setPointerCapture(e.pointerId); captured = el.hasPointerCapture(e.pointerId); }
@@ -37440,6 +39801,16 @@ export function createGame(
       { id: e.pointerId, x: e.clientX, y: e.clientY, captured }, camDist);
   };
   const onPointerMove = (e: PointerEvent) => {
+    if (pointerLocked()) {
+      // Captured, the mouse is the camera and nothing else: no drag
+      // bookkeeping, no buttons needed, full look on foot, in a
+      // vehicle and in the air. A paused city does not look around.
+      if (!worldPaused(started, uiHold, phone, explicitPause)) {
+        ({ camYaw, camPitch } = pointerLockLook(camYaw, camPitch, e.movementX, e.movementY));
+        lookHoldUntil = performance.now() + 2600;
+      }
+      return;
+    }
     const action = cameraPointerMove(cameraTouch, e.pointerId, e.clientX, e.clientY, e.buttons);
     if (!action) return;
     if (action.kind === "pinch") {
@@ -37545,7 +39916,7 @@ export function createGame(
     // sun spends between the horizon and ten degrees.
     const golden = elevation > -2.5 && elevation < 11 ? Math.sin((elevation+2.5)/13.5*Math.PI) : 0;
     const lerp = (a: number, b: number, t: number) => new THREE.Color(a).lerp(new THREE.Color(b), t);
-    const fog = lerp(0x353c60, 0xb9c9da, dayness).lerp(new THREE.Color(0x6a5570), duskness * 0.45).lerp(new THREE.Color(0xd98a5c), golden*0.38);
+    const fog = lerp(0x353c60, 0xbcc9d6, dayness).lerp(new THREE.Color(0x6a5570), duskness * 0.45).lerp(new THREE.Color(0xd98a5c), golden*0.38);
     scene.fog = new THREE.Fog(fog, 140 + dayness * 80, LOAD_RADIUS + 180 + dayness * 40);
     hemi.color.copy(lerp(0x8fa3cc, 0xcfe2f5, dayness).lerp(new THREE.Color(0xffc79a),golden*0.42));
     hemi.groundColor.copy(lerp(0x5a5062, 0x8a8578, dayness));
@@ -37560,7 +39931,11 @@ export function createGame(
     // gone. Streetlight and sign bounce carry the ambient floor; the sky
     // stays dark and the windows stay lit.
     hemi.intensity = 1.27 + dayness * 0.17;
-    sun.shadow.intensity = 0.42 - dayness * 0.04;
+    // Shadows that model the street instead of tinting it. The hemisphere
+    // floor the canyon fix earned stays untouched — a shadowed block is
+    // still sky-lit and readable — but the sun now actually occludes, so
+    // cornices, canopies and the far side of the avenue have form.
+    sun.shadow.intensity = 0.58 + dayness * 0.14;
     if (elevation > -2) {
       const el = (Math.max(2, elevation) * Math.PI) / 180;
       // Azimuth from north clockwise; game x is east, z is south.
@@ -37592,7 +39967,8 @@ export function createGame(
     void wet; // precipitation belongs to seasonState(), so Autumn never snows
     shadowDirty = true;
   };
-  const setMode = (next: TimeMode, hour?: number) => {
+  const setMode = (next: TimeMode, hour?: number, date?: string | null) => {
+    if (date !== undefined) customDate = parseSceneDate(date);
     timeMode = next;
     liveTimer = 0;
     if (next === "live") { applyLive(); return; }
@@ -37612,7 +39988,7 @@ export function createGame(
     stars.visible = next === "dusk";
     if (next === "dusk") {
       scene.fog = new THREE.Fog(0x353c60, 150, LOAD_RADIUS + 190);
-      hemi.color.set(0xaebde4); hemi.groundColor.set(0x5a5062); hemi.intensity = 1.22; sun.shadow.intensity = 0.5;
+      hemi.color.set(0xaebde4); hemi.groundColor.set(0x5a5062); hemi.intensity = 1.22; sun.shadow.intensity = 0.62;
       sun.color.set(0xffb98a); sun.intensity = 1.78;
       fill.intensity = 0.27;
       groundMat.color.set(0x9aa0ab); riverMat.color.set(0x5d748c);
@@ -37620,13 +39996,13 @@ export function createGame(
       renderer.toneMappingExposure = 1.24;
       shared.lampPool.opacity = 0.72;
     } else {
-      scene.fog = new THREE.Fog(0xb9c9da, 220, LOAD_RADIUS + 210);
-      hemi.color.set(0xcfe2f5); hemi.groundColor.set(0x8a8578); hemi.intensity = 1.32; sun.shadow.intensity = 0.38;
-      sun.color.set(0xfff1d8); sun.intensity = 3.05;
+      scene.fog = new THREE.Fog(0xc2d1e0, 240, LOAD_RADIUS + 230);
+      hemi.color.set(0xd4e6f7); hemi.groundColor.set(0x8f8a7c); hemi.intensity = 1.36; sun.shadow.intensity = 0.72;
+      sun.color.set(0xfff1d8); sun.intensity = 3.3;
       fill.intensity = 0.19;
       groundMat.color.set(0xb4b9c2); riverMat.color.set(0x8fb0c4);
       shared.lampHeads.emissiveIntensity = 0.12;
-      renderer.toneMappingExposure = 1.04;
+      renderer.toneMappingExposure = 1.13;
     }
   };
 
@@ -37696,10 +40072,14 @@ export function createGame(
       })(),
       perf: { ...perf },
       progress: cloneProgress(),
-      notice, setback, setbackDetail,
+      notice, noticeAt, setback, setbackDetail,
       fare: fareState ? { phase: fareState.phase, label: fareState.label, seconds: Math.max(0, fareState.seconds), dist: Math.hypot(fareState.x - pos.x, fareState.z - pos.z), x: fareState.x, z: fareState.z }
         : deliveryState ? { phase: "delivery" as const, label: `${deliveryState.label} · $${deliveryState.pay}`, seconds: Math.max(0, deliveryState.seconds), dist: Math.hypot(deliveryState.x - pos.x, deliveryState.z - pos.z), x: deliveryState.x, z: deliveryState.z } : null,
       swimming, swimEnergy, sickSeconds: Math.ceil(impairment.sickT), cleanliness: cleanliness(),
+      heldVerb: heldVerb(progress.heldItem,
+        !!(progress.heldItem && ITEMS[progress.heldItem]?.edible),
+        progress.heldItem === "tool" && dynamicCars.some((c) =>
+          Math.hypot(c.x - pos.x, c.z - pos.z) < 7 && c.damage.total > 0.05)),
       buzz: impairmentLevel() > 0.12
         ? impairment.weed >= impairment.alcohol && impairment.weed > 0.12 ? "High — soft edges, slow feet"
         : impairment.alcohol > 0.12 ? "Drunk — the street sways" : "Buzzed"
@@ -37709,7 +40089,10 @@ export function createGame(
         fight: !downState && !driving && !flightState && !parachuteState && !cycloneRide && !wheelRide,
         jump: !downState && !climbState && !driving && !flightState && !parachuteState && !cycloneRide && !wheelRide && !swimming,
         run: !downState && !climbState && !driving && !flightState && !parachuteState && !cycloneRide && transitState?.kind !== "tram",
+        crouch: !downState && !climbState && !driving && !flightState && !parachuteState && !cycloneRide && !wheelRide && !swimming && transitState?.kind !== "tram",
       },
+      crouched: crouchedNow || isLowProfile(crouchBlend),
+      tiptoe: tiptoeNow || tiptoeBlend > 0.55,
       season: { mode: seasonMode, theme: seasonTheme() },
       fair: (() => { const f = fairToday(); return { name: f.name, x: fairCenter?.x ?? f.x, z: fairCenter?.z ?? f.z, active: f.active }; })(),
       closures: rideClosures(),
@@ -37727,6 +40110,27 @@ export function createGame(
   };
   sendHud();
 
+  let frameErrorLogged = 0;
+  let pausedHudAt = 0;
+  /** The one render path, shared by the live frame and the paused
+   * preview behind a panel, so the city under the scrim is the same
+   * city — lens and all — not a flatter stand-in. */
+  const renderScene = () => {
+    if (polish?.enabled) {
+      const focusDist = camera.position.distanceTo(new THREE.Vector3(pos.x, groundY + 1.4, pos.z));
+      // Sharp first, soft second: the block and the next one stay
+      // crisp, only the far city falls away, a room is barely
+      // touched, and the sky never is. Occlusion does the grounding
+      // the blur was being asked to fake.
+      polish.render(scene, camera, flightState || parachuteState
+        ? { focus: focusDist, sharp: 60, strength: 0, ao: 0 }
+        : interiorState || transitState
+          ? { focus: focusDist, sharp: 11, strength: 0.45, ao: 1 }
+          : { focus: focusDist, sharp: driving ? 46 : 34, strength: 1, ao: 1 });
+    } else {
+      renderer.render(scene, camera);
+    }
+  };
   const frame = () => {
     raf = requestAnimationFrame(frame);
     const frameStart = performance.now();
@@ -37736,9 +40140,36 @@ export function createGame(
         last = now;
         return;
       }
-      // A phone panel/keyboard owns the screen: the city behind it draws
-      // about four times a second instead of simulating and rendering a
-      // full Midtown frame under the panel mount that refreshed the pane.
+      // On mobile a panel or the map pauses the world (hudLayers.ts):
+      // no simulation, no game clock, no streaming, no input — a cab
+      // cannot collect you mid-paragraph. A desktop never takes this
+      // branch: its panels, keyboard and city run exactly as before. The city
+      // still draws a few times a second behind the scrim, so the
+      // exact-time slider, the season buttons and the Day/Dusk/Live
+      // toggle preview on the real street, and the HUD clock keeps
+      // real time. `last` moves with the wall clock, so resuming
+      // never spends the minutes you spent reading as one huge step.
+      if (worldPaused(started, uiHold, phone, explicitPause)) {
+        last = now;
+        if (now - uiFrameAt >= (phone ? 240 : 120)) {
+          uiFrameAt = now;
+          if (pendingResize) applyResize();
+          // A time change moved the sun; let its shadow follow in the
+          // preview. shadowDirty stays set, so the first live frame
+          // still solves the shadow budget properly.
+          if (shadowDirty && Math.abs(shadowCenter.x) < 1e8) {
+            sun.position.set(shadowCenter.x + sunDirection.x, groundY + sunDirection.y, shadowCenter.z + sunDirection.z);
+            sun.target.position.set(shadowCenter.x, groundY, shadowCenter.z);
+            renderer.shadowMap.needsUpdate = true;
+          }
+          renderScene();
+        }
+        if (now - pausedHudAt >= 1000) { pausedHudAt = now; sendHud(); }
+        return;
+      }
+      // Before the start there is nothing to pause: a phone panel still
+      // only draws the attract orbit a few times a second, instead of
+      // rendering a full Midtown frame under the panel mount.
       if ((phone || lowPower) && uiHold) {
         if (now - uiFrameAt < 240) { last = now; return; }
         uiFrameAt = now;
@@ -37784,22 +40215,69 @@ export function createGame(
       flightInput.x = ix; flightInput.y = iy;
       if (cycloneRide?.phase === "station" && mag > 0.35) endCyclone();
       if (seatState && mag > 0.35) standUp(); // moving stands you up first
+      if (actAnim && mag > 0.35) actAnim = null; // and ends whatever you were doing
       if (handholdState && mag > 0.35) handholdState = null; // moving lets go first
       if (handholdState && (driving || interiorState || transitState?.kind !== handholdState.kind)) handholdState = null;
       if (seatState && (driving || (seatState.kind === "interior" ? !interiorState : !!interiorState) ||
           (seatState.kind === "train" && transitState?.kind !== "train") ||
           (seatState.kind === "bus" && transitState?.kind !== "bus") ||
           (seatState.kind === "ferry" && transitState?.kind !== "ferry") ||
+          (seatState.kind === "tram" && transitState?.kind !== "tram") ||
           (seatState.kind === "bench" && !!transitState))) seatState = null;
       const running = runHeld || keys.has("ShiftLeft") || keys.has("ShiftRight");
       let targetSpeed = 0;
       const ridingTransit = transitState?.kind === "tram";
-      if (started && !flightState && !parachuteState && !climbState && ballparkMoment?.kind !== "bases" && !driving && !takeover && !ridingTransit && !cycloneRide && !wheelRide && !seatState && !handholdState && mag > 0.08) {
+      // Carried momentum belongs to the street it was carried onto:
+      // a door, a seat, the water, a climb or another vehicle ends
+      // it, never stores it up to resume on the way back out.
+      if (driving || interiorState || transitState || swimming || seatState || climbState ||
+          flightState || parachuteState || cycloneRide || wheelRide || downState || roofRide || takeover) {
+        exitSlide.x = 0; exitSlide.z = 0;
+      }
+      const sliding = Math.hypot(exitSlide.x, exitSlide.z) > 0.3;
+      // Crouch (footwork.ts). On foot and grounded, wherever feet are
+      // the verb — street, room, station, train, a car roof — and
+      // nowhere the body is spoken for: a vehicle, the water, a climb,
+      // a seat, a strap, a ride, a scripted run, the air, or the first
+      // fast metres of a bail-out, which are a run-off, not a duck.
+      // Jumping out of a crouch stands you up in the air; landing with
+      // Ctrl still down ducks again, the way the shooters do it. And a
+      // real ceiling overhead keeps you down until there is headroom,
+      // rather than collision spitting you out of the overhang.
+      {
+        const crouchInput = crouchHeld || keys.has("ControlLeft") ||
+          keys.has("ControlRight") || keys.has("KeyC");
+        const crouchHere = started && !driving && !flightState && !parachuteState &&
+          !swimming && !climbState && !cycloneRide && !wheelRide && !seatState &&
+          !handholdState && !downState && !takeover && !ridingTransit &&
+          ballparkMoment?.kind !== "bases" && showT <= 0 && mealT <= 0 &&
+          pos.y <= 0.001 && Math.hypot(exitSlide.x, exitSlide.z) <= 2.5;
+        crouchedNow = crouchHere &&
+          (crouchInput || (crouchBlend > 0 && lowCeilingHere()));
+        crouchBlend = stepCrouchBlend(crouchBlend, crouchedNow, dt);
+        if (!crouchHere && crouchBlend < 0.001) crouchBlend = 0;
+        // Shift through the crouch is the speedy tiptoe, not a
+        // sprint that ignores Ctrl and not a crawl that ignores
+        // Shift: runHeld is the touch RUN toggle, keys Shift, and
+        // crouchedNow already covers Ctrl/C, the CROUCH toggle and
+        // a ceiling holding the body down.
+        tiptoeNow = crouchedNow && running;
+        tiptoeBlend = stepTiptoeBlend(tiptoeBlend, tiptoeNow, dt);
+        if (!crouchHere && tiptoeBlend < 0.001) tiptoeBlend = 0;
+      }
+      if (started && !flightState && !parachuteState && !climbState && ballparkMoment?.kind !== "bases" && !driving && !takeover && !ridingTransit && !cycloneRide && !wheelRide && !seatState && !handholdState && (mag > 0.08 || sliding)) {
         const angle = Math.atan2(ix, -iy);
         const buzz = impairmentLevel();
         const dir = viewYaw - angle + (reduced ? 0 : Math.sin(elapsed * 1.6) * 0.16 * buzz + Math.sin(elapsed * 4.3) * 0.05 * buzz);
-        const vx = -Math.sin(dir), vz = -Math.cos(dir);
-        targetSpeed = (swimming ? (running ? 3.7 : 2.7) : running ? 8.6 : 4.3) * mag * (1 - Math.min(0.32, buzz * 0.18)) * (impairment.sickT > 0 ? 0.72 : 1);
+        let vx = -Math.sin(dir), vz = -Math.cos(dir);
+        // The feet slow as the body drops and come back as it rises,
+        // never in a step. Shift and Ctrl together is the speedy
+        // tiptoe (footwork.ts): quicker than the crawl, slower and
+        // quieter than the sprint, gathered and settled on the same
+        // eased blends as the duck itself.
+        const footTop = swimming ? (running ? 3.7 : 2.7)
+          : footTopSpeed(running, crouchBlend, tiptoeBlend);
+        targetSpeed = footTop * mag * (1 - Math.min(0.32, buzz * 0.18)) * (impairment.sickT > 0 ? 0.72 : 1);
         // Ankle-deep fountain or pool water: slower feet and a splash,
         // never the swim clock. The Unisphere is a fountain, not the
         // East River.
@@ -37829,6 +40307,23 @@ export function createGame(
           facing += diff * Math.min(1, dt * 12);
           syncRoofRide(true);
         } else {
+        // Running off a moving exit (exitMomentum.ts): the press
+        // lands first and the leftover car speed scrubs off around
+        // it, through the same substeps, collisions and surface
+        // rules as any walk — a wall, a railing or the river answers
+        // it exactly as it answers feet. The body turns toward the
+        // stick, not down the car's line: facing the slide while
+        // pressing sideways was half of the sluggish feel.
+        const pressed = mag > 0.08 ? { x: vx, z: vz } : null;
+        let slideStep = 0;
+        if (sliding) {
+          const desired = { x: vx * targetSpeed, z: vz * targetSpeed };
+          const next = stepPlayerExit(exitSlide, desired, dt);
+          exitSlide.x = next.x; exitSlide.z = next.z;
+          const sp = Math.hypot(next.x, next.z);
+          if (sp > 0.01) { vx = next.x / sp; vz = next.z / sp; targetSpeed = sp; slideStep = sp * dt; }
+          if (playerExitDone(exitSlide, desired)) { exitSlide.x = 0; exitSlide.z = 0; }
+        }
         // Substeps capped near 0.18 m: a sprint on a slow frame moves
         // 0.43 m, wider than a railing's 0.42 m collision radius, so
         // one step could land past a fort wall or bridge rail without
@@ -37839,7 +40334,7 @@ export function createGame(
           pos.z += vz * targetSpeed * dt / footSteps;
           collide();
         }
-        const want = Math.atan2(vx, vz);
+        const want = pressed ? Math.atan2(pressed.x, pressed.z) : Math.atan2(vx, vz);
         let diff = want - facing;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
@@ -37875,6 +40370,12 @@ export function createGame(
           }
         }
         if (surface) groundY = surface.y;
+        // A step the city mostly refused was a wall, a car or a
+        // railing: the run-off is spent against it, not stored up
+        // pushing at it frame after frame.
+        if (slideStep > 0.02 && Math.hypot(pos.x - prevX, pos.z - prevZ) < slideStep * 0.35) {
+          exitSlide.x *= 0.2; exitSlide.z *= 0.2;
+        }
         }
       }
 
@@ -37904,8 +40405,15 @@ export function createGame(
           : dynamicCars.some((c) => Math.hypot(c.vx, c.vz) > 10) ? 2 : 1;
         for (let i = 0; i < steps; i++) {
           const carPrev = driving ? { x: driving.x, z: driving.z, rot: driving.rot, vx: driving.vx, vz: driving.vz } : null;
+          // Every vehicle rolling out driverless gets the same swept
+          // people contact as the occupied one, per substep: bailing
+          // at speed is not a way through a crowd for free.
+          const rolling = dynamicCars.filter((c) => c !== driving && c.rollOut && c.waterT == null &&
+            peopleSweepApplies("rollout", Math.hypot(c.vx, c.vz)))
+            .map((c) => ({ car: c, prev: { x: c.x, z: c.z, rot: c.rot, vx: c.vx, vz: c.vz } }));
           physicsStep(dt / steps);
           if (driving && carPrev && rideKinematicCar() !== driving) collideDrivenPeople(carPrev);
+          for (const r of rolling) collideDrivenPeople(r.prev, r.car);
           if (driving && carPrev) {
             keepOnBuiltGround(driving, carPrev.x, carPrev.z, driving);
             if (clampRegion(driving, 5)) {
@@ -37952,6 +40460,9 @@ export function createGame(
           if (!interiorState && !transitState && !swimming && gameplayTime > fallGraceUntil && impact > 13)
             damagePlayer(Math.min(92,(impact-11)*4.2), impact>24?"a fall from a roof":"a hard landing");
           if (!transitState) collide();
+          // The press that landed a beat early spends itself here, once.
+          // A held key never set it, so holding Space still just lands.
+          if (performance.now() < jumpBufferedUntil) { jumpBufferedUntil = 0; doJump(); }
         }
       }
       footStuckCool = Math.max(0, footStuckCool - dt);
@@ -37977,7 +40488,15 @@ export function createGame(
       // takeoff, air and landing blend, and idle is breathing and a
       // weight shift, not a statue.
       const gait = Math.min(1, speedNow / 4.3);
-      walkPhase += dt * (speedNow > 0.15 ? 2.2 + speedNow * 1.75 : 0);
+      // The duck, eased (footwork.ts). Zero standing, so the shipped
+      // gait is bit-for-bit itself; in the air the jump pose owns the
+      // body and the blend is already on its way up. Crouched steps
+      // are shorter, so the stride turns a little faster per metre.
+      const duck = pos.y > 0.02 || driving ? 0 : crouchEase(crouchBlend);
+      // The tiptoe inside the duck: same low body, quicker shorter
+      // steps, heels up and arms out for balance.
+      const tip = duck * crouchEase(tiptoeBlend);
+      walkPhase += dt * (speedNow > 0.15 ? 2.2 + speedNow * (1.75 + duck * 0.9 + tip * 0.7) : 0);
       // Forward pedaling: phase runs the other way from the first pass
       // (the player watched the legs pedal backwards), signed by actual
       // road speed so coasting back does not pedal forward.
@@ -38005,6 +40524,32 @@ export function createGame(
             elbowL: -0.2 - Math.max(0, s) * swing * 0.55 - gait * 0.18,
             elbowR: -0.2 - Math.max(0, -s) * swing * 0.55 - gait * 0.18,
           };
+      if (duck > 0 && !airborne) {
+        // A real crouch, measured off the rig: hips down 0.34 m puts
+        // the hip joint at 0.58, a thigh 1.12 rad forward and a knee
+        // bent 1.78 reach 0.58 of leg under it, so the soles stay on
+        // the street instead of floating or burying. The walk survives
+        // inside it — shorter swing, the lifting knee bending deeper,
+        // hands low toward the knees — and idle keeps its breath.
+        const cg = Math.min(1, speedNow /
+          (CROUCH_SPEED + (TIPTOE_SPEED - CROUCH_SPEED) * tip));
+        const cSwing = cg * (0.36 + tip * 0.22);
+        // Tiptoe legs are less folded than the crawl's — thigh up
+        // less, knee bent less, weight on the toes — while the hips
+        // stay low; the arms come up and out to balance the hurry.
+        const thigh = -1.12 + tip * 0.24, knee = 1.78 - tip * 0.4;
+        const low = {
+          legL: thigh + s * cSwing, legR: thigh - s * cSwing,
+          kneeL: knee + Math.max(0, -Math.cos(walkPhase - 0.35)) * cg * 0.38 - cg * 0.12,
+          kneeR: knee + Math.max(0, Math.cos(walkPhase - 0.35)) * cg * 0.38 - cg * 0.12,
+          armL: -0.42 + tip * 0.18 - s * cSwing * 0.55 + (idle ? Math.sin(elapsed * 1.6) * 0.02 : 0),
+          armR: -0.42 + tip * 0.18 + s * cSwing * 0.55 - (idle ? Math.sin(elapsed * 1.6) * 0.02 : 0),
+          elbowL: -0.72 + tip * 0.3 - Math.max(0, s) * cg * 0.18,
+          elbowR: -0.72 + tip * 0.3 - Math.max(0, -s) * cg * 0.18,
+        };
+        for (const k of Object.keys(low) as (keyof typeof low)[])
+          pose[k] += (low[k] - pose[k]) * duck;
+      }
       const ease = Math.min(1, dt * (airborne ? 9 : 16));
       const toward = (obj: THREE.Group, axis: "x" | "y" | "z", want: number) => {
         obj.rotation[axis] += (want - obj.rotation[axis]) * ease;
@@ -38017,8 +40562,8 @@ export function createGame(
       // motorcycle used to leave both hip joints rolled inward forever;
       // walking then literally crossed the feet. Feet track just outside
       // their hips, knees in the same plane.
-      toward(player.legL.joint, "z", -0.065);
-      toward(player.legR.joint, "z", 0.065);
+      toward(player.legL.joint, "z", -0.065 - duck * 0.09); // knees out a little, the way a squat goes
+      toward(player.legR.joint, "z", 0.065 + duck * 0.09);
       toward(player.legL.joint, "y", 0);
       toward(player.legR.joint, "y", 0);
       toward(player.legL.mid, "z", 0);
@@ -38028,16 +40573,16 @@ export function createGame(
       toward(player.armL.mid, "x", pose.elbowL);
       toward(player.armR.mid, "x", pose.elbowR);
       const bob = airborne ? 0 : Math.abs(Math.cos(walkPhase)) * 0.042 * gait;
-      player.hips.position.y = 0.96 + bob + (idle ? Math.sin(elapsed * 1.6) * 0.007 : 0);
-      toward(player.torso, "x", Math.min(0.15, speedNow * 0.015) + (airborne ? 0.07 : 0) + (idle ? Math.sin(elapsed * 1.6) * 0.012 : 0));
+      player.hips.position.y = 0.96 - duck * 0.34 + tip * 0.07 + bob * (1 - duck * 0.6 + tip * 0.3) + (idle ? Math.sin(elapsed * 1.6) * 0.007 : 0);
+      toward(player.torso, "x", Math.min(0.15, speedNow * 0.015) + (airborne ? 0.07 : 0) + duck * 0.44 + tip * 0.14 + (idle ? Math.sin(elapsed * 1.6) * 0.012 : 0));
       toward(player.torso, "y", s * 0.085 * gait);
       toward(player.torso, "z", Math.cos(walkPhase) * 0.032 * gait + (idle ? Math.sin(elapsed * 0.5) * 0.018 : 0));
       toward(player.hips, "y", -s * 0.055 * gait);
       toward(player.hips, "z", s * 0.042 * gait);
       toward(player.head, "y", -s * 0.045 * gait + (idle ? Math.sin(elapsed * 0.45) * 0.16 : 0));
-      toward(player.head, "x", airborne ? -0.08 : Math.min(0.07, speedNow * 0.007));
-      toward(player.armL.joint, "z", -0.13 - (airborne ? 0.32 : Math.min(0.09, speedNow * 0.011)));
-      toward(player.armR.joint, "z", 0.13 + (airborne ? 0.32 : Math.min(0.09, speedNow * 0.011)));
+      toward(player.head, "x", airborne ? -0.08 : Math.min(0.07, speedNow * 0.007) - duck * 0.3 + tip * 0.08); // eyes up: crouched is not looking at the pavement
+      toward(player.armL.joint, "z", -0.13 - tip * 0.22 - (airborne ? 0.32 : Math.min(0.09, speedNow * 0.011)));
+      toward(player.armR.joint, "z", 0.13 + tip * 0.22 + (airborne ? 0.32 : Math.min(0.09, speedNow * 0.011)));
       player.root.position.set(pos.x, groundY + pos.y, pos.z);
       player.root.rotation.y = facing;
       if (cycloneRide || wheelRide || driving?.vehicleType || driving?.bus) {
@@ -38125,7 +40670,7 @@ export function createGame(
         }
       }
 
-      if ((transitState?.kind === "bus" || transitState?.kind === "tram") &&
+      if ((transitState?.kind === "bus" || (transitState?.kind === "tram" && seatState?.kind !== "tram")) &&
           performance.now() > lookHoldUntil) {
         const want = facing + Math.PI;
         let diff = want - camYaw;
@@ -38134,6 +40679,10 @@ export function createGame(
         camYaw += diff * Math.min(1, dt * 1.6);
       }
       const target = new THREE.Vector3(pos.x, groundY + pos.y + (parachuteState?.phase === "canopy" ? 3.1 : driving ? 2.1 : transitState?.kind === "train" || transitState?.kind === "bus" ? 1.68 : transitState || interiorState ? 2.05 : 2.5), pos.z);
+      // The camera settles with the body, on the same eased blend, so
+      // a crouch frames a crouched person instead of the air a standing
+      // one was in. The remembered zoom is never touched.
+      if (duck > 0 && !downState) target.y -= duck * 0.36;
       // Every vehicle answers the same pinch, scroll and +/- zoom as
       // walking (cameraStability.ts): no pinned two-wheeler distance,
       // no car/bus floor eating zoom-in.
@@ -38152,7 +40701,7 @@ export function createGame(
         : driving?.bus ? vehicleCameraDistance("bus", zoomDist)
         : driving?.vehicleType ? vehicleCameraDistance("two-wheeler", zoomDist)
         : driving ? vehicleCameraDistance("car", zoomDist) : zoomDist;
-      let wantDist = baseWantDist;
+      let wantDist = baseWantDist * (1 - duck * 0.07); // a step closer, low
       if (downState) {
         // Slow push-in and orbit on the body, never a snap to a new city.
         camYaw += dt * 0.22; camPitch += (0.34 - camPitch) * Math.min(1, dt * 2);
@@ -38402,14 +40951,26 @@ export function createGame(
         camera.position.z = trainFrame.z + trainFrame.tz * cu - trainFrame.tx * cv;
         camera.position.y = THREE.MathUtils.clamp(camera.position.y, groundY + 1.15, groundY + 2.08);
       } else if (transitState?.kind === "tram") {
-        // Inside the cabin with the player: river and bridge through glass.
-        const tx = Math.sin(facing), tz = Math.cos(facing);
-        let cu = (camera.position.x - pos.x) * tx + (camera.position.z - pos.z) * tz;
-        let cv = (camera.position.x - pos.x) * tz - (camera.position.z - pos.z) * tx;
+        // Inside the cabin with the player: river and bridge through
+        // glass. Clamped to the cabin's own frame — the bench faces
+        // the aisle, so a clamp built from facing let the camera
+        // four metres out through the glass — and seated against
+        // the wall it slides along the cabin instead of sitting in
+        // the player's head, the train's own solution.
+        const tx = Math.sin(tramFrame.rot), tz = Math.cos(tramFrame.rot);
+        let cu = (camera.position.x - tramFrame.x) * tx + (camera.position.z - tramFrame.z) * tz;
+        let cv = (camera.position.x - tramFrame.x) * tz - (camera.position.z - tramFrame.z) * tx;
         cu = THREE.MathUtils.clamp(cu, -4.7, 4.7);
         cv = THREE.MathUtils.clamp(cv, -1.35, 1.35);
-        camera.position.x = pos.x + tx * cu + tz * cv;
-        camera.position.z = pos.z + tz * cu - tx * cv;
+        const spot = seatState?.kind === "tram" ? TRAM_SEAT : TRAM_AISLE;
+        if (Math.hypot(cu - spot.z, cv - spot.x) < 1.6) {
+          const dir = cu >= spot.z ? 1 : -1;
+          cu = THREE.MathUtils.clamp(spot.z + dir * 1.6, -4.7, 4.7);
+          if (Math.hypot(cu - spot.z, cv - spot.x) < 1.1)
+            cu = THREE.MathUtils.clamp(spot.z - dir * 1.6, -4.7, 4.7);
+        }
+        camera.position.x = tramFrame.x + tx * cu + tz * cv;
+        camera.position.z = tramFrame.z + tz * cu - tx * cv;
         camera.position.y = THREE.MathUtils.clamp(camera.position.y, groundY + 1.25, groundY + 2.65);
       } else if (transitState?.kind === "bus") {
         const bus = transitState.vehicle;
@@ -38593,7 +41154,7 @@ export function createGame(
           for (const sprite of shownSigns) sprite.visible = false;
         }
       }
-      renderer.render(scene, camera);
+      renderScene();
 
       // Degrade before anything freezes: pixels, then shadows, then how
       // much city is held, then crowd and traffic. The page itself is
@@ -38630,7 +41191,12 @@ export function createGame(
         // Sustained slowness only: one streaming hitch must not pop the
         // pixel ratio and read as a flicker.
         qualityTimer = 0;
-        if ((phone || lowPower) && pixelRatio > 0.9) {
+        if (polish?.enabled) {
+          // The lens is a luxury; the city is not. It goes first and
+          // does not come back mid-session to flicker.
+          perf.quality++;
+          polish.disable();
+        } else if ((phone || lowPower) && pixelRatio > 0.9) {
           // Pixels are the phone GPU's bill; pay it first, city intact.
           // (Phones start at 1.0, so a >1.0 test here was a dead branch
           // and density always gave before pixels did.)
@@ -38683,8 +41249,17 @@ export function createGame(
       } else {
         recoveryTimer = 0;
       }
-    } catch {
+    } catch (error) {
       // One bad frame never kills the walk; the next frame tries again.
+      // But never silently: a throw before render, repeated every
+      // frame, is a dark void with a healthy HUD (2026-12-21), and
+      // the silent catch hid its name. Log the first few, then still
+      // try to draw what exists so the city is never a blank shell.
+      if (frameErrorLogged < 3) {
+        frameErrorLogged++;
+        console.error("[frame] update threw before render", JSON.stringify({ pos, spawn, tiles: [...tiles.keys()], bad: [...badTiles.entries()], building: building?.key ?? null, buildQueue: buildQueue.length, fetchQueue: fetchQueue.length, fetching: [...fetching], desired: [...desiredKeys], cam: camera.position.toArray() }), error);
+      }
+      try { renderer.render(scene, camera); } catch { /* next frame */ }
     }
   };
   frame();
@@ -38705,6 +41280,8 @@ export function createGame(
       window.removeEventListener("pointerup", onAnyPointerEnd, true);
       window.removeEventListener("pointercancel", onAnyPointerEnd, true);
       window.clearInterval(cameraWatchdogTimer);
+      document.removeEventListener("pointerlockchange", onPointerLockChange);
+      if (document.pointerLockElement === el) document.exitPointerLock();
       // iOS Safari caps live WebGL contexts and audio contexts: a rebuilt
       // game must not leave the old city's tiles, sounds or GPU context
       // holding their seats.
@@ -38713,6 +41290,7 @@ export function createGame(
       endFlightClean(); // the active plane too, not only the canopy
       endParachuteClean();
       audio.close();
+      polish?.dispose();
       renderer.dispose();
       renderer.forceContextLoss();
       el.remove();
@@ -38753,10 +41331,16 @@ export function createGame(
       // actually water: never above -0.42, a full 20 cm under the island
       // shape, whatever the Battery reports.
       if (data.tide) river.position.y = -0.64 + THREE.MathUtils.clamp((data.tide.feet - 2.5) * 0.09, -0.26, 0.22);
-      // Fresh dock counts rebuild the visible bikes.
-      for (const g of dockGroups.values()) disposeGroup(g);
-      dockGroups.clear();
+      // Fresh counts touch only the docks whose shown bikes change,
+      // rebuilt in place this frame. Disposing every dock here made
+      // them pop in and out as the player walked: this runs whenever
+      // the sanitation cell changes, every 25 m, and rebuilding
+      // waited on a rider timer and the 280 m build radius.
       for (const dock of data.citibike) dockCounts.set(dock.name, dock.renting ? dock.bikes : 0);
+      for (const g of [...dockGroups.values()]) {
+        const d = g.userData.dock as { name: string; x: number; z: number; cap: number };
+        refreshDockGroup(d.name, d.x, d.z, d.cap);
+      }
       // Current DOT construction permits near the player: cones along the
       // permitted block, offset to the curb. Permit windows can be part
       // time, so this marks work, it does not falsely close the street.
@@ -38806,8 +41390,11 @@ export function createGame(
     clearTransientEvents: () => { clearTransientEvents(); restoreStreetFurniture(); sendHud(); },
     dismissNotice: (text) => {
       // Exact match only: closing a building card must never erase a
-      // newer notice the player has not seen yet.
-      if (notice === text) { notice = null; noticeT = 0; sendHud(); }
+      // newer notice the player has not seen yet. The closed words
+      // stay closed a while, so the shutter the player is still
+      // standing at does not say them again four seconds later.
+      dismissedNotice = { text, until: gameplayTime + 10 };
+      if (notice === text) { notice = null; noticeT = 0; noticeAt = null; sendHud(); }
     },
     attack: (kind) => { attack(kind); sendHud(); },
     useItem: () => { useItem(); sendHud(); },
@@ -38821,9 +41408,10 @@ export function createGame(
     rideActive: () => !!rideState,
     setJoystick: (x, y) => { joystick.x = x; joystick.y = y; },
     setRun: (run) => { runHeld = run; },
+    setCrouch: (crouch) => { crouchHeld = crouch; },
     jump: doJump,
     toggleCar: () => { toggleCar(); sendHud(); },
-    resetCarToRoad: () => { const ok = resetCarToRoad(); if (ok) sendHud(); return ok; },
+    resetCarToRoad: () => { const ok = resetCarToRoad(true); sendHud(); return ok; },
     focusGame,
     setSteer: (steer) => { touchSteer = steer; },
     zoomCamera: (direction) => {
@@ -38844,7 +41432,7 @@ export function createGame(
     streetPoint,
     recenter: () => {
       if (progress.wanted >= 1) { say("Wanted — escape in the city."); sendHud(); return; }
-      if (driving) exitCar();
+      if (driving) exitCar(false);
       placePlayer(spawn.x, spawn.z, 0);
       camPitch = 0.21;
       refreshSigns(pos.x, pos.z);
@@ -38856,7 +41444,33 @@ export function createGame(
       if (ok) sendHud();
       return ok;
     },
-    setUiHold: (held) => { uiHold = held; uiFrameAt = 0; if (!held) { streamTimer = 0; resize(); } },
+    setUiHold: (held, explicit = false) => {
+      const was = uiHold, wasExplicit = explicitPause;
+      uiHold = held; explicitPause = explicit; uiFrameAt = 0;
+      if (held === was && explicit === wasExplicit) return;
+      // A panel, the map, the pause sheet or a text field owns the
+      // cursor: release the mouse the moment any of them opens (M
+      // while captured included). Clicking the city after closing
+      // recaptures it; Chrome may ask for a second first, and the
+      // drag camera covers that click.
+      if (held && document.pointerLockElement === el) document.exitPointerLock();
+      // Nothing held survives into or out of the pause: a stick, a
+      // pedal or a key down when the panel opened is not still down
+      // when it closes.
+      if (phone || explicit || wasExplicit) resetGameInput();
+      audio.setDucked(worldPaused(started, held, phone, explicit));
+      if (!held) {
+        streamTimer = 0; resize();
+        // Live is the real clock: it catches up to now. Day, Dusk and
+        // Custom held their hour, and the fare, the stars and every
+        // timer held with them — they run on game time, which stopped.
+        if ((phone || wasExplicit) && started && timeMode === "live") { liveTimer = 0; applyLive(); }
+      }
+    },
+    setMouseCapture: (enabled) => {
+      mouseCapture = enabled;
+      if (!enabled && document.pointerLockElement === el) document.exitPointerLock();
+    },
     restorePlace: async (x, z, y) => {
       const ok = await teleport(x, z, undefined, "", true, y);
       if (ok) sendHud();
@@ -38930,6 +41544,8 @@ export function createGame(
         })),
         atEdge,
         runHeld,
+        crouch: { held: crouchHeld, blend: crouchBlend, now: crouchedNow, low: isLowProfile(crouchBlend), tiptoe: tiptoeNow, tiptoeBlend },
+        jumpBuffered: performance.now() < jumpBufferedUntil,
         stuck: !!driving && stuckTimer > 2.2,
         stuckTimer,
         timeMode, sceneHour, liveElevation,
@@ -39062,7 +41678,7 @@ export function createGame(
           supportBelowY: supportBelow(x, z, y, "two-wheeler")?.y ?? null,
         };
       },
-      resetCarToRoad: () => { const ok = resetCarToRoad(); if (ok) sendHud(); return ok; },
+      resetCarToRoad: () => { const ok = resetCarToRoad(true); sendHud(); return ok; },
     },
   };
 }

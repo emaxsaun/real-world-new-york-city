@@ -247,3 +247,154 @@ export function outlineCoverage(
     contributing: hits.flatMap((n, i) => (n >= 2 ? [i] : [])),
   };
 }
+
+/** Where a deck's piers stand, solved from what actually carries
+ * each stretch of it. The Park Avenue Viaduct is the bug report
+ * (2026-12-21): its east arm runs inside Grand Central's footprint
+ * for ninety metres — the terminal carries it, as the real
+ * trainshed does — then emerges beside the Graybar and 450
+ * Lexington. Piers planted by a fixed counter per mapped way were
+ * skipped inside the building, deduped against a neighbour way's,
+ * or refused at a door, and nothing noticed the stretch they left:
+ * the deck came out of the terminal and floated down Depew Place
+ * on whatever columns the counter happened to land. Now a stretch
+ * is the elevated deck between two things that carry it (a
+ * building, the ground, a pier another way already planted), and
+ * every stretch gets its own evenly spaced piers — one within a
+ * dozen metres of where the deck emerges, none inside a building,
+ * none in a door's approach, and a short hop between two supports
+ * left clear. Samples are a few metres apart along the run. */
+export interface DeckSample {
+  d: number;
+  y: number;
+  /** A building, the ground or an existing pier carries the deck here. */
+  carried: boolean;
+  /** No column may stand here (a landmark door's approach). */
+  blocked: boolean;
+}
+
+export function pierDistances(
+  samples: DeckSample[],
+  spacing: number,
+  minY = 3.4,
+): number[] {
+  const out: number[] = [];
+  let i = 0;
+  while (i < samples.length) {
+    const s = samples[i] as DeckSample;
+    if (s.y < minY || s.carried) { i++; continue; }
+    let j = i;
+    while (j + 1 < samples.length) {
+      const next = samples[j + 1] as DeckSample;
+      if (next.y < minY || next.carried) break;
+      j++;
+    }
+    const stretch = samples.slice(i, j + 1);
+    const d0 = (stretch[0] as DeckSample).d;
+    const d1 = (stretch[stretch.length - 1] as DeckSample).d;
+    const length = d1 - d0;
+    const startCarried = i > 0;
+    const endCarried = j < samples.length - 1;
+    if (length >= 10 || !startCarried || !endCarried) {
+      const count = Math.max(1, Math.ceil(length / spacing));
+      for (let k = 0; k < count; k++) {
+        const target = d0 + (length * (k + 0.5)) / count;
+        const valid = stretch.filter((q) => !q.blocked);
+        const best = valid.sort((a, b) => Math.abs(a.d - target) - Math.abs(b.d - target))[0];
+        if (best && out.every((d) => Math.abs(d - best.d) >= 10)) out.push(best.d);
+      }
+    }
+    i = j + 1;
+  }
+  return out.sort((a, b) => a - b);
+}
+
+/** A footprint pulled in by `d` metres on every side: each edge moves
+ * inward along its own normal and neighbouring edges meet again, with
+ * the miter clamped so a sharp corner cannot throw a spike. Vertices
+ * closer than 5 m to the last kept one go first — a curve mapped in
+ * half-metre steps would fold over itself at this depth.
+ *
+ * Grand Central is the case (2026-12-21): OpenStreetMap way 265947358
+ * is the terminal PLUS the Park Avenue Viaduct apron around it — the
+ * mapped viaduct centerlines run a uniform ~7.6 m inside the outline
+ * on the south, east and west, so extruding the outline whole stood a
+ * 45.8 m slab over the roadway and the deck simply vanished into the
+ * building, its doors in the leftover slivers. Inset 12.5 m, the walls
+ * stand where the facade stands: behind the deck, with Vanderbilt,
+ * Depew Place and the 42nd Street front open ground a player can walk
+ * in from without teleporting. */
+export function insetPolygon(pts: [number, number][], d: number): [number, number][] {
+  const kept: [number, number][] = [];
+  for (const p of pts) {
+    const last = kept[kept.length - 1];
+    if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) >= 5) kept.push(p);
+  }
+  if (kept.length < 3) return pts;
+  let area = 0;
+  kept.forEach((p, i) => {
+    const q = kept[(i + 1) % kept.length] as [number, number];
+    area += p[0] * q[1] - q[0] * p[1];
+  });
+  const s = area > 0 ? 1 : -1;
+  const lines = kept.map((a, i) => {
+    const b = kept[(i + 1) % kept.length] as [number, number];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    const vx = (b[0] - a[0]) / len, vz = (b[1] - a[1]) / len;
+    return { x: a[0] - vz * s * d, z: a[1] + vx * s * d, vx, vz };
+  });
+  return kept.map((v, i) => {
+    const a = lines[(i + lines.length - 1) % lines.length] as (typeof lines)[number];
+    const b = lines[i] as (typeof lines)[number];
+    const den = a.vx * b.vz - a.vz * b.vx;
+    if (Math.abs(den) < 1e-6) return [b.x, b.z] as [number, number];
+    const t = ((b.x - a.x) * b.vz - (b.z - a.z) * b.vx) / den;
+    let x = a.x + a.vx * t, z = a.z + a.vz * t;
+    const dist = Math.hypot(x - v[0], z - v[1]);
+    if (dist > d * 2.2) {
+      x = v[0] + ((x - v[0]) / dist) * d * 2.2;
+      z = v[1] + ((z - v[1]) / dist) * d * 2.2;
+    }
+    return [x, z] as [number, number];
+  });
+}
+
+/** Separation for walls that share a plane but neither covers the
+ * other — a part strip across a tower face, party walls of unequal
+ * height, two outlines overlapping in part. Whole-wall suppression
+ * cannot touch these without leaving a hole, so both used to draw
+ * coplanar and the strip flickered as the player walked (West 46th,
+ * 2026-12-21: doubled, offset windows in a vertical band). The
+ * detailed wall keeps the plane; each wall it fights recesses
+ * 12 cm into its own building per conflict level, so decals and
+ * storefronts stay proud, nothing vanishes, and no two drawn walls
+ * in a conflict chain ever share a depth. */
+export function coplanarWallOffsets(
+  walls: readonly { key: string; rank: number }[],
+  pairs: readonly (readonly [string, string])[],
+): Map<string, number> {
+  const conflicts = new Map<string, Set<string>>();
+  for (const [a, b] of pairs) {
+    if (a === b) continue;
+    for (const [x, y] of [[a, b], [b, a]] as const) {
+      const set = conflicts.get(x) ?? new Set<string>();
+      set.add(y);
+      conflicts.set(x, set);
+    }
+  }
+  const levels = new Map<string, number>();
+  // Highest rank first: it keeps the plane, and every later wall
+  // sits one level behind the deepest wall it actually fights.
+  const ordered = [...walls].sort((a, b) => b.rank - a.rank || (a.key < b.key ? -1 : 1));
+  for (const w of ordered) {
+    let level = 0;
+    for (const other of conflicts.get(w.key) ?? []) {
+      const seen = levels.get(other);
+      if (seen != null) level = Math.max(level, seen + 1);
+    }
+    levels.set(w.key, Math.min(level, 4));
+  }
+  const offsets = new Map<string, number>();
+  for (const [key, level] of levels) if (level > 0) offsets.set(key, -level * 0.12);
+  return offsets;
+}

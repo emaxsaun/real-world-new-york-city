@@ -11,7 +11,7 @@ export const LANE_PAINT_LIFT = 0.014;
 export const CROSSWALK_LIFT = 0.018;
 /** Two zebra rectangles that really overlap (a diagonal avenue meeting a
  * cross street) keep at least this much depth between their planes. */
-export const CROSSWALK_SEPARATION = 0.008;
+export const CROSSWALK_SEPARATION = 0.011;
 export const CROSSWALK_HALF_LENGTH = 1.7;
 
 export interface PaintRect {
@@ -90,4 +90,167 @@ export function crosswalkPlaneY(groundY: number, overlapping: number[]): number 
     if (Math.abs(other - y) < CROSSWALK_SEPARATION) y = other + CROSSWALK_SEPARATION;
   }
   return y;
+}
+
+/** The interior floor stack, top faces in metres. Pinky's welcome mat
+ * flickered because two of these were the same number: the entry mat
+ * (centre 0.16, 45 mm thick) and the shop runner (centre 0.17, 25 mm
+ * thick) both topped out at exactly 0.1825, overlapping for a metre
+ * in front of the doors, and the depth buffer changed its mind with
+ * every step. Their neighbours were nearly as careless — a fine
+ * restaurant's carpet and a dim-sum inlay 2.5 mm under the runner, an
+ * arcade floor 2.5 mm over it, a hotel carpet slab 8 cm thick. One
+ * stack now, every overlapping top at least 10 mm from the next, and
+ * the runner ends before the mat instead of running under it, so the
+ * two never share plan area at all.
+ *
+ * That stack cured the flicker and buried the shoes: feet stood at
+ * 0.12 (sole underside about 0.092) while the Marriott rug topped
+ * out at 0.156, a shop runner at 0.178, a home rug at 0.185, Penn's
+ * concourse at 0.23 and the Garden court at 0.34 — every rug in the
+ * city sliced through the shoe, the court through the shin
+ * (2026-12-21, "when walking around here the rug clips", and
+ * elsewhere too). The whole ladder now sits under the sole line
+ * instead of over it: the player stands a breath higher (root
+ * 0.135, sole underside about 0.107, level with the room people's
+ * own soles), marble and boards land just under the sole, carpet
+ * meets it, and only a runner or a door mat presses a centimetre
+ * or two into the pile, the way pile does. Ten millimetres between
+ * overlapping tops is kept exactly, so the depth buffer keeps its
+ * side of the bargain, and every venue that had a private number —
+ * hotel, restaurant, bar, arcade, school and Garden courts,
+ * parking paint, exercise mats, the blue wheelchair pad, Penn,
+ * homes — reads this one ladder. Raised things that are really
+ * raised (stages, chancel steps, bleachers, the theatre rake) are
+ * not floor layers; the rake's aisle is a walkable ramp instead. */
+export const INTERIOR_FEET_Y = 0.135;
+/** The player shoe's underside at INTERIOR_FEET_Y, near enough: the
+ * line no flat floor layer may cross by more than carpet pile. */
+export const INTERIOR_SOLE_Y = 0.107;
+export const INTERIOR_FLOOR = {
+  slab: 0.074, shell: 0.084, finish: 0.094, carpet: 0.104,
+  inlay: 0.114, runner: 0.124, mat: 0.13,
+} as const;
+/** The depth-bias ladder that goes with the height ladder.
+ *
+ * Ten millimetres of height was not enough on its own: every painted
+ * floor plane carried the same polygon offset (factor -1, pulling it
+ * toward the camera), while the rugs and carpets laid over it are
+ * plain boxes with no offset at all. Polygon offset's factor term
+ * scales with the depth slope, so at a grazing camera angle the
+ * marble finish under the Marriott rug was biased in front of the
+ * rug 10 mm above it — fine from one side of the lobby, the rug
+ * clipped through by its own floor from the other (2026-12-21,
+ * "looked fine but when I went back in I saw the clipping again
+ * depending on camera angles"). Height alone cannot win that fight;
+ * the bias has to agree with the ladder.
+ *
+ * So a painted plane on the ladder is biased by its rung: the shell
+ * and finish are pushed back (positive factor) behind every box laid
+ * over them, bath tile at carpet height sits between finish and
+ * runner, and an inlay rug or court needs no bias at all — geometry
+ * and the finish's pushback already order it. Higher rung, smaller
+ * factor, strictly, so no two overlapping layers ever share a bias
+ * either. Planes off the ladder (station platforms, train floors,
+ * walls) keep the old -1: they are decals on things, not rungs.
+ *
+ * The slab is a rung too, and leaving it out was the next bug: the
+ * slab is a plain box with no offset, so the shell (+3) and finish
+ * (+2) pushed back behind the rug were also pushed behind their own
+ * slab wherever the camera went low at a room's extreme edge and
+ * the depth slope grew — the far half of a T-Mobile floor turned
+ * the slab's green-grey mid-room, and the Marriott marble blended
+ * into its burgundy slab from the far corner (2026-12-21). The slab
+ * now carries the largest pushback of the ladder, behind shell and
+ * finish at every angle, exactly as its height says. */
+export function interiorFloorDepthBias(y: number): number | null {
+  const rungs = [
+    INTERIOR_FLOOR.slab, INTERIOR_FLOOR.shell, INTERIOR_FLOOR.finish,
+    INTERIOR_FLOOR.carpet, INTERIOR_FLOOR.inlay, INTERIOR_FLOOR.runner,
+    INTERIOR_FLOOR.mat,
+  ];
+  const rung = rungs.findIndex((top) => Math.abs(top - y) < 0.004);
+  return rung < 0 ? null : 4 - rung;
+}
+/** Entry mat geometry the shell and the runner both answer to:
+ * 1.15 m deep, centred 0.55 m inside the door wall. */
+export const ENTRY_MAT_DEPTH = 1.15;
+export const ENTRY_MAT_INSET = 0.55;
+/** Where the shop runner lies in a room `d` deep: its far end where
+ * it always was, its door end clear of the mat's inner edge by a
+ * hand's width, never underneath it. */
+export function shopRunnerSpan(d: number): { center: number; length: number } {
+  const doorEnd = d / 2 - (ENTRY_MAT_INSET + ENTRY_MAT_DEPTH / 2) - 0.085;
+  const farEnd = d / 2 - 4.3;
+  return { center: (doorEnd + farEnd) / 2, length: doorEnd - farEnd };
+}
+
+/** Colouring a surface graph with height levels, properly.
+ *
+ * The Broadway flicker — a dark utility-cut strip at the curb edge
+ * blinking as the player walked, zebras shimmering — was the level
+ * assignment running out of levels and quietly sharing one. One
+ * neighbour graph served every band, built at sidewalk reach
+ * (centreline distance under half-widths plus 8.5 m), so a way's
+ * asphalt was constrained by every footway, cycleway, mall path and
+ * service cut whose sidewalk might brush it, including ways that draw
+ * no asphalt at all. At a divided-avenue intersection that degree
+ * passes the eight asphalt levels easily; the greedy pass then fell
+ * back to "the level furthest from its neighbours", which can be a
+ * neighbour's exact level — two coplanar asphalt ribbons, and the
+ * texture's dark patches appear and vanish with the depth winner.
+ *
+ * Now each band gets the graph of ribbons that actually draw it, at
+ * their drawn half-widths (game.ts), and this colours it by DSATUR —
+ * always the uncoloured way hemmed in by the most distinct neighbour
+ * levels next, which colours intersection graphs a degree-order
+ * greedy pass paints itself into a corner on. If a graph ever truly
+ * needs more levels than its band holds, the way takes the level
+ * shared with the fewest neighbours rather than an arbitrary one, so
+ * the damage is one seam, not a district. */
+export function colorSurfaceLevels(neighbours: number[][], count: number): number[] {
+  const n = neighbours.length;
+  const level = new Array<number>(n).fill(-1);
+  const saturation = Array.from({ length: n }, () => new Set<number>());
+  const degree = neighbours.map((list) => list.length);
+  for (let done = 0; done < n; done++) {
+    let pick = -1;
+    for (let i = 0; i < n; i++) {
+      if (level[i] !== -1) continue;
+      if (pick < 0 ||
+          (saturation[i]?.size ?? 0) > (saturation[pick]?.size ?? 0) ||
+          ((saturation[i]?.size ?? 0) === (saturation[pick]?.size ?? 0) &&
+            (degree[i] ?? 0) > (degree[pick] ?? 0))) pick = i;
+    }
+    if (pick < 0) break;
+    const used = new Array<number>(count).fill(0);
+    for (const j of neighbours[pick] ?? []) {
+      const l = level[j] ?? -1;
+      if (l >= 0) used[l] = (used[l] ?? 0) + 1;
+    }
+    let chosen = used.findIndex((u) => u === 0);
+    if (chosen < 0) {
+      chosen = 0;
+      for (let k = 1; k < count; k++) if ((used[k] ?? 0) < (used[chosen] ?? 0)) chosen = k;
+    }
+    level[pick] = chosen;
+    for (const j of neighbours[pick] ?? []) saturation[j]?.add(chosen);
+  }
+  return level;
+}
+
+/** The candidate height furthest from everything it must not share a
+ * plane with — for a plaza whose whole band is spoken for, the
+ * clearest level, never a fixed fallback that may be a neighbour's
+ * exact height. */
+export function clearestLevel(candidates: number[], forbidden: number[]): number {
+  let best = candidates[0] ?? 0;
+  let bestScore = -1;
+  for (const cand of candidates) {
+    const score = forbidden.length
+      ? Math.min(...forbidden.map((f) => Math.abs(f - cand))) : Infinity;
+    if (score >= 0.0115) return cand; // first properly clear level, as before
+    if (score > bestScore) { best = cand; bestScore = score; }
+  }
+  return best;
 }

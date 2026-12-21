@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { OneScreen, RefreshStatusLine } from "./ui";
 import { api, saveProgressKeepalive } from "./api";
@@ -27,12 +27,17 @@ type WorldData,
 import { PHOTO_FACADES } from "./landmarks";
 import { KNOWN_PLACES } from "../../server/src/places";
 import { COMPACT_DEVICE } from "./textures";
+import keyArt from "./assets/key-art.webp";
 import { CITY_PARKS, CITY_ROADS } from "./citymap";
 import { SHORELINE } from "./shoreline";
 import { clockLabelMinutes, countOf, exactTimeLabel, landmarkEdgeDist, mapAreaColor, mapScaleBar, sceneClockLabel } from "./stabilize";
 import { SUBWAY_LINES, SUBWAY_STATIONS } from "./transit";
+import { LabelPlacer, boxVisible, mapStyle, mapTier, polylineBox, roadLabelPriority } from "./cityMapStyle";
 import { newWheelZoomState, wheelZoomPixels } from "./cameraStability";
-import { bottomHudSlot, missionArrowDeg, stickySectionScrollTop, topHudSlot } from "./hudLayers";
+import { formatOpeningHours } from "./openingHours";
+import { datePresets, holidayName, parseSceneDate, sceneDateIso, sceneDateLabel, seasonForDate } from "./sceneDate";
+import { escapeDecision } from "./pointerLock";
+import { activeStickySection, bottomHudSlot, guideSectionDoor, missionArrowDeg, noticeLeftBehind, panelCollapsesBottomMenu, stickySectionScrollTop, toggledPanel, topHudSlot, worldPaused, type NoticeAnchor } from "./hudLayers";
 
 // The address field carries the server schema's own limits
 // (geocode query: 2-160 characters), so page and server agree.
@@ -52,11 +57,86 @@ const chipButton =
 
 /** A drawn X, not the × glyph: the glyph sits off its own line box, so
  * every hover circle looked off-centre however the button aligned. */
+/** The title screen: painted key art, the name, and one door in.
+ * Loading, failure and the start menu all stand in front of the same
+ * picture, the way a shipped game opens — not a dark card that says
+ * what is being pulled from where. */
+function TitleBackdrop({ children }: { children: ReactNode }) {
+  return (
+    <div className="absolute inset-0 overflow-hidden bg-[#10142b] text-[#eef1ff]">
+      <img src={keyArt} alt="" className="absolute inset-0 h-full w-full object-cover object-[50%_68%]" />
+      <div className="absolute inset-0 bg-gradient-to-b from-[#0b0f24]/78 via-transparent to-[#0b0f24]/88" />
+      <div className="relative flex h-full flex-col items-center px-5 pt-[max(1.4rem,env(safe-area-inset-top))] pb-[max(0.6rem,env(safe-area-inset-bottom))] sm:pb-[max(1.2rem,env(safe-area-inset-bottom))]">
+        <div className="mt-[4vh] text-center">
+          <div className="text-[10px] font-extrabold tracking-[0.42em] text-[#7de7f7] sm:text-[11px]">
+            ALL FIVE BOROUGHS · THE REAL STREETS
+          </div>
+          <h1 className="font-display mt-2 text-[52px] leading-[0.92] font-extrabold tracking-tight text-white drop-shadow-[0_6px_30px_rgba(0,0,0,0.65)] sm:text-[76px]">
+            REAL WORLD
+          </h1>
+          <div className="mt-2 flex items-center justify-center gap-3">
+            <span className="h-[2px] w-10 bg-[#ff2e88] sm:w-16" />
+            <span className="font-display text-[17px] font-extrabold tracking-[0.34em] text-[#ffd166] drop-shadow-[0_3px_14px_rgba(0,0,0,0.8)] sm:text-[22px]">
+              NEW YORK CITY
+            </span>
+            <span className="h-[2px] w-10 bg-[#ff2e88] sm:w-16" />
+          </div>
+        </div>
+        <div className="mt-auto flex w-[min(420px,100%)] flex-col items-center">{children}</div>
+      </div>
+    </div>
+  );
+}
+
 function CloseIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true" className="shrink-0">
       <path d="M2 2l10 10M12 2L2 12" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
     </svg>
+  );
+}
+
+/** The City Guide's furniture (2026-12-21): the panel grew up from a
+ * tech-demo information dump into a production guide, so every
+ * section gets the same heading, card, stat and row shapes instead
+ * of another wall of paragraphs. Nothing was removed to get here —
+ * the same facts, credits and controls, filed where a player looks
+ * for them. Row rules for the long live/controls lists live in
+ * theme.css (.guide-facts / .guide-list), so a feed line never needs
+ * its own class string. */
+function GuideHeading({ id, title, note }: { id?: string; title: string; note?: string }) {
+  return (
+    <div id={id} className="mt-7 flex items-baseline justify-between gap-3 border-t border-white/10 pt-5">
+      <h3 className="font-display min-w-0 text-[15px] font-extrabold tracking-tight text-white">{title}</h3>
+      {note && <span className="shrink-0 text-[11px] font-bold text-[#8b95b8] tabular-nums">{note}</span>}
+    </div>
+  );
+}
+function GuideSub({ children }: { children: ReactNode }) {
+  return <h4 className="mt-4 mb-0.5 text-[12px] font-extrabold text-[#eef1ff]">{children}</h4>;
+}
+function GuideCard({ title, children }: { title?: string; children: ReactNode }) {
+  return (
+    <section className="mt-3 rounded-2xl border border-white/10 bg-white/5 p-3.5">
+      {title && <h4 className="text-[12px] font-extrabold text-white">{title}</h4>}
+      {children}
+    </section>
+  );
+}
+function GuideStat({ value, label, tone = "text-white" }: { value: string; label: string; tone?: string }) {
+  return (
+    <div className="min-w-0 rounded-2xl border border-white/10 bg-white/5 px-3 py-2.5">
+      <div className={`font-display truncate text-[17px] leading-tight font-extrabold tabular-nums ${tone}`}>{value}</div>
+      <div className="mt-0.5 text-[10.5px] leading-snug font-bold text-[#8b95b8]">{label}</div>
+    </div>
+  );
+}
+function GuideRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="border-b border-white/7 py-2.5 last:border-0 last:pb-0">
+      <div className="text-[12px] font-extrabold text-white">{label}</div>
+      <p className="mt-0.5 text-xs leading-relaxed text-[#c3cbe6]">{children}</p>
+    </div>
   );
 }
 
@@ -83,6 +163,41 @@ function scoreSources(progress: PlayerProgress): string {
   return parts.join(", ");
 }
 
+/** The City Guide's sections in the order they are read, one list
+ * for the pinned pills and the scroll highlight so the two can never
+ * disagree about what exists or what comes first. Eight, in two even
+ * rows of four: Overview, Season and Sources joined the original
+ * five (2026-12-21 — five pills left the header half empty, and the
+ * season switch was the section people had to hunt for). About
+ * closes Sources rather than standing alone: it is a short card at
+ * the very end, too short to own a pill honestly. */
+const GUIDE_SECTIONS = [
+  ["info-overview", "Overview"], ["info-season", "Season"],
+  ["info-live", "Right now"], ["info-progress", "Your city"],
+  ["info-money", "Money"], ["info-passport", "Passport"],
+  ["info-controls", "Controls"], ["info-sources", "Sources"],
+] as [string, string][];
+
+/** Which guide section is on screen right now, measured from the
+ * panel as it stands: the live feeds, the passport and the credits
+ * all change its length, so no offset is ever cached. Eight heading
+ * rectangles once a frame at most, and only while the panel scrolls. */
+function guideSectionOnScreen(): string | null {
+  const scroller = document.getElementById("info-panel");
+  if (!scroller) return null;
+  const scrollerTop = scroller.getBoundingClientRect().top;
+  return activeStickySection({
+    sections: GUIDE_SECTIONS.flatMap(([id]) => {
+      const el = document.getElementById(id);
+      return el ? [{ id, top: el.getBoundingClientRect().top - scrollerTop + scroller.scrollTop }] : [];
+    }),
+    scrollTop: scroller.scrollTop,
+    headerHeight: document.getElementById("info-panel-header")?.offsetHeight ?? 0,
+    clientHeight: scroller.clientHeight,
+    scrollHeight: scroller.scrollHeight,
+  });
+}
+
 /** Jump the info panel to one of its sections, landing the heading
  * just below the pinned title-and-pills header however many rows the
  * pills wrapped to. Scrolling the panel itself, never the page. */
@@ -92,7 +207,8 @@ function jumpToInfoSection(id: string, smooth = true) {
   const header = document.getElementById("info-panel-header");
   if (!target || !scroller) return;
   scroller.scrollTo({
-    top: stickySectionScrollTop({
+    // Overview is the top of the panel itself, header and all.
+    top: id === "info-overview" ? 0 : stickySectionScrollTop({
       scrollTop: scroller.scrollTop,
       targetTop: target.getBoundingClientRect().top,
       scrollerTop: scroller.getBoundingClientRect().top,
@@ -181,36 +297,36 @@ export function App() {
     return (
       <OneScreen maxWidth="100%">
         <OneScreen.Fill>
-          <div className="flex h-full flex-col items-center justify-center gap-4 bg-[#141a33] px-6 text-center text-[#eef1ff]">
-            <div className="text-[11px] font-bold tracking-[0.3em] text-[#22d3ee]">NEW YORK CITY</div>
-            <h1 className="font-display text-3xl font-extrabold tracking-tight">Times Square</h1>
-            {worldQuery.isPending || refresh.isPending ? (
-              <>
-                <div className="h-1.5 w-44 overflow-hidden rounded-full bg-white/12">
-                  <div className="h-full w-1/2 animate-[slide_1.2s_ease-in-out_infinite] rounded-full bg-[#ff2e88]" />
-                </div>
-                <p className="max-w-xs text-sm leading-relaxed text-[#aab4d4]">
-                  Pulling the real streets, towers and storefronts from OpenStreetMap. The first
-                  pull can take a minute — after that the city opens instantly.
-                </p>
-              </>
-            ) : (
-              <>
-                <p className="max-w-xs text-sm leading-relaxed text-[#aab4d4]">
-                  {failed
-                    ? "OpenStreetMap didn't answer, so there's no city to walk yet."
-                    : "The city hasn't been pulled yet."}
-                </p>
-                {refreshError && <p className="max-w-xs text-xs text-[#ff9dbd]">{refreshError}</p>}
-                <button
-                  type="button"
-                  onClick={() => refresh.mutate({ force: true })}
-                  className="rounded-full bg-[#ff2e88] px-6 py-3 text-sm font-extrabold tracking-wide text-white transition active:scale-95"
-                >
-                  Pull the city
-                </button>
-              </>
-            )}
+          <div className="relative h-full">
+            <TitleBackdrop>
+              {worldQuery.isPending || refresh.isPending ? (
+                <>
+                  <div className="h-1.5 w-52 overflow-hidden rounded-full bg-white/18">
+                    <div className="h-full w-1/2 animate-[slide_1.2s_ease-in-out_infinite] rounded-full bg-[#ff2e88]" />
+                  </div>
+                  <p className="mt-3 text-center text-[13px] font-semibold tracking-wide text-[#dbe2ff]">
+                    Opening the city — streets, towers, trains and weather
+                  </p>
+                  <p className="mt-1 text-center text-[11px] text-[#aab4d4]">
+                    The first opening can take a minute. After that, it is instant.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="max-w-xs text-center text-sm leading-relaxed text-[#dbe2ff]">
+                    {failed ? "The city didn't answer just now. It is still out there." : "The city is ready when you are."}
+                  </p>
+                  {refreshError && <p className="mt-1 max-w-xs text-center text-xs text-[#ff9dbd]">{refreshError}</p>}
+                  <button
+                    type="button"
+                    onClick={() => refresh.mutate({ force: true })}
+                    className="mt-4 w-full rounded-full bg-[#ff2e88] py-3.5 text-[15px] font-extrabold tracking-wide text-white shadow-[0_10px_34px_rgba(255,46,136,0.45)] transition active:scale-[0.98]"
+                  >
+                    {failed ? "Try again" : "Open the city"}
+                  </button>
+                </>
+              )}
+            </TitleBackdrop>
             <style>{`@keyframes slide { 0% { transform: translateX(-100%);} 100% { transform: translateX(300%);} }`}</style>
           </div>
         </OneScreen.Fill>
@@ -287,9 +403,72 @@ function GameScreen({
     } catch { return 720; }
   });
   const customMinutesRef = useRef(customMinutes);
+  /** Exact chosen date (ISO), or null for today, under the slider. */
+  const [customDate, setCustomDate] = useState<string | null>(() => {
+    try {
+      const raw = localStorage.getItem("rwnyc-custom-date");
+      return parseSceneDate(raw) ? raw : null;
+    } catch { return null; }
+  });
+  const customDateRef = useRef(customDate);
   const [running, setRunning] = useState(false);
+  const [crouching, setCrouching] = useState(false);
+  // The on-screen buttons answer the keyboard too: Shift lights RUN,
+  // Ctrl/C lights CROUCH, Space/J/K light JUMP/PUNCH/KICK while held
+  // (2026-12-21 — RUN only lit for the touch toggle and the tiptoe,
+  // and the rest never lit at all). Touch presses light the same
+  // state, so a button's face always says whether its verb is live.
+  const [verbHeld, setVerbHeld] = useState({ run: false, crouch: false, jump: false, punch: false, kick: false });
+  useEffect(() => {
+    const verbOf = (code: string) =>
+      code === "ShiftLeft" || code === "ShiftRight" ? "run" as const
+      : code === "ControlLeft" || code === "ControlRight" || code === "KeyC" ? "crouch" as const
+      : code === "Space" ? "jump" as const
+      : code === "KeyJ" ? "punch" as const
+      : code === "KeyK" ? "kick" as const : null;
+    const set = (code: string, down: boolean) => {
+      const verb = verbOf(code);
+      if (verb) setVerbHeld((prev) => prev[verb] === down ? prev : { ...prev, [verb]: down });
+    };
+    const down = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      set(e.code, true);
+    };
+    const up = (e: KeyboardEvent) => set(e.code, false);
+    const clear = () => setVerbHeld({ run: false, crouch: false, jump: false, punch: false, kick: false });
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", clear);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", clear);
+    };
+  }, []);
   const [landmarks, setLandmarks] = useState<Landmark[]>([]);
   const [panel, setPanel] = useState<"none" | "landmarks" | "info" | "go" | "time">("none");
+  const [pauseOpen, setPauseOpen] = useState(false);
+  // Mouse capture is the player's call, remembered on this device:
+  // on by default on a desktop, off leaves the drag camera and the
+  // cursor alone. The game reads the same saved value when built.
+  const [mouseCapture, setMouseCapture] = useState(() => {
+    try { return localStorage.getItem("rwnyc-mouse-capture") !== "off"; }
+    catch { return true; }
+  });
+  const cursorReleasedAt = useRef(0);
+  // The City Guide pill that is lit: the section actually on screen,
+  // re-measured on scroll (once a frame at most), on opening, and
+  // when the live feeds land and change the panel's length.
+  const [guideSection, setGuideSection] = useState("info-overview");
+  const guideSpyQueued = useRef(false);
+  // A section jump still waiting for the panel to mount: until it
+  // lands, it — not the panel's resting top — is where the player
+  // is headed, so a fast second tap switches or closes honestly.
+  const guidePending = useRef<{ section: string; timer: number } | null>(null);
+  const syncGuideSection = () => {
+    const id = guideSectionOnScreen();
+    if (id) setGuideSection((prev) => (prev === id ? prev : id));
+  };
   const [target, setTarget] = useState<Landmark | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   // A long notice (a building record, with its photograph credit) is
@@ -371,6 +550,58 @@ function GameScreen({
   // new overlap (bus stop + subway stairs + a cart) starts compact again,
   // and a card the player collapsed stays collapsed while they stand there.
   const [cardState, setCardState] = useState<{ key: string; mode: "chip" | "compact" | "open" } | null>(null);
+  // Reading cards and the expanded place menu belong to the spot
+  // they opened at (hudLayers.ts): walk around the corner or a
+  // block away and they put themselves away, instead of riding
+  // along until hunted down and X'd. Anchors are taken from the
+  // HUD frame the surface first shows on, with the footprints of
+  // the tiles around it for the line-of-sight question; a surface
+  // that closes clears its anchor, so the same words read again
+  // across town anchor there, not where they were first read.
+  const longNoticeAnchor = useRef<{ text: string; anchor: NoticeAnchor; footprints: number[][] } | null>(null);
+  const cardAnchor = useRef<{ key: string; anchor: NoticeAnchor; footprints: number[][] } | null>(null);
+  // A place-bound pill (a closed shutter's hours) belongs to its
+  // door the same way: it was one character under the reading-card
+  // threshold, so it had neither the card's walk-away rule nor its
+  // X (Edible Arrangements, 2026-12-21). Now it has both.
+  const placeNoticeAnchor = useRef<{ text: string; anchor: NoticeAnchor; footprints: number[][] } | null>(null);
+  useEffect(() => {
+    if (!hud) return;
+    const here = { x: hud.x, z: hud.z, enclosed: hud.enclosed };
+    const footprintsNear = () => tilesDataRef.current
+      .filter((t) => hud.x > t.bounds.minX - 60 && hud.x < t.bounds.maxX + 60 &&
+        hud.z > t.bounds.minZ - 60 && hud.z < t.bounds.maxZ + 60)
+      .flatMap((t) => t.buildings.map((b) => b.pts));
+    if (!visibleLongNotice) longNoticeAnchor.current = null;
+    else if (longNoticeAnchor.current?.text !== visibleLongNotice) {
+      longNoticeAnchor.current = { text: visibleLongNotice, anchor: here, footprints: footprintsNear() };
+    } else if (noticeLeftBehind(longNoticeAnchor.current.anchor, here, longNoticeAnchor.current.footprints)) {
+      longNoticeAnchor.current = null;
+      dismissLongNotice(visibleLongNotice);
+    }
+    if (!hud.notice || !hud.noticeAt) placeNoticeAnchor.current = null;
+    else if (placeNoticeAnchor.current?.text !== hud.notice) {
+      placeNoticeAnchor.current = {
+        text: hud.notice,
+        anchor: { x: hud.noticeAt.x, z: hud.noticeAt.z, enclosed: false },
+        footprints: footprintsNear(),
+      };
+    } else if (noticeLeftBehind(placeNoticeAnchor.current.anchor, here, placeNoticeAnchor.current.footprints)) {
+      placeNoticeAnchor.current = null;
+      gameRef.current?.dismissNotice(hud.notice);
+    }
+    // A driving or flying menu travels with the vehicle by design.
+    if (cardState?.mode !== "open" || hud.driving || hud.flight) cardAnchor.current = null;
+    else if (cardAnchor.current?.key !== cardState.key) {
+      cardAnchor.current = { key: cardState.key, anchor: here, footprints: footprintsNear() };
+    } else if (noticeLeftBehind(cardAnchor.current.anchor, here, cardAnchor.current.footprints)) {
+      cardAnchor.current = null;
+      setCardState({ key: cardState.key, mode: "compact" });
+    }
+    // dismissLongNotice is read from this render on purpose: it must
+    // clear the exact card the player just walked away from.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hud, visibleLongNotice, cardState]);
   const travelAbort = useRef<AbortController | null>(null);
   const travelingRef = useRef(false);
   const uiHoldRef = useRef(false);
@@ -499,6 +730,16 @@ function GameScreen({
   useEffect(() => {
     if (liveCity) gameRef.current?.setLiveCity(liveCity);
   }, [liveCity]);
+  useEffect(() => {
+    // A reopened guide starts at its top (or at Your city, from the
+    // health bar's jump a moment later, whose scroll resyncs this),
+    // and live data arriving mid-read moves every section under it.
+    if (panel !== "info") return;
+    const frame = window.requestAnimationFrame(syncGuideSection);
+    return () => window.cancelAnimationFrame(frame);
+    // syncGuideSection only measures the DOM and sets state by value.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panel, liveQuery.data]);
   useEffect(() => {
     // The server copy wins exactly once, whenever it lands — progress
     // the game emitted before it arrived must neither block it (the old
@@ -696,7 +937,7 @@ function GameScreen({
     // A rebuilt city inherits the session, never strands it: same light,
     // same beacon, and if you were playing, you are still playing. This is
     // the re-pull dead end, closed at the root.
-    game.setMode(modeRef.current, customMinutesRef.current / 60);
+    game.setMode(modeRef.current, customMinutesRef.current / 60, customDateRef.current);
     if (progressRef.current) game.setProgress(progressRef.current);
     if (targetRef.current) game.setBeacon({ x: targetRef.current.x, z: targetRef.current.z });
     if (startedRef.current) game.start();
@@ -769,12 +1010,12 @@ function GameScreen({
       refreshError
         ? null // the banner below carries the reason and the retry
         : refreshOutcome && refreshOutcome.failures.length
-          ? `This area re-pulled — ${refreshOutcome.updated} of ${refreshOutcome.checked} tiles updated, ${refreshOutcome.failures.length} kept their previous map`
+          ? `Area refreshed. ${refreshOutcome.updated} of ${refreshOutcome.checked} areas updated; ${refreshOutcome.failures.length} kept the previous map`
           : refreshOutcome && refreshOutcome.updated === 0
-            ? "This area already current"
+            ? "This area is already up to date"
             : refreshOutcome
-              ? `This area re-pulled — ${refreshOutcome.updated} tiles updated`
-              : "This area re-pulled",
+              ? `Area refreshed. ${refreshOutcome.updated} areas updated`
+              : "Area refreshed",
     );
     const t = window.setTimeout(() => setToast(null), 4200);
     return () => window.clearTimeout(t);
@@ -816,23 +1057,35 @@ function GameScreen({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   useEffect(() => {
-    const held = panel !== "none" || mapOpen;
+    const held = panel !== "none" || mapOpen || pauseOpen;
     uiHoldRef.current = held;
-    gameRef.current?.setUiHold(held);
-  }, [panel, mapOpen]);
+    gameRef.current?.setUiHold(held, pauseOpen);
+  }, [panel, mapOpen, pauseOpen]);
   const start = () => {
     startedRef.current = true;
     setStarted(true);
     gameRef.current?.start();
   };
-  const chooseMode = (next: TimeMode, minutes = customMinutesRef.current) => {
+  const chooseMode = (next: TimeMode, minutes = customMinutesRef.current, date = customDateRef.current) => {
     setMode(next);
     modeRef.current = next;
     try {
       localStorage.setItem("rwnyc-time-mode", next);
       localStorage.setItem("rwnyc-custom-minutes", String(minutes));
+      if (date) localStorage.setItem("rwnyc-custom-date", date);
+      else localStorage.removeItem("rwnyc-custom-date");
     } catch { /* preference only */ }
-    gameRef.current?.setMode(next, minutes / 60);
+    gameRef.current?.setMode(next, minutes / 60, date);
+  };
+  const chooseExactDate = (iso: string | null, minutes?: number) => {
+    const date = parseSceneDate(iso) ? iso : null;
+    setCustomDate(date);
+    customDateRef.current = date;
+    if (minutes != null) {
+      setCustomMinutes(minutes);
+      customMinutesRef.current = minutes;
+    }
+    chooseMode("custom", minutes ?? customMinutesRef.current, date);
   };
   const toggleMode = () => {
     resetControls();
@@ -848,6 +1101,14 @@ function GameScreen({
     const next = !running;
     setRunning(next);
     gameRef.current?.setRun(next);
+  };
+  // CROUCH is a toggle on touch the way RUN is: holding a third finger
+  // down while steering with the stick is not a control, it is a cramp.
+  // Ctrl and C hold it on a keyboard, and the button lights for either.
+  const toggleCrouch = () => {
+    const next = !crouching;
+    setCrouching(next);
+    gameRef.current?.setCrouch(next);
   };
   // Held driving controls, each finger on its own pointer: gas and steering
   // together, brake mid-turn, exactly like the stick and JUMP.
@@ -879,16 +1140,123 @@ function GameScreen({
     if (next !== "none") {
       setMapOpen(false);
       dismissLongNotice();
-      setCardState((prev) => (prev?.mode === "open" ? { key: prev.key, mode: "compact" } : prev));
+      // A phone panel collapses the bottom menu by not drawing it
+      // (hudLayers.ts), so the card's state is left exactly alone
+      // and the menu — expanded list included — is back the moment
+      // the panel closes. Only a desktop, which draws both, slims
+      // the menu down beside its tall panel.
+      if (!compactHud)
+        setCardState((prev) => (prev?.mode === "open" ? { key: prev.key, mode: "compact" } : prev));
     }
     setPanel(next);
     if (next === "none") window.setTimeout(() => gameRef.current?.focusGame(), 0);
+  };
+  /** One door rule for every button named for a guide section —
+   * the title screen's City Guide (Overview) and Controls, the
+   * pause sheet's pair, and the health/score bar (Your city).
+   * Closed opens at the section, open elsewhere switches straight
+   * there, open at that section closes (hudLayers.ts). Before this
+   * both title buttons only opened "info", so City Guide did
+   * nothing while Controls was up. The pause sheet passes
+   * toggle: false: a menu handing over always lands where it says. */
+  const openGuideSection = (section: string, toggle = true) => {
+    const pending = guidePending.current;
+    if (pending) { window.clearTimeout(pending.timer); guidePending.current = null; }
+    const decision = guideSectionDoor({
+      panel,
+      activeSection: panel === "info"
+        ? pending?.section ?? guideSectionOnScreen() ?? guideSection : null,
+      wanted: section, toggle,
+    });
+    if (decision === "close") { showPanel("none"); return; }
+    if (decision === "jump") {
+      resetControls();
+      jumpToInfoSection(section, false);
+      setGuideSection(section);
+      return;
+    }
+    showPanel("info");
+    setGuideSection(section);
+    const timer = window.setTimeout(() => {
+      if (guidePending.current?.timer === timer) guidePending.current = null;
+      jumpToInfoSection(section, false);
+      setGuideSection(section);
+    }, 60);
+    guidePending.current = { section, timer };
   };
   /** Exact time is its own modal, and the upper-left clock is its one
    * door: an inline section of the info panel was tried and the
    * player preferred the modal, with no second copy of the slider
    * among the info pills. Tapping the clock again puts it away. */
-  const openExactTime = () => showPanel(panel === "time" ? "none" : "time");
+  const openExactTime = () => showPanel(toggledPanel(panel, "time"));
+  /** The pause sheet. PAUSE in the empty slot above CROUCH (and above
+   * the steering in a vehicle), Esc on a keyboard — P stays pickup,
+   * the verb it already owns. Explicit pause freezes every screen;
+   * panels still only auto-pause mobile. */
+  const openPause = () => { resetControls(); setPauseOpen(true); };
+  const resumeGame = () => {
+    setPauseOpen(false);
+    window.setTimeout(() => gameRef.current?.focusGame(), 0);
+  };
+  useEffect(() => {
+    // When the captured cursor came back, so the Esc that freed it
+    // can never also pause (pointerLock.ts). Chrome usually keeps
+    // that keydown; a pane may hand it over just after the release.
+    const onLockChange = () => {
+      if (!document.pointerLockElement) cursorReleasedAt.current = performance.now();
+    };
+    document.addEventListener("pointerlockchange", onLockChange);
+    return () => document.removeEventListener("pointerlockchange", onLockChange);
+  }, []);
+  // The pill layer for Esc (pointerLock.ts): a message the player
+  // did not ask for — "You found…", "Nothing to pick up", dog poop
+  // in hand, any toast or reading card — is put away by Esc instead
+  // of pausing over it. Only when it is the thing actually on top:
+  // a failed save, a re-pull, a trip in flight or a setback outrank
+  // it, and a panel or the pause sheet closes first, leaving the
+  // message for the next press. Dismissal follows the top slot's
+  // own order: reading card, then toast, then the game's pill.
+  const pillOpen = !gameError && !traveling &&
+    !(refreshError && !refresh.isPending) && !progressQuery.isError &&
+    !hud?.setback &&
+    !!(visibleLongNotice || toast || (noticeText && !isLongNotice(noticeText)));
+  const dismissPill = () => {
+    if (visibleLongNotice) dismissLongNotice(visibleLongNotice);
+    else if (toast) setToast(null);
+    else if (noticeText) gameRef.current?.dismissNotice(noticeText);
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code !== "Escape") return;
+      // One layer per press: captured, Esc only frees the cursor;
+      // Esc again resumes, closes the panel, puts a pill message
+      // away, or pauses. The map still closes itself.
+      const decision = escapeDecision({
+        locked: !!document.pointerLockElement,
+        msSinceRelease: cursorReleasedAt.current
+          ? performance.now() - cursorReleasedAt.current : Infinity,
+        mapOpen, pauseOpen, panelOpen: panel !== "none", pillOpen, started,
+      });
+      if (decision === "release-cursor") document.exitPointerLock();
+      else if (decision === "resume") resumeGame();
+      else if (decision === "close-panel") showPanel("none");
+      else if (decision === "dismiss-pill") dismissPill();
+      else if (decision === "pause") openPause();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pauseOpen, panel, mapOpen, started, pillOpen, visibleLongNotice, toast, noticeText]);
+  /** Expanding the action menu on a compact screen puts the side
+   * panel away first. Opening a panel already slims the menu down;
+   * this is the same one-tall-surface rule from the other side, so
+   * the full menu and the City Guide can never paint
+   * over each other however the taps land. A desktop has room for
+   * both and keeps both. */
+  const expandCard = (key: string) => {
+    if (compactHud && panel !== "none") setPanel("none");
+    setCardState({ key, mode: "open" });
+  };
   const closeMap = () => {
     setMapOpen(false);
     window.setTimeout(() => gameRef.current?.focusGame(), 0);
@@ -1067,13 +1435,17 @@ function GameScreen({
   // whatever card a car was showing. Top notices likewise stacked at
   // guessed offsets that wrapped text overran. Now each slot picks a
   // single winner and the rest wait their turn.
+  // The title is a title: simulation behind it, no world UI over it.
+  // Toasts, word pills, fare and error cards wait for the game to
+  // start; only a city that could not start at all speaks on the
+  // title, because nothing behind it works anyway (2026-12-21).
   const topSlot = topHudSlot({
     gameError: !!gameError, panelOpen: panel !== "none", mapOpen,
-    setback: !!hud?.setback, traveling: !!traveling,
-    refreshError: !!refreshError && !refresh.isPending,
-    progressError: progressQuery.isError,
-    longNotice: !!visibleLongNotice, toast: !!toast,
-    notice: !!hud?.notice && !isLongNotice(hud.notice),
+    setback: started && !!hud?.setback, traveling: started && !!traveling,
+    refreshError: started && !!refreshError && !refresh.isPending,
+    progressError: started && progressQuery.isError,
+    longNotice: started && !!visibleLongNotice, toast: started && !!toast,
+    notice: started && !!hud?.notice && !isLongNotice(hud.notice),
     fare: started && !!hud?.fare,
   });
   // The mission banner is persistent, not a slot winner: a landmark
@@ -1084,14 +1456,71 @@ function GameScreen({
     !["gameError", "traveling", "none"].includes(topSlot);
   const noticeStackTop = noticeTop + (missionBanner && topSlot !== "fare" ? 44 : 0);
   const bottomSlot = bottomHudSlot({
-    // The info and Go panels are not modals: the joystick and the
-    // interaction menu stay up under them (info 2026-12-19, Go
-    // 2026-12-20). The landmarks panel still owns the bottom slot.
-    started, panelOpen: panel === "landmarks", mapOpen,
+    // The joystick and buttons stay up under every panel, Landmarks
+    // included — visible behind the pause scrim, taking no touches
+    // while the city holds still (2026-12-21). Opening Walk
+    // New York used to make the rest of the screen vanish while no
+    // other panel did (2026-12-21). The bottom menu alone yields on
+    // a phone, where panel and action bar met in the middle of the
+    // screen; it returns exactly as it was when the panel closes,
+    // because its state was never touched (hudLayers.ts).
+    started, panelOpen: panelCollapsesBottomMenu(compactHud, panel !== "none"), mapOpen,
     setback: !!hud?.setback, transitCard: !!hud?.transit,
     nearVehicle: !!hud?.nearCar, driving,
     engineDead: !!hud?.engineDead, stuck: !!hud?.stuck, radio: !!hud?.radio,
   });
+  // Reading panels are tall and cover the on-screen controls, the
+  // way Walk New York always has (2026-12-21, the player's call):
+  // the City Guide and Go anywhere used to stop above
+  // PUNCH/KICK with their text cut mid-sentence, a scroll box
+  // floating over a game you were not playing while reading it.
+  // The panels sit above the pause scrim and the controls (z-30
+  // over z-24 over z-20), so what they cover they also own the
+  // touches for; close one and the stick is exactly where it was.
+  // A phone keeps its feet: the same panels stop at about three
+  // quarters of the room under the HUD, so the stick, buttons and a
+  // strip of city stay on screen while you read (2026-12-21 — tall
+  // on desktop was a wall on a phone). Desktop keeps the full height.
+  const panelRoom = `100% - ${noticeTop + 12}px`;
+  const panelHeight = compactHud ? `calc((${panelRoom}) * 0.74)` : `calc(${panelRoom})`;
+  // On a phone title screen the open guide used to paint over the
+  // tops of City Guide / Controls (2026-12-21) — the very doors
+  // that switch and close it. The title stack sits lower there
+  // (TitleBackdrop's phone padding, the caption's margin), and a
+  // panel opened before the game starts stops clear of the doors
+  // and the text under them whatever the pane height. In game, and
+  // on every desktop, the heights are exactly what they were.
+  //
+  // Clear of the doors was not clear enough (2026-12-21, phone
+  // screenshot): the plate is translucent and a phone has no
+  // backdrop blur to spare, so the title copy and the Step button
+  // read straight through the guide's stats. Making the sheet
+  // opaque over a scrim was not enough either — its bottom edge
+  // still landed on the City Guide / Controls doors, presentable
+  // through the sheet's edge in a way the desktop never does
+  // (2026-12-21, second phone screenshot). The player's call: on
+  // mobile the open panel hides everything. The guide is now a
+  // full-screen opaque sheet — no scrim, no title, no doors
+  // peeking under its edge — and the whole lower title stack,
+  // doors included, hides while it is open. The sheet's own close
+  // and section pills switch Guide/Controls and put it away.
+  // Desktop keeps the floating panel exactly as it was.
+  const titleGuideOpen = !started && compactHud && panel === "info";
+  const tallPanel = { top: noticeTop, height: !started && compactHud
+    ? `min(${panelHeight}, calc(100% - ${noticeTop + 148}px))` : panelHeight };
+  // On mobile a panel or the map pauses the world (hudLayers.ts):
+  // the city holds still behind a dim scrim, the stick
+  // and buttons stay visible under it but take no touches, and the
+  // panel — feeds, search, time preview — stays live. The top HUD
+  // sits above the scrim on purpose, so every toggle that opened a
+  // panel still closes or switches it; zoom and Earn, which act on
+  // the frozen city, go quiet with the rest of the controls. A
+  // desktop is untouched: no pause, no scrim, keyboard and the
+  // uncovered controls exactly as they were.
+  const paused = worldPaused(started, panel !== "none" || mapOpen || pauseOpen, COMPACT_DEVICE, pauseOpen);
+  const pausedChip = paused ? (
+    <span className="ml-auto shrink-0 rounded-full border border-[#ffd166]/50 bg-[#ffd166]/12 px-2.5 py-1 text-[10.5px] font-extrabold tracking-[0.14em] text-[#ffd166]">❚❚ PAUSED</span>
+  ) : null;
   const exactMinutes = mode === "custom" ? customMinutes : mode === "day" ? 930 : mode === "dusk" ? 1122 : clockLabelMinutes(hud?.clock ?? "", customMinutes);
   const mapDate = new Date(osmTimestamp ?? fetchedAt).toLocaleDateString(undefined, {
     month: "short",
@@ -1136,7 +1565,7 @@ function GameScreen({
             Location, Landmarks and Go share a plate, streaming is a dot
             while tiles build, vitals are one slim bar, and the minimap
             shrinks on phones (tap it for the whole city, as before). */}
-        <div ref={topHudRef} className="hud-frame pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2">
+        <div ref={topHudRef} aria-hidden={!started || undefined} inert={!started} className={`hud-frame pointer-events-none absolute inset-x-0 top-0 ${paused ? "z-[26]" : "z-20"} flex items-start justify-between gap-2 ${started ? "" : "invisible"}`}>
           <div className="flex min-w-0 max-w-[330px] flex-1 flex-col items-start gap-1.5">
           <div className={`${plate} w-full max-w-full rounded-2xl px-3 py-2`}>
             <div className="flex items-center gap-2">
@@ -1181,7 +1610,7 @@ function GameScreen({
               <button
                 type="button"
                 className={hudAction}
-                onClick={() => showPanel(panel === "landmarks" ? "none" : "landmarks")}
+                onClick={() => showPanel(toggledPanel(panel, "landmarks"))}
               >
                 Landmarks
                 <span className="rounded-full bg-[#ff2e88] px-1.5 text-[11px] font-extrabold text-white">
@@ -1192,7 +1621,7 @@ function GameScreen({
                 type="button"
                 className={hudAction}
                 aria-label="Go to an address"
-                onClick={() => showPanel(panel === "go" ? "none" : "go")}
+                onClick={() => showPanel(toggledPanel(panel, "go"))}
               >
                 {compactHud ? "Go to…" : "Go to an address"}
               </button>
@@ -1201,8 +1630,14 @@ function GameScreen({
           {started && hud && (
             <button
               type="button"
-              onClick={() => { showPanel("info"); window.setTimeout(() => jumpToInfoSection("info-progress", false), 60); }}
-              aria-label={`Health ${Math.round(hud.progress.health)}, energy ${Math.round(hud.swimEnergy)} percent, score ${hud.progress.score}, cash ${hud.progress.cash} dollars. Open your city progress`}
+              onClick={() => {
+                // The bar is Your city's door: it opens there,
+                // switches there from any other section, and closes
+                // the guide when Your city is already on screen.
+                openGuideSection("info-progress");
+              }}
+              aria-expanded={panel === "info" && guideSection === "info-progress"}
+              aria-label={`Health ${Math.round(hud.progress.health)}, energy ${Math.round(hud.swimEnergy)} percent, score ${hud.progress.score}, cash ${hud.progress.cash} dollars. ${panel === "info" && guideSection === "info-progress" ? "Close" : "Open"} your city progress`}
               className={`${plate} pointer-events-auto max-w-full rounded-full px-3 py-1.5 text-left text-[11px] font-extrabold transition active:scale-[0.98]`}
             >
               <div className="flex items-center gap-1.5 whitespace-nowrap">
@@ -1210,13 +1645,13 @@ function GameScreen({
                 <span className={`h-2 overflow-hidden rounded-full bg-white/15 ${compactHud ? "w-8" : "w-16"}`}>
                   <span className={`block h-full ${hud.progress.health < 30 ? "bg-[#ff5d5d]" : "bg-[#2ee06e]"}`} style={{ width: `${Math.max(0, Math.min(100, hud.progress.health))}%` }} />
                 </span>
-                <span className="tabular-nums">{Math.round(hud.progress.health)}</span>
+                <span className={`tabular-nums ${hud.progress.health < 30 ? "text-[#ff8a8a]" : "text-[#2ee06e]"}`}>{Math.round(hud.progress.health)}</span>
                 {!compactHud && <span className="text-[8px] font-extrabold tracking-[0.14em] text-[#aab4d4]">ENERGY</span>}
                 <span className={`h-2 overflow-hidden rounded-full bg-white/15 ${compactHud ? "w-5" : "w-10"}`}>
                   <span className="block h-full bg-[#22d3ee]" style={{ width: `${Math.max(0, Math.min(100, hud.swimEnergy))}%` }} />
                 </span>
                 {!compactHud && <span className="text-[8px] font-extrabold tracking-[0.14em] text-[#aab4d4]">SCORE</span>}
-                <span className="tabular-nums">{hud.progress.score.toLocaleString()}</span>
+                <span className="text-[#2ee06e] tabular-nums">{hud.progress.score.toLocaleString()}</span>
                 <span className="text-[#2ee06e] tabular-nums">${hud.progress.cash}</span>
               </div>
               {(hud.progress.wanted > 0.02 || hud.progress.heldItem || hud.swimming || hud.sickSeconds > 0 || hud.buzz || hud.cleanliness < 100) && (
@@ -1236,7 +1671,7 @@ function GameScreen({
               type="button"
               onClick={() => { gameRef.current?.transitAction(hud.opportunity?.action ?? "earn:busk"); gameRef.current?.focusGame(); }}
               aria-label={`Earn money: ${hud.opportunity.label}${hud.opportunity.dist > 4 ? `, ${Math.round(hud.opportunity.dist)} meters` : ""}`}
-              className="pointer-events-auto max-w-full truncate rounded-full border border-[#2ee06e]/50 bg-[#0b0e1a]/85 px-3 py-1 text-left text-[11px] font-extrabold text-[#d8ffe4] backdrop-blur-md transition active:scale-95"
+              className={`${paused ? "pointer-events-none opacity-45" : "pointer-events-auto"} max-w-full truncate rounded-full border border-[#2ee06e]/50 bg-[#0b0e1a]/85 px-3 py-1 text-left text-[11px] font-extrabold text-[#d8ffe4] backdrop-blur-md transition active:scale-95`}
             >
               <span className="text-[#2ee06e]">$ Earn</span>
               {compactHud
@@ -1260,8 +1695,9 @@ function GameScreen({
               <button
                 type="button"
                 className="pointer-events-auto flex h-9 w-9 items-center justify-center rounded-full border border-white/14 bg-[#0b0e1a]/82 text-[12px] font-bold text-[#eef1ff] backdrop-blur-md transition active:scale-95"
-                onClick={() => showPanel(panel === "info" ? "none" : "info")}
-                aria-label="About this city and controls"
+                onClick={() => showPanel(toggledPanel(panel, "info"))}
+                aria-expanded={panel === "info"}
+                aria-label="City guide and controls"
               >
                 i
               </button>
@@ -1275,7 +1711,7 @@ function GameScreen({
                 if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
                 setPanel("none");
                 dismissLongNotice();
-                setCardState((prev) => (prev?.mode === "open" ? { key: prev.key, mode: "compact" } : prev));
+                if (!compactHud) setCardState((prev) => (prev?.mode === "open" ? { key: prev.key, mode: "compact" } : prev));
                 setMapOpen(true);
               }}
             >
@@ -1285,7 +1721,7 @@ function GameScreen({
               // Top cluster, clear of steering and pedals, and pointer-down
               // like the horn: a held driving finger can never swallow the
               // click a zoom tap was waiting for.
-              <div className="flex gap-1.5" role="group" aria-label="Camera zoom">
+              <div className={`flex gap-1.5 ${paused ? "pointer-events-none opacity-45" : ""}`} role="group" aria-label="Camera zoom">
                 <button
                   type="button"
                   aria-label="Zoom camera out"
@@ -1311,11 +1747,50 @@ function GameScreen({
           </div>
         </div>
 
+        {/* The pause scrim: the frozen city and its controls stay
+            visible under a dim sheet, and none of them take a touch.
+            Tapping the scrim is closing the panel, the way sheets
+            work everywhere. Mobile only; a desktop never sees it. */}
+        {paused && !pauseOpen && panel !== "none" && (
+          <div aria-hidden="true" onClick={() => showPanel("none")}
+            className="absolute inset-0 z-[24] bg-[#070a16]/42" />
+        )}
+
+        {/* The pause sheet: the city frozen and dimmed behind it, on
+            every screen, because the player asked outright. Resume,
+            the Guide, or straight to Controls — on mobile the Guide
+            keeps the auto-pause, on a desktop it opens live, exactly
+            as its own button does. */}
+        {pauseOpen && started && (
+          <>
+            <div aria-hidden="true" onClick={resumeGame} className="absolute inset-0 z-[34] bg-[#070a16]/52" />
+            <div role="dialog" aria-label="Paused" className={`${plate} absolute top-1/2 left-1/2 z-[35] w-[min(300px,calc(100%-40px))] -translate-x-1/2 -translate-y-1/2 rounded-3xl p-5 text-center`}>
+              <div className="text-base font-extrabold tracking-[0.34em] text-[#ffd166]">❚❚ PAUSED</div>
+              <div className="font-display mt-1.5 truncate text-lg font-extrabold tracking-tight">{hud?.street ?? hud?.area ?? "New York City"}</div>
+              <p className="mt-1 text-xs leading-relaxed text-[#aab4d4]">The city is holding still. Nothing is moving, timing out or running you over.</p>
+              <button type="button" onClick={resumeGame} autoFocus
+                className="mt-4 w-full rounded-full bg-[#22d3ee] px-4 py-3 text-sm font-extrabold text-[#06202a] transition active:scale-95">
+                Resume
+              </button>
+              <button type="button" onClick={() => { setPauseOpen(false); openGuideSection("info-overview", false); }}
+                className="mt-2 w-full rounded-full border border-white/20 px-4 py-2.5 text-sm font-bold transition active:scale-95">
+                City Guide
+              </button>
+              <button type="button" onClick={() => { setPauseOpen(false); openGuideSection("info-controls", false); }}
+                className="mt-2 w-full rounded-full border border-white/20 px-4 py-2.5 text-sm font-bold transition active:scale-95">
+                Controls
+              </button>
+              <p className="mt-3 text-[11px] font-bold text-[#8b95b8]">{COMPACT_DEVICE ? "Tap the dimmed city to resume" : "Esc resumes"}</p>
+            </div>
+          </>
+        )}
+
         {/* Panels */}
         {panel === "landmarks" && (
-          <div className={`${plate} absolute right-3 z-30 w-[min(320px,calc(100%-24px))] overflow-y-auto rounded-3xl p-4`} style={{ top: noticeTop, maxHeight: `calc(100% - ${noticeTop + 12}px)` }}>
+          <div className={`${plate} absolute right-3 z-30 w-[min(320px,calc(100%-24px))] overflow-y-auto rounded-3xl p-4`} style={{ top: noticeTop, maxHeight: panelHeight }}>
             <div className="sticky -top-4 z-10 -mx-4 -mt-4 flex items-baseline justify-between rounded-t-3xl border-b border-white/8 bg-[#0b0e1a]/95 px-4 pt-4 pb-2">
               <h2 className="font-display text-lg font-extrabold tracking-tight">Walk New York</h2>
+              {pausedChip}
               <button type="button" aria-label="Close landmarks" onClick={() => showPanel("none")} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full p-0 text-[#aab4d4] transition hover:bg-white/12 hover:text-white active:scale-95">
                 <CloseIcon />
               </button>
@@ -1374,10 +1849,14 @@ function GameScreen({
             the stick and buttons stay up under it, as they do under
             the info and Go panels. */}
         {panel === "time" && (
-          <div role="dialog" aria-label="Exact time" className={`${plate} absolute left-3 z-30 w-[min(330px,calc(100%-24px))] overflow-y-auto rounded-3xl p-4 text-sm`} style={{ top: noticeTop, maxHeight: `calc(100% - ${noticeTop + 12}px)` }}>
-            <div className="flex items-center justify-between gap-2">
+          <div role="dialog" aria-label="Exact time" className={`${plate} absolute left-3 z-30 w-[min(330px,calc(100%-24px))] overflow-y-auto rounded-3xl p-4 text-sm`} style={tallPanel}>
+            {/* Title and close pin like every other panel's: the date
+                section made this one scroll, and the way out scrolled
+                away with it (2026-12-21). */}
+            <div className="sticky -top-4 z-10 -mx-4 -mt-4 flex items-center justify-between gap-2 rounded-t-3xl border-b border-white/8 bg-[#0b0e1a]/95 px-4 pt-4 pb-2">
               <h2 className="font-display min-w-0 text-lg font-extrabold tracking-tight">Exact time</h2>
-              <button type="button" aria-label="Close exact time" onClick={() => showPanel("none")} className="ml-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-full p-0 text-[#aab4d4] transition hover:bg-white/12 hover:text-white active:scale-95">
+              {pausedChip}
+              <button type="button" aria-label="Close exact time" onClick={() => showPanel("none")} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full p-0 text-[#aab4d4] transition hover:bg-white/12 hover:text-white active:scale-95">
                 <CloseIcon />
               </button>
             </div>
@@ -1385,7 +1864,9 @@ function GameScreen({
               {sceneClockLabel(mode, hud?.clock ?? "", customMinutes)}
             </div>
             <p className="mt-1 text-xs leading-relaxed text-[#aab4d4]">
-              Today in New York at the time you pick — sun, opening hours and crowds follow it; live feeds stay live.
+              {mode === "custom" && customDate
+                ? "New York on the date and at the time you pick — sun, season and opening hours follow it; the map and live feeds stay today's."
+                : "Today in New York at the time you pick — sun, opening hours and crowds follow it; live feeds stay live. A date is below."}
             </p>
             <input
               type="range"
@@ -1410,239 +1891,369 @@ function GameScreen({
                 </button>
               ))}
             </div>
+            {/* The date half of the clock, under the slider: one
+                exact day, or one tap for a day and the hour it is
+                worth seeing at. Sun angle, season dressing and
+                opening hours (holiday closures included) follow
+                it; no weather is invented for a picked day, and
+                the city stays today's map. */}
+            <div className="mt-5 border-t border-white/8 pt-4">
+              <h3 className="font-display text-base font-extrabold tracking-tight">Exact date</h3>
+              {(() => {
+                const chosen = mode === "custom" ? parseSceneDate(customDate) : null;
+                const holiday = chosen ? holidayName(chosen) : null;
+                return (
+                  <p className="mt-1 text-xs leading-relaxed text-[#aab4d4]">
+                    {chosen
+                      ? <><span className="font-extrabold text-[#eef1ff]">{sceneDateLabel(chosen)}</span>
+                          {" · "}{seasonForDate(chosen) === "holiday" ? "holiday season" : seasonForDate(chosen)}
+                          {holiday ? ` · ${holiday}, so holiday hours close what they close` : ""}
+                          {" · that weekday's opening hours, that date's sun."}</>
+                      : "Today, until you pick a day. December gets its low afternoon and lights, June its long evening, a Sunday its Sunday closures."}
+                  </p>
+                );
+              })()}
+              <div className="mt-3 flex items-center gap-2">
+                <input
+                  type="date"
+                  aria-label="Exact date"
+                  value={customDate ?? ""}
+                  onChange={(e) => chooseExactDate(e.target.value || null)}
+                  className="min-w-0 flex-1 rounded-full border border-white/18 bg-white/6 px-3.5 py-2 text-sm font-bold text-[#eef1ff] [color-scheme:dark]"
+                />
+                <button type="button" onClick={() => chooseExactDate(null)}
+                  aria-pressed={mode === "custom" && !customDate}
+                  className={`shrink-0 rounded-full px-3.5 py-2 text-xs font-extrabold transition active:scale-95 ${mode === "custom" && !customDate ? "bg-[#22d3ee] text-[#04222b]" : "border border-white/18 text-[#c3cbe6]"}`}>
+                  Today
+                </button>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {datePresets(new Date().getFullYear()).map((preset) => {
+                  const iso = sceneDateIso(preset.date);
+                  const active = mode === "custom" && customDate === iso;
+                  return (
+                    <button key={preset.label} type="button"
+                      onClick={() => chooseExactDate(iso, preset.minutes)}
+                      aria-pressed={active}
+                      className={`rounded-full px-3 py-1.5 text-xs font-extrabold transition active:scale-95 ${active ? "bg-[#22d3ee] text-[#04222b]" : "border border-white/18 text-[#c3cbe6]"}`}>
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-3 text-[11px] leading-relaxed text-[#8b95b8]">
+                A preset sets the day and a good hour for it in one tap; the slider still moves the hour after.
+                No snow or rain is invented for a picked day — manual Winter in the info panel still snows.
+              </p>
+            </div>
             <button type="button" onClick={() => chooseMode("live")}
-              className="mt-3 w-full rounded-full bg-[#ff2e88] py-2.5 text-sm font-extrabold text-white transition active:scale-95">
+              className="mt-4 w-full rounded-full bg-[#ff2e88] py-2.5 text-sm font-extrabold text-white transition active:scale-95">
               Back to Live
             </button>
           </div>
         )}
 
         {panel === "info" && (
-          <div id="info-panel" className={`${plate} absolute right-3 z-30 w-[min(330px,calc(100%-24px))] overflow-x-hidden overflow-y-auto rounded-3xl p-4 text-sm [overflow-wrap:anywhere]`} style={{ top: noticeTop, maxHeight: `calc(100% - ${noticeTop + 178}px)` }}>
+          <div id="info-panel" onScroll={() => {
+              if (guideSpyQueued.current) return;
+              guideSpyQueued.current = true;
+              window.requestAnimationFrame(() => { guideSpyQueued.current = false; syncGuideSection(); });
+            }} className={titleGuideOpen
+              ? "absolute inset-0 z-40 w-full overflow-x-hidden overflow-y-auto bg-[#0b0e1a] p-4 text-sm text-[#eef1ff] [overflow-wrap:anywhere]"
+              : `${plate} absolute right-3 z-30 w-[min(330px,calc(100%-24px))] sm:w-[382px] overflow-x-hidden overflow-y-auto rounded-3xl p-4 text-sm [overflow-wrap:anywhere]`}
+            style={titleGuideOpen ? undefined : tallPanel}>
             {/* Title, close and the section pills pin as one block, the
                 same shape as the Go panel: however deep into the city
-                you have scrolled, Your city / Right now / Money /
-                Passport / Controls stay at hand to jump between,
+                you have scrolled, the eight sections stay at hand
+                to jump between, the one on screen lit,
                 and the close never scrolls away either. Exact time
                 is not a pill here: it is the clock's own modal. */}
-            <div id="info-panel-header" className="sticky -top-4 z-10 -mx-4 -mt-4 rounded-t-3xl border-b border-white/8 bg-[#0b0e1a]/95 px-4 pt-4 pb-2.5">
+            <div id="info-panel-header" className={`sticky -top-4 z-10 -mx-4 -mt-4 rounded-t-3xl border-b border-white/8 px-4 pt-4 pb-2.5 ${titleGuideOpen ? "bg-[#0b0e1a]" : "bg-[#0b0e1a]/95"}`}>
               <div className="flex items-center justify-between gap-2">
-                <h2 className="font-display min-w-0 text-lg font-extrabold tracking-tight">This city is the real one</h2>
-                <button type="button" aria-label="Close info" onClick={() => showPanel("none")} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full p-0 text-[#aab4d4] transition hover:bg-white/12 hover:text-white active:scale-95">
+                <div className="min-w-0">
+                  <h2 className="font-display text-lg leading-tight font-extrabold tracking-tight">City Guide</h2>
+                  <p className="truncate text-[11px] font-bold text-[#8b95b8]">All five boroughs, updated with real city data</p>
+                </div>
+                {pausedChip}
+                <button type="button" aria-label="Close city guide" onClick={() => showPanel("none")} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full p-0 text-[#aab4d4] transition hover:bg-white/12 hover:text-white active:scale-95">
                   <CloseIcon />
                 </button>
               </div>
-              <div className="mt-2 flex flex-wrap gap-1.5" role="navigation" aria-label="Info sections">
-                {([["info-progress", "Your city"], ["info-live", "Right now"], ["info-money", "Money"], ["info-passport", "Passport"], ["info-controls", "Controls"]] as [string, string][]).map(([id, label]) => (
+              <div className="mt-2 grid grid-cols-4 gap-1.5" role="navigation" aria-label="City guide sections">
+                {GUIDE_SECTIONS.map(([id, label]) => (
                   <button key={id} type="button" onClick={() => jumpToInfoSection(id)}
-                    className="rounded-full border border-white/18 px-2.5 py-1 text-[11px] font-extrabold text-[#c3cbe6] transition hover:bg-white/8 active:scale-95">{label}</button>
+                    aria-current={guideSection === id ? "true" : undefined}
+                    className={`rounded-full border px-0.5 py-1 text-[10.5px] font-extrabold whitespace-nowrap transition active:scale-95 sm:text-[11px] ${guideSection === id ? "border-[#22d3ee] bg-[#22d3ee] text-[#04222b]" : "border-white/18 text-[#c3cbe6] hover:bg-white/8"}`}>{label}</button>
                 ))}
               </div>
             </div>
-            <p className="mt-2 leading-relaxed text-[#c3cbe6]">
-              All five boroughs now, plus Fort Lee across the George Washington Bridge:{" "}
-              {REGION_TILE_COUNT} possible areas from Tottenville to Wakefield, the Rockaways to
-              Riverdale. Around you right now: {cityTotals.buildings} buildings,{" "}
-              {cityTotals.streets} named street segments and {cityTotals.places} named places,
-              built from OpenStreetMap data dated {mapDate}. Ground nobody has visited is pulled
-              live the first time you go there; stored areas rotate through a daily refresh,
-              oldest first, and this area can be re-pulled any time. Drive the bridges, take the
-              BQE toward Flushing, or type an address under Go and stand on that sidewalk.
+            <p id="info-overview" className="mt-3 text-[13px] leading-relaxed text-[#c3cbe6]">
+              All five boroughs, plus Fort Lee across the George Washington Bridge — from
+              Tottenville to Wakefield, the Rockaways to Riverdale. Drive the bridges, take the
+              BQE toward Flushing, or enter an address in Go to travel straight there.
             </p>
-            <p className="mt-2 text-xs leading-relaxed text-[#aab4d4]">
-              Footprints, streets, traffic signals, crossings and subway stairs are the mapped ones, the
-              traffic drives the real one-ways, and the crowd crosses at the mapped crosswalks — and gets
-              out of the way of cars, yours included, while traffic brakes and steers around people in
-              the road. Cars push back now: shoved taxis, folded poles, hydrant spray, scraped
-              paint and damage that stays until you take a fresh car. {PHOTO_FACADES.length} fronts wear real photographs — freely licensed pictures of the actual
-              theatres, churches and landmarks, pinned to their mapped walls at each file's own aspect, no tile API and
-              no melted candles. Chains dress in their own colours at their real addresses, the delis and
-              pubs and pizzerias carry their real names over lit windows, and everywhere else a building's
-              mapped colour, material and year built pick its era. Bridge decks and highways ride
-              their mapped centerlines at game-scale heights, with towers, cables and ramps; the
-              Vessel, Statue of Liberty, Empire State, Chrysler, One World Trade, Yankee Stadium,
-              Cyclone, Parachute Jump and Unisphere are simplified geometry at their real places.
-              Map data ©{" "}
-              <a className="underline" href="http://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">
-                OpenStreetMap contributors
-              </a>{" "}
-              (ODbL), via {source === "overpass" ? "the Overpass API" : "the OpenStreetMap API"}. Subway routes, stations and transfers, and the full MTA bus network — routes, stops and shapes — are MTA GTFS; in-game headways are simulated, not realtime arrivals. Cab, rideshare and GPS routes are real driving routes over that map from the public OSRM router; the yellow-cab fare is the TLC meter, rideshare a labelled in-game estimate. Traffic signals cycle on simulated New York-scale timing because no free live phase feed exists. Vendor carts, the game street fair, prices, departure boards and stadium or arena presentations are game presentation at real places, never claimed as that day’s real schedule. Place categories, cuisines and brands are enriched from{" "}
-              <a className="underline" href="https://docs.overturemaps.org/guides/places/" target="_blank" rel="noreferrer">
-                Overture Maps Places
-              </a>{" "}
-              (release 2026-11-18.0, © Overture Maps Foundation and its sources — Meta, Microsoft, Foursquare, BrightQuery, AllThePlaces and others — under CDLA-Permissive-2.0, Apache-2.0 and CC0-1.0); OpenStreetMap still decides where everything stands.
-            </p>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <GuideStat value={REGION_TILE_COUNT.toLocaleString()} label="areas to explore" />
+              <GuideStat value={cityTotals.buildings.toLocaleString()} label="buildings nearby" />
+              <GuideStat value={cityTotals.streets.toLocaleString()} label="named street segments" />
+              <GuideStat value={cityTotals.places.toLocaleString()} label="named places nearby" />
+            </div>
+            <GuideCard title="A living map">
+              <p className="mt-1 text-xs leading-relaxed text-[#c3cbe6]">
+                The city is built from OpenStreetMap data dated {mapDate}. New areas load the
+                first time you visit them. Saved areas are refreshed on a daily rotation,
+                oldest first.
+              </p>
             <div className="mt-3 text-xs text-[#aab4d4]">
               <RefreshStatusLine status={status} mutation={refresh} />
             </div>
             {refreshError && !refresh.isPending && (
-              <p className="mt-2 text-xs font-bold text-[#ff9dbd]">Last re-pull: {refreshError}</p>
+              <p className="mt-2 text-xs font-bold text-[#ff9dbd]">Refresh failed: {refreshError}</p>
             )}
             {refreshOutcome && !refresh.isPending && (
               <p className="mt-2 text-xs leading-relaxed text-[#aab4d4]">
-                Last re-pull checked {refreshOutcome.checked} areas and updated {refreshOutcome.updated}
+                Last refresh checked {refreshOutcome.checked} areas and updated {refreshOutcome.updated}
                 {refreshOutcome.skipped ? ` (${refreshOutcome.skipped} already current)` : ""}.
                 {refreshOutcome.failures.length
-                  ? ` Kept the previous map for: ${refreshOutcome.failures.join("; ")}`
+                  ? ` The previous map is still in use for: ${refreshOutcome.failures.join("; ")}`
                   : ""}
               </p>
             )}
             <p className="mt-2 text-xs leading-relaxed text-[#aab4d4]">
-              Re-pull refreshes only where you are — this tile and its immediate neighbors.
-              Stored areas update in the background on a daily rotation; new ground arrives live.
+              Refresh covers your current neighborhood and the areas around it. Other saved
+              areas update in the background, and new areas load as you reach them.
             </p>
             {hud && (
-              <p className="mt-2 text-xs leading-relaxed text-[#aab4d4]">
-                This session: worst frame {hud.perf.worstFrameMs ? `${Math.round(hud.perf.worstFrameMs)} ms` : "not measured yet"} · worst
-                tile-build step {hud.perf.worstBuildStepMs ? `${Math.round(hud.perf.worstBuildStepMs)} ms` : "—"} · {hud.loadedTiles}{" "}
-                tiles built{hud.perf.quality ? ` · quality eased ${hud.perf.quality}× to stay smooth` : ""}
-              </p>
+              <details className="mt-2.5 border-t border-white/7 pt-2">
+                <summary className="cursor-pointer text-[11px] font-extrabold text-[#8b95b8]">Performance details</summary>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#aab4d4]">
+                This session: slowest frame {hud.perf.worstFrameMs ? `${Math.round(hud.perf.worstFrameMs)} ms` : "not measured yet"} · longest
+                map-loading step {hud.perf.worstBuildStepMs ? `${Math.round(hud.perf.worstBuildStepMs)} ms` : "—"} · {hud.loadedTiles}{" "}
+                map areas loaded{hud.perf.quality ? ` · graphics quality adjusted ${hud.perf.quality}× for smoother performance` : ""}
+                </p>
+              </details>
             )}
-            <div className="mt-3 flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setPanel("none");
-                  if (!started) start();
-                  else gameRef.current?.start();
-                }}
-                className="rounded-full bg-[#22d3ee] px-4 py-2 text-[13px] font-extrabold text-[#06202a] transition active:scale-95"
-              >
-                {started ? "Back to the city" : "Step into the city"}
-              </button>
-              <button
-                type="button"
-                disabled={refresh.isPending}
-                onClick={repullArea}
-                className="rounded-full bg-[#ff2e88] px-4 py-2 text-[13px] font-extrabold text-white transition active:scale-95 disabled:opacity-50"
-              >
-                {refresh.isPending ? "Pulling this area…" : "Re-pull this area"}
-              </button>
-              <button
-                type="button"
-                disabled={(hud?.progress.wanted ?? 0) >= 1}
-                onClick={() => {
-                  if ((hudRef.current?.progress.wanted ?? 0) >= 1) return;
-                  gameRef.current?.recenter();
-                  setPanel("none");
-                }}
-                className="rounded-full border border-white/20 px-4 py-2 text-[13px] font-bold transition active:scale-95 disabled:opacity-45"
-              >
-                {(hud?.progress.wanted ?? 0) >= 1 ? "Wanted — no quick travel" : "Back to Times Square"}
-              </button>
-            </div>
-            <h3 className="font-display mt-5 text-sm font-extrabold tracking-wide">SEASON</h3>
+            {started && (
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPanel("none");
+                    gameRef.current?.start();
+                  }}
+                  className="col-span-2 rounded-full bg-[#22d3ee] px-4 py-2.5 text-[13px] font-extrabold text-[#06202a] transition active:scale-95"
+                >
+                  Back to the city
+                </button>
+                <button
+                  type="button"
+                  disabled={refresh.isPending}
+                  onClick={repullArea}
+                  className="rounded-full bg-[#ff2e88] px-3 py-2 text-[12px] font-extrabold text-white transition active:scale-95 disabled:opacity-50"
+                >
+                  {refresh.isPending ? "Refreshing…" : "Refresh this area"}
+                </button>
+                <button
+                  type="button"
+                  disabled={(hud?.progress.wanted ?? 0) >= 1}
+                  onClick={() => {
+                    if ((hudRef.current?.progress.wanted ?? 0) >= 1) return;
+                    gameRef.current?.recenter();
+                    setPanel("none");
+                  }}
+                  className="rounded-full border border-white/20 px-3 py-2 text-[12px] font-bold transition active:scale-95 disabled:opacity-45"
+                >
+                  {(hud?.progress.wanted ?? 0) >= 1 ? "Wanted — no quick travel" : "Back to Times Square"}
+                </button>
+              </div>
+            )}
+            </GuideCard>
+            <GuideHeading title="How the city works" />
+            <GuideCard title="Streets & traffic">
+              <p className="mt-1 text-xs leading-relaxed text-[#c3cbe6]">
+                Building footprints, streets, traffic signals, crossings and subway entrances
+                come from the real map. Traffic follows actual one-way streets, pedestrians use
+                marked crosswalks, and drivers brake and steer around people in the road. People
+                also move out of the way of approaching cars, including yours.
+              </p>
+              <p className="mt-2 text-xs leading-relaxed text-[#c3cbe6]">
+                Collisions have lasting effects: cars can be shoved aside, poles bend, hydrants
+                spray, and body damage stays until you switch vehicles.
+              </p>
+            </GuideCard>
+            <GuideCard title="Buildings & landmarks">
+              <p className="mt-1 text-xs leading-relaxed text-[#c3cbe6]">
+                {PHOTO_FACADES.length} theater, church and landmark fronts use freely licensed
+                photographs of the real buildings, fitted to their mapped walls without
+                stretching.
+              </p>
+              <p className="mt-2 text-xs leading-relaxed text-[#c3cbe6]">
+                Chain stores use their familiar colors at their real addresses. Delis, pubs and
+                pizzerias carry their real names, and other buildings take their style from their
+                mapped color, material and year built.
+              </p>
+              <p className="mt-2 text-xs leading-relaxed text-[#c3cbe6]">
+                Bridges and highways follow their real routes, with towers, cables and ramps;
+                deck heights are adjusted for gameplay. The Vessel, Statue of Liberty, Empire
+                State, Chrysler, One World Trade, Yankee Stadium, Cyclone, Parachute Jump and
+                Unisphere are modeled in 3D at their real locations.
+              </p>
+            </GuideCard>
+            <GuideHeading id="info-season" title="Season" />
+            {/* Home Guide is read-only: season choices stay visible but
+                greyed until the game starts (layout preserved). */}
             <div className="mt-2 flex flex-wrap gap-1.5">
               {(["auto", "spring", "summer", "autumn", "winter", "holiday"] as SeasonMode[]).map((season) => (
-                <button key={season} type="button" onClick={() => gameRef.current?.setSeasonMode(season)}
-                  className={`rounded-full border px-3 py-1.5 text-xs font-extrabold capitalize transition active:scale-95 ${hud?.season.mode === season ? "border-[#ffd166] bg-[#ffd166]/20 text-[#ffd166]" : "border-white/20"}`}>
+                <button key={season} type="button" disabled={!started} title={started ? undefined : "In game only"} onClick={() => gameRef.current?.setSeasonMode(season)}
+                  className={`rounded-full border px-3 py-1.5 text-xs font-extrabold capitalize transition active:scale-95 ${hud?.season.mode === season ? "border-[#ffd166] bg-[#ffd166]/20 text-[#ffd166]" : "border-white/20"} ${started ? "" : "cursor-not-allowed opacity-40 saturate-0"}`}>
                   {season}
                 </button>
               ))}
             </div>
-            <p className="mt-1.5 text-xs text-[#aab4d4]">Showing {hud?.season.theme ?? "the real season"}{hud?.season.mode === "auto" ? " from the real New York date" : " as a manual theme, not live weather"}.
-              {hud?.fair?.active ? ` Today's game street fair: ${hud.fair.name}.` : ""}</p>
-            <h3 id="info-live" className="font-display mt-5 text-sm font-extrabold tracking-wide">THE CITY RIGHT NOW</h3>
+            <p className="mt-1.5 text-xs text-[#aab4d4]">Showing {hud?.season.theme ?? "the real season"}{hud?.season.mode === "auto" ? " based on today's date in New York" : ", selected manually. This changes the season's look, not the live weather"}.
+              {hud?.fair?.active ? ` Today's street fair: ${hud.fair.name}.` : ""}</p>
+            <GuideHeading id="info-live" title="The city right now" note="Live data" />
             {liveQuery.data ? (
-              <div className="mt-1.5 space-y-1.5 text-xs leading-relaxed text-[#c3cbe6]">
-                <p>Fetched {new Date(liveQuery.data.fetchedAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true })} · astronomical season {liveQuery.data.season} (the holiday theme runs Dec 1–Jan 6 whatever the solstice says){liveQuery.data.holiday ? ` · ${liveQuery.data.holiday}` : ""}</p>
+              <div className="guide-facts">
+                <p className="guide-intro">Updated {new Date(liveQuery.data.fetchedAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true })} · astronomical season: {liveQuery.data.season} · holiday decorations run December 1–January 6{liveQuery.data.holiday ? ` · ${liveQuery.data.holiday}` : ""}</p>
+                {!!(liveQuery.data.weather || liveQuery.data.tide) && <GuideSub>Weather &amp; water</GuideSub>}
                 {liveQuery.data.weather && <p>Weather: {liveQuery.data.weather.description}{liveQuery.data.weather.temperature != null ? ` · ${Math.round(liveQuery.data.weather.temperature)}°${liveQuery.data.weather.unit}` : ""}{liveQuery.data.weather.airQualityIndex != null ? ` · AQI ${liveQuery.data.weather.airQualityIndex} ${liveQuery.data.weather.airQualityDescription ?? ""}` : ""}{liveQuery.data.weather.sunrise ? ` · sunrise ${liveQuery.data.weather.sunrise}` : ""}{liveQuery.data.weather.sunset ? ` · sunset ${liveQuery.data.weather.sunset}` : ""}</p>}
                 {liveQuery.data.weather?.alerts.map((a) => <p key={a} className="font-bold text-[#ffd166]">{a}</p>)}
                 {liveQuery.data.tide && <p>{liveQuery.data.tide.station} tide: {liveQuery.data.tide.feet.toFixed(2)} ft at {liveQuery.data.tide.observedAt} (NOAA)</p>}
+                <GuideSub>Streets &amp; transit</GuideSub>
                 <p>Citi Bike: {liveQuery.data.citibike.length} docks within about 2.3 miles, nearest first{liveQuery.data.citibikeAsOf ? ` · as of ${new Date(liveQuery.data.citibikeAsOf).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true })}` : ""} (GBFS)</p>
-                <p>Construction permits within about a mile: {liveQuery.data.construction.length} (NYC DOT; permit windows can be part-time, so cones mark work without falsely closing streets)</p>
+                <p>Construction permits within about a mile: {liveQuery.data.construction.length} (NYC DOT). Permits may cover only part of the day, so work zones are marked with cones rather than closed streets</p>
                 {liveQuery.data.construction.slice(0, 3).map((w, i) => <p key={i}>· {w.street}{w.purpose ? ` — ${w.purpose}` : ""}</p>)}
-                <p>Permitted events: {liveQuery.data.events.length} · film shoots: {liveQuery.data.filmShoots.length} (NYC Open Data, text locations)</p>
+                <GuideSub>On the calendar</GuideSub>
+                <p>Permitted events: {liveQuery.data.events.length} · film shoots: {liveQuery.data.filmShoots.length} (NYC Open Data)</p>
                 {liveQuery.data.events.slice(0, 3).map((e, i) => <p key={i}>· {e.name} — {e.location.slice(0, 180)}</p>)}
                 {liveQuery.data.filmShoots.slice(0, 2).map((e, i) => <p key={`f${i}`}>· Film: {e.category} — {e.location}</p>)}
                 {liveQuery.data.sports.slice(0, 4).map((e, i) => <p key={`s${i}`}>· {e.title}{e.status ? ` (${e.status})` : ""}</p>)}
-                <p>MTA service alerts right now: {liveQuery.data.transitAlerts.length} (GTFS-Realtime, on the station boards and bus cards too)</p>
+                <GuideSub>Service alerts</GuideSub>
+                <p>MTA service alerts right now: {liveQuery.data.transitAlerts.length} (MTA GTFS-Realtime; also shown on station boards and bus information)</p>
                 {liveQuery.data.transitAlerts.slice(0, 5).map((a, i) => <p key={`a${i}`}>· {a.routes.join(" ")} — {a.headline}</p>)}
-                {sanitationHere && <p>Sanitation here: DSNY {sanitationHere.district ?? ""} {sanitationHere.section ?? ""} · refuse {sanitationHere.refuse ?? "—"}{sanitationHere.recycling ? ` · recycling ${sanitationHere.recycling}` : ""}{sanitationHere.organics ? ` · organics ${sanitationHere.organics}` : ""}{sanitationHere.bulk ? ` · bulk ${sanitationHere.bulk}` : ""} (DSNY frequencies; bags come out the evening before)</p>}
-                {liveQuery.data.nearby.rats && <p>Rats: {liveQuery.data.nearby.rats.inspections} Health Department inspections within about a mile this year, {liveQuery.data.nearby.rats.active} failed for rat activity — the rats you meet stand on that record (NYC Rat Map data)</p>}
+                {!!(sanitationHere || liveQuery.data.nearby.rats || liveQuery.data.nearby.calls311 || liveQuery.data.nearby.foodGrades.length || liveQuery.data.nearby.trees) && <GuideSub>Street life, within about a mile</GuideSub>}
+                {sanitationHere && <p>Sanitation here: DSNY {sanitationHere.district ?? ""} {sanitationHere.section ?? ""} · refuse {sanitationHere.refuse ?? "—"}{sanitationHere.recycling ? ` · recycling ${sanitationHere.recycling}` : ""}{sanitationHere.organics ? ` · organics ${sanitationHere.organics}` : ""}{sanitationHere.bulk ? ` · bulk ${sanitationHere.bulk}` : ""} (DSNY schedule; bags go out the evening before collection)</p>}
+                {liveQuery.data.nearby.rats && <p>Rats: {liveQuery.data.nearby.rats.inspections} Health Department inspections within about a mile this year, {liveQuery.data.nearby.rats.active} failed for rat activity . Rat activity in the game is based on this record (NYC Rat Map)</p>}
                 {liveQuery.data.nearby.calls311 && <p>311 within about a mile, last 7 days: {liveQuery.data.nearby.calls311.total} street-life calls · {liveQuery.data.nearby.calls311.noise} noise · {liveQuery.data.nearby.calls311.rodent} rodent{liveQuery.data.nearby.calls311.top.length ? ` · most: ${liveQuery.data.nearby.calls311.top.map((t) => `${t.type} ${t.count}`).join(", ")}` : ""}</p>}
                 {liveQuery.data.nearby.calls311?.recent.slice(0, 3).map((c, i) => <p key={`c${i}`}>· {c.date} {c.type}{c.descriptor ? ` — ${c.descriptor}` : ""}{c.address ? ` · ${c.address}` : ""}</p>)}
                 {liveQuery.data.nearby.foodGrades.length > 0 && <p>Restaurant grades within about a mile: {liveQuery.data.nearby.foodGrades.length} inspected (DOHMH, latest grade each) · {liveQuery.data.nearby.foodGrades.slice(0, 4).map((f) => `${f.name} ${f.grade}`).join(" · ")}</p>}
                 {liveQuery.data.nearby.trees && <p>Street trees: {liveQuery.data.nearby.trees.count} alive in the 2015 census within about half a mile{liveQuery.data.nearby.trees.top.length ? ` · ${liveQuery.data.nearby.trees.top.map((t) => `${t.name} ${t.count}`).join(", ")}` : ""}</p>}
-                {liveQuery.data.nearby.trafficSpeeds && <p>DOT traffic speeds: {liveQuery.data.nearby.trafficSpeeds.averageMph} mph average on the nearest links{liveQuery.data.nearby.trafficSpeeds.asOf ? `, as of ${liveQuery.data.nearby.trafficSpeeds.asOf.slice(0, 16).replace("T", " ")}` : ""} — the feed's own date, not a claim about this minute</p>}
+                {!!(liveQuery.data.nearby.trafficSpeeds || liveQuery.data.nearby.collisions || liveQuery.data.nearby.counter || liveQuery.data.nearby.harbor || liveQuery.data.nearby.ferryRidership || liveQuery.data.nearby.meters) && <GuideSub>Traffic &amp; harbor</GuideSub>}
+                {liveQuery.data.nearby.trafficSpeeds && <p>DOT traffic speeds: {liveQuery.data.nearby.trafficSpeeds.averageMph} mph average on the nearest links{liveQuery.data.nearby.trafficSpeeds.asOf ? `, as of ${liveQuery.data.nearby.trafficSpeeds.asOf.slice(0, 16).replace("T", " ")}` : ""}. Shown with the source's update time</p>}
                 {liveQuery.data.nearby.collisions && <p>Collisions within about a mile, last {liveQuery.data.nearby.collisions.days} days: {liveQuery.data.nearby.collisions.crashes} crashes, {liveQuery.data.nearby.collisions.injured} people injured, {liveQuery.data.nearby.collisions.killed} killed (NYPD)</p>}
                 {liveQuery.data.nearby.counter && <p>Nearest DOT counter: {liveQuery.data.nearby.counter.name}, {liveQuery.data.nearby.counter.distM} m · {liveQuery.data.nearby.counter.latest.map((c) => `${c.mode}${c.direction ? ` ${c.direction}` : ""} ${c.count}`).join(", ")}{liveQuery.data.nearby.counter.at ? ` at ${liveQuery.data.nearby.counter.at.slice(0, 16).replace("T", " ")}` : ""} (15-minute counts)</p>}
-                {liveQuery.data.nearby.harbor && <p>Harbor water: station {liveQuery.data.nearby.harbor.station ?? "?"} sampled {liveQuery.data.nearby.harbor.date}{liveQuery.data.nearby.harbor.temperatureC != null ? ` · ${liveQuery.data.nearby.harbor.temperatureC}°C` : ""}{liveQuery.data.nearby.harbor.dissolvedOxygen != null ? ` · dissolved oxygen ${liveQuery.data.nearby.harbor.dissolvedOxygen} mg/L` : ""} (DEP, sampled, not live)</p>}
-                {liveQuery.data.nearby.ferryRidership && <p>Staten Island Ferry ridership {liveQuery.data.nearby.ferryRidership.date}: {liveQuery.data.nearby.ferryRidership.whitehall?.toLocaleString()} from Whitehall, {liveQuery.data.nearby.ferryRidership.stGeorge?.toLocaleString()} from St. George (DOT) · the boats in game are rideable at both terminals</p>}
+                {liveQuery.data.nearby.harbor && <p>Harbor water: station {liveQuery.data.nearby.harbor.station ?? "?"} sampled {liveQuery.data.nearby.harbor.date}{liveQuery.data.nearby.harbor.temperatureC != null ? ` · ${liveQuery.data.nearby.harbor.temperatureC}°C` : ""}{liveQuery.data.nearby.harbor.dissolvedOxygen != null ? ` · dissolved oxygen ${liveQuery.data.nearby.harbor.dissolvedOxygen} mg/L` : ""} (NYC DEP sample)</p>}
+                {liveQuery.data.nearby.ferryRidership && <p>Staten Island Ferry ridership {liveQuery.data.nearby.ferryRidership.date}: {liveQuery.data.nearby.ferryRidership.whitehall?.toLocaleString()} from Whitehall, {liveQuery.data.nearby.ferryRidership.stGeorge?.toLocaleString()} from St. George (DOT) · you can ride the ferry from either terminal</p>}
                 {liveQuery.data.nearby.meters && <p>Parking meters within about a mile: {liveQuery.data.nearby.meters.active} active of {liveQuery.data.nearby.meters.count} (DOT)</p>}
-                {liveQuery.data.nearby.cityAtWork && <p>The city at work, fiscal {liveQuery.data.nearby.cityAtWork.fiscalYear}: {liveQuery.data.nearby.cityAtWork.people.toLocaleString()} people on the payroll, aggregate by agency only — {liveQuery.data.nearby.cityAtWork.agencies.slice(0, 6).map((a) => `${a.name.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())} ${a.people.toLocaleString()}`).join(" · ")}</p>}
+                {!!(liveQuery.data.nearby.cityAtWork || liveQuery.data.nearby.pavement || liveQuery.data.nearby.resurfacing.length || liveQuery.data.nearby.floodNet[0]) && <GuideSub>The city at work</GuideSub>}
+                {liveQuery.data.nearby.cityAtWork && <p>The city at work, fiscal {liveQuery.data.nearby.cityAtWork.fiscalYear}: {liveQuery.data.nearby.cityAtWork.people.toLocaleString()} people on the payroll. Totals are shown by agency only: {liveQuery.data.nearby.cityAtWork.agencies.slice(0, 6).map((a) => `${a.name.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())} ${a.people.toLocaleString()}`).join(" · ")}</p>}
                 {liveQuery.data.nearby.pavement && <p>Pavement within about a mile: {liveQuery.data.nearby.pavement.average} average rating over {liveQuery.data.nearby.pavement.segments} DOT segments{liveQuery.data.nearby.pavement.worst[0] ? ` · roughest ${liveQuery.data.nearby.pavement.worst[0].street} at ${liveQuery.data.nearby.pavement.worst[0].rating}` : ""}</p>}
-                {liveQuery.data.nearby.resurfacing.slice(0, 3).map((r, i) => <p key={`r${i}`}>· Latest resurfacing citywide (the feed carries no honest distance) {r.date}: {r.street}{r.from ? ` from ${r.from}` : ""}{r.to ? ` to ${r.to}` : ""}{r.shift ? ` · ${r.shift}` : ""}{r.distM ? ` · ${r.distM} m` : ""}</p>)}
+                {liveQuery.data.nearby.resurfacing.slice(0, 3).map((r, i) => <p key={`r${i}`}>· Recent resurfacing citywide {r.date}: {r.street}{r.from ? ` from ${r.from}` : ""}{r.to ? ` to ${r.to}` : ""}{r.shift ? ` · ${r.shift}` : ""}{r.distM ? ` · ${r.distM} m` : ""}</p>)}
                 {liveQuery.data.nearby.floodNet[0] && <p>FloodNet latest street flooding: {liveQuery.data.nearby.floodNet[0].sensor}{liveQuery.data.nearby.floodNet[0].started ? ` · ${liveQuery.data.nearby.floodNet[0].started.slice(0, 16).replace("T", " ")}` : ""}{liveQuery.data.nearby.floodNet[0].maxInches != null ? ` · ${liveQuery.data.nearby.floodNet[0].maxInches} inches deep` : ""}</p>}
+                {!!(liveQuery.data.nearby.linkNyc || liveQuery.data.nearby.markets[0] || liveQuery.data.nearby.gardens?.count || liveQuery.data.nearby.diningOut || liveQuery.data.nearby.storefronts || liveQuery.data.nearby.restrooms[0] || liveQuery.data.nearby.pops?.count || liveQuery.data.nearby.litterBaskets || liveQuery.data.nearby.facilities || liveQuery.data.nearby.openStreets.length || liveQuery.data.nearby.beach[0]) && <GuideSub>Near you</GuideSub>}
                 {liveQuery.data.nearby.linkNyc && <p>LinkNYC kiosks within about half a mile: {liveQuery.data.nearby.linkNyc.count}, standing where OTI records them</p>}
-                {liveQuery.data.nearby.markets[0] && <p>Nearest farmers market: {liveQuery.data.nearby.markets[0].name}, {liveQuery.data.nearby.markets[0].distM} m{liveQuery.data.nearby.markets[0].days ? ` · ${liveQuery.data.nearby.markets[0].days}` : ""}{liveQuery.data.nearby.markets[0].hours ? ` · ${liveQuery.data.nearby.markets[0].hours}` : ""}</p>}
+                {liveQuery.data.nearby.markets[0] && <p>Nearest farmers market: {liveQuery.data.nearby.markets[0].name}, {liveQuery.data.nearby.markets[0].distM} m{liveQuery.data.nearby.markets[0].days ? ` · ${liveQuery.data.nearby.markets[0].days}` : ""}{liveQuery.data.nearby.markets[0].hours ? ` · ${formatOpeningHours(liveQuery.data.nearby.markets[0].hours)}` : ""}</p>}
                 {liveQuery.data.nearby.gardens && liveQuery.data.nearby.gardens.count > 0 && <p>GreenThumb gardens within about a mile: {liveQuery.data.nearby.gardens.count}{liveQuery.data.nearby.gardens.nearest[0] ? ` · nearest ${liveQuery.data.nearby.gardens.nearest[0].name}, ${liveQuery.data.nearby.gardens.nearest[0].distM} m` : ""}</p>}
                 {liveQuery.data.nearby.diningOut && <p>Dining Out NYC within about a mile: {liveQuery.data.nearby.diningOut.count} licensed setups · {liveQuery.data.nearby.diningOut.roadway} roadway · {liveQuery.data.nearby.diningOut.sidewalk} sidewalk</p>}
-                {liveQuery.data.nearby.storefronts && <p>Storefronts reported {liveQuery.data.nearby.storefronts.year ?? ""} within about a mile: {liveQuery.data.nearby.storefronts.reported}, {liveQuery.data.nearby.storefronts.vacant} vacant at year end (Finance, aggregate)</p>}
-                {liveQuery.data.nearby.restrooms[0] && <p>Nearest public restroom: {liveQuery.data.nearby.restrooms[0].name}, {liveQuery.data.nearby.restrooms[0].distM} m{liveQuery.data.nearby.restrooms[0].hours ? ` · ${liveQuery.data.nearby.restrooms[0].hours}` : ""}</p>}
-                {liveQuery.data.nearby.pops && liveQuery.data.nearby.pops.count > 0 && <p>Privately owned public spaces within about a mile: {liveQuery.data.nearby.pops.count}{liveQuery.data.nearby.pops.nearest[0] ? ` · ${liveQuery.data.nearby.pops.nearest[0].name}, ${liveQuery.data.nearby.pops.nearest[0].distM} m` : ""} — yours by law, whatever the guard says</p>}
+                {liveQuery.data.nearby.storefronts && <p>Storefronts reported {liveQuery.data.nearby.storefronts.year ?? ""} within about a mile: {liveQuery.data.nearby.storefronts.reported}, {liveQuery.data.nearby.storefronts.vacant} vacant at year end (NYC Finance totals)</p>}
+                {liveQuery.data.nearby.restrooms[0] && <p>Nearest public restroom: {liveQuery.data.nearby.restrooms[0].name}, {liveQuery.data.nearby.restrooms[0].distM} m{liveQuery.data.nearby.restrooms[0].hours ? ` · ${formatOpeningHours(liveQuery.data.nearby.restrooms[0].hours)}` : ""}</p>}
+                {liveQuery.data.nearby.pops && liveQuery.data.nearby.pops.count > 0 && <p>Privately owned public spaces within about a mile: {liveQuery.data.nearby.pops.count}{liveQuery.data.nearby.pops.nearest[0] ? ` · ${liveQuery.data.nearby.pops.nearest[0].name}, ${liveQuery.data.nearby.pops.nearest[0].distM} m` : ""}. These spaces are open to the public by law</p>}
                 {liveQuery.data.nearby.litterBaskets && <p>DSNY litter baskets within about a mile: {liveQuery.data.nearby.litterBaskets.count}</p>}
                 {liveQuery.data.nearby.facilities && <p>Civic facilities within about a mile: {liveQuery.data.nearby.facilities.count} · {liveQuery.data.nearby.facilities.groups.slice(0, 4).map((g) => `${g.name} ${g.count}`).join(", ")}</p>}
                 {liveQuery.data.nearby.openStreets.slice(0, 3).map((o, i) => <p key={`o${i}`}>· Open Street: {o.street}{o.from ? ` from ${o.from}` : ""}{o.to ? ` to ${o.to}` : ""}{o.days ? ` · ${o.days}` : ""}</p>)}
-                {liveQuery.data.nearby.beach[0] && <p>Beach water latest sample: {liveQuery.data.nearby.beach[0].beach} {liveQuery.data.nearby.beach[0].date}{liveQuery.data.nearby.beach[0].enterococci != null ? ` · enterococci ${liveQuery.data.nearby.beach[0].enterococci}` : ""} (seasonal, dated)</p>}
-                <p className="text-[#aab4d4]">Missing feeds are omitted, never simulated as live, and stale feeds keep their own dates. Arrival countdowns are simulated headways on the real routes; the alerts beside them are the MTA's own. Air quality rides with the weather AQI (the city's own NYCCAS is an annual average). Broadway schedules are not wired; Bus Time and Mapillary need keys; fire dispatch lags months, so it stays out.</p>
+                {liveQuery.data.nearby.beach[0] && <p>Beach water latest sample: {liveQuery.data.nearby.beach[0].beach} {liveQuery.data.nearby.beach[0].date}{liveQuery.data.nearby.beach[0].enterococci != null ? ` · enterococci ${liveQuery.data.nearby.beach[0].enterococci}` : ""}</p>}
+                <p className="guide-note">About this data: each item keeps its source and date, and anything unavailable is left out rather than replaced with an estimate. Subway and bus countdowns are estimates based on service patterns; service alerts are published by the MTA. Air quality comes with the weather report because the city's NYCCAS figures are annual averages. Broadway schedules, MTA Bus Time and Mapillary are not included, and fire-dispatch data is published too late to show as current.</p>
               </div>
-            ) : <p className="mt-1.5 text-xs text-[#aab4d4]">{liveQuery.isError ? "Live feeds did not answer; the city falls back without pretending." : "Asking the city…"}</p>}
+            ) : <p className="mt-1.5 text-xs text-[#aab4d4]">{liveQuery.isError ? "Live data is unavailable right now. The rest of the city remains playable." : "Loading live city data…"}</p>}
             {hud && (
               <>
-                <h3 id="info-progress" className="font-display mt-5 text-sm font-extrabold tracking-wide">YOUR CITY</h3>
-                <p className="mt-1.5 text-xs leading-relaxed text-[#c3cbe6]">
-                  Health {Math.round(hud.progress.health)} · score {hud.progress.score.toLocaleString()} · ${hud.progress.cash} cash · {hud.progress.achievements.length} achievements · {hud.progress.unlocks.length} landmark unlocks
-                  {hud.progress.achievements.length ? ` · ${hud.progress.achievements.slice(-6).join(" · ")}` : ""}
+                <GuideHeading id="info-progress" title="Your city" />
+                <div className="mt-3 grid grid-cols-3 gap-2">
+                  <GuideStat value={String(Math.round(hud.progress.health))} label="health" tone={hud.progress.health < 30 ? "text-[#ff8a8a]" : "text-[#2ee06e]"} />
+                  <GuideStat value={hud.progress.score.toLocaleString()} label="score" tone="text-[#2ee06e]" />
+                  <GuideStat value={`$${hud.progress.cash}`} label="cash" tone="text-[#2ee06e]" />
+                </div>
+                <p className="mt-2.5 text-xs font-bold text-[#aab4d4]">
+                  {hud.progress.achievements.length} achievements · {hud.progress.unlocks.length} landmark unlocks
                 </p>
+                {hud.progress.achievements.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Recent achievements">
+                    {hud.progress.achievements.slice(-6).map((a) => (
+                      <span key={a} className="rounded-full border border-[#ffd166]/40 bg-[#ffd166]/10 px-2.5 py-1 text-[11px] font-extrabold text-[#fff0d0]">{a}</span>
+                    ))}
+                  </div>
+                )}
+                <GuideCard title="Score & resets">
                 <p className="mt-1.5 text-xs leading-relaxed text-[#aab4d4]">
                   {hud.progress.score > 0
-                    ? `That score is not a starting bonus — it carries over between visits, everything you have earned since your last reset${scoreSources(hud.progress) ? `: ${scoreSources(hud.progress)}` : ""}.`
-                    : "Score starts at 0 and carries over between visits as you earn it — landmarks, achievements, fares and the rest of city life."}{" "}
-                  Reset everything below puts the score back to 0 and the cash back to the $80 starting stake, items, achievements and landmarks gone. Health empty, getting busted or drowning lands in exactly the same place: back to square one, score 0 and the same $80 starting stake.
+                    ? `Your score carries over between visits. Since your last reset it includes everything you have earned${scoreSources(hud.progress) ? `: ${scoreSources(hud.progress)}` : ""}.`
+                    : "Your score starts at 0 and carries over between visits as you earn it through landmarks, achievements, fares and other city life."}{" "}
+                  Reset everything returns your score to 0 and your cash to $80, and clears your items, achievements and landmark discoveries. Running out of health, getting busted or drowning has the same result.
                 </p>
-                <button type="button" onClick={() => reset.mutate()} className="mt-2 rounded-full border border-[#ff5d5d]/70 px-4 py-2 text-[13px] font-extrabold text-[#ffd7d7] transition active:scale-95">
+                <button type="button" disabled={!started} title={started ? undefined : "In game only"} onClick={() => reset.mutate()} className={`mt-2 rounded-full border border-[#ff5d5d]/70 px-4 py-2 text-[13px] font-extrabold text-[#ffd7d7] transition active:scale-95 ${started ? "" : "cursor-not-allowed opacity-40 saturate-0"}`}>
                   Reset everything
                 </button>
-                <h3 id="info-money" className="font-display mt-5 text-sm font-extrabold tracking-wide">MONEY</h3>
-                <p className="mt-1.5 text-xs leading-relaxed text-[#c3cbe6]">
-                  You start with $80 in game cash. Earn more the New York way: get in a taxi and
-                  Crazy Taxi fares find you — pick up, beat the clock, get paid by distance and
-                  clean driving. Walk into a mapped store or restaurant and work a shift at the
-                  counter, or take a delivery run to another real place, paid on arrival with a
-                  bonus for beating the clock. A bank or ATM will also let you withdraw $60 now
-                  and then. Broke is never a dead end: busk on any corner for cash in the hat,
-                  work a food-cart shift, or run a landmark dash paid by distance. The green
-                  Earn chip under your cash always names the nearest opportunity and beacons
-                  you to it. Cash buys food, items, shows, training and a hotel bed.
+                </GuideCard>
+                <GuideHeading id="info-money" title="Money" note="$80 to start" />
+                <p className="mt-2 text-xs leading-relaxed text-[#c3cbe6]">
+                  You start with $80. The green Earn button below your cash always shows the
+                  nearest opportunity and marks it for you.
                 </p>
+                <div className="mt-1">
+                  <GuideRow label="Taxi fares">
+                    Get in a taxi to pick up fares. Reach each destination before the clock runs
+                    out; pay depends on distance and clean driving.
+                  </GuideRow>
+                  <GuideRow label="Shifts & deliveries">
+                    Enter a store or restaurant to work a shift at the counter, or deliver an
+                    order to another real place. Deliveries pay on arrival, with a bonus for
+                    beating the clock.
+                  </GuideRow>
+                  <GuideRow label="Bank or ATM">
+                    Banks and ATMs let you withdraw $60 from time to time.
+                  </GuideRow>
+                  <GuideRow label="Broke is never a dead end">
+                    You can always busk on a corner, work a food-cart shift, or take a landmark
+                    dash paid by distance.
+                  </GuideRow>
+                  <GuideRow label="Spending it">
+                    Food, items, shows, training and hotel rooms.
+                  </GuideRow>
+                </div>
                 <div className="mt-2 flex flex-wrap gap-2">
                   {([["earn:guide", "Nearest earner"], ["earn:busk", "Busk here"], ["earn:challenge", "Landmark dash"]] as [string, string][]).map(([id, label]) => (
-                    <button key={id} type="button" onClick={() => { showPanel("none"); gameRef.current?.transitAction(id); gameRef.current?.focusGame(); }}
-                      className="rounded-full border border-[#2ee06e]/60 px-3 py-1.5 text-[12px] font-extrabold text-[#d8ffe4] transition active:scale-95">
+                    <button key={id} type="button" disabled={!started} title={started ? undefined : "In game only"} onClick={() => { showPanel("none"); gameRef.current?.transitAction(id); gameRef.current?.focusGame(); }}
+                      className={`rounded-full border border-[#2ee06e]/60 px-3 py-1.5 text-[12px] font-extrabold text-[#d8ffe4] transition active:scale-95 ${started ? "" : "cursor-not-allowed opacity-40 saturate-0"}`}>
                       {label}
                     </button>
                   ))}
                 </div>
-                <h3 className="font-display mt-5 text-sm font-extrabold tracking-wide">SMALL STAKES</h3>
+                <GuideSub>Small stakes</GuideSub>
                 <p className="mt-1.5 text-xs leading-relaxed text-[#c3cbe6]">
-                  The races New York already runs: a pizza against the clock from a real
-                  pizzeria to a mapped home, a ghost race against your own best run, and
-                  the oldest dream in the city — beat the crosstown bus to its stop.
+                  Optional challenges around the city: deliver a pizza from a real pizzeria to
+                  a home against the clock, race your own best run, or try to beat a crosstown
+                  bus to its stop.
                 </p>
                 <div className="mt-2 flex flex-wrap gap-2">
                   {([["challenge:pizza", "Pizza run"], ["challenge:ghost", "Ghost race"], ["challenge:bus", "Beat the bus"]] as [string, string][]).map(([id, label]) => (
-                    <button key={id} type="button" onClick={() => { showPanel("none"); gameRef.current?.transitAction(id); gameRef.current?.focusGame(); }}
-                      className="rounded-full border border-[#ffd166]/60 px-3 py-1.5 text-[12px] font-extrabold text-[#fff0d0] transition active:scale-95">
+                    <button key={id} type="button" disabled={!started} title={started ? undefined : "In game only"} onClick={() => { showPanel("none"); gameRef.current?.transitAction(id); gameRef.current?.focusGame(); }}
+                      className={`rounded-full border border-[#ffd166]/60 px-3 py-1.5 text-[12px] font-extrabold text-[#fff0d0] transition active:scale-95 ${started ? "" : "cursor-not-allowed opacity-40 saturate-0"}`}>
                       {label}
                     </button>
                   ))}
                 </div>
-                <h3 id="info-passport" className="font-display mt-5 text-sm font-extrabold tracking-wide">
-                  NEIGHBORHOOD PASSPORT · {PASSPORT_HOODS.filter((h) => hud.progress.passport?.[h.name]).length}/{PASSPORT_HOODS.length}
-                </h3>
+                <GuideHeading id="info-passport" title="Neighborhood passport"
+                  note={`${PASSPORT_HOODS.filter((h) => hud.progress.passport?.[h.name]).length} / ${PASSPORT_HOODS.length}`} />
+                <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/10" role="progressbar"
+                  aria-label="Neighborhoods stamped"
+                  aria-valuenow={PASSPORT_HOODS.filter((h) => hud.progress.passport?.[h.name]).length}
+                  aria-valuemax={PASSPORT_HOODS.length}>
+                  <div className="h-full rounded-full bg-[#2ee06e]"
+                    style={{ width: `${Math.round(100 * PASSPORT_HOODS.filter((h) => hud.progress.passport?.[h.name]).length / Math.max(1, PASSPORT_HOODS.length))}%` }} />
+                </div>
                 <p className="mt-1.5 text-xs leading-relaxed text-[#aab4d4]">
-                  Stamped by actually being there: outdoors, within about 1.7 km of a neighborhood and closer to it than any other on the page — Times Square is Midtown, the Cyclone is Coney Island. Dated the New York day you arrived.
+                  Earn a stamp by visiting a neighborhood outdoors. You must be within about 1.7 km and closer to it than any other neighborhood in the passport. Times Square counts as Midtown, and the Cyclone as Coney Island. Stamps show the New York date of your visit.
                 </p>
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {PASSPORT_HOODS.map((hood) => {
@@ -1657,9 +2268,9 @@ function GameScreen({
                     );
                   })}
                 </div>
-                <h3 className="font-display mt-5 text-sm font-extrabold tracking-wide">THE CITY REMEMBERS YOU</h3>
+                <GuideHeading title="The city remembers you" />
                 {Object.values(hud.progress.memory ?? {}).length ? (
-                  <ul className="mt-1.5 space-y-1 text-xs leading-relaxed text-[#c3cbe6]">
+                  <ul className="guide-list">
                     {Object.values(hud.progress.memory ?? {})
                       .sort((a, b) => Math.abs(b.affinity) - Math.abs(a.affinity))
                       .slice(0, 10)
@@ -1675,54 +2286,142 @@ function GameScreen({
                   </ul>
                 ) : (
                   <p className="mt-1.5 text-xs leading-relaxed text-[#aab4d4]">
-                    Nobody yet. Buy from the same cart every day and the seller will start
-                    waving you over; punch a stranger and they will cross the street next time.
+                    No one yet. Become a regular at a cart and the seller will start waving you
+                    over. Hurt someone, and they may cross the street next time they see you.
                   </p>
                 )}
-                <h3 className="font-display mt-5 text-sm font-extrabold tracking-wide">GO INTO ANY HOME</h3>
+                <GuideCard title="Go into any home">
                 <p className="mt-1.5 text-xs leading-relaxed text-[#c3cbe6]">
-                  Walk up to any residential building and go in — lobby, elevator or stairs,
-                  hallway, apartments. The building's own public record decides what you
-                  find: PLUTO's lot (address, class, floors, homes, year built), HPD
-                  registration, DOB permits, ACRIS documents. A 1900 walkup is not a 2018
-                  condominium, and the plaque in the lobby shows the record it was built
-                  from. Open data only — no MLS, no broker feed, no listing photos, and
-                  never a claim about a real unit.
+                  Enter any residential building to explore its lobby, elevator or stairs,
+                  hallways and apartments. Public records shape each building: PLUTO lot data
+                  (address, class, floors, homes and year built), HPD registration, DOB permits
+                  and ACRIS documents. A 1900 walk-up feels different from a 2018 condominium,
+                  and the lobby plaque shows the record behind it. Interiors are created from
+                  public data only. They do not use listings or private photos, and they never
+                  represent a real person's home.
                 </p>
+                </GuideCard>
               </>
             )}
-            <h3 id="info-controls" className="font-display mt-5 text-sm font-extrabold tracking-wide">CONTROLS</h3>
-            <ul className="mt-1.5 space-y-1 text-[13px] leading-relaxed text-[#c3cbe6]">
+            <GuideHeading id="info-controls" title="Controls" note="Touch & keyboard" />
+            {!COMPACT_DEVICE && (
+              <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                <span className="mr-1 text-xs font-extrabold text-[#c3cbe6]">Mouse capture</span>
+                {([true, false] as boolean[]).map((on) => (
+                  <button key={String(on)} type="button" aria-pressed={mouseCapture === on}
+                    onClick={() => {
+                      setMouseCapture(on);
+                      try { localStorage.setItem("rwnyc-mouse-capture", on ? "on" : "off"); } catch { /* this session still honors it */ }
+                      gameRef.current?.setMouseCapture(on);
+                    }}
+                    className={`rounded-full border px-3 py-1.5 text-xs font-extrabold transition active:scale-95 ${mouseCapture === on ? "border-[#ffd166] bg-[#ffd166]/20 text-[#ffd166]" : "border-white/20"}`}>
+                    {on ? "On" : "Off"}
+                  </button>
+                ))}
+                <span className="text-[11px] text-[#8b95b8]">{mouseCapture ? "Click the city to look with the mouse · Esc frees it" : "Drag to look, cursor always yours"}</span>
+              </div>
+            )}
+            <GuideSub>Getting around</GuideSub>
+            <ul className="guide-list">
               <li>Left stick or WASD / arrows — walk</li>
-              <li>Drag the city — look around · Q / E turn · scroll, pinch or − / + zooms, and the distance is remembered</li>
-              <li>RUN or Shift — run · JUMP or Space — jump</li>
-              <li>Walk up to any car or taxi, parked or in traffic — traffic brakes to a stop and hands it over. F takes the vehicle beside you, even at a building door; Enter confirms the highlighted card row, Tab cycles it. Indoors, F answers the room instead — no reaching through walls for a motorcycle outside</li>
-              <li>Driving: hold GAS and steer together · bikes say PEDAL, scooters and motorcycles THROTTLE · BRAKE slows</li>
-              <li>Crashes count: cars shove, poles fold, hydrants spray, walls scrape</li>
-              <li>Day / Dusk / Live — Day is 3:30 PM and Dusk 6:42 PM on a weekday, so ticket booths, shops and dinner are open in their mode; Live is the real New York clock, sun and all, and places keep their real hours, Sunday closures included. Tap the clock in the upper left for an exact time — any hour today, sun, hours and crowds included, with Back to Live when you want the real clock again</li>
-              <li>Subway stations are enterable: stairs, mezzanine, turnstiles, platform, arrival board. Ride real MTA routes, transfer inside complexes, get off anywhere</li>
-              <li>Every MTA bus route runs its real stops and shape: marked stops, open doors, walk aboard and walk off. The Roosevelt Island Tram takes passengers too</li>
-              <li>P — pick up the nearest trash can, traffic cone or item in reach (on touch, tap its “Pick up” button) · G sets it down, or eats/uses what you are holding · T throws it</li>
+              <li>Drag the city — look around · Q / E turn · scroll, pinch or − / + zooms, and the distance is remembered. On a desktop, click the city and the mouse or trackpad becomes the camera, cursor hidden — Chrome shows its own banner the first time. Esc only frees the cursor — Esc again closes a panel, puts a pill message away, or pauses, one layer at a time. Opening a panel, the map or a text field releases it too; click the city to capture it again. Inside an embedded pane the browser may refuse capture, and on the direct site Chrome may ask for a second after Esc: either way dragging works exactly as before, no dead mouse. Prefer the drag camera? Turn capture off above</li>
+              <li>RUN or Shift — run · JUMP or Space — jump. One press, one jump: holding Space will not bunny-hop you down the avenue, so let go and press again. A press just before you land still counts</li>
+              <li>R — recovery, and it always answers. On foot it puts you back on the nearest clear street, path or walkway, roof included; in a vehicle, back on the nearest road, stopped and upright; indoors, back at the door; in a station, back on the mezzanine. It names the street it found. It will not pull you out of the river, catch a fall, end a ride or take the wheel from your cab driver — press it there and it says so, and names the way out. On touch, a wedged vehicle offers Reset to road on its own, and stuck feet step clear by themselves</li>
+              <li>On a phone or tablet, opening the City Guide, Go, Landmarks, Exact time or the city map pauses the city — traffic, crowds, timers and the game clock hold still behind the panel, and the controls wait with them. The panel stays live, and the time slider and season buttons preview on the street behind it. Close it, or tap the dimmed city, and everything resumes where it left off; Live time catches up to the real New York clock. On a desktop no panel pauses anything — the keyboard and the uncovered controls keep working beside it. PAUSE, above CROUCH or above the steering, and Esc on a keyboard freeze the city outright on any screen, with Resume, the City Guide and Controls on the sheet; P stays pickup</li>
+              <li>CROUCH, Ctrl or C — crouch. Slower and quieter, harder for the police and bystanders to notice, and low enough to duck under overhangs you cannot walk under standing. You stay down until there is headroom to stand, and jumping out of a crouch stands you up. Hold run through the crouch — Shift+Ctrl on a keyboard, RUN and CROUCH both lit on touch — for a speedy tiptoe: faster than the crouch crawl, slower and quieter than a sprint, still low, noticed from farther than a crawl but nearer than standing</li>
+            </ul>
+            <GuideSub>Vehicles</GuideSub>
+            <ul className="guide-list">
+              <li>Walk up to any car or taxi, parked or in traffic. Drivers in traffic will stop and hand it over. F takes the vehicle beside you, Enter confirms the highlighted action, and Tab moves through the choices. Indoors, F applies to the room you are in</li>
+              <li>Driving: W, Up or Shift — gas, or hold GAS and steer together · S, Down or Space — brake, and keep holding to reverse · A and D or Left and Right — steer. Bikes say PEDAL, scooters and motorcycles THROTTLE, and BRAKE slows the same way</li>
+              <li>Shift is the fast key everywhere: run on foot, gas in a vehicle, throttle in the plane. Space jumps on foot and brakes and reverses in a vehicle. R recovers a wedged vehicle to the nearest road, and F gets you out, at any speed — the vehicle keeps rolling with everything it had</li>
+              <li>Collisions matter: cars can be shoved aside, poles bend, hydrants spray and walls scrape paint</li>
+            </ul>
+            <GuideSub>Time of day</GuideSub>
+            <ul className="guide-list">
+              <li>Day is 3:30 PM and Dusk is 6:42 PM on a weekday, when shops, ticket booths and restaurants are open. Live follows the real New York clock and sun, and places keep their real hours, including Sunday closures. Tap the clock in the upper left to choose an exact time, then use Back to Live to return to the real clock</li>
+            </ul>
+            <GuideSub>Subway, bus &amp; tram</GuideSub>
+            <ul className="guide-list">
+              <li>You can enter subway stations, from the stairs and mezzanine through the turnstiles to the platform and arrival board. Ride real MTA routes, transfer inside complexes and get off anywhere</li>
+              <li>Every MTA bus route follows its real stops and shape. Wait at a marked stop, walk aboard and walk off. The Roosevelt Island Tram takes passengers too</li>
+            </ul>
+            <GuideSub>Items, food &amp; fighting</GuideSub>
+            <ul className="guide-list">
+              <li>P — pick up the nearest trash can, traffic cone or item in reach (on touch, tap its “Pick up” button) · G does what the button says — SET DOWN, EAT, DRINK or USE, named for what is in your hand · T throws it</li>
               <li>PUNCH and KICK on touch · J punch · K kick · H horn or bike bell · M city map · N radio in cars and buses · cones and trash cans can be knocked over, picked up and thrown</li>
-              <li>Walk into mapped stores and do the real thing there; carts sell physical food you can eat, splash or throw. A frozen bagel is serious</li>
-              <li>Heat builds gradually from repeated or serious offenses; one minor crash is not a star. At a full star, break line of sight and get distance, lay low in a crowd or between buildings, change clothes at a clothing store, respray at a body shop, or escape by subway. Quick travel waits until you are clear</li>
-              <li>Go panel: Jump, or ride for real — hail a yellow cab on the TLC meter, call a rideshare, or Scenic Route GPS free in a car you hopped into. Scenic or fastest, priced by distance, time, rush hour, holidays and congestion; speed the ride up ×2 or ×4, get out any time. Crashed bikes, wrecks and buses at their stops get driven around, not waited behind; a creeping queue gets a mirror-checked New York lane change into the open lane (cabs quickest, ×4 quicker), red lights still stop the car, and street fairs and permitted closures get a real detour instead of a clip through the tents — and in your own car Take the wheel is first on the card (Tab and Enter reach it too), with Resume GPS to hand it back from wherever you drove. Subway and buses stay manual</li>
-              <li>People walk their dogs, and the dogs are real New Yorkers: pet them, feed them what is in your hand, throw them a hot dog — or be the villain and meet the owner, the teeth, the crowd and the law. Most owners bag the poop; some keep walking — step in it for -75 points and dirty shoes (never health), bag it for karma, call the owner out, or pick it up and throw it. Neighbors hold court on the stoops (weekends one runs a sale), shoe-shine stands forgive your shoes for $7, alternate-side signs run the parked rows, carts steam, summer opens a hydrant, rain brings the doorman's umbrella. Bodega cats supervise the delis — pet them, or feed them what is in your hand and the store remembers — chess hustlers hold the plaza tables, red Nuts 4 Nuts carts steam honey-roasted peanuts, almonds and cashews into the rotation with every other cart attribute, and the Mister Softee jingle can be heard three blocks out — buy a cone at the window, or take the wheel, park anywhere and serve the block yourself for $6 a cone</li>
-              <li>JFK and LaGuardia run a flight school: a $40 discovery flight in a small plane, instructor aboard, real runway takeoff and landing. Stick or WASD banks and pitches like a real flight stick (W or push forward, nose down; S or pull back, climb — walking and fighting keep W up), Shift/Space or the THR buttons work the throttle, and the card flies a scenic river tour, lands you, or opens the door: parachute out in free flight, fly the freefall with the stick, open the canopy from the card or Space (the automatic device will not let you forget), then steer for a street, park, roof or river and land soft. The instructor keeps the plane and flies it home; the school keeps up to $75, suspends you for five minutes, ATC takes the tail number and the block takes video. The plane envelope is absolute — safe altitude over every building, high and quiet over the 9/11 Memorial, stall protection, and the plane only ever comes down on an aligned runway. Push it and ATC warns, fines, ends the flight and suspends you</li>
-              <li>Taxis pick up fares. Swimming has limited energy. Busted, health empty or drowned is back to square one: score 0 and the same $80 starting stake as a reset</li>
-              <li>Any residential building opens: lobby, elevator or stairs, hall, homes — built from its PLUTO/HPD/DOB/ACRIS public record</li>
-              <li>The city remembers: regulars get waved over and charged less; people you hurt cross the street. Neighborhoods stamp your passport by being there</li>
-              <li>Real day: MTA alerts on the boards, the live sports feed on the stadium boards, permitted events standing on their real blocks. Trains rumble under the grates; the sax player is in Washington Square on Tuesdays</li>
+              <li>Enter stores to shop, eat, work and more. Cart food can be eaten, splashed or thrown</li>
+            </ul>
+            <GuideSub>Trouble &amp; the law</GuideSub>
+            <ul className="guide-list">
+              <li>Heat builds gradually from repeated or serious offenses. A single minor crash will not earn a star. At a full star, break line of sight and get distance, crouch low and quiet, lay low in a crowd or between buildings, change clothes at a clothing store, respray at a body shop, or escape by subway. Quick travel waits until you are clear</li>
+            </ul>
+            <GuideSub>Rides &amp; GPS</GuideSub>
+            <ul className="guide-list">
+              <li>In Go, jump straight to an address or travel the streets: hail a yellow cab on the TLC meter, call a rideshare, or use free Scenic Route GPS in a car you are driving</li>
+              <li>Choose the scenic or fastest route. Prices reflect distance, time, rush hour, holidays and congestion. Rides can run at ×2 or ×4 speed, and you can get out at any time</li>
+              <li>Your driver goes around crashed bikes, wrecks and buses at stops, changes lanes when traffic is barely moving (cabs move sooner, especially at ×4), stops at red lights, and detours around street fairs and permitted closures. In your own car, Take the wheel returns control to you; Resume GPS hands it back from wherever you drove</li>
+              <li>Subway and bus trips are always under your control</li>
+            </ul>
+            <GuideSub>Street life</GuideSub>
+            <ul className="guide-list">
+              <li>People walk their dogs throughout the city. Pet a dog, feed it what you are holding or throw it a hot dog. Hurt one, and expect the owner, the crowd and the law to respond</li>
+              <li>Most owners clean up after their dogs. If one does not, stepping in it costs 75 points and dirties your shoes, but never hurts your health. You can bag it for karma, call the owner out, or throw it. Vehicle tires flatten any pile they roll over and leave a smear; a pile between the wheels survives</li>
+              <li>Neighbors gather on stoops, with weekend sales in season. Shoe-shine stands clean your shoes for $7, alternate-side parking signs govern the parked rows, carts steam, hydrants open in summer, and doormen bring out umbrellas in the rain</li>
+              <li>Bodega cats supervise the delis. Pet one, or feed it what you are holding and the store will remember. Chess hustlers play at the plaza tables, Nuts 4 Nuts carts serve honey-roasted peanuts, almonds and cashews, and a Mister Softee truck can be heard blocks away. Buy a cone at the window, or take the wheel, park anywhere and serve the block yourself for $6 a cone</li>
+            </ul>
+            <GuideSub>Flying</GuideSub>
+            <ul className="guide-list">
+              <li>JFK and LaGuardia offer flight school: a $40 discovery flight in a small plane with an instructor aboard, taking off and landing on a real runway</li>
+              <li>Stick or WASD banks and pitches like a real flight stick (W or push forward, nose down; S or pull back, climb — walking and fighting keep W up), Shift/Space or the THR buttons work the throttle, and the card flies a scenic river tour, lands you, or opens the door: parachute out in free flight, fly the freefall with the stick, open the canopy from the card or with Space (an automatic device backs you up), then steer for a street, park, roof or river and land softly</li>
+              <li>The instructor flies the plane home. The school keeps up to $75 and suspends you for five minutes, ATC records the tail number, and the block takes video</li>
+              <li>Flight safety rules always apply: safe altitude over buildings, a high and quiet route over the 9/11 Memorial, stall protection, and landings only on an aligned runway. Break the rules and ATC may warn you, fine you, end the flight and suspend you</li>
+            </ul>
+            <GuideSub>Good to know</GuideSub>
+            <ul className="guide-list">
+              <li>Taxis pick up fares, and swimming uses limited energy. Getting busted, running out of health or drowning resets your score to 0 and your cash to $80</li>
+              <li>Any residential building can be entered, from its lobby to its apartments, shaped by its PLUTO, HPD, DOB and ACRIS public records</li>
+              <li>The city remembers you. Regulars are waved over and charged less, and people you hurt may cross the street. Visiting a neighborhood earns its passport stamp</li>
+              <li>Each day brings MTA alerts on the boards, live sports on stadium boards and permitted events on their real blocks. Trains rumble under the grates, and the sax player is in Washington Square on Tuesdays</li>
               <li>Tap the minimap, or press M, for the whole city · F gets in and out of vehicles · Q / E only turn the camera</li>
             </ul>
-            <h3 className="font-display mt-5 text-sm font-extrabold tracking-wide">REAL FACADES</h3>
+            <GuideHeading id="info-sources" title="Sources & credits" />
+            <div>
+              <GuideRow label="The map">
+                Map data ©{" "}
+                <a className="underline" href="http://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">
+                  OpenStreetMap contributors
+                </a>{" "}
+                (ODbL), via {source === "overpass" ? "the Overpass API" : "the OpenStreetMap API"}.
+                Place categories, cuisines and brands are enriched from{" "}
+                <a className="underline" href="https://docs.overturemaps.org/guides/places/" target="_blank" rel="noreferrer">
+                  Overture Maps Places
+                </a>{" "}
+                (release 2026-11-18.0, © Overture Maps Foundation and its sources — Meta, Microsoft,
+                Foursquare, BrightQuery, AllThePlaces and others — under CDLA-Permissive-2.0,
+                Apache-2.0 and CC0-1.0); OpenStreetMap determines the location of every place.
+              </GuideRow>
+              <GuideRow label="Transit & routes">
+                Subway routes, stations and transfers, and the full MTA bus network of routes,
+                stops and shapes, come from MTA GTFS data. Arrival times in the game are estimates
+                based on service patterns, not real-time predictions. Cab, rideshare and GPS
+                routes are calculated over the real street map by the public OSRM router.
+                Yellow-cab fares use the TLC meter; rideshare prices are estimates.
+              </GuideRow>
+              <GuideRow label="Estimates & gameplay">
+                Traffic signals use New York-scale timing because no free live signal feed is
+                available. Vendor carts, street fairs, prices, departure boards and stadium or
+                arena presentations are created for the game at real places and may not match that
+                day's schedule.
+              </GuideRow>
+            </div>
+            <GuideSub>Real facades</GuideSub>
             <p className="mt-1.5 text-xs leading-relaxed text-[#aab4d4]">
-              Photographs from Wikimedia Commons for {PHOTO_FACADES.length} curated theatre and landmark
-              fronts, fitted inside their mapped walls at each file's own aspect rather than stretched.
-              St. James keeps its procedural marquee. Show posters are as they were the day each photo was taken. Other buildings with a
-              strict-matched Commons reference are dressed from its recorded material, style and colour
-              ahead of the city lot record — the photograph is credited and linked here, never pasted
-              across the facade.
+              Photographs from Wikimedia Commons appear on {PHOTO_FACADES.length} theater and landmark
+              fronts, fitted to their mapped walls without stretching. St. James keeps its modeled
+              marquee, and posters appear as they did when each photograph was taken. When another
+              building has a verified Commons reference, its recorded material, style and color
+              guide its appearance. The photograph itself is credited and linked below.
             </p>
             <details className="mt-2">
               <summary className="cursor-pointer text-xs font-extrabold text-[#c3cbe6]">Photograph credits</summary>
@@ -1743,25 +2442,28 @@ function GameScreen({
               ))}
             </ul>
             </details>
-            <p className="mt-4 text-xs leading-relaxed text-[#aab4d4]">
-              The 1999 idea, stage by stage: all five boroughs and across the George Washington
-              Bridge, alive with people, that you can walk, drive, ride, enter, fight and work in.
-              Multiplayer — title screen, names overhead, a hundred people across the city — stays
-              the long-term stage after the foundation is polished; player state is kept separate
-              from the city so it can plug in.
-            </p>
+            <GuideCard title="About">
+              <p className="mt-1 text-xs leading-relaxed text-[#aab4d4]">
+              Real World: New York City is an open-world game set across all five boroughs and
+              into Fort Lee across the George Washington Bridge. Walk, drive, ride transit, enter
+              buildings, work, fight and explore a city built from real streets, places and
+              public data. Multiplayer is planned for a future update.
+              </p>
+            </GuideCard>
+            <div className="h-2" />
           </div>
         )}
 
         {/* Go: any city address, corner or place */}
         {panel === "go" && (
-          <div className={`${plate} absolute right-3 z-30 w-[min(340px,calc(100%-24px))] overflow-y-auto rounded-3xl p-4`} style={{ top: noticeTop, maxHeight: `calc(100% - ${noticeTop + 178}px)` }}>
+          <div className={`${plate} absolute right-3 z-30 w-[min(340px,calc(100%-24px))] overflow-y-auto rounded-3xl p-4`} style={tallPanel}>
             {/* Title, close and the Jump/Cab/Rideshare/GPS row pin as one
                 block: switching how you travel never means scrolling back
                 up past the quick jumps. */}
             <div className="sticky -top-4 z-10 -mx-4 -mt-4 rounded-t-3xl border-b border-white/8 bg-[#0b0e1a]/95 px-4 pt-4 pb-2.5">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="font-display min-w-0 truncate text-lg font-extrabold tracking-tight">Go anywhere in the city</h2>
+                {pausedChip}
                 <button type="button" aria-label="Close address search" onClick={() => showPanel("none")} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full p-0 text-[#aab4d4] transition hover:bg-white/12 hover:text-white active:scale-95">
                   <CloseIcon />
                 </button>
@@ -1995,6 +2697,11 @@ function GameScreen({
           </div>
         )}
 
+        {mapOpen && paused && (
+          <div className="pointer-events-none absolute inset-x-0 top-[96px] z-[41] flex justify-center">
+            <span className="rounded-full border border-[#ffd166]/60 bg-[#0b0e1a]/90 px-3.5 py-1.5 text-[11px] font-extrabold tracking-[0.2em] text-[#ffd166]">❚❚ PAUSED</span>
+          </div>
+        )}
         {mapOpen && (
           <CityMap
             tiles={tilesData}
@@ -2012,8 +2719,10 @@ function GameScreen({
         {/* Toast */}
         {topSlot === "toast" && toast && (
           <div className="pointer-events-none absolute inset-x-0 z-50 flex justify-center px-4" style={{ top: noticeStackTop }}>
-            <div className="max-w-[min(420px,100%)] rounded-[20px] border border-[#ff2e88]/60 bg-[#0b0e1a]/90 px-5 py-2.5 text-center text-sm break-words [overflow-wrap:anywhere] font-extrabold tracking-wide text-white shadow-[0_0_36px_rgba(255,46,136,0.45)]">
-              {toast}
+            <div className="pointer-events-auto flex max-w-[min(420px,100%)] items-start gap-2 rounded-[20px] border border-[#ff2e88]/60 bg-[#0b0e1a]/90 py-2 pr-2 pl-5 text-sm font-extrabold tracking-wide text-white shadow-[0_0_36px_rgba(255,46,136,0.45)]">
+              <span className="min-w-0 flex-1 self-center text-center break-words [overflow-wrap:anywhere]">{toast}</span>
+              <button type="button" aria-label="Close this message" onClick={() => setToast(null)}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/18 text-[13px] font-extrabold text-[#aab4d4] transition active:scale-95"><CloseIcon /></button>
             </div>
           </div>
         )}
@@ -2050,7 +2759,7 @@ function GameScreen({
                   onClick={repullArea}
                   className="rounded-full bg-[#ff2e88] px-4 py-2 text-[13px] font-extrabold text-white transition active:scale-95"
                 >
-                  Retry re-pull
+                  Try again
                 </button>
                 <button
                   type="button"
@@ -2090,7 +2799,18 @@ function GameScreen({
         )}
         {topSlot === "notice" && hud?.notice && (
           <div className="pointer-events-none absolute inset-x-0 z-50 flex justify-center px-4" style={{ top: noticeStackTop }}>
-            <div className="max-w-[min(420px,100%)] rounded-[20px] border border-white/16 bg-[#0b0e1a]/92 px-4 py-2 text-center text-[13px] leading-snug font-bold break-words text-[#eef1ff] shadow-[0_8px_30px_rgba(0,0,0,0.45)] backdrop-blur-md [overflow-wrap:anywhere]">{hud.notice}</div>
+            {/* Every message the player did not ask for can be put
+                away by hand: the pill, the toast and the reading
+                card all carry the same X. What stays without one is
+                a choice, not a message — a failed save or re-pull
+                keeps its buttons, the fare banner its cancel, the
+                radio name its few seconds. */}
+            <div className="pointer-events-auto flex max-w-[min(420px,100%)] items-start gap-2 rounded-[20px] border border-white/16 bg-[#0b0e1a]/92 py-2 pr-2 pl-4 text-[13px] leading-snug font-bold text-[#eef1ff] shadow-[0_8px_30px_rgba(0,0,0,0.45)] backdrop-blur-md">
+              <span className="min-w-0 flex-1 self-center text-center break-words [overflow-wrap:anywhere]">{hud.notice}</span>
+              <button type="button" aria-label="Close this message"
+                onClick={() => { if (hud.notice) gameRef.current?.dismissNotice(hud.notice); }}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/18 text-[13px] font-extrabold text-[#aab4d4] transition active:scale-95"><CloseIcon /></button>
+            </div>
           </div>
         )}
         {topSlot === "longNotice" && visibleLongNotice && (
@@ -2112,7 +2832,7 @@ function GameScreen({
         )}
 
         {/* Touch controls */}
-        {started && !driving && panel !== "landmarks" && !mapOpen && (
+        {started && !driving && !mapOpen && (
           <>
             {hud?.controls.move && (
               <div className="absolute bottom-5 left-4 z-20 touch-none">
@@ -2124,7 +2844,31 @@ function GameScreen({
                 finger holds the stick, which is how jump-while-running died.
                 The click handler remains only for keyboard activation
                 (detail 0), so nothing ever fires twice. */}
-            <div className="absolute right-4 bottom-5 z-20 flex touch-none flex-col items-end gap-2">
+            {/* PAUSE is anchored, not stacked (2026-12-21): in the
+                column it rode up a whole row whenever USE / THROW
+                appeared, so the button your thumb had learned was
+                never quite there. This is its exact no-item spot —
+                above CROUCH, 100px up (20 + JUMP's 72 + the gap),
+                right edge 168px in (the cluster's 16 + PUNCH/KICK
+                and their gaps) — and with an item in hand it sits
+                in the empty slot left of USE while PUNCH and KICK
+                move up without it. Flight rows, missing fight or
+                crouch buttons, phone or desktop: same pixels.
+                And it must be tappable in that slot: anchored, it
+                landed under the cluster column's own box — the
+                column is as wide as CROUCH+RUN+JUMP and as tall as
+                every row, its empty top-left corner is exactly
+                PAUSE's slot, and coming later in the tree at the
+                same z it swallowed every tap on desktop and phone
+                while Esc kept working (2026-12-21). The column
+                now takes no touches itself, only its buttons do
+                (the gaps drag the camera, as they should), and
+                PAUSE sits one layer over it besides. */}
+            <button type="button" aria-label="Pause" aria-pressed={pauseOpen} onPointerDown={(e) => { e.preventDefault(); openPause(); }}
+              onClick={(e) => { if (e.detail === 0) openPause(); }}
+              onContextMenu={(e) => e.preventDefault()}
+              className={`absolute right-[168px] bottom-[100px] z-[21] h-11 w-12 touch-none rounded-full border text-[8px] font-extrabold tracking-wide backdrop-blur-md transition select-none active:scale-95 ${pauseOpen ? "border-[#ffd166] bg-[#ffd166]/30 text-white" : "border-white/30 bg-[#0b0e1a]/82 text-[#eef1ff]"}`}>❚❚ PAUSE</button>
+            <div className="pointer-events-none absolute right-4 bottom-5 z-20 flex touch-none flex-col items-end gap-2 [&_button]:pointer-events-auto">
               {hud?.flight && (
                 <div className="flex gap-2">
                   <HoldButton label="THR −" ariaLabel="Throttle down" resetSignal={inputReset} onHold={hold("brake")}
@@ -2140,21 +2884,29 @@ function GameScreen({
                   {/* The full moveset on touch, not one ambiguous HIT:
                       punch and kick are separate buttons, same as J/K. */}
                   <div className="flex gap-2">
-                    <button type="button" aria-label="Punch" onPointerDown={(e) => { e.preventDefault(); gameRef.current?.attack("punch"); }}
+                    <button type="button" aria-label="Punch" aria-pressed={verbHeld.punch}
+                      onPointerDown={(e) => { e.preventDefault(); setVerbHeld((v) => ({ ...v, punch: true })); gameRef.current?.attack("punch"); }}
+                      onPointerUp={() => setVerbHeld((v) => ({ ...v, punch: false }))}
+                      onPointerLeave={() => setVerbHeld((v) => ({ ...v, punch: false }))}
+                      onPointerCancel={() => setVerbHeld((v) => ({ ...v, punch: false }))}
                       onClick={(e) => { if (e.detail === 0) gameRef.current?.attack("punch"); }}
                       onContextMenu={(e) => e.preventDefault()}
-                      className="h-11 w-[68px] touch-none rounded-full border border-[#ffd166]/80 bg-[#0b0e1a]/82 text-[10px] font-extrabold tracking-widest text-[#ffd166] backdrop-blur-md transition select-none active:scale-95">PUNCH</button>
-                    <button type="button" aria-label="Kick" onPointerDown={(e) => { e.preventDefault(); gameRef.current?.attack("kick"); }}
+                      className={`h-11 w-[68px] touch-none rounded-full border text-[10px] font-extrabold tracking-widest backdrop-blur-md transition select-none active:scale-95 ${verbHeld.punch ? "border-[#ffd166] bg-[#ffd166]/45 text-white" : "border-[#ffd166]/80 bg-[#0b0e1a]/82 text-[#ffd166]"}`}>PUNCH</button>
+                    <button type="button" aria-label="Kick" aria-pressed={verbHeld.kick}
+                      onPointerDown={(e) => { e.preventDefault(); setVerbHeld((v) => ({ ...v, kick: true })); gameRef.current?.attack("kick"); }}
+                      onPointerUp={() => setVerbHeld((v) => ({ ...v, kick: false }))}
+                      onPointerLeave={() => setVerbHeld((v) => ({ ...v, kick: false }))}
+                      onPointerCancel={() => setVerbHeld((v) => ({ ...v, kick: false }))}
                       onClick={(e) => { if (e.detail === 0) gameRef.current?.attack("kick"); }}
                       onContextMenu={(e) => e.preventDefault()}
-                      className="h-11 w-[68px] touch-none rounded-full border border-[#ff9f43]/85 bg-[#0b0e1a]/82 text-[10px] font-extrabold tracking-widest text-[#ffc38a] backdrop-blur-md transition select-none active:scale-95">KICK</button>
+                      className={`h-11 w-[68px] touch-none rounded-full border text-[10px] font-extrabold tracking-widest backdrop-blur-md transition select-none active:scale-95 ${verbHeld.kick ? "border-[#ff9f43] bg-[#ff9f43]/45 text-white" : "border-[#ff9f43]/85 bg-[#0b0e1a]/82 text-[#ffc38a]"}`}>KICK</button>
                   </div>
                   {hud?.progress.heldItem && (
                     <div className="flex gap-2">
-                      <button type="button" aria-label="Eat or use held item" onPointerDown={(e) => { e.preventDefault(); gameRef.current?.useItem(); }}
+                      <button type="button" aria-label={`${hud.heldVerb ?? "Use"} held item`} onPointerDown={(e) => { e.preventDefault(); gameRef.current?.useItem(); }}
                         onClick={(e) => { if (e.detail === 0) gameRef.current?.useItem(); }}
                         onContextMenu={(e) => e.preventDefault()}
-                        className="h-11 w-[68px] touch-none rounded-full border border-[#2ee06e]/70 bg-[#0b0e1a]/82 text-[10px] font-extrabold tracking-widest text-[#2ee06e] backdrop-blur-md transition select-none active:scale-95">USE</button>
+                        className="h-11 w-[68px] touch-none rounded-full border border-[#2ee06e]/70 bg-[#0b0e1a]/82 text-[9px] font-extrabold tracking-wide text-[#2ee06e] backdrop-blur-md transition select-none active:scale-95">{hud.heldVerb ?? "USE"}</button>
                       <button type="button" aria-label="Throw held item" onPointerDown={(e) => { e.preventDefault(); gameRef.current?.throwItem(); }}
                         onClick={(e) => { if (e.detail === 0) gameRef.current?.throwItem(); }}
                         onContextMenu={(e) => e.preventDefault()}
@@ -2164,6 +2916,24 @@ function GameScreen({
                 </>
               )}
               <div className="flex items-end gap-2.5">
+              {hud?.controls.crouch && (
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  toggleCrouch();
+                }}
+                onClick={(e) => {
+                  if (e.detail === 0) toggleCrouch();
+                }}
+                onContextMenu={(e) => e.preventDefault()}
+                aria-label="Crouch"
+                aria-pressed={crouching || verbHeld.crouch || !!hud?.crouched}
+                className={`h-12 w-12 touch-none rounded-full border text-[8px] font-extrabold tracking-wide backdrop-blur-md transition select-none active:scale-95 ${crouching || verbHeld.crouch || hud?.crouched ? "border-[#a78bfa] bg-[#a78bfa]/30 text-white" : "border-white/20 bg-[#0b0e1a]/70 text-[#c3cbe6]"}`}
+              >
+                CROUCH
+              </button>
+              )}
               {hud?.controls.run && (
               <button
                 type="button"
@@ -2175,8 +2945,9 @@ function GameScreen({
                   if (e.detail === 0) toggleRun();
                 }}
                 onContextMenu={(e) => e.preventDefault()}
-                aria-pressed={running}
-                className={`h-14 w-14 touch-none rounded-full border text-[11px] font-extrabold tracking-widest backdrop-blur-md transition select-none active:scale-95 ${running ? "border-[#22d3ee] bg-[#22d3ee]/30 text-white" : "border-white/20 bg-[#0b0e1a]/70 text-[#c3cbe6]"}`}
+                aria-label={hud?.tiptoe || (verbHeld.run && verbHeld.crouch) ? "Run (tiptoeing: run and crouch together)" : "Run"}
+                aria-pressed={running || verbHeld.run || !!hud?.tiptoe}
+                className={`h-14 w-14 touch-none rounded-full border text-[11px] font-extrabold tracking-widest backdrop-blur-md transition select-none active:scale-95 ${running || verbHeld.run || hud?.tiptoe ? "border-[#22d3ee] bg-[#22d3ee]/30 text-white" : "border-white/20 bg-[#0b0e1a]/70 text-[#c3cbe6]"}`}
               >
                 RUN
               </button>
@@ -2184,15 +2955,21 @@ function GameScreen({
               {hud?.controls.jump && (
               <button
                 type="button"
+                aria-label="Jump"
+                aria-pressed={verbHeld.jump}
                 onPointerDown={(e) => {
                   e.preventDefault();
+                  setVerbHeld((v) => ({ ...v, jump: true }));
                   gameRef.current?.jump();
                 }}
+                onPointerUp={() => setVerbHeld((v) => ({ ...v, jump: false }))}
+                onPointerLeave={() => setVerbHeld((v) => ({ ...v, jump: false }))}
+                onPointerCancel={() => setVerbHeld((v) => ({ ...v, jump: false }))}
                 onClick={(e) => {
                   if (e.detail === 0) gameRef.current?.jump();
                 }}
                 onContextMenu={(e) => e.preventDefault()}
-                className="h-[72px] w-[72px] touch-none rounded-full border border-[#ff2e88]/70 bg-[#ff2e88]/28 text-xs font-extrabold tracking-widest text-white backdrop-blur-md transition select-none active:scale-95"
+                className={`h-[72px] w-[72px] touch-none rounded-full border text-xs font-extrabold tracking-widest text-white backdrop-blur-md transition select-none active:scale-95 ${verbHeld.jump ? "border-[#ff2e88] bg-[#ff2e88]/60" : "border-[#ff2e88]/70 bg-[#ff2e88]/28"}`}
               >
                 JUMP
               </button>
@@ -2256,7 +3033,7 @@ function GameScreen({
                 {(hud.transit.title.trim() || hud.transit.detail.trim()) && (
                   <button
                     type="button"
-                    onClick={() => setCardState({ key: cardKey, mode: "open" })}
+                    onClick={() => expandCard(cardKey)}
                     aria-label={`${hud.transit.title}. ${hud.transit.detail}. Show everything here`}
                     className="min-w-0 max-w-[150px] shrink bg-transparent text-left sm:max-w-[210px]"
                   >
@@ -2275,7 +3052,7 @@ function GameScreen({
                   </button>
                 )}
                 {(hud.transit.actions.length > 1 || hud.transit.detail.trim()) && (
-                  <button type="button" aria-label={hud.transit.actions.length > 1 ? `Show all ${hud.transit.actions.length} things here` : "Show details"} onClick={() => setCardState({ key: cardKey, mode: "open" })} className="shrink-0 rounded-full border border-white/18 px-2.5 py-1.5 text-[11px] font-extrabold text-[#c3cbe6] transition active:scale-95">
+                  <button type="button" aria-label={hud.transit.actions.length > 1 ? `Show all ${hud.transit.actions.length} things here` : "Show details"} onClick={() => expandCard(cardKey)} className="shrink-0 rounded-full border border-white/18 px-2.5 py-1.5 text-[11px] font-extrabold text-[#c3cbe6] transition active:scale-95">
                     {hud.transit.actions.length > 1 ? `+${hud.transit.actions.length - 1} ▴` : "▴"}
                   </button>
                 )}
@@ -2387,6 +3164,12 @@ function GameScreen({
                 )}
               </div>
             </div>
+            <div className="absolute bottom-[116px] left-4 z-[21] touch-none">
+              <button type="button" aria-label="Pause" aria-pressed={pauseOpen} onPointerDown={(e) => { e.preventDefault(); openPause(); }}
+                onClick={(e) => { if (e.detail === 0) openPause(); }}
+                onContextMenu={(e) => e.preventDefault()}
+                className={`h-11 w-14 touch-none rounded-full border text-[8px] font-extrabold tracking-wide backdrop-blur-md transition select-none active:scale-95 ${pauseOpen ? "border-[#ffd166] bg-[#ffd166]/30 text-white" : "border-white/30 bg-[#0b0e1a]/82 text-[#eef1ff]"}`}>❚❚ PAUSE</button>
+            </div>
             <div className={`absolute right-4 bottom-[116px] z-20 flex touch-none gap-2`}>
               <button type="button" aria-label={hud?.drivingType === "bicycle" || hud?.drivingType === "citibike" ? "Bike bell" : "Horn"} onPointerDown={(e) => { e.preventDefault(); gameRef.current?.horn(); }}
                 className="h-11 w-16 rounded-full border border-[#ffd166]/70 bg-[#0b0e1a]/82 text-[10px] font-extrabold tracking-widest text-[#ffd166] backdrop-blur-md active:scale-95">{hud?.drivingType === "bicycle" || hud?.drivingType === "citibike" ? "BELL" : "HORN"}</button>
@@ -2414,33 +3197,50 @@ function GameScreen({
           </>
         )}
 
-        {/* Start card over the live street */}
+        {/* The title screen, over the city already living behind it */}
         {!started && (
-          <div className="absolute inset-x-0 bottom-0 z-20 flex items-end justify-center p-4 pb-6" style={{ top: noticeTop }}>
-            <div className={`${plate} max-h-full w-[min(430px,100%)] overflow-y-auto rounded-[26px] p-5`}>
-              <div className="text-[10px] font-extrabold tracking-[0.32em] text-[#22d3ee]">
-                ALL FIVE BOROUGHS · LIVE MAP DATA
-              </div>
-              <h1 className="font-display mt-1 text-[34px] leading-none font-extrabold tracking-tight">
-                Times Square
-              </h1>
-              <p className="mt-2 text-sm leading-relaxed text-[#c3cbe6]">
-                Start on the real Broadway, then keep going — Brooklyn, Queens, the Bronx, Staten
-                Island and Fort Lee are here too, as OpenStreetMap had the city on {mapDate}. Walk
-                to the Vessel, drive the Williamsburg Bridge, take the BQE toward Flushing, or type
-                any address in the five boroughs and stand there.
+          <div className="absolute inset-0 z-[22]">
+            <TitleBackdrop>
+              <p aria-hidden={titleGuideOpen || undefined} className={`mb-4 max-w-[380px] text-center text-[13.5px] leading-relaxed font-medium text-[#dbe2ff] drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)] ${titleGuideOpen ? "invisible" : ""}`}>
+                Every street, bridge, train and storefront where it really is —
+                Manhattan to Staten Island, at the hour the city is actually living.
               </p>
               <button
                 type="button"
+                autoFocus
                 onClick={start}
-                className="mt-4 w-full rounded-full bg-[#ff2e88] py-3.5 text-[15px] font-extrabold tracking-wide text-white shadow-[0_10px_34px_rgba(255,46,136,0.45)] transition active:scale-[0.98]"
+                aria-hidden={titleGuideOpen || undefined}
+                tabIndex={titleGuideOpen ? -1 : undefined}
+                className={`w-full rounded-full bg-[#ff2e88] py-4 text-[16px] font-extrabold tracking-wide text-white shadow-[0_12px_40px_rgba(255,46,136,0.5)] transition active:scale-[0.98] ${titleGuideOpen ? "invisible" : ""}`}
               >
                 Step into the city
               </button>
-              <p className="mt-2.5 text-center text-[11px] text-[#aab4d4]">
-                Stick or WASD to walk · drag to look · any car is yours to drive · $80 to start, fares, shifts and deliveries pay
+              <div aria-hidden={titleGuideOpen || undefined} className={`mt-2.5 grid w-full grid-cols-2 gap-2.5 ${titleGuideOpen ? "invisible pointer-events-none" : ""}`}>
+                {([["info-overview", "City Guide"], ["info-controls", "Controls"]] as [string, string][]).map(([section, label]) => {
+                  // Lit while its section is the one on screen, so
+                  // the tap that closes it reads as a toggle, and
+                  // the other door always switches straight over.
+                  const active = panel === "info" && guideSection === section;
+                  return (
+                    <button
+                      key={section}
+                      type="button"
+                      aria-expanded={active}
+                      tabIndex={titleGuideOpen ? -1 : undefined}
+                      onClick={() => openGuideSection(section)}
+                      className={`rounded-full border py-2.5 text-[13px] font-extrabold tracking-wide transition active:scale-[0.98] ${active ? "border-[#22d3ee] bg-[#22d3ee]/22 text-white" : "border-white/25 bg-[#10142b]/62 text-[#eef1ff]"}`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p aria-hidden={titleGuideOpen || undefined} className={`mt-2 text-center text-[10.5px] leading-relaxed text-[#aab4d4] sm:mt-3.5 ${titleGuideOpen ? "invisible" : ""}`}>
+                Stick or WASD to walk · any car is yours to drive · $80 to start
+                <br />
+                Live map, weather and trains · city as mapped {mapDate} · OpenStreetMap
               </p>
-            </div>
+            </TitleBackdrop>
           </div>
         )}
       </OneScreen.Fill>
@@ -2633,40 +3433,135 @@ function Joystick({
 }
 
 
-/** Complete OSM geography, independent of streamed tiles: parks and the
- * major street network always draw, so neither map is ever blank or stuck
- * loading. Streamed tile detail draws over it when available. */
+/** Station -> the routes that serve it, from the real GTFS stop
+ * patterns, and transfer complexes from transfers.txt: the map's
+ * bullets and white transfer rings are the actual service. */
+const STATION_ROUTES = new Map<string, { name: string; color: string; textColor: string }[]>();
+for (const line of SUBWAY_LINES) {
+  const ids = new Set<string>();
+  for (const dir of line.directions) for (const stop of dir.stops) ids.add(stop.id);
+  for (const id of ids) {
+    const list = STATION_ROUTES.get(id) ?? [];
+    if (!list.some((r) => r.name === line.name))
+      list.push({ name: line.name, color: line.color, textColor: line.textColor });
+    STATION_ROUTES.set(id, list);
+  }
+}
+const TRANSFER_COMPLEXES: { x: number; z: number }[][] = (() => {
+  const seen = new Set<string>();
+  const complexes: { x: number; z: number }[][] = [];
+  for (const station of Object.values(SUBWAY_STATIONS)) {
+    if (!station.transfers.length || seen.has(station.id)) continue;
+    const members = [station, ...station.transfers
+      .map((id) => SUBWAY_STATIONS[id]).filter((q) => q != null)];
+    for (const m of members) seen.add(m.id);
+    complexes.push(members.map((m) => ({ x: m.x, z: m.z })));
+  }
+  return complexes;
+})();
+
+/** Dataset bounding boxes, computed once: a pan redraw culls whole
+ * roads, parks and shoreline polys by box instead of scanning every
+ * point to decide (cityMapStyle.ts). */
+const SHORE_BOXES = SHORELINE.map((a) => polylineBox(a));
+const PARK_BOXES = CITY_PARKS.map((a) => polylineBox(a));
+const ROAD_BOXES = CITY_ROADS.map((a) => polylineBox(a, 1));
+
+/** Complete OSM geography, independent of streamed tiles: land,
+ * parks and the major street network always draw, so neither map is
+ * ever blank or stuck loading. Streamed tile detail draws over it
+ * when available, and the subway draws over that — a line buried
+ * under building footprints is not a map of the subway. Hierarchy
+ * by zoom lives in cityMapStyle.ts: zoomed out, every station dot
+ * and the park/water/road tiers carry the density; zoomed in, the
+ * streets and buildings take over and labels thin by priority. */
 function drawCityGeography(g: CanvasRenderingContext2D, px:(x:number)=>number, pz:(z:number)=>number, cx:number, cz:number, span:number) {
-  const R=span*0.75+800;
-  const near=(a:number[],o=0)=>{for(let i=o;i+1<a.length;i+=2) if(Math.abs((a[i]??0)-cx)<R&&Math.abs((a[i+1]??0)-cz)<R) return true; return false;};
-  g.fillStyle="rgba(43,49,72,0.98)"; g.strokeStyle="rgba(120,160,200,0.55)"; g.lineWidth=1;
-  for(const a of SHORELINE){ if(!near(a)) continue; g.beginPath(); for(let i=0;i+1<a.length;i+=2){const x=px(a[i]??0),y=pz(a[i+1]??0); i?g.lineTo(x,y):g.moveTo(x,y);} g.closePath(); g.fill(); g.stroke(); }
-  g.fillStyle="rgba(54,96,64,0.85)";
-  for(const a of CITY_PARKS){ if(!near(a)) continue; g.beginPath(); for(let i=0;i+1<a.length;i+=2){const x=px(a[i]??0),y=pz(a[i+1]??0); i?g.lineTo(x,y):g.moveTo(x,y);} g.closePath(); g.fill(); }
-  for(let c=3;c>=0;c--){
-    if(c===3&&span>26000) continue; if(c===2&&span>52000) continue;
-    g.strokeStyle=c<2?"rgba(232,196,130,0.9)":c===2?"rgba(185,196,232,0.75)":"rgba(140,152,195,0.5)";
-    g.lineWidth=c<2?2.2:c===2?1.3:0.8; g.beginPath();
-    for(const a of CITY_ROADS){ if(a[0]!==c||!near(a,1)) continue; for(let i=1;i+1<a.length;i+=2){const x=px(a[i]??0),y=pz(a[i+1]??0); i===1?g.moveTo(x,y):g.lineTo(x,y);} }
+  const style = mapStyle(span);
+  const R = span * 0.85 + 800;
+  const trace = (a: number[], o = 0) => {
+    g.beginPath();
+    for (let i = o; i + 1 < a.length; i += 2) {
+      const x = px(a[i] ?? 0), y = pz(a[i + 1] ?? 0);
+      if (i === o) g.moveTo(x, y); else g.lineTo(x, y);
+    }
+  };
+  g.fillStyle = style.land; g.strokeStyle = style.shore; g.lineWidth = style.shoreWidth;
+  g.lineJoin = "round";
+  for (let i = 0; i < SHORELINE.length; i++) {
+    if (!boxVisible(SHORE_BOXES[i] as [number, number, number, number], cx, cz, R)) continue;
+    trace(SHORELINE[i] as number[]); g.closePath(); g.fill(); g.stroke();
+  }
+  g.fillStyle = style.park; g.strokeStyle = style.parkEdge; g.lineWidth = 1;
+  for (let i = 0; i < CITY_PARKS.length; i++) {
+    if (!boxVisible(PARK_BOXES[i] as [number, number, number, number], cx, cz, R)) continue;
+    trace(CITY_PARKS[i] as number[]); g.closePath(); g.fill();
+    if (span < 30000) g.stroke();
+  }
+  // Minor classes first, highways last, so the hierarchy reads
+  // motorway over primary over secondary at every zoom.
+  for (let c = 3; c >= 0; c--) {
+    const road = style.roads[c];
+    if (!road) continue;
+    g.strokeStyle = road.stroke; g.lineWidth = road.width; g.lineCap = "round";
+    g.beginPath();
+    for (let i = 0; i < CITY_ROADS.length; i++) {
+      const a = CITY_ROADS[i] as number[];
+      if (a[0] !== c || !boxVisible(ROAD_BOXES[i] as [number, number, number, number], cx, cz, R)) continue;
+      for (let j = 1; j + 1 < a.length; j += 2) {
+        const x = px(a[j] ?? 0), y = pz(a[j + 1] ?? 0);
+        if (j === 1) g.moveTo(x, y); else g.lineTo(x, y);
+      }
+    }
     g.stroke();
   }
-  if (span < 34000) {
+}
+
+/** The subway over everything: official line colours with a dark
+ * casing so they read over streets and rooftops, a white dot at
+ * every station at every zoom, and transfer complexes as larger
+ * ringed dots joined by their corridor. Density zoomed out comes
+ * from the dots themselves — 496 of them — not from labels. */
+function drawSubway(g: CanvasRenderingContext2D, px:(x:number)=>number, pz:(z:number)=>number, cx:number, cz:number, span:number) {
+  const style = mapStyle(span);
+  const R = span * 0.85 + 800;
+  g.lineCap = "round"; g.lineJoin = "round";
+  for (const casing of [true, false]) {
     for (const line of SUBWAY_LINES) {
       const dir = line.directions[0];
       if (!dir) continue;
-      g.strokeStyle = line.color; g.globalAlpha = 0.82; g.lineWidth = span < 5000 ? 2.4 : 1.4;
+      g.strokeStyle = casing ? "rgba(6,8,18,0.6)" : line.color;
+      g.globalAlpha = casing ? 1 : style.subwayAlpha;
+      g.lineWidth = style.subwayWidth + (casing ? 2 : 0);
       g.beginPath(); let started = false;
       for (const [x, z] of dir.shape) {
         if (Math.abs(x - cx) > R || Math.abs(z - cz) > R) { started = false; continue; }
         if (started) g.lineTo(px(x), pz(z)); else { g.moveTo(px(x), pz(z)); started = true; }
       }
-      g.stroke(); g.globalAlpha = 1;
+      g.stroke();
     }
-    if (span < 14000) for (const station of Object.values(SUBWAY_STATIONS)) {
-      if (Math.abs(station.x - cx) > R || Math.abs(station.z - cz) > R) continue;
-      g.fillStyle = "#ffffff"; g.strokeStyle = "#10131f"; g.lineWidth = 1;
-      g.beginPath(); g.arc(px(station.x), pz(station.z), span < 4000 ? 3 : 2, 0, Math.PI * 2); g.fill(); g.stroke();
+  }
+  g.globalAlpha = 1;
+  if (style.transferLinks) {
+    g.strokeStyle = "rgba(255,255,255,0.85)";
+    g.lineWidth = Math.max(3, style.transferRadius * 1.1);
+    g.beginPath();
+    for (const members of TRANSFER_COMPLEXES) {
+      const first = members[0];
+      if (!first || Math.abs(first.x - cx) > R || Math.abs(first.z - cz) > R) continue;
+      g.moveTo(px(first.x), pz(first.z));
+      for (const m of members.slice(1)) g.lineTo(px(m.x), pz(m.z));
     }
+    g.stroke();
+  }
+  for (const station of Object.values(SUBWAY_STATIONS)) {
+    if (Math.abs(station.x - cx) > R || Math.abs(station.z - cz) > R) continue;
+    const transfer = station.transfers.length > 0;
+    g.fillStyle = "#ffffff"; g.strokeStyle = "#10131f";
+    g.lineWidth = transfer ? 1.6 : 1;
+    g.beginPath();
+    g.arc(px(station.x), pz(station.z),
+      transfer ? style.transferRadius : style.stationRadius, 0, Math.PI * 2);
+    g.fill(); g.stroke();
   }
 }
 
@@ -2805,6 +3700,7 @@ function Minimap({
       g.drawImage(base, px(tile.bounds.minX), pz(tile.bounds.minZ));
     }
 
+    drawSubway(g, px, pz, px0, pz0, SPAN);
     for (const lm of landmarks) {
       const x = px(lm.x), z = pz(lm.z);
       if (x < -6 || x > SIZE + 6 || z < -6 || z > SIZE + 6) continue;
@@ -2902,6 +3798,15 @@ const NEIGHBORHOODS: { name: string; x: number; z: number; major?: boolean }[] =
   { name: "Fort Lee", x: 1295, z: -10345 },
 ];
 
+/** Borough names for the zoomed-out map, anchored on their land. */
+const BOROUGHS: { name: string; x: number; z: number }[] = [
+  { name: "MANHATTAN", x: 2400, z: -4600 },
+  { name: "THE BRONX", x: 9800, z: -10800 },
+  { name: "QUEENS", x: 10800, z: -300 },
+  { name: "BROOKLYN", x: 4200, z: 12200 },
+  { name: "STATEN ISLAND", x: -15000, z: 21500 },
+];
+
 function inMappedRegion(x: number, z: number): boolean {
   const tx = Math.floor((x - TILE_OFFSET) / TILE_SIZE);
   const tz = Math.floor((z - TILE_OFFSET) / TILE_SIZE);
@@ -2992,7 +3897,7 @@ function CityMap({
     const px = (x: number) => size.w / 2 + (x - view.cx) * scale;
     const pz = (z: number) => size.h / 2 + (z - view.cz) * scale;
     // Harbor, rivers, the Atlantic
-    g.fillStyle = "#10233a";
+    g.fillStyle = "#0b1d33";
     g.fillRect(0, 0, size.w, size.h);
     // Real boundary polygons only: tile-row rectangles painted blocky
     // land across the harbor and bays — the map's geography was the
@@ -3043,41 +3948,128 @@ function CityMap({
         }
       }
     }
-    if (view.span < 4200) {
-      const labeled = new Set<string>(); let labelCount = 0;
-      g.textAlign = "center"; g.font = "700 10px Archivo, system-ui, sans-serif";
+    // The subway over the streamed detail, then every label through
+    // one collision pass, best first: boroughs, neighborhoods,
+    // transfer stations, stations, streets. What drops out at a
+    // crowded zoom is always the least important label, and nothing
+    // prints over anything else (cityMapStyle.ts).
+    drawSubway(g, px, pz, view.cx, view.cz, view.span);
+    const style = mapStyle(view.span);
+    const placer = new LabelPlacer(size.w, size.h);
+    placer.reserve(0, 0, 210, 72); // legend plate
+    placer.reserve(size.w - 230, 0, 230, 72); // Center on me / close
+    placer.reserve(size.w - 70, size.h - 262, 70, 262); // zoom + scale
+    placer.reserve(0, size.h - 44, 70, 44); // north mark
+    if (hud) { const [hx, hy] = [px(hud.x), pz(hud.z)]; placer.reserve(hx - 16, hy - 16, 32, 32); }
+    const labelText = (text: string, x: number, y: number, font: string, fill: string, align: CanvasTextAlign = "center") => {
+      g.font = font; g.textAlign = align;
+      g.fillStyle = "rgba(8,11,24,0.85)"; g.fillText(text, x + 1, y + 1);
+      g.fillStyle = fill; g.fillText(text, x, y);
+    };
+    if (style.boroughLabels) {
+      for (const borough of BOROUGHS) {
+        const [x, y] = [px(borough.x), pz(borough.z)];
+        const font = `800 ${view.span > 26000 ? 16 : 13}px Archivo, system-ui, sans-serif`;
+        g.font = font;
+        const w = g.measureText(borough.name).width + 30;
+        if (!placer.place(x - w / 2, y - 11, w, 22)) continue;
+        labelText(borough.name, x, y + 5, font, "rgba(205,216,248,0.55)");
+      }
+    }
+    if (style.hoodLabels !== "none") {
+      const hoods = [...NEIGHBORHOODS]
+        .filter((hood) => style.hoodLabels === "all" || hood.major)
+        .sort((a, b) => Number(b.major ?? false) - Number(a.major ?? false));
+      for (const hood of hoods) {
+        const [x, y] = [px(hood.x), pz(hood.z)];
+        if (x < -70 || x > size.w + 70 || y < -20 || y > size.h + 20) continue;
+        const font = `${hood.major ? 800 : 700} ${view.span < 9000 ? 12 : 11}px Archivo, system-ui, sans-serif`;
+        g.font = font;
+        const text = hood.name.toUpperCase();
+        const w = g.measureText(text).width;
+        if (!placer.place(x - w / 2, y - 8, w, 16)) continue;
+        labelText(text, x, y + 4, font,
+          hood.major ? "rgba(220,228,255,0.92)" : "rgba(170,180,212,0.82)");
+      }
+    }
+    if (style.stationLabels > 0) {
+      const tier = mapTier(view.span);
+      const candidates = Object.values(SUBWAY_STATIONS)
+        .map((station) => ({ station, routes: STATION_ROUTES.get(station.id) ?? [] }))
+        .filter(({ station, routes }) =>
+          (tier === "street" || station.transfers.length > 0 || routes.length >= 3) &&
+          Math.abs(station.x - view.cx) < view.span * 0.75 &&
+          Math.abs(station.z - view.cz) < view.span * 0.75)
+        .sort((a, b) =>
+          Number(b.station.transfers.length > 0) - Number(a.station.transfers.length > 0) ||
+          b.routes.length - a.routes.length ||
+          Math.hypot(a.station.x - view.cx, a.station.z - view.cz) -
+            Math.hypot(b.station.x - view.cx, b.station.z - view.cz));
+      let placed = 0;
+      for (const { station, routes } of candidates) {
+        if (placed >= style.stationLabels) break;
+        const [x, y] = [px(station.x), pz(station.z)];
+        if (x < 0 || x > size.w || y < 0 || y > size.h) continue;
+        const font = "700 11px Archivo, system-ui, sans-serif";
+        g.font = font;
+        const nameW = g.measureText(station.name).width;
+        const bullets = routes.slice(0, 6);
+        const w = nameW + bullets.length * 14 + 6;
+        // Right of the dot first, then left; either way the whole
+        // name-and-bullets box must clear what is already placed.
+        let boxX = x + 9;
+        if (!placer.place(boxX, y - 8, w, 16)) {
+          boxX = x - 9 - w;
+          if (!placer.place(boxX, y - 8, w, 16)) continue;
+        }
+        placed++;
+        labelText(station.name, boxX, y + 4, font, "rgba(240,244,255,0.96)", "left");
+        bullets.forEach((route, i) => {
+          const bx = boxX + nameW + 10 + i * 14;
+          g.fillStyle = route.color;
+          g.beginPath(); g.arc(bx, y, 6, 0, Math.PI * 2); g.fill();
+          g.fillStyle = route.textColor;
+          const bullet = route.name.replace(/X$/, "");
+          g.font = `800 ${bullet.length > 2 ? 5.5 : 7}px Archivo, system-ui, sans-serif`;
+          g.textAlign = "center";
+          g.fillText(bullet, bx, y + 2.5);
+        });
+      }
+    }
+    if (style.roadLabels > 0) {
+      const seen = new Set<string>();
+      const candidates: { name: string; x: number; y: number; pri: number }[] = [];
       for (const tile of tiles) for (const road of tile.roads) {
-        if (!road.name || labeled.has(road.name) || labelCount >= 42 || road.pts.length < 4) continue;
+        if (!road.name || seen.has(road.name) || road.pts.length < 4) continue;
         const i = Math.floor(road.pts.length / 4) * 2;
         const x = px(road.pts[i] ?? 0), y = pz(road.pts[i + 1] ?? 0);
         if (x < 0 || x > size.w || y < 0 || y > size.h) continue;
-        labeled.add(road.name); labelCount++;
-        g.fillStyle = "rgba(10,13,26,0.8)"; g.fillText(road.name, x + 1, y + 1);
-        g.fillStyle = "rgba(225,232,255,0.9)"; g.fillText(road.name, x, y);
+        seen.add(road.name);
+        candidates.push({ name: road.name, x, y, pri: roadLabelPriority(road.cls) });
       }
-    }
-    // Neighborhood names, majors first when the whole city is in frame
-    g.textAlign = "center";
-    for (const hood of NEIGHBORHOODS) {
-      if (view.span > 34000 && !hood.major) continue;
-      const [x, y] = [px(hood.x), pz(hood.z)];
-      if (x < -70 || x > size.w + 70 || y < -20 || y > size.h + 20) continue;
-      g.font = `${hood.major ? 800 : 700} ${view.span < 6000 ? 13 : 11}px Archivo, system-ui, sans-serif`;
-      g.fillStyle = "rgba(10,13,26,0.75)";
-      g.fillText(hood.name.toUpperCase(), x + 1, y + 1);
-      g.fillStyle = hood.major ? "rgba(220,228,255,0.92)" : "rgba(170,180,212,0.8)";
-      g.fillText(hood.name.toUpperCase(), x, y);
+      candidates.sort((a, b) => a.pri - b.pri);
+      let placed = 0;
+      for (const cand of candidates) {
+        if (placed >= style.roadLabels) break;
+        const font = "700 10px Archivo, system-ui, sans-serif";
+        g.font = font;
+        const w = g.measureText(cand.name).width;
+        if (!placer.place(cand.x - w / 2, cand.y - 7, w, 14)) continue;
+        placed++;
+        labelText(cand.name, cand.x, cand.y + 3.5, font, "rgba(214,224,250,0.88)");
+      }
     }
     // Known places, then landmarks found and unfound
     for (const place of KNOWN_PLACES) {
       const [x, y] = [px(place.x), pz(place.z)];
       if (x < -10 || x > size.w + 10 || y < -10 || y > size.h + 10) continue;
+      const diamond = view.span > 26000 ? 4 : 5.5;
       g.fillStyle = "#22d3ee";
       g.beginPath();
-      g.moveTo(x, y - 6);
-      g.lineTo(x + 5, y);
-      g.lineTo(x, y + 6);
-      g.lineTo(x - 5, y);
+      g.moveTo(x, y - diamond - 1);
+      g.lineTo(x + diamond, y);
+      g.lineTo(x, y + diamond + 1);
+      g.lineTo(x - diamond, y);
       g.closePath();
       g.fill();
     }
@@ -3089,7 +4081,7 @@ function CityMap({
       g.strokeStyle = "rgba(10,13,26,0.85)";
       g.lineWidth = 1.6;
       g.beginPath();
-      g.arc(x, y, found ? 5 : 5.5, 0, Math.PI * 2);
+      g.arc(x, y, mapStyle(view.span).landmarkRadius, 0, Math.PI * 2);
       g.fill();
       g.stroke();
       if (found) {
@@ -3155,6 +4147,12 @@ function CityMap({
       consider(lm.name, discoveries.includes(lm.name) ? "Landmark · found" : "Landmark · not found yet", lm.x, lm.z);
     }
     for (const place of KNOWN_PLACES) consider(place.name, place.detail, place.x, place.z);
+    for (const station of Object.values(SUBWAY_STATIONS)) {
+      const routes = (STATION_ROUTES.get(station.id) ?? []).map((r) => r.name).join(" ");
+      consider(station.name,
+        `Subway${routes ? ` · ${routes}` : ""}${station.transfers.length ? " · transfer" : ""}`,
+        station.x, station.z);
+    }
     for (const hood of NEIGHBORHOODS) consider(hood.name, "Neighborhood", hood.x, hood.z);
     if (best) {
       const { label, detail, x, z } = best as MapSelection & { dist: number };
@@ -3259,7 +4257,8 @@ function CityMap({
           <div className="font-display text-[17px] leading-tight font-extrabold tracking-tight">New York City</div>
           <div className="text-xs text-[#aab4d4]">
             <span className="text-[#ffd166]">●</span> landmark · <span className="text-[#2ee06e]">●</span> found · <span className="text-white">◉</span> you ·{" "}
-            <span className="text-[#22d3ee]">◆</span> place
+            <span className="text-[#22d3ee]">◆</span> place · <span className="text-white">○</span> station ·{" "}
+            <span className="text-white">◎</span> transfer
           </div>
         </div>
         <div className="flex gap-2">
@@ -3276,6 +4275,18 @@ function CityMap({
         </div>
       </div>
       <div className="absolute right-3 bottom-24 flex flex-col gap-2">
+        <button
+          type="button"
+          aria-label="Show the whole city"
+          className={`${chipButton} h-11 w-11 justify-center px-0 text-[9px] tracking-wider`}
+          onClick={() => setView(clampView({
+            cx: (REGION_BOUNDS.minX + REGION_BOUNDS.maxX) / 2,
+            cz: (REGION_BOUNDS.minZ + REGION_BOUNDS.maxZ) / 2,
+            span: 56000,
+          }))}
+        >
+          CITY
+        </button>
         <button
           type="button"
           aria-label="Zoom the map in"
