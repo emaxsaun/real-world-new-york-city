@@ -2934,16 +2934,20 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
 }
 
 {
-  // Desktop pointer lock (2026-12-21): click the city, mouse or
+  // Desktop pointer lock (2026-12-21), opt-in and off by default:
+  // with capture turned on, click the city and the mouse or
   // trackpad is the camera, cursor hidden, Esc releases. Panels,
   // text and the map release cleanly; mobile never asks; a refusal
-  // leaves the drag camera.
+  // — or never opting in at all — leaves the drag camera.
   const { pointerLockLook, pointerLockWanted } = await import("../client/src/pointerLock");
   const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
   const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
-  const click = { started: true, mobile: false, uiHeld: false, locked: false, pointerType: "mouse", button: 0 };
+  const click = { started: true, mobile: false, uiHeld: false, locked: false, pointerType: "mouse", button: 0, enabled: true };
   check("only a plain desktop click on the live city captures the mouse",
     pointerLockWanted(click) &&
+    // Default off: no explicit opt-in, no capture, same click.
+    !pointerLockWanted({ ...click, enabled: undefined }) &&
+    !pointerLockWanted({ ...click, enabled: false }) &&
     !pointerLockWanted({ ...click, mobile: true }) &&
     !pointerLockWanted({ ...click, uiHeld: true }) &&
     !pointerLockWanted({ ...click, started: false }) &&
@@ -3093,9 +3097,10 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     app.includes("noticeTop + 148") &&
     app.includes("pb-[max(0.6rem,env(safe-area-inset-bottom))] sm:pb-[max(1.2rem,env(safe-area-inset-bottom))]") &&
     app.includes('mt-2 text-center text-[10.5px] leading-relaxed text-[#aab4d4] sm:mt-3.5'));
-  // Optional capture, layered Esc (2026-12-21): first Esc frees
-  // the cursor only, second closes or pauses; a pane refusal and
-  // the off switch both leave the drag camera.
+  // Optional capture, off by default, layered Esc (2026-12-21):
+  // first Esc frees the cursor only, second closes or pauses; a
+  // pane refusal, the off switch and never opting in all leave the
+  // drag camera, and Esc with capture off is the old rule.
   const { escapeDecision, pointerLockWanted } = await import("../client/src/pointerLock");
   const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
   const esc = (over: Record<string, unknown>) => escapeDecision({
@@ -3115,18 +3120,35 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     esc({ mapOpen: true }) === "none" &&
     esc({ started: false }) === "none" &&
     esc({ started: false, panelOpen: true }) === "close-panel");
-  check("capture is optional, remembered, and refusal is drag",
+  check("capture is optional, off by default, remembered, and refusal is drag",
     !pointerLockWanted({ started: true, mobile: false, uiHeld: false, locked: false,
       pointerType: "mouse", button: 0, enabled: false }) &&
+    // Omitted means never opted in: the default, and it is off.
+    !pointerLockWanted({ started: true, mobile: false, uiHeld: false, locked: false,
+      pointerType: "mouse", button: 0 }) &&
     pointerLockWanted({ started: true, mobile: false, uiHeld: false, locked: false,
       pointerType: "mouse", button: 0, enabled: true }) &&
     app.includes("Mouse capture") && app.includes("rwnyc-mouse-capture") &&
     app.includes("setMouseCapture(on)") &&
-    game.includes('localStorage.getItem("rwnyc-mouse-capture") !== "off"') &&
+    // Only an explicit saved "on" enables it — new players, existing
+    // players who never flipped the switch, and no-storage all start
+    // off, in the shell and in the game alike; the old default-on
+    // read is gone from both.
+    app.includes('localStorage.getItem("rwnyc-mouse-capture") === "on"') &&
+    game.includes('localStorage.getItem("rwnyc-mouse-capture") === "on"') &&
+    !app.includes('localStorage.getItem("rwnyc-mouse-capture") !== "off"') &&
+    !game.includes('localStorage.getItem("rwnyc-mouse-capture") !== "off"') &&
+    game.includes("let mouseCapture = false;") &&
     game.includes("enabled: mouseCapture") &&
+    // Turning it off mid-capture releases at once.
+    game.includes("if (!enabled && document.pointerLockElement === el) document.exitPointerLock();") &&
     // Panels release (setUiHold), refusals are caught, drag remains.
     game.includes("if (held && document.pointerLockElement === el) document.exitPointerLock();") &&
     game.includes("asked?.catch(") &&
+    // The Guide says so: drag default, capture opt-in, Esc unchanged.
+    app.includes("Off by default · drag to look, cursor always yours") &&
+    app.includes("mouse capture is off unless you turn it on above") &&
+    app.includes("with capture off, Esc closes and pauses exactly the same way") &&
     app.includes("Inside an embedded pane the browser may refuse capture") &&
     app.includes("one layer at a time"));
   // Social verbs seen happening, PAUSE anchored (2026-12-21).
@@ -3514,6 +3536,54 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     app.includes("aria-pressed={verbHeld.kick}") &&
     (app.match(/aria-pressed=\{pauseOpen\}/g) ?? []).length === 2);
 
+}
+
+{
+  // Home-screen icons (2026-12-21): iPhone Safari ignored the webp
+  // favicon and used a screenshot for Add to Home Screen. The head
+  // now carries PNG favicons, a 180px apple-touch-icon and a
+  // manifest, all cut from the title key art; the bundler hashes
+  // the file names, which is the cache-busting. The manifest's
+  // icon paths name the hashed siblings the bundler emits beside
+  // it (verified against the built dist and the standalone build,
+  // same Bun, same hashes) — regenerate an icon and these names
+  // must be re-pinned from a fresh build.
+  const html = readFileSync(new URL("../client/index.html", import.meta.url), "utf8");
+  const manifest = JSON.parse(readFileSync(
+    new URL("../client/src/assets/manifest.webmanifest", import.meta.url), "utf8")) as {
+    name?: string; short_name?: string; display?: string; start_url?: string;
+    theme_color?: string;
+    icons?: { src: string; sizes: string; type: string }[];
+  };
+  const pngSize = (name: string) => {
+    const bytes = readFileSync(new URL(`../client/src/assets/${name}`, import.meta.url));
+    const isPng = bytes.subarray(0, 8).equals(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    return isPng ? [bytes.readUInt32BE(16), bytes.readUInt32BE(20)] : [0, 0];
+  };
+  check("home-screen icons: favicon, apple-touch, manifest from the key art",
+    html.includes('<link rel="icon" type="image/png" sizes="32x32" href="./src/assets/favicon-32.png" />') &&
+    html.includes('<link rel="icon" type="image/png" sizes="16x16" href="./src/assets/favicon-16.png" />') &&
+    html.includes('<link rel="apple-touch-icon" sizes="180x180" href="./src/assets/apple-touch-icon.png" />') &&
+    html.includes('<link rel="manifest" href="./src/assets/manifest.webmanifest" />') &&
+    html.includes('<meta name="apple-mobile-web-app-title" content="Real World: NYC" />') &&
+    html.includes('<meta name="theme-color" content="#0d1230" />') &&
+    !html.includes('href="data:,"') &&
+    pngSize("favicon-16.png").join("x") === "16x16" &&
+    pngSize("favicon-32.png").join("x") === "32x32" &&
+    pngSize("apple-touch-icon.png").join("x") === "180x180" &&
+    pngSize("icon-192.png").join("x") === "192x192" &&
+    pngSize("icon-512.png").join("x") === "512x512" &&
+    manifest.name === "Real World: New York City" &&
+    manifest.short_name === "Real World: NYC" &&
+    manifest.display === "standalone" &&
+    manifest.start_url === "." &&
+    manifest.theme_color === "#0d1230" &&
+    (manifest.icons ?? []).length === 2 &&
+    /^\.\/icon-192-[a-z0-9]+\.png$/.test(manifest.icons?.[0]?.src ?? "") &&
+    manifest.icons?.[0]?.sizes === "192x192" &&
+    /^\.\/icon-512-[a-z0-9]+\.png$/.test(manifest.icons?.[1]?.src ?? "") &&
+    manifest.icons?.[1]?.sizes === "512x512");
 }
 
 clearInterval(keepAlive);

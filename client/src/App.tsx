@@ -448,12 +448,17 @@ function GameScreen({
   const [landmarks, setLandmarks] = useState<Landmark[]>([]);
   const [panel, setPanel] = useState<"none" | "landmarks" | "info" | "go" | "time">("none");
   const [pauseOpen, setPauseOpen] = useState(false);
-  // Mouse capture is the player's call, remembered on this device:
-  // on by default on a desktop, off leaves the drag camera and the
-  // cursor alone. The game reads the same saved value when built.
+  // Mouse capture is the player's call, remembered on this device,
+  // and off by default (2026-12-21): with this many on-screen
+  // interactions and Esc closing things layer by layer, the drag
+  // camera and a cursor that is always yours is the better default.
+  // Only an explicit "on" — the player flipping the switch below —
+  // enables it, for new and existing players alike; no saved value,
+  // a saved "off", or no storage all mean off. The game reads the
+  // same saved value when built.
   const [mouseCapture, setMouseCapture] = useState(() => {
-    try { return localStorage.getItem("rwnyc-mouse-capture") !== "off"; }
-    catch { return true; }
+    try { return localStorage.getItem("rwnyc-mouse-capture") === "on"; }
+    catch { return false; }
   });
   const cursorReleasedAt = useRef(0);
   // The City Guide pill that is lit: the section actually on screen,
@@ -2318,13 +2323,13 @@ function GameScreen({
                     {on ? "On" : "Off"}
                   </button>
                 ))}
-                <span className="text-[11px] text-[#8b95b8]">{mouseCapture ? "Click the city to look with the mouse · Esc frees it" : "Drag to look, cursor always yours"}</span>
+                <span className="text-[11px] text-[#8b95b8]">{mouseCapture ? "Click the city to look with the mouse · Esc frees it" : "Off by default · drag to look, cursor always yours"}</span>
               </div>
             )}
             <GuideSub>Getting around</GuideSub>
             <ul className="guide-list">
               <li>Left stick or WASD / arrows — walk</li>
-              <li>Drag the city — look around · Q / E turn · scroll, pinch or − / + zooms, and the distance is remembered. On a desktop, click the city and the mouse or trackpad becomes the camera, cursor hidden — Chrome shows its own banner the first time. Esc only frees the cursor — Esc again closes a panel, puts a pill message away, or pauses, one layer at a time. Opening a panel, the map or a text field releases it too; click the city to capture it again. Inside an embedded pane the browser may refuse capture, and on the direct site Chrome may ask for a second after Esc: either way dragging works exactly as before, no dead mouse. Prefer the drag camera? Turn capture off above</li>
+              <li>Drag the city — look around · Q / E turn · scroll, pinch or − / + zooms, and the distance is remembered. That drag camera is the default on a desktop too, and your cursor is always yours for the on-screen controls: mouse capture is off unless you turn it on above. With capture on, click the city and the mouse or trackpad becomes the camera, cursor hidden — Chrome shows its own banner the first time. Esc only frees the cursor — Esc again closes a panel, puts a pill message away, or pauses, one layer at a time; with capture off, Esc closes and pauses exactly the same way, just without the cursor step. Opening a panel, the map or a text field releases capture too; click the city to capture it again. Inside an embedded pane the browser may refuse capture, and on the direct site Chrome may ask for a second after Esc: either way dragging works exactly as before, no dead mouse</li>
               <li>RUN or Shift — run · JUMP or Space — jump. One press, one jump: holding Space will not bunny-hop you down the avenue, so let go and press again. A press just before you land still counts</li>
               <li>R — recovery, and it always answers. On foot it puts you back on the nearest clear street, path or walkway, roof included; in a vehicle, back on the nearest road, stopped and upright; indoors, back at the door; in a station, back on the mezzanine. It names the street it found. It will not pull you out of the river, catch a fall, end a ride or take the wheel from your cab driver — press it there and it says so, and names the way out. On touch, a wedged vehicle offers Reset to road on its own, and stuck feet step clear by themselves</li>
               <li>On a phone or tablet, opening the City Guide, Go, Landmarks, Exact time or the city map pauses the city — traffic, crowds, timers and the game clock hold still behind the panel, and the controls wait with them. The panel stays live, and the time slider and season buttons preview on the street behind it. Close it, or tap the dimmed city, and everything resumes where it left off; Live time catches up to the real New York clock. On a desktop no panel pauses anything — the keyboard and the uncovered controls keep working beside it. PAUSE, above CROUCH or above the steering, and Esc on a keyboard freeze the city outright on any screen, with Resume, the City Guide and Controls on the sheet; P stays pickup</li>

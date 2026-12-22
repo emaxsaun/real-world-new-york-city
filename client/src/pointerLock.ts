@@ -1,5 +1,8 @@
-/** Desktop pointer lock: click the city and the mouse or trackpad is
- * the camera, cursor hidden, the way a shooter does it. Esc is the
+/** Desktop pointer lock, opt-in and off by default (2026-12-21):
+ * with capture turned on in Controls, click the city and the mouse
+ * or trackpad is the camera, cursor hidden, the way a shooter does
+ * it. Off — the default — a click never captures and the drag
+ * camera is the camera. Esc is the
  * browser's own release — Chrome shows its banner the first time and
  * never delivers that Esc to the page, so Esc while captured frees
  * the cursor and Esc again, uncaptured, is the pause sheet.
@@ -24,13 +27,15 @@ export interface PointerLockContext {
   locked: boolean;
   pointerType: string;
   button: number;
-  /** The player's own switch (City Guide, Controls): off means the
-   * drag camera always, no capture ever asked for. Default on. */
+  /** The player's own switch (City Guide, Controls): only an
+   * explicit true asks for capture. Omitted or false — the default
+   * for new and existing players who never flipped it — means the
+   * drag camera always, no capture ever asked for. */
   enabled?: boolean;
 }
 
 export function pointerLockWanted(ctx: PointerLockContext): boolean {
-  return ctx.enabled !== false && ctx.started && !ctx.mobile && !ctx.uiHeld && !ctx.locked &&
+  return ctx.enabled === true && ctx.started && !ctx.mobile && !ctx.uiHeld && !ctx.locked &&
     ctx.pointerType === "mouse" && ctx.button === 0;
 }
 

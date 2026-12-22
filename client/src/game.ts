@@ -39754,19 +39754,23 @@ export function createGame(
     });
   }, 450);
 
-  // Desktop pointer lock (pointerLock.ts): a plain click on the live
-  // city captures the mouse or trackpad as the camera, cursor hidden.
-  // Esc is Chrome's own release, banner and all; a panel, the map or
-  // the pause sheet releases it too (setUiHold), and a refusal — an
-  // embedded pane, or Chrome's second of cooldown after Esc — leaves
-  // the drag camera under the same click, no error, no dead mouse.
+  // Desktop pointer lock (pointerLock.ts), opt-in: only with capture
+  // turned on does a plain click on the live city capture the mouse
+  // or trackpad as the camera, cursor hidden. Esc is Chrome's own
+  // release, banner and all; a panel, the map or the pause sheet
+  // releases it too (setUiHold), and a refusal — an embedded pane,
+  // or Chrome's second of cooldown after Esc — leaves the drag
+  // camera under the same click, no error, no dead mouse.
   let lockAnnounced = false;
-  // Optional, and remembered: some players want the drag camera and
-  // their cursor, and an embedded pane may make capture awkward.
-  // The switch lives in the City Guide's Controls; this only reads
-  // what it saved, so a rebuilt city keeps the player's call.
-  let mouseCapture = true;
-  try { mouseCapture = localStorage.getItem("rwnyc-mouse-capture") !== "off"; } catch { /* no storage: capture stays on */ }
+  // Off by default (2026-12-21), and remembered: with this many
+  // on-screen interactions and Esc closing things layer by layer,
+  // the drag camera and a cursor that is always yours is the better
+  // default. The switch lives in the City Guide's Controls; only an
+  // explicit saved "on" enables capture, so new players and
+  // existing players who never flipped it both start uncaptured,
+  // and a rebuilt city keeps the player's call either way.
+  let mouseCapture = false;
+  try { mouseCapture = localStorage.getItem("rwnyc-mouse-capture") === "on"; } catch { /* no storage: capture stays off */ }
   const pointerLocked = () => document.pointerLockElement === el;
   const onPointerLockChange = () => {
     if (pointerLocked()) {

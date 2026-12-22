@@ -24,6 +24,7 @@ const MIME: Record<string, string> = {
   ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".png": "image/png",
@@ -284,7 +285,7 @@ function serveStatic(request: Request, pathname: string): Response {
     "x-content-type-options": "nosniff",
     "referrer-policy": "strict-origin-when-cross-origin",
   };
-  const compressible = [".html", ".js", ".css", ".json", ".svg", ".map", ".txt"].includes(ext);
+  const compressible = [".html", ".js", ".css", ".json", ".webmanifest", ".svg", ".map", ".txt"].includes(ext);
   if (compressible && (request.headers.get("accept-encoding") ?? "").includes("gzip")) {
     const held = gzipCache.get(target);
     const gz = held ?? Bun.gzipSync(readFileSync(target));

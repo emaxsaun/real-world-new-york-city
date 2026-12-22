@@ -5,7 +5,24 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
     <meta name="color-scheme" content="light dark" />
     <meta name="description" content="A browser-based 3D game world of New York City built from live real-world map data. Walk real streets past real buildings and businesses, ride the subway and buses, drive, fight, explore all five boroughs." />
-    <link rel="icon" href="./src/assets/icon.webp" />
+    <!-- Home-screen and tab icons, cut from the title key art
+         (client/src/assets/key-art.webp, center square crop). The
+         bundler hashes every file name, so a new icon is a new URL
+         and no phone keeps serving the old one from cache. iPhone
+         Safari takes the apple-touch-icon PNG for Add to Home
+         Screen — a webp favicon alone left it with a screenshot. -->
+    <link rel="icon" type="image/png" sizes="32x32" href="./src/assets/favicon-32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="./src/assets/favicon-16.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./src/assets/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="./src/assets/icon-192.png" />
+    <link rel="icon" type="image/png" sizes="512x512" href="./src/assets/icon-512.png" />
+    <link rel="manifest" href="./src/assets/manifest.webmanifest" />
+    <meta name="theme-color" content="#0d1230" />
+    <meta name="application-name" content="Real World: NYC" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Real World: NYC" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>Real World: New York City</title>
     <script src="./src/main.tsx" type="module"></script>
   </head>
