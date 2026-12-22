@@ -40,7 +40,7 @@ vehicleExitOffsets,
 type SurfaceBody,
 } from "./surfaces";
 import { ISLAND_RING } from "./island";
-import { aimYaw, cameraAim, pickHoop } from "./aiming";
+import { cameraAim, facingAim, pickHoop } from "./aiming";
 import { rampsBlock, roomFloorY, theatreAisleRamps, type RoomRamp } from "./roomStairs";
 import { TRAM_AISLE, TRAM_POLES, TRAM_RIDERS, TRAM_SEAT, seatPose } from "./seating";
 import { CITI_DOCKS } from "./citibike";
@@ -161,19 +161,59 @@ import { addressedFrontageEligible, advanceBuild, deckDestinationMatches, gradeD
 import { areaLabel, cabBoardDecision, landmarkFraming } from "./placeLabels";
 import { TAP_BUFFER_MS, TRAFFIC_STUCK_LIMIT_S, arrestDecision, busBlockedAction, clockStepS, crashHealthLoss, crowdTimeScale, displayedDockBikes, dockGroupStale, earnCacheHolds, fareClockRuns, fareEndsWithoutTaxi, impactDamage, incidentDamage, interiorKindFix, landmarkFuzzyOk, landmarkScore, passportHood, streamingWorkCounts, teleportCleanupNeeded, vehicleEntryRange, fallenPropSegments, propBreakAllowed, tileReachesPoint } from "./stabilize";
 import { SHORELINE } from "./shoreline";
-import { shoePrintY, shoeTrackAllowed } from "./shoeTracks";
+import { deckLocal, deckWorld, isDeckKind, shoePrintY, shoeTrackAllowed, type DeckFrame } from "./shoeTracks";
 import { pigeonSpeckColor, pigeonSpecks } from "./pigeonSpecks";
 import { interiorChainGroups, replacedInteriorGroups } from "./interiorStack";
 import { interactKeyDecision, orderPickerActions, outdoorVehicleAllowed, taxiDestinationDrivable, worldPaused } from "./hudLayers";
 import { BAIL_CLEAR_M, TOPPLE_MPS, bailGraceOver, movingExitOffsets, ownVehicleHitDamage, playerExitDone, playerExitVelocity, stepPlayerExit, stepVehicleRollOut } from "./exitMomentum";
 import { CROUCH_SPEED, JUMP_BUFFER_MS, TIPTOE_SPEED, ceilingBlocksStanding, crouchEase, crouchEvasionBonus, detectionRanges, footTopSpeed, headroomM, isLowProfile, jumpPress, stepCrouchBlend, stepTiptoeBlend } from "./footwork";
 import { chaseStopDistance, driverlessCrashReport, peopleSweepApplies, pushOutOfCircles, vehicleHitDamage, vehicleKnockback } from "./vehiclePeople";
-import { backpackGeometry, limbGeometry, longHairGeometry, napeGeometry, pelvisGeometry, profileGeometry, torsoGeometry } from "./characterModel";
+import {
+  characterFarPartGeometry, limbGeometry, profileGeometry,
+  characterPaletteColors, characterVisibleTriangles,
+  createSkinnedCharacter, disposeCharacterGeometries,
+} from "./characterModel";
 import { createPolishPass, polishEligible } from "./polishPass";
+import {
+  COMPACT_BACKING_PIXEL_CEILING, EARN_MIN_GAIN, EARN_SECONDS,
+  earnedPixelRatioCeiling, earnedResolutionEligible, leanGradeBackground,
+  leanGradeFor, leanGradeWanted, leanReducedSignals, nextEarnedPixelRatio,
+} from "./leanGrade";
+import {
+  atmosphereState, weatherKindFromText, type AtmosphereState,
+} from "./atmosphere";
+import {
+  createEnvironmentRebuilder, createSkyDome, installHeightFog,
+} from "./skyDome";
+import {
+  AO_BASE_STRIP_ALPHA, AO_BASE_STRIP_WIDTH_M, AO_CORNER_ALPHA,
+  AO_CORNICE, AO_CORNICE_BAND_M, AO_FACADE_FOOT, AO_GROUND_BAND_M,
+  AO_GROUND_BAND_TOP, AO_GROUND_LINE, AO_STRING_COURSE, WINDOW_SPILL,
+  advanceGroundWeather, concaveVertices, decalCaps,
+  groundWeatherTargets, spillForShop, spillVariation,
+  streetEnvIntensity, type GroundWeather,
+} from "./surfaceDetail";
 import { PINE_CARD_SQUASH, PINE_CORE_SQUASH, PINE_TIERS, leafCardCount, leafCardGeometry, pineCoreRadius, seasonalCanopy } from "./foliage";
+import {
+  ARCHETYPES, archetypeFor, carGroupMeshes, contactBlobScale, glassPlan,
+  gripPose, lampGlow, paintPlan, waterFragmentChunks, waterPlan,
+  waterVertexChunks, windSeasonFactor, windVertexChunks,
+  type CarArchetype,
+} from "./phaseE";
+import {
+  byteCeilingBlocks, cutByteCeiling, estimateTileBytes, farTileDrawn,
+  memoryPlan, pressureStampFresh, previousSessionDied, textureGpuBytes,
+} from "./phaseF";
+import {
+  ceilingPanelXs, interiorLightEase, interiorLightPlan, interiorPoolRadius,
+  tileFadeOpacity, tileFadePlan, type InteriorLightPlan,
+} from "./phaseG";
 import { advanceFall, fallSpeed, fallingY, flakeSway, groundPatchY, snowCapSpec, snowCapVisible } from "./weatherMotion";
 import { UMBRELLA, UMBRELLA_POSE, carriesUmbrella, umbrellaCanopyGeometry, umbrellaColor, umbrellaTilt } from "./umbrella";
-import { FIRST_NAMES, buildFor, hairStyleFor, pronounsFor, scaleFor, type Presentation, type Pronouns } from "./people";
+import {
+  FIRST_NAMES, paletteForProfile, personProfileFor, pronounsFor, seasonalOutfitFor,
+  type PersonPalette, type PersonProfile, type PersonSeason, type Presentation, type Pronouns,
+} from "./people";
 import { MODE_SCENE_HOUR, defaultHoursState, evaluateOpeningHours, formatOpeningHours, sceneOpeningClock, typicalDayState } from "./openingHours";
 import { dayOfYear, holidayName, parseSceneDate, sceneWeekday, seasonForDate, type SceneDate } from "./sceneDate";
 import { findInteriorEntry } from "./interiorEntry";
@@ -199,9 +239,8 @@ blobShadowTexture,
 brandStorefrontTexture,
 carGlassTexture,
 carPaintTexture,
-clothingTexture, furTexture,
+characterAtlasTexture, clothingTexture, furTexture,
 releaseBrandTexture,
-faceTexture,
 facadeDef,
 facadeMaterial,
 fireEscapeTexture,
@@ -209,7 +248,6 @@ grassTexture, foliageTexture, barkTexture, grassTuftTexture,
 sandTexture,
 courtTexture,
 landTexture,
-liveSkyTexture,
 marqueeCabinetColor,
 marqueeTexture,
 matchBrand,
@@ -221,7 +259,6 @@ plazaTexture,
 roofTexture,
 sidewalkTexture,
 skinTexture,
-skyTexture,
 snowPatchTexture,
 softCircleTexture,
 storefrontAtlas,
@@ -258,9 +295,10 @@ type HomeWallKind,
 detailTexture,
 wornPaintTexture,
 massingTexture,
+withSurfaceDetail,
+surfaceDetailStats,
 MASSING_BAYS,
 MASSING_FLOORS,
-cityEnvironmentCanvas,
 cityEnvironment,
 setCityEnvironment,
 type BrandDef,
@@ -965,6 +1003,33 @@ class QuadBatch {
     this.triangle(a, b, c, [[u0, v0], [u1, v0], [u1, v1]], color);
     this.triangle(a, c, d, [[u0, v0], [u1, v1], [u0, v1]], color);
   }
+  /** Per-vertex colours: baked AO bands (Phase B). The gradient is
+   * only honest across the band it was split for — callers split
+   * walls at the band edges instead of stretching shade over a
+   * whole facade. */
+  triangleColors(a: V3, b: V3, c: V3, uvs: [number, number][],
+    colors: [THREE.Color, THREE.Color, THREE.Color]) {
+    this.vert(a, uvs[0]?.[0] ?? 0, uvs[0]?.[1] ?? 0, colors[0]);
+    this.vert(b, uvs[1]?.[0] ?? 0, uvs[1]?.[1] ?? 0, colors[1]);
+    this.vert(c, uvs[2]?.[0] ?? 0, uvs[2]?.[1] ?? 0, colors[2]);
+  }
+  quadColors(a: V3, b: V3, c: V3, d: V3, u0: number, v0: number, u1: number, v1: number,
+    colors: [THREE.Color, THREE.Color, THREE.Color, THREE.Color]) {
+    this.triangleColors(a, b, c, [[u0, v0], [u1, v0], [u1, v1]],
+      [colors[0], colors[1], colors[2]]);
+    this.triangleColors(a, c, d, [[u0, v0], [u1, v1], [u0, v1]],
+      [colors[0], colors[2], colors[3]]);
+  }
+  /** A wall band whose foot and head wear different AO factors. */
+  wallBand(a: [number, number], b: [number, number], y0: number, y1: number,
+    u0: number, v0: number, u1: number, v1: number,
+    color: THREE.Color, footFactor: number, headFactor: number) {
+    const foot = color.clone().multiplyScalar(footFactor);
+    const head = color.clone().multiplyScalar(headFactor);
+    this.quadColors(
+      [a[0], y0, a[1]], [b[0], y0, b[1]], [b[0], y1, b[1]], [a[0], y1, a[1]],
+      u0, v0, u1, v1, [foot, foot, head, head]);
+  }
   /** A vertical wall between two ground points. */
   wall(a: [number, number], b: [number, number], y0: number, y1: number, u0: number, v0: number, u1: number, v1: number, color: THREE.Color) {
     this.quad([a[0], y0, a[1]], [b[0], y0, b[1]], [b[0], y1, b[1]], [a[0], y1, a[1]], u0, v0, u1, v1, color);
@@ -1005,6 +1070,46 @@ class QuadBatch {
   }
 }
 
+/** Alpha-gradient decals merged into one mesh: building-base AO,
+ * inside-corner shade and pooled emissive spill (Phase B). Colour
+ * and alpha ride a 4-component vertex colour, so one draw call per
+ * tile per kind carries every gradient — no textures, no lights. */
+class DecalBatch {
+  pos: number[] = [];
+  col: number[] = [];
+  quads = 0;
+
+  private vert(p: V3, color: THREE.Color, alpha: number) {
+    this.pos.push(p[0], p[1], p[2]);
+    this.col.push(color.r, color.g, color.b,
+      Math.max(0, Math.min(1, Number.isFinite(alpha) ? alpha : 0)));
+  }
+  /** Corners in order a-b-c-d around the quad, alpha per corner. */
+  quad(a: V3, b: V3, c: V3, d: V3, color: THREE.Color,
+    alphas: [number, number, number, number]) {
+    this.vert(a, color, alphas[0]);
+    this.vert(b, color, alphas[1]);
+    this.vert(c, color, alphas[2]);
+    this.vert(a, color, alphas[0]);
+    this.vert(c, color, alphas[2]);
+    this.vert(d, color, alphas[3]);
+    this.quads++;
+  }
+  get empty() {
+    return this.pos.length === 0;
+  }
+  build(material: THREE.Material): THREE.Mesh {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(this.pos, 3));
+    geo.setAttribute("color", new THREE.Float32BufferAttribute(this.col, 4));
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    return mesh;
+  }
+}
+
 /** Boxes, cylinders and rods with vertex colors, merged into one mesh. */
 class GeoBatch {
   pos: number[] = [];
@@ -1019,14 +1124,21 @@ class GeoBatch {
     const p = geo.getAttribute("position");
     const n = geo.getAttribute("normal");
     const t = geo.getAttribute("uv");
+    const c = geo.getAttribute("color");
     for (let i = 0; i < p.count; i++) {
       this.pos.push(p.getX(i), p.getY(i), p.getZ(i));
       this.norm.push(n ? n.getX(i) : 0, n ? n.getY(i) : 1, n ? n.getZ(i) : 0);
       this.uv.push(t ? t.getX(i) : 0, t ? t.getY(i) : 0);
       // A canopy or a rock is never one value: the tint lets a caller
-      // shade a merged part by where each vertex actually sits
+      // shade a merged part by where each vertex actually sits. A
+      // source geometry that already carries vertex colours (a wheel
+      // merging into parked trim) keeps them, multiplied by the
+      // caller's colour.
       const f = tint ? tint(p.getX(i), p.getY(i), p.getZ(i)) : 1;
-      this.col.push(color.r * f, color.g * f, color.b * f);
+      this.col.push(
+        color.r * f * (c ? c.getX(i) : 1),
+        color.g * f * (c ? c.getY(i) : 1),
+        color.b * f * (c ? c.getZ(i) : 1));
     }
   }
   private place(x: number, y: number, z: number, rotY = 0, rotX = 0, rotZ = 0): THREE.Matrix4 {
@@ -2964,7 +3076,13 @@ function pickStorefront(b: Building, kinds: string[], ctx: BuildingContext): str
 }
 
 // ---------------------------------------------------------------------------
-// Cars: two extruded bodies, instanced — parked rows and moving traffic
+// Cars: six archetype silhouettes inside the two physics envelopes,
+// instanced — parked rows and moving traffic. Phase E: geometry and
+// materials are built once per archetype and shared by every tile
+// (the old builder re-extruded both bodies and repainted a blob
+// canvas for every tile, then disposed the shared paint/glass maps
+// on unload). Parked groups merge static wheels/arches into trim and
+// skip damage/glow, so six parked groups draw what two drew before.
 // ---------------------------------------------------------------------------
 
 function extrudedProfile(points: [number, number][], width: number, bevel = 0.07): THREE.BufferGeometry {
@@ -2998,79 +3116,142 @@ function extrudedProfile(points: [number, number][], width: number, bevel = 0.07
 interface CarGeos {
   body: THREE.BufferGeometry;
   glass: THREE.BufferGeometry;
-  arches: THREE.BufferGeometry;
+  /** Trim + arches; moving cars add spinning wheels separately. */
+  trim: THREE.BufferGeometry;
+  /** Trim + arches + the four static wheels, for parked rows. */
+  trimParked: THREE.BufferGeometry;
+  lamps: THREE.BufferGeometry;
   wheel: THREE.BufferGeometry;
-  lights: THREE.BufferGeometry;
+  glow: THREE.BufferGeometry;
+  taxi: THREE.BufferGeometry;
+  crumple: THREE.BufferGeometry;
 }
 
-function carGeometries(suv: boolean): CarGeos {
-  const L = suv ? 4.85 : 4.75;
-  const W = suv ? 1.98 : 1.86;
-  const body = extrudedProfile(
-    suv
-      ? [[-L / 2, 0.32], [-L / 2 - 0.01, 0.7], [-L / 2 + 0.04, 1.0], [-L / 2 + 0.18, 1.08], [-0.6, 1.08], [0.7, 1.06], [1.3, 1.03], [1.75, 0.97], [L / 2 - 0.24, 0.88], [L / 2 - 0.06, 0.76], [L / 2, 0.58], [L / 2 - 0.02, 0.36], [L / 2 - 0.3, 0.24], [-L / 2 + 0.3, 0.24]]
-      : [[-L / 2, 0.3], [-L / 2 - 0.01, 0.58], [-L / 2 + 0.03, 0.76], [-L / 2 + 0.22, 0.86], [-1.6, 0.9], [-1.1, 0.91], [0.2, 0.9], [0.85, 0.88], [1.4, 0.85], [1.85, 0.79], [L / 2 - 0.22, 0.72], [L / 2 - 0.06, 0.62], [L / 2, 0.5], [L / 2 - 0.02, 0.34], [L / 2 - 0.3, 0.2], [-L / 2 + 0.3, 0.2]],
-    W, 0.12,
-  );
-  const glass = extrudedProfile(
-    suv
-      ? [[-L / 2 + 0.12, 1.04], [-L / 2 + 0.2, 1.72], [-L / 2 + 0.5, 1.8], [0.35, 1.8], [0.95, 1.5], [1.3, 1.06]]
-      : [[-1.42, 0.88], [-1.22, 1.12], [-1.0, 1.32], [-0.7, 1.41], [-0.2, 1.45], [0.3, 1.44], [0.62, 1.36], [0.9, 1.18], [1.18, 0.9]],
-    W - 0.22,
-    0.06,
-  );
+interface ArchetypeProfile {
+  body: [number, number][];
+  glass: [number, number][];
+  roof: [number, number][];
+  pillars: { y: number; h: number; z: number; d: number }[];
+  roofRails: boolean;
+  lightY: number;
+  mirrorY: number;
+  mirrorZ: number;
+  handleY: number;
+  creaseY: number;
+  shutY: number;
+  shutH: number;
+  shutZ: number[];
+}
+
+function archetypeProfile(kind: CarArchetype): ArchetypeProfile {
+  const spec = ARCHETYPES[kind];
+  const L = spec.length;
+  // Sleeker silhouettes inside the same envelopes (owner, daytime:
+  // slab roof, vertical glass, blunt nose): the hood falls away to
+  // a lower nose, the beltline dips, and every glasshouse rakes
+  // back into a tapered roof instead of standing upright.
+  const suvBody: [number, number][] = [[-L / 2, 0.32], [-L / 2 - 0.01, 0.68], [-L / 2 + 0.06, 0.97], [-L / 2 + 0.26, 1.05], [-0.6, 1.06], [0.7, 1.03], [1.3, 0.99], [1.78, 0.91], [L / 2 - 0.22, 0.82], [L / 2 - 0.05, 0.7], [L / 2, 0.54], [L / 2 - 0.02, 0.34], [L / 2 - 0.3, 0.24], [-L / 2 + 0.3, 0.24]];
+  const carBody: [number, number][] = [[-L / 2, 0.3], [-L / 2 - 0.01, 0.56], [-L / 2 + 0.05, 0.74], [-L / 2 + 0.3, 0.84], [-1.6, 0.88], [-1.1, 0.89], [0.2, 0.88], [0.85, 0.86], [1.42, 0.82], [1.88, 0.75], [L / 2 - 0.2, 0.68], [L / 2 - 0.05, 0.58], [L / 2, 0.47], [L / 2 - 0.02, 0.33], [L / 2 - 0.3, 0.2], [-L / 2 + 0.3, 0.2]];
+  const tallRearBody: [number, number][] = [[-L / 2, 0.3], [-L / 2 - 0.01, 0.64], [-L / 2 + 0.05, 0.92], [-L / 2 + 0.34, 0.96], [-1.2, 0.92], [0.2, 0.88], [0.85, 0.86], [1.42, 0.82], [1.88, 0.75], [L / 2 - 0.2, 0.68], [L / 2 - 0.05, 0.58], [L / 2, 0.47], [L / 2 - 0.02, 0.33], [L / 2 - 0.3, 0.2], [-L / 2 + 0.3, 0.2]];
+  switch (kind) {
+    case "sedan": return {
+      body: carBody,
+      glass: [[-1.5, 0.86], [-1.3, 1.1], [-1.02, 1.3], [-0.68, 1.4], [-0.15, 1.44], [0.32, 1.42], [0.68, 1.32], [1.0, 1.12], [1.3, 0.88]],
+      roof: [[-1.1, 1.3], [-0.7, 1.44], [-0.15, 1.48], [0.32, 1.46], [0.74, 1.33], [0.74, 1.24], [0.32, 1.37], [-0.15, 1.39], [-0.7, 1.35], [-1.1, 1.21]],
+      pillars: [{ y: 1.14, h: 0.56, z: 0.42, d: 0.11 }, { y: 1.14, h: 0.56, z: -0.62, d: 0.14 }],
+      roofRails: false, lightY: 0.66, mirrorY: 1.02, mirrorZ: 0.62,
+      handleY: 0.86, creaseY: 0.92, shutY: 0.58, shutH: 0.64, shutZ: [0.62, -0.22, -1.2],
+    };
+    case "hatchback": return {
+      body: tallRearBody,
+      glass: [[-2.18, 0.92], [-2.02, 1.3], [-1.62, 1.44], [-0.7, 1.48], [0.3, 1.47], [0.62, 1.38], [0.92, 1.18], [1.18, 0.9]],
+      roof: [[-1.78, 1.36], [-1.5, 1.5], [0.3, 1.51], [0.7, 1.38], [0.7, 1.29], [0.3, 1.42], [-1.5, 1.41], [-1.78, 1.27]],
+      pillars: [{ y: 1.16, h: 0.58, z: 0.42, d: 0.11 }, { y: 1.16, h: 0.58, z: -0.62, d: 0.13 }, { y: 1.18, h: 0.54, z: -1.62, d: 0.18 }],
+      roofRails: false, lightY: 0.68, mirrorY: 1.04, mirrorZ: 0.62,
+      handleY: 0.88, creaseY: 0.94, shutY: 0.6, shutH: 0.66, shutZ: [0.62, -0.22, -1.35],
+    };
+    case "wagon": return {
+      body: tallRearBody,
+      glass: [[-2.28, 0.9], [-2.24, 1.34], [-2.0, 1.46], [0.3, 1.48], [0.62, 1.38], [0.92, 1.18], [1.18, 0.9]],
+      roof: [[-2.12, 1.4], [-1.95, 1.53], [0.3, 1.53], [0.7, 1.4], [0.7, 1.31], [0.3, 1.44], [-1.95, 1.44], [-2.12, 1.31]],
+      pillars: [{ y: 1.16, h: 0.58, z: 0.42, d: 0.11 }, { y: 1.16, h: 0.58, z: -0.62, d: 0.13 }, { y: 1.18, h: 0.56, z: -1.55, d: 0.13 }, { y: 1.18, h: 0.56, z: -2.18, d: 0.16 }],
+      roofRails: true, lightY: 0.68, mirrorY: 1.04, mirrorZ: 0.62,
+      handleY: 0.88, creaseY: 0.94, shutY: 0.6, shutH: 0.66, shutZ: [0.62, -0.22, -1.35],
+    };
+    case "crossover": return {
+      body: suvBody,
+      glass: [[-2.3, 0.96], [-2.12, 1.44], [-1.7, 1.62], [-0.6, 1.68], [0.35, 1.67], [0.92, 1.44], [1.38, 1.02]],
+      roof: [[-1.92, 1.52], [-1.55, 1.67], [-0.6, 1.72], [0.35, 1.71], [0.8, 1.57], [0.8, 1.47], [0.35, 1.61], [-0.6, 1.62], [-1.55, 1.57], [-1.92, 1.42]],
+      pillars: [{ y: 1.34, h: 0.72, z: 0.62, d: 0.13 }, { y: 1.34, h: 0.72, z: -0.48, d: 0.12 }, { y: 1.32, h: 0.68, z: -1.5, d: 0.18 }],
+      roofRails: true, lightY: 0.8, mirrorY: 1.18, mirrorZ: 0.82,
+      handleY: 0.98, creaseY: 1.04, shutY: 0.66, shutH: 0.74, shutZ: [0.78, -0.22, -1.35],
+    };
+    case "suv": return {
+      body: suvBody,
+      glass: [[-L / 2 + 0.1, 1.02], [-L / 2 + 0.24, 1.62], [-L / 2 + 0.62, 1.76], [-0.4, 1.8], [0.35, 1.78], [0.92, 1.52], [1.38, 1.04]],
+      roof: [[-L / 2 + 0.3, 1.64], [-L / 2 + 0.58, 1.8], [-0.4, 1.84], [0.35, 1.82], [0.8, 1.7], [0.8, 1.6], [0.35, 1.72], [-0.4, 1.74], [-L / 2 + 0.58, 1.7], [-L / 2 + 0.3, 1.54]],
+      pillars: [{ y: 1.42, h: 0.82, z: 0.62, d: 0.13 }, { y: 1.42, h: 0.82, z: -0.48, d: 0.12 }, { y: 1.42, h: 0.82, z: -1.62, d: 0.16 }],
+      roofRails: true, lightY: 0.82, mirrorY: 1.22, mirrorZ: 0.82,
+      handleY: 1.0, creaseY: 1.08, shutY: 0.68, shutH: 0.78, shutZ: [0.78, -0.22, -1.35],
+    };
+    case "pickup": return {
+      body: suvBody,
+      glass: [[-0.58, 1.02], [-0.52, 1.62], [-0.24, 1.74], [0.35, 1.74], [0.92, 1.52], [1.38, 1.04]],
+      roof: [[-0.54, 1.6], [-0.2, 1.78], [0.35, 1.78], [0.8, 1.66], [0.8, 1.56], [0.35, 1.68], [-0.2, 1.68], [-0.54, 1.5]],
+      pillars: [{ y: 1.4, h: 0.78, z: 0.62, d: 0.13 }, { y: 1.4, h: 0.78, z: -0.48, d: 0.16 }],
+      roofRails: false, lightY: 0.82, mirrorY: 1.22, mirrorZ: 0.82,
+      handleY: 1.0, creaseY: 1.08, shutY: 0.68, shutH: 0.78, shutZ: [0.78, -0.22],
+    };
+  }
+}
+
+const carGeoCache = new Map<CarArchetype, CarGeos>();
+
+function carGeometries(kind: CarArchetype): CarGeos {
+  const cached = carGeoCache.get(kind);
+  if (cached) return cached;
+  const spec = ARCHETYPES[kind];
+  const profile = archetypeProfile(kind);
+  const L = spec.length;
+  const W = spec.width;
+  const r = spec.wheelRadius;
+  const body = extrudedProfile(profile.body, W, 0.15);
+  const glass = extrudedProfile(profile.glass, W - 0.3, 0.09);
   // A roof in body colour and real pillars, so the glass reads as windows
-  // set into a car rather than a dark capsule sitting on one.
+  // set into a car rather than a dark capsule sitting on one. The roof
+  // panel is extruded from the glass profile's own top line, lifted
+  // clear of it: paint over the cabin, glass in front, behind and
+  // below it, at every angle. (A squashed sphere here once poked a
+  // wavy cap of body colour through the flat glass.)
   const bodyBatch = new GeoBatch();
   bodyBatch.add(body, C(0xffffff));
-  // A roof panel, not a puddle. The crowned roof used to be a
-  // squashed sphere centred inside the glass: measured, the sedan
-  // glass tops at 1.501 m with its bevel and the sphere at 1.515, so
-  // a 14 mm cap of body colour poked through the flat glass with a
-  // wavy intersection edge — the pink blob on the maroon sedan, and
-  // the yellow one under every taxi sign. The panel is extruded from
-  // the glass profile's own top line, lifted clear of it, with the
-  // bevel rolling its edges down to the pillars: paint over the
-  // cabin, glass in front, behind and below it, at every angle.
-  const roof = extrudedProfile(
-    suv
-      ? [[-L / 2 + 0.16, 1.7], [-L / 2 + 0.42, 1.84], [0.35, 1.84], [0.78, 1.72],
-         [0.78, 1.62], [0.35, 1.74], [-L / 2 + 0.42, 1.74], [-L / 2 + 0.16, 1.6]]
-      : [[-1.08, 1.32], [-0.72, 1.45], [-0.2, 1.49], [0.3, 1.48], [0.7, 1.36],
-         [0.7, 1.27], [0.3, 1.39], [-0.2, 1.4], [-0.72, 1.36], [-1.08, 1.23]],
-    W - 0.3, 0.05,
-  );
-  bodyBatch.add(roof, C(0xffffff));
+  bodyBatch.add(extrudedProfile(profile.roof, W - 0.4, 0.07), C(0xffffff));
   for (const sx of [-1, 1]) for (const z of [-L / 2 + 0.85, L / 2 - 0.9]) {
     const haunch = new THREE.SphereGeometry(0.5, 14, 10);
-    haunch.scale(0.16, suv ? 0.66 : 0.56, 1.12);
-    haunch.translate(sx * (W / 2 - 0.05), suv ? 0.66 : 0.56, z);
+    haunch.scale(0.16, spec.suv ? 0.66 : 0.56, 1.12);
+    haunch.translate(sx * (W / 2 - 0.05), spec.suv ? 0.66 : 0.56, z);
     bodyBatch.add(haunch, C(0xffffff));
   }
-  if (suv) {
-    for (const x of [-W / 2 + 0.13, W / 2 - 0.13]) {
-      bodyBatch.box(x, 1.42, 0.62, 0.09, 0.82, 0.13, C(0xffffff));
-      bodyBatch.box(x, 1.42, -0.48, 0.09, 0.82, 0.12, C(0xffffff));
-      bodyBatch.box(x, 1.42, -1.62, 0.09, 0.82, 0.16, C(0xffffff));
-      bodyBatch.box(x, 1.9, -0.72, 0.06, 0.06, 2.3, C(0xffffff)); // roof rail
+  for (const x of [-W / 2 + 0.13, W / 2 - 0.13]) {
+    for (const pillar of profile.pillars) {
+      bodyBatch.box(x, pillar.y, pillar.z, 0.09, pillar.h, pillar.d, C(0xffffff));
     }
-  } else {
-    for (const x of [-W / 2 + 0.13, W / 2 - 0.13]) {
-      bodyBatch.box(x, 1.14, 0.42, 0.08, 0.56, 0.11, C(0xffffff));
-      bodyBatch.box(x, 1.14, -0.62, 0.08, 0.56, 0.14, C(0xffffff));
+    if (profile.roofRails) {
+      bodyBatch.box(x, spec.roofY + 0.03, kind === "wagon" ? -0.7 : -0.72,
+        0.06, 0.06, kind === "wagon" ? 2.5 : 2.3, C(0xffffff));
     }
   }
-  const arches = new GeoBatch();
-  const r = suv ? 0.37 : 0.335;
-  for (const [x, z] of [[-W / 2 + 0.1, -L / 2 + 0.85], [W / 2 - 0.1, -L / 2 + 0.85], [-W / 2 + 0.1, L / 2 - 0.9], [W / 2 - 0.1, L / 2 - 0.9]] as [number, number][]) {
-    const arch = new THREE.CylinderGeometry(r * 1.18, r * 1.18, 0.1, 16);
-    arch.rotateZ(Math.PI / 2);
-    arch.translate(x * 0.92, r + 0.03, z);
-    arches.add(arch, C(0x0d0e11));
+  if (kind === "pickup") {
+    // Bed walls and tailgate in body colour; the dark floor is trim.
+    for (const x of [-W / 2 + 0.09, W / 2 - 0.09]) {
+      bodyBatch.box(x, 1.26, -1.55, 0.14, 0.44, 1.78, C(0xffffff));
+    }
+    bodyBatch.box(0, 1.26, -2.38, W - 0.08, 0.44, 0.12, C(0xffffff));
+    bodyBatch.box(0, 1.26, -0.68, W - 0.24, 0.44, 0.1, C(0xffffff));
   }
-  // One wheel on its own axle, instanced four times per car: it can spin
-  // at road speed and the front pair can steer. Spokes on both faces make
-  // the rotation readable from either side of the street.
+  // One wheel on its own axle, instanced per car: it can spin at road
+  // speed and the front pair can steer. Spokes on both faces make the
+  // rotation readable from either side of the street.
   const wheel = new GeoBatch();
   for (const [radius, width, seg, color] of [
     [r, 0.24, 16, 0x141519], [r * 0.62, 0.255, 14, 0x3c4046],
@@ -3088,36 +3269,210 @@ function carGeometries(suv: boolean): CarGeos {
     // One dark lug, so even a slow roll is visibly turning.
     wheel.sphere(out, r * 0.34, 0, 0.045, C(0x17181c));
   }
-  const lights = new GeoBatch();
-  const ly = suv ? 0.82 : 0.66;
-  for (const x of [-W / 2 + 0.32, W / 2 - 0.32]) {
-    lights.box(x, ly, L / 2 + 0.01, 0.42, 0.13, 0.06, C(0xfff2cf));
-    lights.box(x, ly + 0.06, -L / 2 - 0.01, 0.4, 0.12, 0.06, C(0xd92b2b));
+  const wheelGeo = wheel.geometry();
+  // Trim: arches, grille, bumpers, plates, mirrors, handles, rocker
+  // line, door shut-lines and the flank crease — everything that is
+  // neither paint, glass nor a lit lens, in one instanced part.
+  const trim = new GeoBatch();
+  const wheelSpots: [number, number][] = [
+    [-W / 2 + 0.1, -L / 2 + 0.85], [W / 2 - 0.1, -L / 2 + 0.85],
+    [-W / 2 + 0.1, L / 2 - 0.9], [W / 2 - 0.1, L / 2 - 0.9],
+  ];
+  for (const [x, z] of wheelSpots) {
+    const arch = new THREE.CylinderGeometry(r * 1.18, r * 1.18, 0.1, 16);
+    arch.rotateZ(Math.PI / 2);
+    arch.translate(x * 0.92, r + 0.03, z);
+    trim.add(arch, C(0x0d0e11));
   }
-  lights.box(0, ly - 0.14, L / 2 + 0.01, W * 0.44, 0.16, 0.05, C(0x1a1c20));
-  // Daytime-running-light strips, grille slats, bumpers, plates, mirrors,
-  // handles and the dark rocker line that grounds the body.
+  const ly = profile.lightY;
+  trim.box(0, ly - 0.14, L / 2 + 0.01, W * 0.44, 0.16, 0.05, C(0x1a1c20));
+  for (let i = -2; i <= 2; i++) trim.box(i * 0.14, ly - 0.14, L / 2 + 0.045, 0.035, 0.15, 0.02, C(0x8f959e));
   for (const x of [-W / 2 + 0.32, W / 2 - 0.32]) {
-    lights.box(x, ly + 0.1, L / 2 + 0.025, 0.46, 0.035, 0.035, C(0xeaf4ff));
-    lights.box(x, ly - 0.34, L / 2 + 0.01, 0.3, 0.09, 0.05, C(0x22242a));
+    trim.box(x, ly - 0.34, L / 2 + 0.01, 0.3, 0.09, 0.05, C(0x22242a));
   }
-  for (let i = -2; i <= 2; i++) lights.box(i * 0.14, ly - 0.14, L / 2 + 0.045, 0.035, 0.15, 0.02, C(0x8f959e));
-  lights.box(0, 0.34, L / 2 + 0.02, W * 0.94, 0.18, 0.09, C(0x202227));
-  lights.box(0, 0.38, -L / 2 - 0.02, W * 0.94, 0.2, 0.09, C(0x202227));
-  lights.box(0, 0.48, L / 2 + 0.075, 0.34, 0.17, 0.02, C(0xe8e2c8));
-  lights.box(0, ly - 0.12, -L / 2 - 0.055, 0.36, 0.18, 0.02, C(0xe8e2c8));
-  lights.box(0, ly + 0.22, -L / 2 - 0.03, W * 0.5, 0.035, 0.03, C(0x8e1f24));
+  trim.box(0, 0.34, L / 2 + 0.02, W * 0.94, 0.18, 0.09, C(0x202227));
+  trim.box(0, 0.38, -L / 2 - 0.02, W * 0.94, 0.2, 0.09, C(0x202227));
+  trim.box(0, 0.48, L / 2 + 0.075, 0.34, 0.17, 0.02, C(0xe8e2c8));
+  trim.box(0, ly - 0.12, -L / 2 - 0.055, 0.36, 0.18, 0.02, C(0xe8e2c8));
+  if (kind === "pickup") trim.box(0, 1.06, -1.55, W - 0.3, 0.06, 1.72, C(0x17181c));
   for (const x of [-W / 2 - 0.03, W / 2 + 0.03]) {
-    lights.box(x, suv ? 1.22 : 1.02, suv ? 0.82 : 0.62, 0.16, 0.13, 0.24, C(0x1c1e23));
-    lights.box(x * 0.985, 0.3, 0, 0.035, 0.14, L * 0.62, C(0x1a1c20));
-    for (const z of [0.28, -0.78]) lights.box(x * 0.99, suv ? 1.0 : 0.86, z, 0.035, 0.035, 0.2, C(0x30333a));
-    lights.box(x * 0.99, suv ? 1.08 : 0.92, -0.18, 0.025, 0.025, 2.15, C(0xc7ccd3));
-    // Door shut-lines and the crease that runs the flank
-    for (const z of [suv ? 0.78 : 0.62, -0.22, suv ? -1.35 : -1.2])
-      lights.box(x * 0.995, suv ? 0.68 : 0.58, z, 0.018, suv ? 0.78 : 0.64, 0.022, C(0x14161a));
-    lights.box(x * 0.995, suv ? 0.8 : 0.68, -0.1, 0.015, 0.03, L * 0.72, C(0x2a2d33));
+    // Mirror on a stalk with a slim housing, not a black brick
+    // glued to the door (owner daytime screenshot).
+    trim.rod([x * 0.94, profile.mirrorY - 0.05, profile.mirrorZ + 0.04],
+      [x, profile.mirrorY, profile.mirrorZ], 0.022, C(0x1c1e23));
+    trim.box(x, profile.mirrorY + 0.01, profile.mirrorZ, 0.09, 0.11, 0.21, C(0x23262d));
+    trim.box(x * 0.985, 0.3, 0, 0.035, 0.14, L * 0.62, C(0x1a1c20));
+    for (const z of [0.28, -0.78]) trim.box(x * 0.99, profile.handleY, z, 0.035, 0.035, 0.2, C(0x30333a));
+    trim.box(x * 0.99, profile.creaseY, -0.18, 0.025, 0.025, 2.15, C(0xc7ccd3));
+    for (const z of profile.shutZ) {
+      trim.box(x * 0.995, profile.shutY, z, 0.018, profile.shutH, 0.022, C(0x14161a));
+    }
+    trim.box(x * 0.995, profile.shutY + 0.12, -0.1, 0.015, 0.03, L * 0.72, C(0x2a2d33));
   }
-  return { body: bodyBatch.geometry(), glass, arches: arches.geometry(), wheel: wheel.geometry(), lights: lights.geometry() };
+  const trimGeo = trim.geometry();
+  // Parked rows never steer or spin: the wheels merge into trim and
+  // four instanced meshes per group disappear.
+  const trimParked = new GeoBatch();
+  trimParked.add(trimGeo.clone(), C(0xffffff));
+  for (const [x, z] of wheelSpots) {
+    trimParked.add(wheelGeo.clone(), C(0xffffff),
+      new THREE.Matrix4().makeTranslation(x, r, z));
+  }
+  // Lit lenses on their own material: headlights, DRL strips,
+  // taillights and the rear light bar brighten on the dusk curve
+  // (lampGlow in phaseE.ts) instead of shining at noon.
+  const lamps = new GeoBatch();
+  for (const x of [-W / 2 + 0.32, W / 2 - 0.32]) {
+    // Swept-back lamp clusters angled into the fenders, slim DRL
+    // brow on top — not white slabs stuck on a blunt nose.
+    const sweep = x < 0 ? 0.38 : -0.38;
+    lamps.box(x, ly, L / 2 - 0.02, 0.44, 0.1, 0.07, C(0xfff2cf), sweep);
+    lamps.box(x, ly + 0.085, L / 2 - 0.005, 0.48, 0.03, 0.04, C(0xeaf4ff), sweep);
+    lamps.box(x, ly + 0.05, -L / 2 + 0.01, 0.42, 0.09, 0.06, C(0xd92b2b), -sweep);
+  }
+  lamps.box(0, ly + 0.22, -L / 2 - 0.03, W * 0.5, 0.035, 0.03, C(0x8e1f24));
+  // Halo quads for moving cars at dusk: one additive part, warm at
+  // the nose, red at the tail. No dynamic lights, ever.
+  const glow = new GeoBatch();
+  const glowFront = new THREE.PlaneGeometry(W * 1.05, 0.62);
+  glowFront.translate(0, ly, L / 2 + 0.09);
+  glow.add(glowFront, C(0xffd9a0));
+  const glowRear = new THREE.PlaneGeometry(W * 0.95, 0.5);
+  glowRear.rotateY(Math.PI);
+  glowRear.translate(0, ly + 0.06, -L / 2 - 0.09);
+  glow.add(glowRear, C(0xff3b30));
+  // The whole taxi livery in one instanced part: lit roof sign standing
+  // on this archetype's own roof, checker stripe, door medallion.
+  const taxiTrim = new GeoBatch();
+  const signY = spec.roofY + 0.17;
+  taxiTrim.box(0, signY, -0.1, 0.76, 0.21, 0.32, C(0xfff6da));
+  taxiTrim.box(0, signY, -0.1, 0.8, 0.07, 0.36, C(0x1c1e23));
+  taxiTrim.box(0, signY - 0.16, -0.1, 0.3, 0.08, 0.18, C(0x1c1e23));
+  for (const x of [-W / 2 - 0.012, W / 2 + 0.012]) {
+    for (let i = 0; i < 18; i++) {
+      taxiTrim.box(x, 0.62 + (i % 2) * 0.09, -1.7 + i * 0.2, 0.025, 0.09, 0.19, C(0x17181c));
+    }
+    taxiTrim.rod([x - 0.02, 0.9, 0.55], [x + 0.02, 0.9, 0.55], 0.17, C(0x17181c));
+    taxiTrim.box(x, 0.9, -0.65, 0.025, 0.22, 0.72, C(0x17181c));
+  }
+  // A crumpled end, centered on its own origin: crushed metal, a
+  // twisted bumper hanging by one corner, exposed innards. Vertex
+  // colours stay near-white greys; the instance colour decides
+  // whether an instance is dark wreckage or the popped hood in body
+  // colour, so one damage mesh carries all five parts.
+  const crumple = new GeoBatch();
+  crumple.box(0, 0.05, 0, W * 0.94, 0.52, 0.34, C(0x8a8d92), 0.06);
+  crumple.box(-W * 0.24, 0.22, 0.08, W * 0.52, 0.3, 0.3, C(0xa8abb0), -0.22);
+  crumple.box(W * 0.27, -0.02, 0.12, W * 0.44, 0.36, 0.26, C(0x6e7076), 0.3);
+  crumple.box(0.1, 0.3, -0.04, W * 0.6, 0.12, 0.42, C(0xb9bcc0), 0.14);
+  crumple.box(-W * 0.1, -0.34, 0.22, W * 0.98, 0.13, 0.16, C(0x7d7f85), -0.17);
+  crumple.box(W * 0.3, 0.12, 0.2, 0.34, 0.2, 0.14, C(0x9a8a7a), 0.5);
+  const geos: CarGeos = {
+    body: bodyBatch.geometry(), glass, trim: trimGeo,
+    trimParked: trimParked.geometry(), lamps: lamps.geometry(),
+    wheel: wheelGeo, glow: glow.geometry(),
+    taxi: taxiTrim.geometry(), crumple: crumple.geometry(),
+  };
+  for (const geo of Object.values(geos)) geo.userData.shared = true;
+  carGeoCache.set(kind, geos);
+  return geos;
+}
+
+let carBlobGeo: THREE.BufferGeometry | null = null;
+function carBlobGeometry(): THREE.BufferGeometry {
+  if (!carBlobGeo) {
+    carBlobGeo = new THREE.PlaneGeometry(2.7, 5.6);
+    carBlobGeo.rotateX(-Math.PI / 2);
+    carBlobGeo.translate(0, 0.012, 0);
+    carBlobGeo.userData.shared = true;
+  }
+  return carBlobGeo;
+}
+
+interface CarMaterials {
+  body: THREE.MeshPhysicalMaterial;
+  glass: THREE.MeshPhysicalMaterial;
+  trim: THREE.MeshStandardMaterial;
+  lampsMoving: THREE.MeshBasicMaterial;
+  lampsParked: THREE.MeshBasicMaterial;
+  sign: THREE.MeshBasicMaterial;
+  wreck: THREE.MeshStandardMaterial;
+  blob: THREE.MeshBasicMaterial;
+  glow: THREE.MeshBasicMaterial;
+}
+
+let carMaterialsCache: CarMaterials | null = null;
+/** Dusk glow 0..1 and the bench A/B amplitude, shared by every car
+ * material so one write relights the whole fleet. */
+const carLampState = { glow: 0, amp: 1 };
+
+function carMaterials(): CarMaterials {
+  if (carMaterialsCache) return carMaterialsCache;
+  const paint = paintPlan(COMPACT_DEVICE);
+  const glass = glassPlan(COMPACT_DEVICE);
+  // Paint and glass reflect the painted city horizon: a flank picks up
+  // sky above and shop glow below, which is most of what makes a car
+  // look like a car instead of a coloured box. Clearcoat on every
+  // tier now (phaseE.ts paintPlan/glassPlan); compact pays a thinner
+  // coat, not a different material family.
+  const body = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff, roughness: paint.roughness, metalness: paint.metalness,
+    map: carPaintTexture(), clearcoat: paint.clearcoat,
+    clearcoatRoughness: paint.clearcoatRoughness,
+    envMap: cityEnvironment() ?? undefined,
+    envMapIntensity: paint.envMapIntensity,
+  });
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff, roughness: glass.roughness, metalness: glass.metalness,
+    map: carGlassTexture(), clearcoat: glass.clearcoat,
+    clearcoatRoughness: glass.clearcoatRoughness,
+    envMap: cityEnvironment() ?? undefined,
+    envMapIntensity: glass.envMapIntensity,
+  });
+  const blobTex = blobShadowTexture();
+  blobTex.userData.shared = true;
+  const glowTex = softCircleTexture();
+  glowTex.userData.shared = true;
+  const materials: CarMaterials = {
+    body, glass: glassMat,
+    trim: new THREE.MeshStandardMaterial({
+      map: detailTexture(), vertexColors: true, roughness: 0.9 }),
+    lampsMoving: new THREE.MeshBasicMaterial({ vertexColors: true }),
+    lampsParked: new THREE.MeshBasicMaterial({ vertexColors: true }),
+    sign: new THREE.MeshBasicMaterial({ vertexColors: true }),
+    wreck: new THREE.MeshStandardMaterial({
+      vertexColors: true, roughness: 0.82, metalness: 0.3 }),
+    blob: new THREE.MeshBasicMaterial({
+      map: blobTex, transparent: true, opacity: 0.85, depthWrite: false }),
+    glow: new THREE.MeshBasicMaterial({
+      map: glowTex, vertexColors: true, transparent: true, opacity: 0,
+      depthWrite: false, blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide }),
+  };
+  for (const mat of Object.values(materials)) mat.userData.shared = true;
+  carMaterialsCache = materials;
+  applyCarLampGlow();
+  return materials;
+}
+
+function applyCarLampGlow(): void {
+  if (!carMaterialsCache) return;
+  const moving = lampGlow(carLampState.glow, true);
+  const parked = lampGlow(carLampState.glow, false);
+  const amp = carLampState.amp;
+  carMaterialsCache.lampsMoving.color.setScalar(
+    1 + (moving.lens - 1) * amp);
+  carMaterialsCache.lampsParked.color.setScalar(parked.lens);
+  carMaterialsCache.glow.opacity = moving.halo * amp;
+}
+
+/** The dusk curve, from applySolar/setMode: streetlights and car
+ * lamps agree about when the city lights come on. */
+function setCarLampGlow(glow: number, amp = 1): void {
+  carLampState.glow = Math.min(1, Math.max(0,
+    Number.isFinite(glow) ? glow : 0));
+  carLampState.amp = amp;
+  applyCarLampGlow();
 }
 
 interface CarSpot {
@@ -3130,6 +3485,9 @@ interface CarSpot {
   color: THREE.Color;
   suv: boolean;
   taxi: boolean;
+  /** Silhouette inside the envelope; carried through extraction and
+   * takeover so a car never changes shape in the player's hands. */
+  archetype?: CarArchetype;
 }
 
 const CAR_COLORS = [
@@ -3149,137 +3507,115 @@ interface CarRenderOpts {
   steer?: number;
 }
 
-/** Instanced cars of both body kinds; returns a setter so traffic can move.
- * Damage rides along as instanced crumple: a blackened, twisted end where
- * the hit landed, dented flanks, a hood popped by a hard front impact, and
- * glass that pales as it crazes — so a wreck looks wrecked at any distance
- * the car itself reads. */
+/** Instanced cars grouped by archetype; returns a setter so traffic
+ * can move. Damage rides along as instanced crumple: a blackened,
+ * twisted end where the hit landed, dented flanks, a hood popped by
+ * a hard front impact, and glass that pales as it crazes — so a
+ * wreck looks wrecked at any distance the car itself reads. */
 function buildCars(spots: CarSpot[], castShadow: boolean, moving = false): {
   group: THREE.Group;
   setCar: (index: number, x: number, z: number, rot: number, opts?: CarRenderOpts) => void;
   setColor: (index: number, color: THREE.Color) => void;
   commit: () => void;
+  archetypeCounts: Partial<Record<CarArchetype, number>>;
+  meshCount: number;
 } {
   const group = new THREE.Group();
-  // Paint and glass reflect the painted city horizon: a flank picks up
-  // sky above and shop glow below, which is most of what makes a car
-  // look like a car instead of a coloured box
-  // Clearcoat where the GPU can pay for it: paint is a coloured base
-  // under a sharp clear layer, and that second reflection is most of
-  // the difference between a car and a coloured shape. Phones keep
-  // the standard material they were gated with.
-  const bodyMat = COMPACT_DEVICE ? new THREE.MeshStandardMaterial({
-    color: 0xffffff, roughness: 0.26, metalness: 0.14, map: carPaintTexture(),
-    envMap: cityEnvironment() ?? undefined, envMapIntensity: 0.8,
-  }) : new THREE.MeshPhysicalMaterial({
-    color: 0xffffff, roughness: 0.42, metalness: 0.1, map: carPaintTexture(),
-    clearcoat: 1, clearcoatRoughness: 0.08,
-    envMap: cityEnvironment() ?? undefined, envMapIntensity: 1.0,
+  const mats = carMaterials();
+  const byArchetype = new Map<CarArchetype, { s: CarSpot; i: number }[]>();
+  const archetypeCounts: Partial<Record<CarArchetype, number>> = {};
+  spots.forEach((s, i) => {
+    const kind = s.archetype ??
+      archetypeFor(seeded(Math.round(s.x * 13 + s.z * 7)), s.suv, s.taxi);
+    const list = byArchetype.get(kind) ?? [];
+    list.push({ s, i });
+    byArchetype.set(kind, list);
+    archetypeCounts[kind] = (archetypeCounts[kind] ?? 0) + 1;
   });
-  const glassMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff, roughness: 0.08, metalness: 0.1, map: carGlassTexture(),
-    envMap: cityEnvironment() ?? undefined, envMapIntensity: 1.3,
-  });
-  const wheelMat = new THREE.MeshStandardMaterial({ map: detailTexture(), vertexColors: true, roughness: 0.9 });
-  const lightMat = new THREE.MeshBasicMaterial({ vertexColors: true });
-  const signMat = new THREE.MeshBasicMaterial({ vertexColors: true });
-  const wreckMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.3 });
-  const hoodMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.42, metalness: 0.08, side: THREE.DoubleSide });
-  const blobMat = new THREE.MeshBasicMaterial({
-    map: blobShadowTexture(), transparent: true, opacity: 0.85, depthWrite: false,
-  });
-
-  const byKind = [spots.map((s, i) => ({ s, i })).filter(({ s }) => !s.suv), spots.map((s, i) => ({ s, i })).filter(({ s }) => s.suv)];
-  const slots = new Map<number, {
-    meshes: THREE.InstancedMesh[]; slot: number; taxi: boolean; suv: boolean;
-    color: THREE.Color; blob?: THREE.InstancedMesh;
-  }>();
+  interface CarEntry {
+    slot: number; taxi: boolean; kind: CarArchetype; color: THREE.Color;
+    body: THREE.InstancedMesh; glass: THREE.InstancedMesh;
+    trim: THREE.InstancedMesh; lamps: THREE.InstancedMesh;
+    taxiMesh?: THREE.InstancedMesh; blob?: THREE.InstancedMesh;
+    wheelsFront?: THREE.InstancedMesh; wheelsRear?: THREE.InstancedMesh;
+    damage?: THREE.InstancedMesh; glow?: THREE.InstancedMesh;
+  }
+  const slots = new Map<number, CarEntry>();
   const all: THREE.InstancedMesh[] = [];
+  const damageMeshes: { mesh: THREE.InstancedMesh; hurt: Set<number> }[] = [];
+  const glowMeshes: THREE.InstancedMesh[] = [];
 
-  byKind.forEach((entries, kind) => {
-    if (!entries.length) return;
-    const suv = kind === 1;
-    const geos = carGeometries(suv);
-    const W = suv ? 1.98 : 1.86;
-    // The whole taxi livery in one instanced part: lit roof sign, checker
-    // stripe, door medallion and black bumpers with the yellow left honest.
-    const taxiTrim = new GeoBatch();
-    taxiTrim.box(0, suv ? 2.04 : 1.67, -0.1, 0.76, 0.21, 0.32, C(0xfff6da));
-    taxiTrim.box(0, suv ? 2.04 : 1.67, -0.1, 0.8, 0.07, 0.36, C(0x1c1e23));
-    taxiTrim.box(0, (suv ? 2.04 : 1.67) - 0.16, -0.1, 0.3, 0.08, 0.18, C(0x1c1e23));
-    for (const x of [-W / 2 - 0.012, W / 2 + 0.012]) {
-      for (let i = 0; i < 18; i++) {
-        taxiTrim.box(x, 0.62 + (i % 2) * 0.09, -1.7 + i * 0.2, 0.025, 0.09, 0.19, C(0x17181c));
-      }
-      taxiTrim.rod([x - 0.02, 0.9, 0.55], [x + 0.02, 0.9, 0.55], 0.17, C(0x17181c));
-      taxiTrim.box(x, 0.9, -0.65, 0.025, 0.22, 0.72, C(0x17181c));
+  for (const [kind, entries] of byArchetype) {
+    const spec = ARCHETYPES[kind];
+    const geos = carGeometries(kind);
+    const taxiPresent = entries.some(({ s }) => s.taxi);
+    const make = (
+      geo: THREE.BufferGeometry, mat: THREE.Material, count: number,
+      cast = false,
+    ): THREE.InstancedMesh => {
+      const mesh = new THREE.InstancedMesh(geo, mat, count);
+      mesh.castShadow = castShadow && cast;
+      mesh.receiveShadow = castShadow;
+      // Three.js caches an InstancedMesh bounding sphere from the
+      // matrices it first sees. A driven car starts as one instance
+      // in its parking spot, so ordinary frustum culling erased it a
+      // few seconds after it drove away (and would eventually do the
+      // same to recycled traffic). Moving pools are tiny and always
+      // near the player: never cull them by that stale sphere.
+      // Parked rows keep normal tile culling.
+      mesh.frustumCulled = !moving;
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      group.add(mesh);
+      all.push(mesh);
+      return mesh;
+    };
+    const body = make(geos.body, mats.body, entries.length, true);
+    const glassMesh = make(geos.glass, mats.glass, entries.length, true);
+    const trim = make(moving ? geos.trim : geos.trimParked, mats.trim,
+      entries.length, true);
+    const lamps = make(geos.lamps,
+      moving ? mats.lampsMoving : mats.lampsParked, entries.length);
+    const taxiMesh = taxiPresent
+      ? make(geos.taxi, mats.sign, entries.length) : undefined;
+    const blob = castShadow ? undefined
+      : make(carBlobGeometry(), mats.blob, entries.length);
+    if (blob) blob.renderOrder = 2;
+    let wheelsFront: THREE.InstancedMesh | undefined;
+    let wheelsRear: THREE.InstancedMesh | undefined;
+    let damage: THREE.InstancedMesh | undefined;
+    let glow: THREE.InstancedMesh | undefined;
+    if (moving) {
+      wheelsRear = make(geos.wheel, mats.trim, entries.length * 2);
+      wheelsFront = make(geos.wheel, mats.trim, entries.length * 2);
+      damage = make(geos.crumple, mats.wreck, entries.length * 5);
+      damage.visible = false;
+      damageMeshes.push({ mesh: damage, hurt: new Set() });
+      glow = make(geos.glow, mats.glow, entries.length);
+      glow.renderOrder = 3;
+      glow.visible = false;
+      glowMeshes.push(glow);
     }
-    const sign = taxiTrim.geometry();
-    const blob = new THREE.PlaneGeometry(2.7, 5.6);
-    blob.rotateX(-Math.PI / 2);
-    blob.translate(0, 0.012, 0);
-    // A crumpled end, centered on its own origin: crushed dark metal, a
-    // twisted bumper hanging by one corner, exposed innards.
-    const end = new GeoBatch();
-    end.box(0, 0.05, 0, W * 0.94, 0.52, 0.34, C(0x1d1e22), 0.06);
-    end.box(-W * 0.24, 0.22, 0.08, W * 0.52, 0.3, 0.3, C(0x2c2e33), -0.22);
-    end.box(W * 0.27, -0.02, 0.12, W * 0.44, 0.36, 0.26, C(0x17181c), 0.3);
-    end.box(0.1, 0.3, -0.04, W * 0.6, 0.12, 0.42, C(0x3a3d42), 0.14);
-    end.box(-W * 0.1, -0.34, 0.22, W * 0.98, 0.13, 0.16, C(0x24262b), -0.17);
-    end.box(W * 0.3, 0.12, 0.2, 0.34, 0.2, 0.14, C(0x4a3a30), 0.5);
-    const flank = new GeoBatch();
-    flank.box(0, 0, 0.1, 0.1, 0.52, 1.7, C(0x202127), 0.05);
-    flank.box(0.03, 0.16, -0.35, 0.12, 0.3, 0.9, C(0x2e3036), -0.12);
-    flank.box(0.02, -0.2, 0.62, 0.1, 0.22, 0.8, C(0x17181c), 0.2);
-    const hood = new THREE.BoxGeometry(W * 0.84, 0.05, 1.2);
-    const meshes = [
-      new THREE.InstancedMesh(geos.body, bodyMat, entries.length),
-      new THREE.InstancedMesh(geos.glass, glassMat, entries.length),
-      new THREE.InstancedMesh(geos.arches, wheelMat, entries.length),
-      new THREE.InstancedMesh(geos.lights, lightMat, entries.length),
-      new THREE.InstancedMesh(sign, signMat, entries.length),
-      new THREE.InstancedMesh(end.geometry(), wreckMat, entries.length),
-      new THREE.InstancedMesh(end.geometry(), wreckMat, entries.length),
-      new THREE.InstancedMesh(flank.geometry(), wreckMat, entries.length),
-      new THREE.InstancedMesh(flank.geometry(), wreckMat, entries.length),
-      new THREE.InstancedMesh(hood, hoodMat, entries.length),
-      // Four real wheels: rear pair, then the steering front pair.
-      new THREE.InstancedMesh(geos.wheel, wheelMat, entries.length),
-      new THREE.InstancedMesh(geos.wheel, wheelMat, entries.length),
-      new THREE.InstancedMesh(geos.wheel, wheelMat, entries.length),
-      new THREE.InstancedMesh(geos.wheel, wheelMat, entries.length),
-    ];
-    const blobMesh = castShadow ? undefined : new THREE.InstancedMesh(blob, blobMat, entries.length);
-    if (blobMesh) {
-      blobMesh.renderOrder = 2;
-      // Three.js caches an InstancedMesh bounding sphere from the matrices
-      // it first sees. A driven car starts as one instance in its parking
-      // spot, so ordinary frustum culling erased it a few seconds after it
-      // drove away (and would eventually do the same to recycled traffic).
-      // Moving car pools are tiny and always near the player: never cull
-      // them by that stale sphere. Parked rows keep normal tile culling.
-      blobMesh.frustumCulled = !moving;
-      group.add(blobMesh);
-      all.push(blobMesh);
-    }
-    meshes.forEach((m, mi) => {
-      m.castShadow = castShadow && mi < 3;
-      m.receiveShadow = castShadow;
-      m.frustumCulled = !moving;
-      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      group.add(m);
-      all.push(m);
-    });
     entries.forEach(({ s, i }, slot) => {
-      meshes[0]?.setColorAt(slot, s.color);
-      meshes[1]?.setColorAt(slot, WHITE);
-      meshes[9]?.setColorAt(slot, s.color.clone().multiplyScalar(0.82));
-      slots.set(i, { meshes, slot, taxi: s.taxi, suv, color: s.color.clone(), blob: blobMesh });
+      body.setColorAt(slot, s.color);
+      glassMesh.setColorAt(slot, WHITE);
+      if (damage) {
+        for (let k = 0; k < 5; k++) {
+          damage.setColorAt(slot * 5 + k, k === 4
+            ? s.color.clone().multiplyScalar(0.82)
+            : C(0x2c2e33));
+        }
+      }
+      slots.set(i, {
+        slot, taxi: s.taxi, kind, color: s.color.clone(),
+        body, glass: glassMesh, trim, lamps, taxiMesh, blob,
+        wheelsFront, wheelsRear, damage, glow,
+      });
     });
-    for (const mi of [0, 1, 9]) {
-      if (meshes[mi]?.instanceColor) meshes[mi].instanceColor.needsUpdate = true;
-    }
-  });
+    if (body.instanceColor) body.instanceColor.needsUpdate = true;
+    if (glassMesh.instanceColor) glassMesh.instanceColor.needsUpdate = true;
+    if (damage?.instanceColor) damage.instanceColor.needsUpdate = true;
+    void spec;
+  }
 
   const matrix = new THREE.Matrix4();
   const local = new THREE.Matrix4();
@@ -3290,97 +3626,119 @@ function buildCars(spots: CarSpot[], castShadow: boolean, moving = false): {
   const setCar = (index: number, x: number, z: number, rot: number, opts: CarRenderOpts = {}) => {
     const entry = slots.get(index);
     if (!entry) return;
+    const spec = ARCHETYPES[entry.kind];
+    const L = spec.length;
+    const W = spec.width;
     if (opts.hidden) {
-      entry.meshes.forEach((m) => m.setMatrixAt(entry.slot, hiddenMatrix));
-      entry.blob?.setMatrixAt(entry.slot, hiddenMatrix);
+      for (const mesh of [entry.body, entry.glass, entry.trim, entry.lamps,
+        entry.taxiMesh, entry.blob, entry.glow]) {
+        mesh?.setMatrixAt(entry.slot, hiddenMatrix);
+      }
+      for (const mesh of [entry.wheelsFront, entry.wheelsRear]) {
+        mesh?.setMatrixAt(entry.slot * 2, hiddenMatrix);
+        mesh?.setMatrixAt(entry.slot * 2 + 1, hiddenMatrix);
+      }
+      if (entry.damage) {
+        for (let k = 0; k < 5; k++) {
+          entry.damage.setMatrixAt(entry.slot * 5 + k, hiddenMatrix);
+        }
+      }
       return;
     }
     const d = opts.damage;
     quat.setFromEuler(new THREE.Euler(opts.pitch ?? 0, rot, opts.roll ?? 0, "YXZ"));
     matrix.compose(new THREE.Vector3(x, opts.y ?? 0, z), quat, one);
-    const L = entry.suv ? 4.85 : 4.75;
-    const W = entry.suv ? 1.98 : 1.86;
-    entry.meshes.forEach((m, mi) => {
-      if (mi === 4 && !entry.taxi) {
-        m.setMatrixAt(entry.slot, hiddenMatrix);
-        return;
-      }
-      if (mi === 0 && d && Math.max(d.front, d.rear) > 0.04) {
-        // The body itself shortens a little where it was hit
-        const squash = new THREE.Matrix4().compose(
-          new THREE.Vector3(x, opts.y ?? 0, z), quat,
-          new THREE.Vector3(1, 1 - d.total * 0.025, 1 - Math.max(d.front, d.rear) * 0.05),
-        );
-        m.setMatrixAt(entry.slot, squash);
-        return;
-      }
-      if (mi < 5) {
-        m.setMatrixAt(entry.slot, matrix);
-        return;
-      }
-      if (mi >= 10) {
-        const wheelR = entry.suv ? 0.37 : 0.335;
-        const spots: [number, number][] = [
-          [-W / 2 + 0.1, -L / 2 + 0.85], [W / 2 - 0.1, -L / 2 + 0.85],
-          [-W / 2 + 0.1, L / 2 - 0.9], [W / 2 - 0.1, L / 2 - 0.9],
-        ];
-        const [wx = 0, wz = 0] = spots[mi - 10] ?? [];
-        const yaw = mi >= 12 ? (opts.steer ?? 0) : 0;
+    if (d && Math.max(d.front, d.rear) > 0.04) {
+      // The body itself shortens a little where it was hit
+      const squash = new THREE.Matrix4().compose(
+        new THREE.Vector3(x, opts.y ?? 0, z), quat,
+        new THREE.Vector3(1, 1 - d.total * 0.025, 1 - Math.max(d.front, d.rear) * 0.05),
+      );
+      entry.body.setMatrixAt(entry.slot, squash);
+    } else {
+      entry.body.setMatrixAt(entry.slot, matrix);
+    }
+    entry.glass.setMatrixAt(entry.slot, matrix);
+    entry.trim.setMatrixAt(entry.slot, matrix);
+    entry.lamps.setMatrixAt(entry.slot, matrix);
+    entry.blob?.setMatrixAt(entry.slot, matrix);
+    entry.glow?.setMatrixAt(entry.slot, matrix);
+    entry.taxiMesh?.setMatrixAt(entry.slot,
+      entry.taxi ? matrix : hiddenMatrix);
+    if (entry.wheelsFront && entry.wheelsRear) {
+      const wheelR = spec.wheelRadius;
+      const spotsXZ: [number, number][] = [
+        [-W / 2 + 0.1, -L / 2 + 0.85], [W / 2 - 0.1, -L / 2 + 0.85],
+        [-W / 2 + 0.1, L / 2 - 0.9], [W / 2 - 0.1, L / 2 - 0.9],
+      ];
+      spotsXZ.forEach(([wx, wz], wi) => {
+        const mesh = wi < 2 ? entry.wheelsRear : entry.wheelsFront;
+        const yaw = wi >= 2 ? (opts.steer ?? 0) : 0;
         local.compose(
           new THREE.Vector3(wx, wheelR, wz),
           new THREE.Quaternion().setFromEuler(new THREE.Euler(opts.spin ?? 0, yaw, 0, "YXZ")),
           one,
         );
-        m.setMatrixAt(entry.slot, new THREE.Matrix4().multiplyMatrices(matrix, local));
-        return;
-      }
-      // Damage parts, each scaled in by how bad that corner is
-      let amount = 0;
-      let px = 0, py = 0.6, pz = 0, ry = 0, rx = 0;
-      let sx = 1, sy = 1, sz = 1;
-      if (mi === 5) {
-        amount = d?.front ?? 0;
-        pz = L / 2 + 0.03 - amount * 0.22;
-        py = entry.suv ? 0.72 : 0.6;
-        sx = 0.65 + amount * 0.4; sy = 0.55 + amount * 0.55; sz = 0.5 + amount * 0.9;
-      } else if (mi === 6) {
-        amount = d?.rear ?? 0;
-        pz = -L / 2 - 0.03 + amount * 0.22;
-        py = entry.suv ? 0.78 : 0.68;
-        ry = Math.PI;
-        sx = 0.65 + amount * 0.4; sy = 0.55 + amount * 0.55; sz = 0.5 + amount * 0.9;
-      } else if (mi === 7 || mi === 8) {
-        amount = (mi === 7 ? d?.left : d?.right) ?? 0;
-        px = (mi === 7 ? 1 : -1) * (W / 2 + 0.005); // +x is the car's left, forward being +z
-        py = 0.66;
-        pz = 0.15;
-        sy = 0.6 + amount * 0.5; sz = 0.55 + amount * 0.7; sx = 0.7 + amount * 0.6;
-      } else {
-        amount = (d?.front ?? 0) > 0.3 ? (d?.front ?? 0) : 0;
-        pz = L / 2 - 0.92;
-        py = (entry.suv ? 1.06 : 0.92) + amount * 0.3;
-        rx = -0.18 - amount * 0.8;
-      }
-      if (amount <= 0.04) {
-        m.setMatrixAt(entry.slot, hiddenMatrix);
-        return;
-      }
-      local.compose(
-        new THREE.Vector3(px, py, pz),
-        new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, 0, "YXZ")),
-        new THREE.Vector3(sx, sy, sz),
-      );
-      m.setMatrixAt(entry.slot, new THREE.Matrix4().multiplyMatrices(matrix, local));
-    });
-    if (d) {
-      entry.meshes[0]?.setColorAt(entry.slot, entry.color.clone().multiplyScalar(1 - d.total * 0.28));
-      const craze = 1 + d.total * 1.5;
-      entry.meshes[1]?.setColorAt(entry.slot, new THREE.Color(craze, craze * 1.05, craze * 1.12));
-      for (const mi of [0, 1]) {
-        if (entry.meshes[mi]?.instanceColor) entry.meshes[mi].instanceColor.needsUpdate = true;
+        mesh?.setMatrixAt(entry.slot * 2 + (wi % 2),
+          new THREE.Matrix4().multiplyMatrices(matrix, local));
+      });
+    }
+    if (entry.damage) {
+      // Five instances: front, rear, left flank, right flank, popped
+      // hood — each scaled in by how bad that corner is.
+      const parts: {
+        amount: number; px: number; py: number; pz: number;
+        ry: number; rx: number; sx: number; sy: number; sz: number;
+      }[] = [
+        { amount: d?.front ?? 0, px: 0, py: spec.suv ? 0.72 : 0.6,
+          pz: L / 2 + 0.03 - (d?.front ?? 0) * 0.22, ry: 0, rx: 0,
+          sx: 0.65 + (d?.front ?? 0) * 0.4, sy: 0.55 + (d?.front ?? 0) * 0.55,
+          sz: 0.5 + (d?.front ?? 0) * 0.9 },
+        { amount: d?.rear ?? 0, px: 0, py: spec.suv ? 0.78 : 0.68,
+          pz: -L / 2 - 0.03 + (d?.rear ?? 0) * 0.22, ry: Math.PI, rx: 0,
+          sx: 0.65 + (d?.rear ?? 0) * 0.4, sy: 0.55 + (d?.rear ?? 0) * 0.55,
+          sz: 0.5 + (d?.rear ?? 0) * 0.9 },
+        { amount: d?.left ?? 0, px: W / 2 + 0.005, py: 0.66, pz: 0.15,
+          ry: Math.PI / 2, rx: 0,
+          sx: 0.55 + (d?.left ?? 0) * 0.7, sy: 0.6 + (d?.left ?? 0) * 0.5,
+          sz: 0.7 + (d?.left ?? 0) * 0.6 },
+        { amount: d?.right ?? 0, px: -W / 2 - 0.005, py: 0.66, pz: 0.15,
+          ry: -Math.PI / 2, rx: 0,
+          sx: 0.55 + (d?.right ?? 0) * 0.7, sy: 0.6 + (d?.right ?? 0) * 0.5,
+          sz: 0.7 + (d?.right ?? 0) * 0.6 },
+        { amount: (d?.front ?? 0) > 0.3 ? (d?.front ?? 0) : 0, px: 0,
+          py: (spec.suv ? 1.06 : 0.92) + (d?.front ?? 0) * 0.3,
+          pz: L / 2 - 0.92, ry: 0, rx: -0.18 - (d?.front ?? 0) * 0.8,
+          sx: 0.92, sy: 0.16, sz: 1.7 },
+      ];
+      let hurt = false;
+      parts.forEach((part, k) => {
+        if (part.amount <= 0.04) {
+          entry.damage?.setMatrixAt(entry.slot * 5 + k, hiddenMatrix);
+          return;
+        }
+        hurt = true;
+        local.compose(
+          new THREE.Vector3(part.px, part.py, part.pz),
+          new THREE.Quaternion().setFromEuler(new THREE.Euler(part.rx, part.ry, 0, "YXZ")),
+          new THREE.Vector3(part.sx, part.sy, part.sz),
+        );
+        entry.damage?.setMatrixAt(entry.slot * 5 + k,
+          new THREE.Matrix4().multiplyMatrices(matrix, local));
+      });
+      const record = damageMeshes.find((m) => m.mesh === entry.damage);
+      if (record) {
+        if (hurt) record.hurt.add(entry.slot);
+        else record.hurt.delete(entry.slot);
       }
     }
-    entry.blob?.setMatrixAt(entry.slot, matrix);
+    if (d) {
+      entry.body.setColorAt(entry.slot, entry.color.clone().multiplyScalar(1 - d.total * 0.28));
+      const craze = 1 + d.total * 1.5;
+      entry.glass.setColorAt(entry.slot, new THREE.Color(craze, craze * 1.05, craze * 1.12));
+      if (entry.body.instanceColor) entry.body.instanceColor.needsUpdate = true;
+      if (entry.glass.instanceColor) entry.glass.instanceColor.needsUpdate = true;
+    }
   };
   spots.forEach((s, i) => setCar(i, s.x, s.z, s.rot, { y: s.y ?? 0 }));
   return {
@@ -3390,13 +3748,27 @@ function buildCars(spots: CarSpot[], castShadow: boolean, moving = false): {
       const entry = slots.get(index);
       if (!entry) return;
       entry.color = color.clone();
-      entry.meshes[0]?.setColorAt(entry.slot, entry.color);
-      entry.meshes[9]?.setColorAt(entry.slot, entry.color.clone().multiplyScalar(0.82));
-      for (const mi of [0, 9]) {
-        if (entry.meshes[mi]?.instanceColor) entry.meshes[mi].instanceColor.needsUpdate = true;
+      entry.body.setColorAt(entry.slot, entry.color);
+      if (entry.body.instanceColor) entry.body.instanceColor.needsUpdate = true;
+      if (entry.damage) {
+        entry.damage.setColorAt(entry.slot * 5 + 4,
+          entry.color.clone().multiplyScalar(0.82));
+        if (entry.damage.instanceColor) {
+          entry.damage.instanceColor.needsUpdate = true;
+        }
       }
     },
-    commit: () => all.forEach((m) => (m.instanceMatrix.needsUpdate = true)),
+    commit: () => {
+      all.forEach((m) => (m.instanceMatrix.needsUpdate = true));
+      // Nobody hurt, no damage draw; daylight, no halo draw.
+      for (const record of damageMeshes) {
+        record.mesh.visible = record.hurt.size > 0;
+      }
+      const halo = lampGlow(carLampState.glow, true).halo * carLampState.amp;
+      for (const mesh of glowMeshes) mesh.visible = halo > 0.01;
+    },
+    archetypeCounts,
+    meshCount: all.length,
   };
 }
 
@@ -3404,271 +3776,37 @@ function buildCars(spots: CarSpot[], castShadow: boolean, moving = false): {
 // The player
 // ---------------------------------------------------------------------------
 
+/** The player is the near character at full budget: one sculpted
+ * skinned body, hair and modeled face detail (three draw calls), the
+ * same bones the pose code has always rotated, held items still on
+ * the right elbow. Outfit changes repaint palette slots, not a
+ * traverse of materials. */
 function buildPlayer() {
-  const root = new THREE.Group();
-  const mat = (color: number, roughness = 0.8) =>
-    new THREE.MeshStandardMaterial({ color, roughness, metalness: 0, map: detailTexture() });
-  // Painted cloth, the Shenmue lesson: folds, seams, twill and strands
-  // carry the character, not polygon count.
-  const textured = (color: number, kind: "jacket" | "denim" | "hair" | "knit", roughness = 0.82) => {
-    const t = clothingTexture(kind);
-    // Folds the light can feel, not just folds painted on
-    return new THREE.MeshStandardMaterial({ color, roughness, map: t, bumpMap: t, bumpScale: kind === "hair" ? 0.03 : 0.045 });
-  };
-  const jacket = textured(0x2f6db3, "jacket", 0.8);
-  const jeans = textured(0x46536e, "denim", 0.88);
-  const skin = new THREE.MeshStandardMaterial({ color: 0xc98d64, roughness: 0.68, map: skinTexture() });
-  const hair = textured(0x3a2c22, "hair", 0.84);
-  const shoe = mat(0xd63a4e, 0.7);
-  jacket.userData.outfit = "jacket"; jeans.userData.outfit = "jeans"; shoe.userData.outfit = "shoe";
-  const jacketAccent = mat(0x24507f, 0.72);
-  jacketAccent.userData.outfit = "jacket"; jacketAccent.userData.outfitAccent = true;
-
-  const hips = new THREE.Group();
-  hips.position.y = 0.96;
-  root.add(hips);
-
-  const pelvis = new THREE.Mesh(pelvisGeometry(), jeans);
-  hips.add(pelvis);
-
-  const torso = new THREE.Group();
-  torso.position.y = 0.06;
-  hips.add(torso);
-  // The lofted body everyone in the city now wears: hem, waist, chest,
-  // shoulder line, slope to the neck (characterModel.ts)
-  const chest = new THREE.Mesh(torsoGeometry(), jacket);
-  chest.position.y = -0.04;
-  torso.add(chest);
-  // Only the small opening above the zipper is shirt. The old full-length
-  // white capsule sat proud of the jacket and read as a pale oval glued
-  // to the chest in every front view.
-  const shirt = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.1, 6, 12),
-    new THREE.MeshStandardMaterial({ color: 0xd9d5cc, roughness: 0.9, map: clothingTexture("knit") }));
-  shirt.position.set(0, 0.5, 0.119);
-  shirt.scale.set(0.78, 1, 0.34);
-  shirt.rotation.x = -0.12;
-  torso.add(shirt);
-  for (const side of [-1, 1]) {
-    const lapel = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.19, 0.018), jacketAccent);
-    lapel.position.set(side * 0.055, 0.5, 0.139);
-    lapel.rotation.set(-0.1, side * 0.18, side * -0.22);
-    torso.add(lapel);
-  }
-  const pack = new THREE.Mesh(backpackGeometry(), textured(0x374151, "knit", 0.86));
-  pack.position.set(0, 0.28, -0.205);
-  torso.add(pack);
-  // Collar, zipper, backpack straps and pocket — clothing, not a capsule
-  // in jacket colour.
-  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.096, 0.027, 8, 18), jacketAccent);
-  collar.position.y = 0.62;
-  collar.rotation.x = Math.PI / 2 - 0.18;
-  collar.scale.set(1, 0.82, 1);
-  torso.add(collar);
-  const zipper = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.37, 0.016), mat(0x1d2c3d, 0.45));
-  zipper.position.set(0, 0.245, 0.142);
-  torso.add(zipper);
-  for (const x of [-0.105, 0.105]) {
-    const strap = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.45, 0.02), mat(0x272e3a, 0.88));
-    strap.position.set(x, 0.36, 0.138);
-    strap.rotation.z = x < 0 ? -0.08 : 0.08;
-    torso.add(strap);
-  }
-  const packPocket = new THREE.Mesh(backpackGeometry(14), mat(0x2b3442, 0.82));
-  packPocket.position.set(0, 0.18, -0.3);
-  packPocket.scale.set(0.66, 0.58, 0.42);
-  torso.add(packPocket);
-  const hem = new THREE.Mesh(new THREE.CylinderGeometry(0.188, 0.198, 0.085, 18), jacketAccent);
-  hem.position.y = -0.015;
-  hem.scale.set(0.99, 1, 0.68);
-  torso.add(hem);
-  // Shoulders under the jacket, slanted pockets, chest pocket, strap
-  // buckles and a pack handle: seams are what stop clothing reading as
-  // painted-on at conversational distance.
-  for (const x of [-0.175, 0.175]) {
-    // A sloping deltoid from neck to sleeve, never a shoulder knob.
-    const shoulder = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.105, 6, 14), jacket);
-    shoulder.position.set(Math.sign(x) * 0.19, 0.535, 0);
-    shoulder.rotation.z = Math.sign(x) * 1.08;
-    shoulder.scale.set(1, 1, 0.84);
-    torso.add(shoulder);
-    const pocket = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.028, 0.02), jacketAccent);
-    pocket.position.set(x * 0.62, 0.12, 0.148);
-    pocket.rotation.z = x < 0 ? -0.2 : 0.2;
-    torso.add(pocket);
-    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.052, 0.016), mat(0x141a24, 0.5));
-    buckle.position.set(x * 0.62, 0.24, 0.15);
-    torso.add(buckle);
-  }
-  const chestPocket = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.1, 0.018), jacketAccent);
-  chestPocket.position.set(-0.115, 0.42, 0.14);
-  torso.add(chestPocket);
-  const packHandle = new THREE.Mesh(new THREE.TorusGeometry(0.055, 0.014, 8, 16), mat(0x222936, 0.8));
-  packHandle.position.set(0, 0.6, -0.19);
-  torso.add(packHandle);
-  const packZip = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.34, 0.014), mat(0x171d28, 0.55));
-  packZip.position.set(0, 0.36, -0.312);
-  torso.add(packZip);
-  const packStripe = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.025, 0.012), mat(0x9aa5b1, 0.5));
-  packStripe.position.set(0, 0.07, -0.3);
-  torso.add(packStripe);
-  for (const side of [-1, 1]) {
-    const bottlePocket = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.09, 5, 9), mat(0x2b3442, 0.85));
-    bottlePocket.position.set(side * 0.175, 0.18, -0.19);
-    bottlePocket.scale.set(0.65, 1, 0.9);
-    torso.add(bottlePocket);
-  }
-  const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.166, 0.172, 0.05, 18), mat(0x222936, 0.72));
-  belt.position.y = 0.115;
-  belt.scale.set(1.0, 1, 0.66);
-  hips.add(belt);
-
-  const head = new THREE.Group();
-  head.position.y = 0.68;
-  head.scale.setScalar(0.9); // seven heads tall, not six
-  torso.add(head);
-  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.135, 24, 18), skin);
-  skull.position.y = 0.1;
-  skull.scale.set(0.92, 1.08, 0.98);
-  head.add(skull);
-  const jaw = new THREE.Mesh(new THREE.SphereGeometry(0.1, 20, 14), skin);
-  jaw.position.set(0, 0.012, 0.02);
-  jaw.scale.set(0.9, 0.92, 0.9);
-  head.add(jaw);
-  const hairCap = new THREE.Mesh(
-    new THREE.SphereGeometry(0.142, 24, 18, 0, Math.PI * 2, 0, Math.PI * 0.5),
-    hair,
-  );
-  hairCap.position.set(0, 0.115, -0.012);
-  hairCap.scale.set(0.95, 1.05, 1);
-  hairCap.rotation.x = -0.18; // front rim up, back rim down: eyes and one head
-  head.add(hairCap);
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.062, 0.13, 12), skin);
-  neck.position.y = -0.015;
-  head.add(neck);
-  const face = new THREE.Mesh(
-    // The skull front is 0.132 m from its centre; the old 0.122 m face
-    // cylinder was inside it except for a sliver at the nose, which is
-    // why a detailed face texture still photographed as a blank head.
-    new THREE.CylinderGeometry(0.135, 0.122, 0.195, 18, 1, true, -0.78, 1.56),
-    new THREE.MeshStandardMaterial({ map: faceTexture(3), transparent: true, depthWrite: false, roughness: 0.66 }),
-  );
-  face.position.set(0, 0.084, 0.008);
-  head.add(face);
-  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.013, 10, 8), skin);
-  nose.position.set(0, 0.068, 0.14);
-  nose.scale.set(0.85, 1.35, 0.8);
-  head.add(nose);
-  for (const x of [-0.126, 0.126]) {
-    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8), skin);
-    ear.position.set(x, 0.09, 0);
-    ear.scale.set(0.45, 1, 0.72);
-    head.add(ear);
-  }
-  // A swept fringe and side hair, so the silhouette is a haircut
-  const fringe = new THREE.Mesh(new THREE.SphereGeometry(0.12, 18, 12), hair);
-  fringe.position.set(0.018, 0.225, 0.03);
-  fringe.scale.set(0.95, 0.3, 0.62);
-  fringe.rotation.z = -0.1;
-  head.add(fringe);
-  for (const [x, y, z, rz] of [[-0.07, 0.205, 0.075, 0.35], [0.005, 0.225, 0.085, -0.08], [0.075, 0.2, 0.068, -0.42]] as [number, number, number, number][]) {
-    const sweep = new THREE.Mesh(new THREE.CapsuleGeometry(0.026, 0.075, 5, 9), hair);
-    sweep.position.set(x, y, z);
-    sweep.rotation.set(0.35, 0, Math.PI / 2 + rz);
-    sweep.scale.set(1, 1, 0.72);
-    head.add(sweep);
-  }
-  for (const x of [-0.122, 0.122]) {
-    const sideburn = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.07, 0.05), hair);
-    sideburn.position.set(x, 0.1, 0.02);
-    head.add(sideburn);
-  }
-  const backHair = new THREE.Mesh(napeGeometry(), hair);
-  backHair.position.set(0, 0.1, 0);
-  head.add(backHair);
-
-  const limb = (
-    parent: THREE.Group, x: number, y: number, upperLen: number, lowerLen: number,
-    upperR: number, lowerR: number, upperMat: THREE.Material, lowerMat: THREE.Material,
-  ) => {
-    const joint = new THREE.Group();
-    joint.position.set(x, y, 0);
-    parent.add(joint);
-    // Tapered, with a joint ball at each end: thighs are not shins and
-    // sleeves narrow at the wrist.
-    const segment = (len: number, r: number, material: THREE.Material) => {
-      const group = new THREE.Group();
-      group.add(new THREE.Mesh(limbGeometry(len, r, r * 0.72, { segments: 14 }), material));
-      return group;
-    };
-    joint.add(segment(upperLen, upperR, upperMat));
-    const mid = new THREE.Group();
-    mid.position.y = -upperLen;
-    joint.add(mid);
-    mid.add(segment(lowerLen, lowerR, lowerMat));
-    return { joint, mid };
-  };
-
-  const armL = limb(torso, -0.23, 0.52, 0.32, 0.3, 0.068, 0.052, jacket, jacket);
-  const armR = limb(torso, 0.23, 0.52, 0.32, 0.3, 0.068, 0.052, jacket, jacket);
-  // A downward left arm rolls negative around z to move away from the
-  // torso; the old signs tucked both hands into the body.
-  armL.joint.rotation.z = -0.13;
-  armR.joint.rotation.z = 0.13;
-  armL.mid.rotation.x = -0.2;
-  armR.mid.rotation.x = -0.2;
-  for (const arm of [armL, armR]) {
-    const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.066, 0.07, 12), jacketAccent);
-    cuff.position.y = -0.25;
-    arm.mid.add(cuff);
-    // A palm, fingers together and a thumb — not a mitten ball.
-    const palm = new THREE.Mesh(new THREE.SphereGeometry(0.047, 14, 10), skin);
-    palm.position.y = -0.335;
-    palm.scale.set(0.84, 1.25, 0.5);
-    arm.mid.add(palm);
-    for (let i = 0; i < 4; i++) {
-      const finger = new THREE.Mesh(new THREE.CapsuleGeometry(0.0095, 0.052 - Math.abs(i - 1.5) * 0.008, 4, 7), skin);
-      finger.position.set(-0.027 + i * 0.018, -0.412 + Math.abs(i - 1.5) * 0.004, 0.006);
-      finger.rotation.x = 0.1;
-      arm.mid.add(finger);
-    }
-    const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.016, 0.045, 5, 8), skin);
-    thumb.position.set(arm === armL ? 0.042 : -0.042, -0.36, 0.02);
-    thumb.rotation.z = arm === armL ? -0.5 : 0.5;
-    arm.mid.add(thumb);
-  }
-  const legL = limb(hips, -0.132, -0.04, 0.44, 0.42, 0.094, 0.068, jeans, jeans);
-  const legR = limb(hips, 0.132, -0.04, 0.44, 0.42, 0.094, 0.068, jeans, jeans);
-  for (const leg of [legL, legR]) {
-    const foot = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.12, 6, 10), shoe);
-    foot.rotation.x = Math.PI / 2;
-    foot.position.set(0, -0.45, 0.05);
-    foot.scale.set(0.9, 1, 0.7);
-    leg.mid.add(foot);
-    const sole = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.17, 5, 12), mat(0xe6e0d4, 0.78));
-    sole.rotation.x = Math.PI / 2;
-    sole.scale.set(1.02, 1, 0.34);
-    sole.position.set(0, -0.49, 0.055);
-    leg.mid.add(sole);
-    const toe = new THREE.Mesh(new THREE.SphereGeometry(0.056, 12, 8), mat(0xf0ece2, 0.65));
-    toe.position.set(0, -0.465, 0.17);
-    toe.scale.set(0.9, 0.48, 0.72);
-    leg.mid.add(toe);
-    const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.062, 0.07, 14), mat(0x3d4a63, 0.85));
-    cuff.position.y = -0.39;
-    leg.mid.add(cuff);
-    for (let i = 0; i < 3; i++) {
-      const lace = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.012, 0.02), mat(0xf0ece2, 0.7));
-      lace.position.set(0, -0.408 - i * 0.006, 0.055 + i * 0.04);
-      leg.mid.add(lace);
-    }
-  }
-  // Deliberately no shadow-map casting: the map is static between refreshes,
-  // which is exactly how a character's shadow used to get left on the ground
-  // after a jump. The contact shadow in the game loop follows every frame.
-  root.traverse((o) => {
-    if (o instanceof THREE.Mesh) o.castShadow = false;
+  const character = createSkinnedCharacter(characterAtlasTexture());
+  const colors = characterPaletteColors({
+    coat: "#2f6db3", coatDark: "#24507f", shirt: "#d9d5cc", pants: "#46536e",
+    skin: "#c98d64", hair: "#3a2c22", shoes: "#d63a4e", accent: "#24507f",
+    bag: "#374151", forearm: "#2f6db3", shin: "#46536e", sole: "#e6e0d4",
+    dark: "#1d2c3d", lip: "#8a4a42", eyeWhite: "#f2ede6", iris: "#4a3220",
   });
-  return { root, hips, torso, head, armL, armR, legL, legR };
+  character.palette.setPalette(colors);
+  character.setVariant({
+    hairStyle: 0, bag: 1, coatLong: false, scarf: false,
+    bareArms: false, shorts: false, presentation: "man", faceStyle: 0,
+  });
+  const { bones } = character;
+  return {
+    root: character.group,
+    character,
+    colors,
+    hips: bones.hips,
+    torso: bones.torso,
+    head: bones.head,
+    armL: { joint: bones.armL, mid: bones.elbowL },
+    armR: { joint: bones.armR, mid: bones.elbowR },
+    legL: { joint: bones.legL, mid: bones.kneeL },
+    legR: { joint: bones.legR, mid: bones.kneeR },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -3909,10 +4047,74 @@ export interface GameHandle {
     damageTraffic: (slot: number, amount: number) => boolean;
     probe: (x: number, z: number, y?: number) => Record<string, unknown>;
     resetCarToRoad: () => boolean;
+    /** Phase 0 benchmark hooks (bench.ts / BenchPanel.tsx). Inert unless
+     * the game was created with options.bench (?bench=1): every mutating
+     * hook refuses, frame sampling never records, and no visual state
+     * changes. Experiments here are how the polish diagnosis gets
+     * confirmed by measurement before any phase ships a look. */
+    bench: {
+      enabled: boolean;
+      /** Raw frame intervals (ms) since the last reset, oldest first. */
+      frameSamples: () => number[];
+      resetFrameSamples: () => void;
+      /** renderer.info plus the budgets in force on this device. */
+      snapshot: () => Record<string, unknown>;
+      /** Byte-level texture/geometry estimate from the live scene graph:
+       * every distinct texture a material references, sized with
+       * mipmaps, and every distinct geometry's attribute bytes. */
+      memoryEstimate: () => Record<string, unknown>;
+      /** Render once and return the canvas as a PNG data URL, same task,
+       * so no preserveDrawingBuffer tax is paid by ordinary play. */
+      capturePng: () => string | null;
+      /** Bench-only rain: the live game has no rain switch, and the
+       * rainy-night bookmark must not wait for real weather. */
+      setRain: (on: boolean) => boolean;
+      /** Diagnosis experiment: force scene.environment on (at the
+       * given intensity) or off, or null to restore the shipped
+       * look — desktop gloss on at low intensity, compact off.
+       * Bench only. */
+      envExperiment: (on: boolean | null, intensity?: number) => boolean;
+      /** Phase C experiment: force the CSS vignette/grade layer on
+       * or off, or null for the shipped rule (on wherever the
+       * desktop lens is not grading). Bench only, so the owner can
+       * A/B its compositor cost on the baseline iPad. */
+      gradeExperiment: (on: boolean | null) => boolean;
+      /** Phase C experiment: jump straight to the earned-resolution
+       * ceiling (true) or back to the start ratio (false), or null
+       * for the shipped rule (earn by sustained headroom; in a bench
+       * session earning waits, so bookmark rows stay comparable).
+       * Bench only. */
+      resolutionExperiment: (on: boolean | null) => boolean;
+      /** Phase E experiment: zero the water/wind/lamp-glow amplitude
+       * (true) or restore the shipped look (false/null), for the
+       * traffic-closeup / battery-water / central-park A/B. Bench
+       * only. */
+      phaseEExperiment: (off: boolean | null) => boolean;
+      /** Phase F experiment: lift the held-bytes ceiling (true) or
+       * restore it (false/null), so a bookmark row can price the
+       * unguarded city against the shipped ceiling. Bench only. */
+      phaseFExperiment: (off: boolean | null) => boolean;
+      /** Phase G experiment: install tiles solid and light
+       * interiors with the flat shipped pair (true), or restore
+       * the tile fade and room temperatures (false/null). Bench
+       * only. */
+      phaseGExperiment: (off: boolean | null) => boolean;
+      /** Time N renders of the current scene with gl.finish, optionally
+       * without the lens, sky or fog — the cost deltas Phase 0 records.
+       * Submission time alone would flatter a GPU-bound phone. */
+      timeRender: (options?: { frames?: number; lens?: boolean; sky?: boolean; fog?: boolean }) =>
+        { frames: number; totalMs: number; perFrameMs: number } | null;
+      /** Capability-probe signals this device can honestly report. */
+      probeSignals: () => Record<string, unknown>;
+    };
   };
 }
 
 export interface GameOptions {
+  /** Phase 0 benchmark session (?bench=1): frame sampling and the
+   * debug.bench experiments. Off — the ordinary game — records nothing
+   * and refuses every bench mutation. */
+  bench?: boolean;
   /** Fetch one tile of the city by grid coordinate, null outside the region. */
   fetchTile?: (tx: number, tz: number, fresh?: boolean) => Promise<WorldData | null>;
   /** The open-data public record of the building at a game position. */
@@ -4011,6 +4213,7 @@ interface CarBodyBase {
   y: number;
   vx: number; vz: number; angVel: number;
   mass: number; suv: boolean; taxi: boolean;
+  archetype?: CarArchetype;
   damage: Damage;
   pitch: number; roll: number; pitchV: number; rollV: number;
   smokeT: number;
@@ -4183,6 +4386,10 @@ interface TileRuntime {
   ownedMats: THREE.Material[];
   lampGlow: THREE.Points | null;
   lampPools: THREE.InstancedMesh | null;
+  /** Phase B pooled local light: merged spill decals + glow points,
+   * visible with the lamps. Never a dynamic light. */
+  spill: THREE.Mesh | null;
+  spillGlow: THREE.Points | null;
   steam: { sprite: THREE.Sprite; x: number; z: number; phase: number }[];
   /** The 20 m cells actually drawn as land, and the mapped dry areas
    * (parks, sand, courts) — together with the streets, exactly what a
@@ -4261,11 +4468,13 @@ function propGeometries(desktopGloss: boolean) {
   const leafCluster = (batch: GeoBatch, x: number, y: number, z: number, r: number,
     color: THREE.Color, squash = 0.86, detail = 1) => {
     const seed = clusterSeed += 7;
-    // On a desktop the leaf cards are the canopy and this is only the
-    // dark heart behind their gaps — shrunken and darkened so no
-    // faceted poly ever reaches the silhouette. A phone's sparse cards
-    // still need the full cluster, and keep it exactly.
+    // The leaf cards are the canopy and this is only the dark heart
+    // behind their gaps — shrunken and darkened so no faceted poly
+    // ever reaches the silhouette. Desktop shrinks hardest; compact
+    // (Phase E, six cards a cluster) shrinks to 0.84 and darkens, so
+    // the cards draw the crown edge on a phone too.
     if (desktopGloss) { r *= 0.62; color = color.clone().multiplyScalar(0.46); }
+    else { r *= 0.84; color = color.clone().multiplyScalar(0.72); }
     const geo = roughen(new THREE.IcosahedronGeometry(r, detail), 0.24, seed);
     geo.scale(1, squash, 1);
     geo.translate(x, y, z);
@@ -4279,7 +4488,11 @@ function propGeometries(desktopGloss: boolean) {
   const lamp = new GeoBatch();
   lamp.cyl(0, 3.8, 0, 0.1, 7.6, C(0x2e3138), 8, 0.055);
   lamp.cyl(0, 0.3, 0, 0.19, 0.6, C(0x2e3138), 8);
+  lamp.cyl(0, 0.68, 0, 0.14, 0.16, C(0x24262b), 8); // collar
+  lamp.box(0, 0.42, 0.17, 0.2, 0.34, 0.04, C(0x1d1f23)); // access panel
+  lamp.cyl(0, 7.68, 0, 0.07, 0.22, C(0x2e3138), 7); // finial post
   lamp.rod([0, 7.5, 0], [0, 7.82, 2.5], 0.045, C(0x2e3138));
+  lamp.rod([0, 6.9, 0.05], [0, 7.72, 1.7], 0.024, C(0x2e3138)); // brace
   const lampHead = new THREE.BoxGeometry(0.32, 0.14, 0.95);
   lampHead.translate(0, 7.78, 2.45);
 
@@ -4306,7 +4519,13 @@ function propGeometries(desktopGloss: boolean) {
   hydrant.cyl(0, 0.3, 0, 0.15, 0.6, C(0xb9bcc0), 10);
   hydrant.cyl(0, 0.66, 0, 0.11, 0.16, C(0xc22e2e), 10);
   hydrant.sphere(0, 0.78, 0, 0.1, C(0xc22e2e), 0.8);
+  hydrant.cyl(0, 0.88, 0, 0.045, 0.07, C(0x8f959e), 6); // top nut
   hydrant.rod([-0.2, 0.48, 0], [0.2, 0.48, 0], 0.07, C(0x9aa0a8));
+  for (const sx of [-1, 1]) {
+    hydrant.rod([sx * 0.18, 0.48, 0], [sx * 0.24, 0.48, 0], 0.085, C(0xc22e2e)); // side cap
+    hydrant.rod([sx * 0.22, 0.44, 0.03], [sx * 0.1, 0.3, 0.1], 0.012, C(0x555a61)); // chain
+  }
+  hydrant.rod([0, 0.48, 0.14], [0, 0.48, 0.22], 0.09, C(0xc22e2e)); // front cap
   hydrant.cyl(0, 0.05, 0, 0.2, 0.1, C(0x3d4149), 10);
 
   const tree = new GeoBatch();
@@ -4358,8 +4577,20 @@ function propGeometries(desktopGloss: boolean) {
     busStop.cyl(x, 1.35, z, 0.05, 2.7, iron, 7);
   }
   busStop.box(0, 2.78, 0, 1.9, 0.1, 5.0, C(0x2c3038));
+  busStop.box(0.92, 2.7, 0, 0.08, 0.22, 5.0, C(0x1d1f23)); // roof fascia
   busStop.box(-0.78, 1.45, 0, 0.05, 2.2, 4.6, C(0x39434e));
-  busStop.box(-0.45, 0.55, 0, 0.45, 0.09, 4.2, C(0x3d4149));
+  for (const mz of [-1.53, 0, 1.53]) {
+    busStop.box(-0.78, 1.45, mz, 0.07, 2.2, 0.07, C(0x24262b)); // mullions
+  }
+  busStop.box(-0.78, 2.52, 0, 0.07, 0.08, 4.6, C(0x24262b));
+  busStop.box(-0.78, 0.38, 0, 0.07, 0.08, 4.6, C(0x24262b));
+  for (const bx of [-0.6, -0.45, -0.3]) {
+    busStop.box(bx, 0.55, 0, 0.11, 0.06, 4.2, C(0x3d4149)); // bench slats
+  }
+  for (const bz of [-1.9, 0, 1.9]) {
+    busStop.box(-0.45, 0.27, bz, 0.4, 0.5, 0.07, C(0x24262b)); // bench legs
+  }
+  busStop.box(-0.72, 1.5, 1.4, 0.04, 1.62, 1.17, C(0x1d1f23)); // ad frame
   busStop.cyl(0.6, 1.6, 3.1, 0.045, 3.2, iron, 7);
   busGlow.box(0.6, 3.0, 3.1, 0.06, 0.7, 0.55, C(0x1d4ed8));
   busGlow.box(-0.72, 1.5, 1.4, 0.06, 1.5, 1.05, C(0xd8c9a8));
@@ -4386,7 +4617,12 @@ function propGeometries(desktopGloss: boolean) {
   const sign = new GeoBatch();
   const signGlow = new GeoBatch();
   sign.cyl(0, 1.7, 0, 0.04, 3.4, C(0x555a61), 7);
+  sign.cyl(0, 0.16, 0, 0.09, 0.32, C(0x3d4149), 7); // base collar
+  sign.box(0.22, 2.35, -0.025, 0.46, 0.62, 0.02, C(0x8f959e)); // back plate
   sign.box(0.22, 2.35, 0, 0.42, 0.58, 0.03, C(0xe8e4da));
+  for (const [bx, by] of [[0.08, 2.58], [0.36, 2.58], [0.08, 2.12], [0.36, 2.12]] as [number, number][]) {
+    sign.sphere(bx, by, 0.025, 0.018, C(0x555a61), 0.6); // bolts
+  }
   signGlow.box(0.22, 2.5, 0.02, 0.3, 0.12, 0.015, C(0xc22e2e));
 
   // The shared traffic cone, not a steam-vent barrel of its own
@@ -4447,7 +4683,7 @@ function propGeometries(desktopGloss: boolean) {
     core.scale(1, PINE_CORE_SQUASH, 1);
     core.translate(x, y, z);
     parkPine.add(core, C(pineTones[tierIndex] ?? 0x243d26)
-      .multiplyScalar(desktopGloss ? 0.62 : 1), undefined, (vx, vy, vz) => {
+      .multiplyScalar(desktopGloss ? 0.62 : 0.8), undefined, (vx, vy, vz) => {
       const up = Math.max(-1, Math.min(1, (vy - y) / Math.max(0.15, r * PINE_CORE_SQUASH)));
       const n = Math.sin(vx * 23.7 + vy * 15.1 + vz * 19.3 + tierIndex * 7) * 0.5
         + Math.sin(vx * 51.3 - vz * 37.7 + tierIndex * 13) * 0.5;
@@ -4521,6 +4757,9 @@ export function createGame(
   // store is about 10 MB of 4x samples even counted naively, less on a
   // tile-based iPhone GPU, against 12-17 MB for one dense tile's shopfront
   // atlas. Tiles and peaks are the memory bill; edges are not.
+  // Phase A height fog replaces three.js's fog chunks, so it installs
+  // before the renderer compiles its first program (skyDome.ts).
+  installHeightFog();
   // Budget Android (Moto G Play) refused the high-performance MSAA
   // context outright and the game never started. Fall back to a plain
   // context before giving up: a jagged city beats an error card.
@@ -4535,6 +4774,12 @@ export function createGame(
     }
   })();
   const gl = renderer.getContext();
+  // Phase C's AA decision, recorded honestly: the canvas MSAA above
+  // is the anti-aliasing on every tier (an FXAA/SMAA pass would be
+  // the full-screen pass the lean decision forbids). A device that
+  // refused the MSAA context reports false here and in the bench
+  // snapshot, so its edges are a known quantity, not a surprise.
+  const antialiasActual = gl.getContextAttributes()?.antialias ?? false;
   const debugInfo = gl.getExtension("WEBGL_debug_renderer_info");
   const gpuName = debugInfo ? String(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL)) : "";
   const lowPower = /swiftshader|llvmpipe|software|basic render/i.test(gpuName);
@@ -4555,6 +4800,55 @@ export function createGame(
   let MAX_TILES = phone || lowPower ? 4 : coarse ? 7 : 9;
   /** Session responsiveness, measured not asserted (see HudUpdate.perf). */
   const perf = { worstFrameMs: 0, worstBuildStepMs: 0, quality: 0, seamQueries: 0, seamTilesScanned: 0, heapMB: 0 };
+  /** Phase 0 bench session: a preallocated ring of frame intervals and
+   * the experiment switches. Allocated only under ?bench=1, so an
+   * ordinary session pays one boolean check per frame and nothing else. */
+  const benchMode = options.bench === true;
+  const benchFrames = benchMode ? new Float32Array(1800) : null;
+  let benchFrameHead = 0;
+  let benchFrameCount = 0;
+  let benchRain = false;
+  /** The device remembers being squeezed: a context loss or a heap-
+   * pressure budget cut leaves a timestamp, and Phase F wires it to
+   * budgets — a fresh stamp starts the next session lean-reduced
+   * (phaseF.ts memoryPlan), two clean weeks expire it. The stamp
+   * alone could never catch the iOS memory kill, because the kill
+   * is what prevented it: sessionStorage survives a same-tab reload
+   * and dies with the tab, so a session start with no clean exit
+   * after it (pagehide/dispose write one; a refresh therefore never
+   * counts) means the previous session died, and this one comes
+   * back lighter. Bench sessions neither read nor write any of it:
+   * an audit reload must not poison the owner's next play. */
+  const noteMemoryPressure = () => {
+    try { localStorage.setItem("rwnyc-memory-pressure", String(Date.now())); } catch { /* best effort */ }
+  };
+  const storedMs = (store: Storage, key: string): number | null => {
+    try {
+      const raw = store.getItem(key);
+      const ms = raw == null ? NaN : Number(raw);
+      return Number.isFinite(ms) && ms > 0 ? ms : null;
+    } catch { return null; }
+  };
+  const diedLastSession = !benchMode && previousSessionDied({
+    sessionStartMs: storedMs(sessionStorage, "rwnyc-session-start"),
+    cleanExitMs: storedMs(localStorage, "rwnyc-clean-exit"),
+    nowMs: Date.now(),
+  });
+  if (diedLastSession) noteMemoryPressure();
+  const pressureStamped = !benchMode && pressureStampFresh(
+    storedMs(localStorage, "rwnyc-memory-pressure"), Date.now());
+  const noteCleanExit = () => {
+    try { localStorage.setItem("rwnyc-clean-exit", String(Date.now())); } catch { /* best effort */ }
+  };
+  let sessionHeartbeat: number | null = null;
+  if (!benchMode) {
+    const beat = () => {
+      try { sessionStorage.setItem("rwnyc-session-start", String(Date.now())); } catch { /* best effort */ }
+    };
+    beat();
+    sessionHeartbeat = window.setInterval(beat, 30_000);
+    window.addEventListener("pagehide", noteCleanExit);
+  }
   /** One generator step, timed: the indivisible unit a frame can be
    * blocked by, so its worst case is the number that matters. */
   const stepGen = (gen: Generator<void, TileRuntime, void>) => {
@@ -4581,11 +4875,38 @@ export function createGame(
   // framebuffer never becomes the memory bill that reloads the page.
   if (phone || coarse) {
     const area = Math.max(1, (container.clientWidth || 1) * (container.clientHeight || 1));
-    pixelRatio = Math.min(pixelRatio, Math.max(0.7, Math.sqrt(1_050_000 / area)));
+    pixelRatio = Math.min(pixelRatio, Math.max(0.7,
+      Math.sqrt(COMPACT_BACKING_PIXEL_CEILING / area)));
   }
   /** Where the quality governor climbs back to when frames recover. A
    * context loss lowers it for good; ordinary slowness must not. */
   let pixelRatioHome = pixelRatio;
+  // Phase C earned dynamic resolution (leanGrade.ts): compact starts
+  // exactly where the mobile gate was passed — pixelRatioStart — and
+  // only sustained measured headroom earns steps toward
+  // pixelRatioCeiling, inside the same backing-store ceiling. A
+  // lean-reduced device (memory-pressure history, budget signals)
+  // never earns; desktop and software ratios are untouched.
+  const pixelRatioStart = pixelRatio;
+  const leanReduced = phone && leanReducedSignals({
+    deviceMemoryGB: (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? null,
+    hardwareConcurrency: navigator.hardwareConcurrency ?? null,
+    reloadedUnderPressure: pressureStamped || diedLastSession,
+  });
+  const earnedEligible = earnedResolutionEligible({ phone, lowPower, leanReduced });
+  let pixelRatioCeiling = earnedPixelRatioCeiling({
+    start: pixelRatioStart,
+    area: Math.max(1, (container.clientWidth || 1) * (container.clientHeight || 1)),
+    devicePixelRatio: window.devicePixelRatio || 1,
+    eligible: earnedEligible,
+  });
+  let earnedSteps = 0;
+  let earnedRevoked = false;
+  let earnTimer = 0;
+  /** Bench-only overrides for the Phase C A/B experiments; null is
+   * the shipped rule. Declared with the budgets they bend. */
+  let benchGradeOverride: boolean | null = null;
+  let benchResolutionOverride: boolean | null = null;
   renderer.setPixelRatio(pixelRatio);
   renderer.shadowMap.enabled = !lowPower;
   renderer.shadowMap.type = phone || lowPower ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
@@ -4604,50 +4925,108 @@ export function createGame(
    * software renderers keep every budget the mobile gate was passed
    * with — gloss degrades, the gate does not move. */
   const desktopGloss = polishEligible({ phone, coarse, lowPower });
+  /** Phase F memory plan (phaseF.ts): the tile cap, load radius,
+   * density budget and byte ceiling in force. Lean and desktop
+   * numbers are the shipped ones the gates passed with; a fresh
+   * pressure stamp or a died-last-session start is what finally
+   * gives lean-reduced lighter numbers to come back with. The
+   * byte ceiling is cut further by heap pressure and context loss
+   * during the session, floored at the lean-reduced ceiling. */
+  const plan = memoryPlan({ phone, coarse, lowPower, leanReduced, desktopGloss });
+  MAX_TILES = plan.maxTiles;
+  let byteCeilingMB = plan.heldCeilingMB;
+  /** Bench-only Phase F A/B: true lifts the byte ceiling so the
+   * held-bytes cost of the unguarded city can be measured. */
+  let benchByteCeilingOff = false;
+  /** Bench-only Phase G A/B: true installs tiles solid and lights
+   * every interior with the flat shipped pair, so the fade and
+   * the room temperatures can be measured against before. */
+  let benchPhaseGOff = false;
   const polish = desktopGloss ? createPolishPass(renderer) : null;
   renderer.domElement.addEventListener("contextmenu", (e) => e.preventDefault());
   // A GPU context loss must be a hiccup, not the end of the session:
   // allow the browser to restore it instead of killing the canvas.
   renderer.domElement.addEventListener("webglcontextlost", (e) => {
     e.preventDefault();
+    noteMemoryPressure();
     MAX_TILES = Math.max(4, MAX_TILES - 2);
-    LOAD_RADIUS = Math.max(300, LOAD_RADIUS - 80);
+    // The floor follows the tier: a lean-reduced 240 m radius must
+    // never be raised by the very loss that squeezed it.
+    LOAD_RADIUS = Math.max(phone || lowPower ? 200 : 300, LOAD_RADIUS - 80);
+    byteCeilingMB = cutByteCeiling(byteCeilingMB,
+      memoryPlan({ phone, coarse, lowPower, leanReduced: true, desktopGloss }).heldCeilingMB);
+    streamTimer = 1; // streamer evicts to the new ceilings next tick, before re-upload
     pixelRatio = Math.max(0.8, pixelRatio - 0.25);
     pixelRatioHome = pixelRatio; // a lost context is not climbed back from
+    earnedRevoked = true; // and earned pixels are not re-earned this session
+    earnTimer = 0;
     polish?.disable();
+  });
+  renderer.domElement.addEventListener("webglcontextrestored", () => {
+    // The PMREM target's contents did not survive the loss; the next
+    // frame rebuilds it from the current sky (applyAtmosphere's
+    // bucket no longer matches, so the schedule fires at once).
+    envBucket = "";
+    envPendingBucket = currentAtmosphere.bucket;
+    envPendingAt = 0;
+    // The lens is gone with the context; the lean grade layer takes
+    // over the vignette until the session ends.
+    refreshGradeOverlay();
   });
   renderer.domElement.addEventListener("gesturestart", (e) => e.preventDefault());
   container.appendChild(renderer.domElement);
 
-  // What glass, car paint and water reflect. One painted city horizon,
-  // turned into a reflection environment once; only the glossy materials
-  // sample it (see textures.ts), never the whole scene, so a budget phone
-  // pays for reflections on a windshield and not on every brick. A GPU
-  // that refuses it simply keeps the unreflected city.
-  try {
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const equirect = new THREE.CanvasTexture(cityEnvironmentCanvas());
-    equirect.mapping = THREE.EquirectangularReflectionMapping;
-    equirect.colorSpace = THREE.SRGBColorSpace;
-    setCityEnvironment(pmrem.fromEquirectangular(equirect).texture);
-    equirect.dispose();
-    pmrem.dispose();
-  } catch { setCityEnvironment(null); }
-
   const scene = new THREE.Scene();
   /** How much city is kept built around the player. The fog ends just past
    * it, so the edge of the built world is never the thing you see. */
-  let LOAD_RADIUS = lowPower ? 275 : phone ? 275 : coarse ? 460 : 540; // phone: a tile 300 m away is scenery, not ground
-  scene.fog = new THREE.Fog(0x353c60, 150, LOAD_RADIUS + 190);
+  let LOAD_RADIUS = plan.loadRadius; // phone: a tile 300 m away is scenery, not ground; lean-reduced returns at 240
+  // Phase A atmosphere (atmosphere.ts / skyDome.ts): one state from
+  // the sun and the weather drives the analytic sky, the exponential
+  // height fog, the exposure grade and the reflection environment.
+  // The fog object keeps near/far as clear/full anchors — streaming,
+  // flight and the governor keep their semantics — while the shader
+  // curve between them is height fog, not a linear ramp. The game
+  // opens at dusk; setMode applies the player's mode right after.
+  let currentAtmosphere: AtmosphereState = atmosphereState({
+    elevationDeg: 0, azimuthRad: (252 * Math.PI) / 180,
+    weather: "clear", loadRadius: LOAD_RADIUS,
+  });
+  scene.fog = new THREE.Fog(
+    currentAtmosphere.fogColor, currentAtmosphere.fogNear, currentAtmosphere.fogFar);
   // Near plane is a depth-precision budget: at 0.25 m, centimetre ground
   // stacks 150 m away fell inside one depth step and flickered as the
   // player walked. 0.55 m still lets the camera hug a wall.
   const camera = new THREE.PerspectiveCamera(58, 1, 0.55, 1500);
 
-  const sky = new THREE.Mesh(
-    new THREE.SphereGeometry(1100, 48, 28), // fine enough that UV steps never facet a cloud
-    new THREE.MeshBasicMaterial({ map: skyTexture("dusk"), side: THREE.BackSide, fog: false }),
-  );
+  // Phase C lean grade (leanGrade.ts): one CSS gradient layer over
+  // the canvas and under every HUD plate — vignette plus warm/cool
+  // wash, the perceptual wins the desktop lens composite gives
+  // gloss, at compositor prices and with no WebGL pass. It hides
+  // while the lens grades and returns when the governor drops the
+  // lens; the governor can kill it for the session if frames run
+  // slow, like any other luxury. Background rewrites ride
+  // applyAtmosphere, never the frame loop.
+  const gradeOverlay = document.createElement("div");
+  gradeOverlay.setAttribute("aria-hidden", "true");
+  gradeOverlay.style.cssText =
+    "position:absolute;inset:0;pointer-events:none;";
+  container.appendChild(gradeOverlay);
+  let gradeGovernorOff = false;
+  function refreshGradeOverlay(): void {
+    const wanted = leanGradeWanted({
+      lensEnabled: polish?.enabled ?? false,
+      governorOff: gradeGovernorOff,
+      benchOverride: benchGradeOverride,
+    });
+    gradeOverlay.style.display = wanted ? "block" : "none";
+    if (wanted) {
+      gradeOverlay.style.background =
+        leanGradeBackground(leanGradeFor(currentAtmosphere));
+    }
+  }
+
+  const skyDome = createSkyDome(phone || lowPower);
+  const sky = skyDome.mesh;
   scene.add(sky);
 
   const stars = (() => {
@@ -4674,6 +5053,77 @@ export function createGame(
     scene.add(points);
     return points;
   })();
+
+  // What glass, car paint and water reflect: a PMREM rebuilt from
+  // the current sky when the atmosphere bucket changes (a few times
+  // per in-game day, debounced past a slider drag, never per frame),
+  // in the same render target so every glossy material that already
+  // holds the texture sees the new sky. Only glossy materials sample
+  // it on compact tiers; desktop gloss also sets scene.environment
+  // at low intensity for image-based ambient. Phones and tablets
+  // stay lean: no scene-wide env sampling, no full-screen pass.
+  const environment = createEnvironmentRebuilder(renderer, phone || lowPower);
+  let envBucket = "";
+  let envPendingBucket = "";
+  let envPendingAt = 0;
+  let envRebuilds = 0;
+  let envBuildMs = 0;
+  /** Bench-only scene.environment override: null is the shipped
+   * look, true/false force it for the diagnosis experiments. */
+  let benchEnvOverride: boolean | null = null;
+  let benchEnvIntensity = 0.35;
+  const applySceneEnvironment = () => {
+    const on = benchMode && benchEnvOverride != null
+      ? benchEnvOverride : desktopGloss;
+    scene.environment = on ? environment.texture() : null;
+    scene.environmentIntensity = benchMode && benchEnvOverride
+      ? benchEnvIntensity : currentAtmosphere.environmentIntensity;
+  };
+  const rebuildEnvironment = (state: AtmosphereState) => {
+    try {
+      envBuildMs = environment.rebuild(state);
+      envBucket = state.bucket;
+      envRebuilds++;
+    } catch { /* a GPU that refuses it keeps the previous sky */ }
+    setCityEnvironment(environment.texture());
+    applySceneEnvironment();
+  };
+  const scheduleEnvironment = (state: AtmosphereState, immediate: boolean) => {
+    if (state.bucket === envBucket) { envPendingBucket = ""; return; }
+    if (immediate) { envPendingBucket = ""; rebuildEnvironment(state); return; }
+    if (envPendingBucket !== state.bucket) {
+      envPendingBucket = state.bucket;
+      envPendingAt = performance.now() + 650; // settle past a slider drag
+    }
+  };
+  /** One atmosphere application: sky uniforms, fog anchors and
+   * colour, exposure grade, stars, environment bucket. Cheap enough
+   * for the Live minute tick and the exact-time slider alike. */
+  const applyAtmosphere = (state: AtmosphereState, immediateEnv = false) => {
+    currentAtmosphere = state;
+    skyDome.apply(state);
+    if (scene.fog instanceof THREE.Fog) {
+      scene.fog.color.setHex(state.fogColor);
+      scene.fog.near = state.fogNear;
+      scene.fog.far = state.fogFar;
+    }
+    renderer.toneMappingExposure = state.exposure;
+    refreshGradeOverlay(); // the lean vignette/wash follows the same sun
+    (stars.material as THREE.PointsMaterial).opacity = 0.8 * state.starOpacity;
+    stars.visible = state.starOpacity > 0.02;
+    scheduleEnvironment(state, immediateEnv);
+    applySceneEnvironment();
+  };
+  /** Street fog anchors again after flight/parachute/governor moved
+   * them: the current atmosphere's, capped by what the streamer can
+   * still furnish after a quality step. */
+  const restoreStreetFog = () => {
+    if (scene.fog instanceof THREE.Fog) {
+      scene.fog.near = currentAtmosphere.fogNear;
+      scene.fog.far = Math.min(currentAtmosphere.fogFar, LOAD_RADIUS + 230);
+    }
+  };
+  applyAtmosphere(currentAtmosphere, true);
 
   const hemi = new THREE.HemisphereLight(0x9db1dd, 0x4a4152, 1.15);
   scene.add(hemi);
@@ -4705,13 +5155,61 @@ export function createGame(
   // shoreline shape, and every other tile laying its own land where the
   // mapped streets and buildings say land is. The Hudson, the East River
   // and the Narrows stay water because no street grid claims them.
+  // Phase E shared shader state: water chop/fresnel/sparkle and
+  // foliage wind read these uniform objects; the frame loop writes
+  // time/wind in place, applySolar/setMode write the dusk glow. The
+  // bench A/B zeroes the amplitude (benchPhaseEOff) so the owner can
+  // measure the whole phase's shader cost on the baseline device.
+  const phaseEUniforms = {
+    time: { value: 0 },
+    glow: { value: 0 },
+    amp: { value: 1 },
+    windTime: { value: 0 },
+    windAmp: { value: 0.18 },
+  };
+  let benchPhaseEOff = false;
+  let phaseEGlow = 0;
+  const installWaterShader = (mat: THREE.MeshStandardMaterial) => {
+    const plan = waterPlan(COMPACT_DEVICE);
+    const vertex = waterVertexChunks();
+    const fragment = waterFragmentChunks(plan);
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWaterTime = phaseEUniforms.time;
+      shader.uniforms.uWaterGlow = phaseEUniforms.glow;
+      shader.uniforms.uWaterAmp = phaseEUniforms.amp;
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", `#include <common>\n${vertex.common}`)
+        .replace("#include <worldpos_vertex>", vertex.worldpos);
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", `#include <common>\n${fragment.common}`)
+        .replace("#include <normal_fragment_maps>", fragment.normal)
+        .replace("#include <color_fragment>", fragment.color);
+    };
+    mat.customProgramCacheKey = () =>
+      `phase-e-water-${COMPACT_DEVICE ? "phone" : "desktop"}`;
+    return mat;
+  };
+  const installWindShader = <T extends THREE.Material>(
+    mat: T, baseY: number, fullY: number, key: string,
+  ): T => {
+    const chunks = windVertexChunks(baseY, fullY);
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWindTime = phaseEUniforms.windTime;
+      shader.uniforms.uWindAmp = phaseEUniforms.windAmp;
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", `#include <common>\n${chunks.common}`)
+        .replace("#include <begin_vertex>", chunks.begin);
+    };
+    mat.customProgramCacheKey = () => key;
+    return mat;
+  };
   const riverTex = waterTexture();
   riverTex.repeat.set(2200, 2200);
-  const riverMat = new THREE.MeshStandardMaterial({
+  const riverMat = installWaterShader(new THREE.MeshStandardMaterial({
     map: riverTex, bumpMap: riverTex, bumpScale: 0.4, color: 0x5d748c,
     roughness: 0.16, metalness: 0,
     envMap: cityEnvironment() ?? undefined, envMapIntensity: 0.75,
-  });
+  }));
   const river = new THREE.Mesh(new THREE.PlaneGeometry(110000, 110000), riverMat);
   river.rotation.x = -Math.PI / 2;
   river.position.set(300, -0.7, 6900);
@@ -4778,73 +5276,173 @@ export function createGame(
   const audio = new CityAudio();
   const propGeos = propGeometries(desktopGloss);
 
+  // Phase B ground weather: one wet/snow uniform pair shared by
+  // every ground material. Rain darkens albedo and drops roughness
+  // (the street env reflection rises with it, below); snow tints
+  // through the same pair, broken by the packed AO channel and a
+  // low-frequency blotch so it never reads as a white texture swap.
+  // The state eases in the frame loop (surfaceDetail.ts); materials
+  // only read the uniforms, so weather costs no recompiles, no new
+  // textures and no full-screen pass on any tier.
+  const groundWeatherUniforms = {
+    uGroundWet: { value: 0 },
+    uGroundSnow: { value: 0 },
+  };
+  let groundWeather: GroundWeather = { wet: 0, snow: 0 };
+  const installGroundWeather = (mat: THREE.MeshStandardMaterial) => {
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uGroundWet = groundWeatherUniforms.uGroundWet;
+      shader.uniforms.uGroundSnow = groundWeatherUniforms.uGroundSnow;
+      shader.fragmentShader = `
+        uniform float uGroundWet;
+        uniform float uGroundSnow;
+      ` + shader.fragmentShader
+        .replace("#include <color_fragment>", `#include <color_fragment>
+          {
+            float gwBlotch = 0.5 + 0.5 * sin( vMapUv.x * 1.93 +
+              sin( vMapUv.y * 1.41 ) * 2.1 ) *
+              sin( vMapUv.y * 1.67 + sin( vMapUv.x * 1.13 ) * 1.7 );
+            float gwCrevice = 0.0;
+            #ifdef USE_AOMAP
+              gwCrevice = 1.0 - texture2D( aoMap, vAoMapUv ).r;
+            #endif
+            diffuseColor.rgb *= 1.0 - uGroundWet *
+              ( 0.3 + 0.14 * gwBlotch );
+            float gwSnowMask = uGroundSnow *
+              clamp( 0.52 + 0.34 * gwBlotch + 0.5 * gwCrevice, 0.0, 1.0 );
+            diffuseColor.rgb = mix( diffuseColor.rgb,
+              vec3( 0.9, 0.93, 0.99 ) * ( 0.82 + 0.24 * gwBlotch ),
+              gwSnowMask );
+          }`)
+        .replace("#include <roughnessmap_fragment>",
+          `#include <roughnessmap_fragment>
+          roughnessFactor = mix( roughnessFactor, 0.2, uGroundWet * 0.85 );
+          roughnessFactor = mix( roughnessFactor, 0.62, uGroundSnow * 0.65 );`);
+    };
+    mat.customProgramCacheKey = () => "rwnyc-ground-weather-v1";
+    return mat;
+  };
+  // The island ground under everything answers the same weather;
+  // its UVs are metres, so it takes the tint without detail maps.
+  installGroundWeather(groundMat);
+
   // Materials every tile shares, so streaming a tile in costs geometry,
   // never a fresh set of canvas textures.
-  // Ground canvases double as their own relief, paint wears, and every
-  // vertex-coloured thing in the city shares one grain-and-contact-shade
-  // canvas — gloss that costs no geometry, no tile memory and no draw calls
-  const groundMatOf = (map: THREE.CanvasTexture, roughness: number, units: number, bump = 0.35) =>
-    new THREE.MeshStandardMaterial({
-      map, bumpMap: map, bumpScale: bump, vertexColors: true, roughness,
+  // Phase B: ground kinds wear the shared detail maps (concrete
+  // slabs, asphalt aggregate, stone pavers) instead of bumping from
+  // their own albedo, and every ground material answers the one
+  // wet/snow uniform pair. Street surfaces (sidewalk, asphalt,
+  // plaza) also sample the sky PMREM at an intensity the wetness
+  // drives — dry streets barely mirror, soaked ones throw the sky
+  // and the signs back. Land, grass and courts take the tint only,
+  // so a phone never pays env sampling on a lawn.
+  const groundMatOf = (
+    map: THREE.CanvasTexture, units: number,
+    detail: ["concrete" | "asphalt" | "stone", number] | null,
+    street = false,
+  ) => {
+    const mat = new THREE.MeshStandardMaterial({
+      map, vertexColors: true, roughness: 1, metalness: 0,
+      // Desktop scene.environment reaches every standard material;
+      // lawns and sand take only a whisper of it, never a sheen.
+      // No env sample at all without a detail map: grass, sand
+      // and courts must never take a metallic sheen.
+      envMapIntensity: detail ? 1 : 0,
+      aoMapIntensity: 0.85,
       side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: units,
+      ...(street
+        ? { envMap: cityEnvironment() ?? undefined, envMapIntensity: streetEnvIntensity(0) }
+        : {}),
     });
+    // Grass, sand and courts wear no detail map: the concrete
+    // formwork normal/ORM they used to borrow printed panel joints
+    // and a metallic sheen across Central Park's lawns and sand
+    // (Phase E gate). Their own albedo carries the grain; roughness
+    // stays a flat matte 1 with no env sample on any tier.
+    return installGroundWeather(detail
+      ? withSurfaceDetail(mat, detail[0], detail[1], detail[1])
+      : mat);
+  };
   const shared = {
-    sidewalk: groundMatOf(sidewalkTexture(), 0.95, 5, 0.13),
-    asphalt: groundMatOf(asphaltTexture(), 0.94, 2, 0.09),
-    plaza: groundMatOf(plazaTexture(), 0.88, -3, 0.14),
-    grass: groundMatOf(grassTexture(), 0.98, 8, 0.15),
-    land: groundMatOf(landTexture(), 0.98, 12, 0.1),
-    sand: groundMatOf(sandTexture(), 0.99, 3, 0.3),
-    court: groundMatOf(courtTexture(), 0.92, 8, 0.25),
-    water: (() => { const t = waterTexture(); return new THREE.MeshStandardMaterial({
+    sidewalk: groundMatOf(sidewalkTexture(), 5, ["concrete", 3], true),
+    asphalt: groundMatOf(asphaltTexture(), 2, ["asphalt", 3], true),
+    plaza: groundMatOf(plazaTexture(), -3, ["stone", 3], true),
+    grass: groundMatOf(grassTexture(), 8, null),
+    land: groundMatOf(landTexture(), 12, ["concrete", 3]),
+    sand: groundMatOf(sandTexture(), 3, null),
+    court: groundMatOf(courtTexture(), 8, null),
+    water: (() => { const t = waterTexture(); return installWaterShader(new THREE.MeshStandardMaterial({
       map: t, bumpMap: t, bumpScale: 0.4, vertexColors: true, roughness: 0.15, metalness: 0, side: THREE.DoubleSide,
       polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 6,
       envMap: cityEnvironment() ?? undefined, envMapIntensity: 0.7,
-    }); })(),
-    paint: new THREE.MeshStandardMaterial({ map: wornPaintTexture(), vertexColors: true, roughness: 0.72, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -12 }),
+    })); })(),
+    paint: installGroundWeather(withSurfaceDetail(new THREE.MeshStandardMaterial({
+      map: wornPaintTexture(), vertexColors: true, roughness: 0.8, metalness: 0,
+      side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -12,
+    }), "concrete", 3, 3, 0.3)),
     // Zebras get their own decal offset, stronger than lane paint: the
     // planes themselves sit only centimetres over the asphalt bodies
     // stand on (see groundPaint.ts), so depth, not height, keeps order.
-    crosswalk: new THREE.MeshStandardMaterial({ map: wornPaintTexture(), vertexColors: true, roughness: 0.72, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -20 }),
-    roof: (() => { const t = roofTexture(); return new THREE.MeshStandardMaterial({ map: t, bumpMap: t, bumpScale: 0.12, vertexColors: true, roughness: 0.97, side: THREE.DoubleSide }); })(),
-    fireEscape: new THREE.MeshStandardMaterial({
-      map: fireEscapeTexture(), alphaTest: 0.32, side: THREE.DoubleSide, roughness: 0.7, metalness: 0.35,
-    }),
+    crosswalk: installGroundWeather(withSurfaceDetail(new THREE.MeshStandardMaterial({
+      map: wornPaintTexture(), vertexColors: true, roughness: 0.8, metalness: 0,
+      side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -20,
+    }), "concrete", 3, 3, 0.3)),
+    roof: installGroundWeather(withSurfaceDetail(new THREE.MeshStandardMaterial({
+      map: roofTexture(), vertexColors: true, roughness: 1, metalness: 0,
+      aoMapIntensity: 0.8, side: THREE.DoubleSide,
+    }), "asphalt", 3, 3, 0.5)),
+    fireEscape: withSurfaceDetail(new THREE.MeshStandardMaterial({
+      map: fireEscapeTexture(), alphaTest: 0.32, side: THREE.DoubleSide,
+      roughness: 1, metalness: 0.85, aoMapIntensity: 0.8,
+      envMap: cityEnvironment() ?? undefined, envMapIntensity: 0.35,
+    }), "metal", 2, 2),
     awning: new THREE.MeshStandardMaterial({ map: awningTexture(), vertexColors: true, roughness: 0.9, side: THREE.DoubleSide }),
-    solid: new THREE.MeshStandardMaterial({ map: detailTexture(), vertexColors: true, roughness: 0.82, metalness: 0.025 }),
+    // Every vertex-coloured prop shares the grain canvas and now a
+    // whisper of concrete relief, so a bench or hydrant catches the
+    // sun on its edges instead of reading as a flat primitive.
+    solid: withSurfaceDetail(new THREE.MeshStandardMaterial({
+      map: detailTexture(), vertexColors: true, roughness: 0.92, metalness: 0,
+      aoMapIntensity: 0.6,
+    }), "concrete", 3, 3, 0.32),
     // Alpha-to-coverage is the foliage anti-aliasing MSAA cannot do:
     // the leaf alpha itself becomes sample coverage, so edges resolve
     // instead of stair-stepping, and a low alpha test lets distant
     // mip levels hold a canopy instead of eroding it. Desktop only —
     // a context without MSAA would show the cards as squares, and the
     // budget fallback context is exactly that.
-    foliage: new THREE.MeshStandardMaterial({
+    foliage: installWindShader(new THREE.MeshStandardMaterial({
       map: foliageTexture(), alphaTest: desktopGloss ? 0.22 : 0.42,
       alphaToCoverage: desktopGloss, side: THREE.DoubleSide,
       vertexColors: true, roughness: 0.95,
-    }),
+    }), 0.35, 5.5, "phase-e-wind-foliage"),
     // The dark heart behind broadleaf cards, its own material so the
     // season can brown it when the leaves turn or go — a winter gap
     // must show shadow, never summer green. Pines keep green cards in
     // every month; only broadleaf is dressed by the season.
     canopyCore: new THREE.MeshStandardMaterial({ map: detailTexture(), vertexColors: true, roughness: 0.97 }),
-    pineFoliage: new THREE.MeshStandardMaterial({
+    pineFoliage: installWindShader(new THREE.MeshStandardMaterial({
       map: foliageTexture(), alphaTest: desktopGloss ? 0.22 : 0.42,
       alphaToCoverage: desktopGloss, side: THREE.DoubleSide,
       vertexColors: true, roughness: 0.95,
-    }),
+    }), 2.8, 8, "phase-e-wind-pine"),
     bark: (() => { const t = barkTexture(); return new THREE.MeshStandardMaterial({
       map: t, bumpMap: t, bumpScale: 0.32, vertexColors: true, roughness: 0.97,
     }); })(),
-    tuft: new THREE.MeshStandardMaterial({
+    tuft: installWindShader(new THREE.MeshStandardMaterial({
       map: grassTuftTexture(), alphaTest: desktopGloss ? 0.14 : 0.35,
       alphaToCoverage: desktopGloss, side: THREE.DoubleSide,
       vertexColors: true, roughness: 0.98,
-    }),
+    }), 0.05, 0.5, "phase-e-wind-tuft"),
     glow: new THREE.MeshBasicMaterial({ vertexColors: true }),
-    trim: new THREE.MeshStandardMaterial({ map: detailTexture(), vertexColors: true, roughness: 0.88, side: THREE.DoubleSide }),
+    trim: withSurfaceDetail(new THREE.MeshStandardMaterial({
+      map: detailTexture(), vertexColors: true, roughness: 1, metalness: 0,
+      aoMapIntensity: 0.75, side: THREE.DoubleSide,
+    }), "stone", 6, 6, 0.4),
     // Distant buildings with their windows on, tinted per building
-    massing: new THREE.MeshStandardMaterial({ map: massingTexture(), vertexColors: true, roughness: 0.92, side: THREE.DoubleSide }),
+    massing: withSurfaceDetail(new THREE.MeshStandardMaterial({
+      map: massingTexture(), vertexColors: true, roughness: 1, metalness: 0,
+      aoMapIntensity: 0.8, side: THREE.DoubleSide,
+    }), "concrete", 4, 4, 0.45),
     lampHeads: new THREE.MeshStandardMaterial({
       color: 0xffe2b0, emissive: 0xffc978, emissiveIntensity: 2.4, roughness: 0.4,
     }),
@@ -4859,17 +5457,45 @@ export function createGame(
       map: blobShadowTexture(), transparent: true, opacity: 0.55,
       depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -18,
     }),
+    // Phase B grounding decals: building-base strips and inside-
+    // corner shade, alpha baked per vertex, merged per tile.
+    aoDecal: new THREE.MeshBasicMaterial({
+      vertexColors: true, transparent: true, depthWrite: false,
+      side: THREE.DoubleSide,
+      polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -10,
+    }),
+    // Phase B local light: storefront, window and sign spill pooled
+    // as additive decals. One shared opacity follows the window
+    // glow; no dynamic light exists on any tier for this.
+    spillDecal: new THREE.MeshBasicMaterial({
+      vertexColors: true, transparent: true, opacity: 0,
+      depthWrite: false, blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -12,
+    }),
+    // Phase G interior fixtures: ceiling panels as one merged
+    // unlit mesh per room (vertex colour carries the room's
+    // temperature and brightness, phaseG.ts), and their light
+    // pooled on the floor as one merged additive mesh — the
+    // Phase B spill trick indoors, no dynamic light any tier.
+    interiorPanel: new THREE.MeshBasicMaterial({ vertexColors: true }),
+    interiorPool: new THREE.MeshBasicMaterial({
+      map: softCircleTexture(), vertexColors: true, transparent: true,
+      opacity: 0.34, depthWrite: false, blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -12,
+    }),
   };
   /** Leaf cards cast their own shadow on a desktop: the depth pass
    * samples the same canvas, so shade under a crown dapples instead
    * of landing as one solid blob. The shadow map is static, so this
    * costs a refresh when the player moves a block, not a frame. */
-  const foliageDepth = desktopGloss ? new THREE.MeshDepthMaterial({
+  const foliageDepth = desktopGloss ? installWindShader(new THREE.MeshDepthMaterial({
     depthPacking: THREE.RGBADepthPacking, map: foliageTexture(), alphaTest: 0.38,
-  }) : null;
-  const pineDepth = desktopGloss ? new THREE.MeshDepthMaterial({
+  }), 0.35, 5.5, "phase-e-wind-foliage-depth") : null;
+  const pineDepth = desktopGloss ? installWindShader(new THREE.MeshDepthMaterial({
     depthPacking: THREE.RGBADepthPacking, map: foliageTexture(), alphaTest: 0.38,
-  }) : null;
+  }), 2.8, 8, "phase-e-wind-pine-depth") : null;
   const contactBlobGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
   contactBlobGeo.userData.shared = true;
   /** One traffic cone as a mesh, ground origin, shared geometry and
@@ -4885,11 +5511,12 @@ export function createGame(
     let mat = brandMats.get(brand.id);
     if (!mat) {
       const brandTex = brandStorefrontTexture(brand);
-      mat = new THREE.MeshStandardMaterial({
+      mat = withSurfaceDetail(new THREE.MeshStandardMaterial({
         map: brandTex, emissive: 0xffffff, emissiveMap: brandTex, emissiveIntensity: 0.34,
-        roughness: 0.46, envMap: cityEnvironment() ?? undefined, envMapIntensity: desktopGloss ? 0.52 : 0.32,
+        roughness: 0.46, metalness: 0.1, aoMapIntensity: 0.6,
+        envMap: cityEnvironment() ?? undefined, envMapIntensity: desktopGloss ? 0.52 : 0.38,
         vertexColors: true, side: THREE.FrontSide,
-      });
+      }), "glass", 6, 2, 0.15);
       mat.color.set(mode === "dusk" ? 0xc6cde0 : 0xffffff);
       brandMats.set(brand.id, mat);
     }
@@ -5041,6 +5668,7 @@ export function createGame(
     front.tier = tier;
     if (old === front.fallback) front.fallback.dispose();
     if (tier === "full") releasePhotoTexture(front.imageHalf);
+    measureHeldBytes();
     return true;
   };
   const loadPhotoTier = (front: PhotoFrontRuntime, tier: PhotoTier) => {
@@ -5244,7 +5872,10 @@ export function createGame(
    * feed exposes no wind speed, so none is invented; gusts are game
    * presentation scaled by what the description actually says. */
   const weatherFeel = () => {
-    const w = `${liveCity?.weather?.description ?? ""} ${(liveCity?.weather?.alerts ?? []).join(" ")}`.toLowerCase();
+    // Bench rain reads as rain here too (umbrellas, pace, wind), or the
+    // rainy-night bookmark would photograph dry people under falling water.
+    const w = benchRain ? "rain"
+      : `${liveCity?.weather?.description ?? ""} ${(liveCity?.weather?.alerts ?? []).join(" ")}`.toLowerCase();
     const storm = /thunder|storm|blizzard|hurricane|tropical/.test(w);
     const rain = /rain|drizzle|shower|thunder/.test(w);
     const snow = /snow|sleet|blizzard|flurr/.test(w);
@@ -6260,6 +6891,17 @@ export function createGame(
     const solid = new GeoBatch();
     const glowSolid = new GeoBatch();
     const trim = new QuadBatch();
+    // Phase B decals, pooled across the whole tile build and merged
+    // into one mesh each at the end: AO grounding always on, spill
+    // and glow with the lamps. Caps keep a dense tile's triangle
+    // bill bounded (surfaceDetail.ts).
+    const aoDecals = new DecalBatch();
+    const spillDecals = new DecalBatch();
+    const spillGlowPts: number[] = [];
+    const spillGlowCols: number[] = [];
+    const caps = decalCaps(phone || lowPower);
+    let spill: THREE.Mesh | null = null;
+    let spillGlow: THREE.Points | null = null;
     let lampGlow: THREE.Points | null = null;
     let lampPools: THREE.InstancedMesh | null = null;
     const steam: TileRuntime["steam"] = [];
@@ -6834,8 +7476,16 @@ export function createGame(
               colliders.push({x,z,r:0.28,y:0,h:5});
             } else {
               const rot=Math.atan2(bx,bz),nx=-bz,nz=bx;
-              solid.box(x,0.72,z,0.58,0.09,2.05,C(0x31513c),rot);
-              solid.box(x+nx*0.3,1.12,z+nz*0.3,0.08,0.58,2.05,C(0x31513c),rot);
+              for (const o of [-0.19, 0, 0.19]) {
+                solid.box(x+nx*o,0.72,z+nz*o,0.15,0.07,2.05,C(0x31513c),rot);
+              }
+              for (const o of [0.92, 1.12, 1.32]) {
+                solid.box(x+nx*0.3,o,z+nz*0.3,0.07,0.15,2.05,C(0x31513c),rot);
+              }
+              for (const o of [-0.85, 0.85]) {
+                solid.box(x+bx*o,0.36,z+bz*o,0.5,0.72,0.09,C(0x24262b),rot);
+                solid.box(x+bx*o,0.96,z+bz*o,0.56,0.06,0.09,C(0x24262b),rot);
+              }
               for(const o of [-0.75,0,0.75])colliders.push({x:x+bx*o,z:z+bz*o,r:0.33,y:0,h:1.2});
               benchSeats.push({x,z,dx:bx,dz:bz,nx,nz});
             }
@@ -7664,6 +8314,67 @@ export function createGame(
     }
     yield;
 
+    // --- Phase B decal helpers --------------------------------------------------
+    // A pool of light on the ground along a frontage, segmented so
+    // long walls pool in patches. Alpha fades from the glass line
+    // outward; the shared material opacity carries the hour.
+    const addSpillStrip = (
+      a: [number, number], b: [number, number], nx: number, nz: number,
+      spec: { color: number; alpha: number; widthM: number }, seed: number,
+    ) => {
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (len < 2.5 || spec.alpha <= 0) return;
+      const color = C(spec.color);
+      const segments = Math.max(1, Math.min(6, Math.round(len / 13)));
+      for (let i = 0; i < segments; i++) {
+        if (spillDecals.quads >= caps.spillQuads) return;
+        const t0 = i / segments, t1 = (i + 1) / segments;
+        const ax = a[0] + (b[0] - a[0]) * t0, az = a[1] + (b[1] - a[1]) * t0;
+        const bx = a[0] + (b[0] - a[0]) * t1, bz = a[1] + (b[1] - a[1]) * t1;
+        const alpha = spec.alpha * spillVariation(seed + i * 131);
+        spillDecals.quad(
+          [ax + nx * 0.12, 0.19, az + nz * 0.12],
+          [bx + nx * 0.12, 0.19, bz + nz * 0.12],
+          [bx + nx * spec.widthM, 0.19, bz + nz * spec.widthM],
+          [ax + nx * spec.widthM, 0.19, az + nz * spec.widthM],
+          color, [alpha, alpha, 0, 0],
+        );
+      }
+    };
+    // Light washing up the wall over a lit storefront.
+    const addWallWash = (
+      a: [number, number], b: [number, number], nx: number, nz: number,
+      y0: number, spec: { color: number; washAlpha: number },
+    ) => {
+      if (spec.washAlpha <= 0 || spillDecals.quads >= caps.spillQuads) return;
+      const ox = nx * 0.09, oz = nz * 0.09;
+      spillDecals.quad(
+        [a[0] + ox, y0, a[1] + oz], [b[0] + ox, y0, b[1] + oz],
+        [b[0] + ox, y0 + 2.7, b[1] + oz], [a[0] + ox, y0 + 2.7, a[1] + oz],
+        C(spec.color), [spec.washAlpha, spec.washAlpha, 0, 0],
+      );
+    };
+    // The contact shade where a building meets the sidewalk.
+    const addAoBaseStrip = (
+      a: [number, number], b: [number, number], nx: number, nz: number,
+    ) => {
+      if (aoDecals.quads >= caps.aoQuads) return;
+      const w = AO_BASE_STRIP_WIDTH_M;
+      aoDecals.quad(
+        [a[0] + nx * 0.05, 0.17, a[1] + nz * 0.05],
+        [b[0] + nx * 0.05, 0.17, b[1] + nz * 0.05],
+        [b[0] + nx * w, 0.17, b[1] + nz * w],
+        [a[0] + nx * w, 0.17, a[1] + nz * w],
+        C(0x06070a), [AO_BASE_STRIP_ALPHA, AO_BASE_STRIP_ALPHA, 0, 0],
+      );
+    };
+    const addSpillGlow = (x: number, y: number, z: number, color: number) => {
+      if (spillGlowPts.length / 3 >= caps.glowPoints) return;
+      spillGlowPts.push(x, y, z);
+      const c = C(color);
+      spillGlowCols.push(c.r, c.g, c.b);
+    };
+
     // --- buildings --------------------------------------------------------------
     const fireEscapeBatch = new QuadBatch();
     const fireEscapeSpecs: { b: Building; poly: Poly; edge: Edge; width: number; y0: number; levels: number }[] = [];
@@ -7942,20 +8653,60 @@ export function createGame(
             // to the string course, the way the real base is built.
             const service = !edge.street && base > 4.7;
             const baseTop = service ? 4.6 : base;
-            batchFor(shopBatches, edge.street ? shopId : "plain").wall(
-              edge.a, edge.b, 0, baseTop,
-              shopOffset / STOREFRONT_UNITS, 0, (shopOffset + units) / STOREFRONT_UNITS, 1, shopTint,
-            );
+            const shopBatch = batchFor(shopBatches, edge.street ? shopId : "plain");
+            const u0 = shopOffset / STOREFRONT_UNITS;
+            const u1 = (shopOffset + units) / STOREFRONT_UNITS;
+            if (edge.street && baseTop > AO_GROUND_BAND_M + 0.6) {
+              // Baked AO, split at the band edges: ground line dark,
+              // easing up the first metre, shade under the string
+              // course. Street walls only — the split is triangles
+              // a phone should spend where eyes are.
+              const vBand = AO_GROUND_BAND_M / baseTop;
+              shopBatch.wallBand(edge.a, edge.b, 0, AO_GROUND_BAND_M,
+                u0, 0, u1, vBand, shopTint, AO_GROUND_LINE, AO_GROUND_BAND_TOP);
+              shopBatch.wallBand(edge.a, edge.b, AO_GROUND_BAND_M, baseTop,
+                u0, vBand, u1, 1, shopTint, AO_GROUND_BAND_TOP, AO_STRING_COURSE);
+            } else {
+              shopBatch.wall(edge.a, edge.b, 0, baseTop, u0, 0, u1, 1, shopTint);
+            }
             if (service) trim.wall(edge.a, edge.b, baseTop, base, 0, 0, 1, 1, trimColor);
+            if (edge.street && edge.len >= 3) {
+              addAoBaseStrip(edge.a, edge.b, edge.nx, edge.nz);
+              const spec = spillForShop(shopId);
+              addSpillStrip(edge.a, edge.b, edge.nx, edge.nz, spec, b.id * 17 + ei * 101);
+              addWallWash(edge.a, edge.b, edge.nx, edge.nz, baseTop, spec);
+              if (spec.alpha >= 0.28) {
+                addSpillGlow(edge.mx + edge.nx * 1.1, 3.1, edge.mz + edge.nz * 1.1, spec.color);
+              }
+              // Lit upper windows pool faintly over a quiet base.
+              if (b.height > 15 && spec.alpha < 0.2) {
+                addSpillStrip(edge.a, edge.b, edge.nx, edge.nz, WINDOW_SPILL, b.id * 23 + ei * 57);
+              }
+            }
           }
           if (facadeH > 1.2) {
             const bays = Math.max(1, Math.round(edge.len / (identity.bayW ?? def.bayW)));
             const bayOffset = Math.floor(seeded(b.id * 3 + ei * 57) * def.bays);
-            batchFor(facadeBatches, styleId).wall(
-              edge.a, edge.b, base, wallH,
-              bayOffset / def.bays, floorOffset / def.floors,
-              (bayOffset + bays) / def.bays, (floorOffset + floors) / def.floors, tint,
-            );
+            const facadeBatch = batchFor(facadeBatches, styleId);
+            const u0 = bayOffset / def.bays;
+            const u1 = (bayOffset + bays) / def.bays;
+            const v0 = floorOffset / def.floors;
+            const v1 = (floorOffset + floors) / def.floors;
+            const corniceBand = edge.street && !pitched && wallH > 8 &&
+              facadeH > AO_CORNICE_BAND_M + 1.4;
+            if (corniceBand) {
+              const splitY = wallH - (def.masonry ? 0.95 : 0.65) - AO_CORNICE_BAND_M;
+              const vSplit = v0 + (v1 - v0) * ((splitY - base) / facadeH);
+              facadeBatch.wallBand(edge.a, edge.b, base, splitY,
+                u0, v0, u1, vSplit, tint, AO_FACADE_FOOT, 1);
+              facadeBatch.wallBand(edge.a, edge.b, splitY, wallH,
+                u0, vSplit, u1, v1, tint, 1, AO_CORNICE);
+            } else if (edge.street) {
+              facadeBatch.wallBand(edge.a, edge.b, base, wallH,
+                u0, v0, u1, v1, tint, AO_FACADE_FOOT, 1);
+            } else {
+              facadeBatch.wall(edge.a, edge.b, base, wallH, u0, v0, u1, v1, tint);
+            }
           }
           // String course over the storefronts, cornice or parapet at the top:
           // the horizontal shadows that make a wall read as built, not printed.
@@ -7993,6 +8744,37 @@ export function createGame(
             }
           }
         });
+
+        // Inside corners collect shade: a soft vertical decal along
+        // each wall of a concave notch, strongest at the corner line
+        // and the ground. Convex corners get nothing — they catch
+        // light, they do not hoard it.
+        if (minH <= 0 && aoDecals.quads < caps.aoQuads) {
+          const rings = [poly.pts, ...poly.holes];
+          for (const ring of rings) {
+            const concave = concaveVertices(ring);
+            ring.forEach((pt, vi) => {
+              if (!concave[vi] || aoDecals.quads >= caps.aoQuads) return;
+              const height = Math.min(wallH, 6.5);
+              for (const edge of edges) {
+                const atA = Math.hypot(edge.a[0] - pt[0], edge.a[1] - pt[1]) < 0.05;
+                const atB = Math.hypot(edge.b[0] - pt[0], edge.b[1] - pt[1]) < 0.05;
+                if (!atA && !atB) continue;
+                const far = atA
+                  ? [pt[0] + edge.dx * 1.35, pt[1] + edge.dz * 1.35] as [number, number]
+                  : [pt[0] - edge.dx * 1.35, pt[1] - edge.dz * 1.35] as [number, number];
+                const ox = edge.nx * 0.07, oz = edge.nz * 0.07;
+                aoDecals.quad(
+                  [pt[0] + ox, 0, pt[1] + oz], [far[0] + ox, 0, far[1] + oz],
+                  [far[0] + ox, height, far[1] + oz], [pt[0] + ox, height, pt[1] + oz],
+                  C(0x06070a),
+                  [AO_CORNER_ALPHA, 0, 0, AO_CORNER_ALPHA * 0.35],
+                );
+                if (aoDecals.quads >= caps.aoQuads) break;
+              }
+            });
+          }
+        }
 
         // Roof, in its mapped colour when OSM has one. Pitched roofs get a
         // real ridge along the footprint's long axis; flat roofs keep the
@@ -8216,6 +8998,17 @@ export function createGame(
           if (bulk && b.height > 12) {
             solid.box(bulk[0], b.height + 1.35, bulk[1], 4.4, 2.7, 3.4, new THREE.Color(def.base).multiply(tint).multiplyScalar(0.82), seeded(b.id) * 0.4);
             solid.box(bulk[0], b.height + 2.85, bulk[1], 4.7, 0.3, 3.7, C(0x3c3e42), seeded(b.id) * 0.4);
+            // Door and louver on the bulkhead's long face, in its own
+            // rotated frame so they sit on the wall, not in it.
+            const ba = seeded(b.id) * 0.4;
+            const bdx = Math.cos(ba), bdz = -Math.sin(ba);
+            const bnx = Math.sin(ba), bnz = Math.cos(ba);
+            solid.box(bulk[0] + bdx * -1.2 + bnx * 1.72, b.height + 1.05,
+              bulk[1] + bdz * -1.2 + bnz * 1.72, 0.95, 2.1, 0.08, C(0x2c3038), ba);
+            for (let li = 0; li < 4; li++) {
+              solid.box(bulk[0] + bdx * 1.1 + bnx * 1.72, b.height + 1.7 + li * 0.22,
+                bulk[1] + bdz * 1.1 + bnz * 1.72, 1.1, 0.09, 0.07, C(0x24262b), ba);
+            }
             // Solid at roof height, like everything else drawn: the kit
             // had no colliders at all, so the player walked through AC
             // units and water towers (2026-12-17). Circles along the
@@ -8232,10 +9025,42 @@ export function createGame(
             if (!p) continue;
             solid.box(p[0], b.height + 0.75, p[1], 2.6, 1.5, 1.8, C(0x8b9096), seeded(b.id + i) * 1.2);
             solid.cyl(p[0], b.height + 1.58, p[1], 0.62, 0.18, C(0x4a4e54), 14);
+            solid.cyl(p[0], b.height + 1.72, p[1], 0.5, 0.1, C(0x2c3038), 12); // fan grille
+            // Side grille slats and a duct elbow, in the unit's frame.
+            const ha = seeded(b.id + i) * 1.2;
+            const hnx = Math.sin(ha), hnz = Math.cos(ha);
+            for (let gi = 0; gi < 3; gi++) {
+              solid.box(p[0] + hnx * 0.92, b.height + 0.45 + gi * 0.32,
+                p[1] + hnz * 0.92, 1.9, 0.1, 0.06, C(0x555a61), ha);
+            }
+            solid.box(p[0] - hnx * 0.4, b.height + 1.85, p[1] - hnz * 0.4,
+              0.7, 0.55, 0.7, C(0x7d838d), ha);
             const hr = seeded(b.id + i) * 1.2;
             for (const along of [-0.62, 0.62]) {
               colliders.push({ x: p[0] + Math.cos(hr) * along, z: p[1] - Math.sin(hr) * along,
                 r: 0.92, y: b.height, h: 1.68 });
+            }
+          }
+          // Vents and an occasional skylight, seeded and capped: the
+          // kit merges into the tile solid batch, so triangles are the
+          // budget — at most two vents and one skylight per roof, one
+          // vent on a phone, each with the collider its drawing earns.
+          const ventCount = phone || lowPower ? 1 : 2;
+          for (let vi = 0; vi < ventCount; vi++) {
+            if (seeded(b.id * 71 + vi * 13) > 0.72) continue;
+            const p = spot(73 + vi * 6, 0.66, 1.1);
+            if (!p) continue;
+            solid.cyl(p[0], b.height + 0.55, p[1], 0.17, 1.1, C(0x6e747c), 9);
+            solid.cone(p[0], b.height + 1.28, p[1], 0.3, 0.36, C(0x4a4e54), 9);
+            colliders.push({ x: p[0], z: p[1], r: 0.3, y: b.height, h: 1.45 });
+          }
+          if (poly.area > 520 && seeded(b.id * 83 + 5) < 0.3) {
+            const p = spot(89, 0.5, 1.9);
+            if (p) {
+              const sa = seeded(b.id * 97) * 1.2;
+              solid.box(p[0], b.height + 0.32, p[1], 2.2, 0.64, 1.5, C(0x3c3e42), sa);
+              solid.box(p[0], b.height + 0.7, p[1], 2.0, 0.14, 1.3, C(0x5d748e), sa);
+              colliders.push({ x: p[0], z: p[1], r: 1.15, y: b.height, h: 0.8 });
             }
           }
           const oldStock = (b.year != null && b.year < 1960) || escapeStyles.includes(styleId);
@@ -10136,6 +10961,12 @@ export function createGame(
         const crop = THREE.MathUtils.clamp(width / 9.24, 0.52, 1), u0 = (1 - crop) / 2;
         entry.batch.wall(left, right, 0.02, 4.62 - fasciaH, u0, BRAND_UV.shopV0, 1 - u0, fasciaV, WHITE);
         entry.batch.wall(left, right, 4.62 - fasciaH, 4.62, 0, fasciaV, 1, 1, WHITE);
+        // The chain's own glow pools on the sidewalk after dark.
+        addSpillStrip(left, right, edge.nx, edge.nz,
+          { color: new THREE.Color(brand.glow).getHex(), alpha: 0.3, widthM: 3.4 },
+          place.id * 31);
+        addSpillGlow(center.x + edge.nx * 1.0, 3.4, center.z + edge.nz * 1.0,
+          new THREE.Color(brand.accent).getHex());
         // Blade sign out over the sidewalk, the fascia reused by UV — how
         // you spot the place from half a block away. It is inside the
         // allocated interval and on real brackets: a wall plate, two
@@ -10187,22 +11018,28 @@ export function createGame(
             (col + 1) / ATLAS_COLS - padU, 1 - row / atlasRows - padV,
             WHITE,
           );
+          const dx = right[0] - left[0], dz = right[1] - left[1];
+          const len = Math.hypot(dx, dz) || 1;
+          addSpillStrip(left, right, -dz / len, dx / len,
+            { color: 0xffd9a0, alpha: 0.26, widthM: 3.2 }, i * 137 + chunkStart);
         });
         // A shopfront in the street's own light, not a sticker on it:
         // sun and shadow model the fascia, the painted interior keeps a
         // little of its own glow through the emissive, and the glass
         // band picks up the city reflection
         const atlasTex = yield* storefrontAtlas(chunk.map((entry) => ({ ...entry.place, frontWidth: entry.width })));
-        const mat = new THREE.MeshStandardMaterial({
+        const mat = withSurfaceDetail(new THREE.MeshStandardMaterial({
           map: atlasTex,
           emissive: 0xffffff,
           emissiveMap: atlasTex,
           emissiveIntensity: 0.34,
           roughness: 0.46,
+          metalness: 0.1,
+          aoMapIntensity: 0.6,
           envMap: cityEnvironment() ?? undefined,
-          envMapIntensity: 0.32,
+          envMapIntensity: 0.38,
           vertexColors: true,
-        });
+        }), "glass", 6, 2, 0.15);
         mat.color.set(mode === "dusk" ? 0xc6cde0 : 0xffffff);
         photoMats.push(mat);
         ownedMats.push(mat);
@@ -10731,7 +11568,10 @@ export function createGame(
           const r = spot.kind === "tree" ? (desktopGloss ? 3.3 : 5.2) : spot.kind === "bench" ? 2.2
             : spot.kind === "busStop" ? 3.2 : spot.kind === "trash" || spot.kind === "mailbox" ? 1.1
             : spot.kind === "lamp" || spot.kind === "signal" ? 1.0 : 1.3;
-          m4.compose(new THREE.Vector3(spot.x, 0.035, spot.z), q,
+          // Above the sidewalk band (0.06) the prop stands on:
+          // at 0.035 the disc was buried under the paving and
+          // poked out on the asphalt side as an orphan semicircle.
+          m4.compose(new THREE.Vector3(spot.x, 0.078, spot.z), q,
             new THREE.Vector3(r, 1, r * 0.82));
           blobs.setMatrixAt(i, m4);
         });
@@ -11378,9 +12218,19 @@ export function createGame(
       let benches = 0, parkLamps = 0;
       const bench = (x: number, z: number, dx: number, dz: number, side: number) => {
         const rot = Math.atan2(dx, dz), nx = -dz*side, nz = dx*side;
-        solid.box(x, 0.48, z, 0.58, 0.09, 2.05, C(0x31513c), rot);
-        solid.box(x+nx*0.3, 0.88, z+nz*0.3, 0.08, 0.58, 2.05, C(0x31513c), rot);
-        for (const o of [-0.85, 0.85]) solid.box(x+dx*o, 0.24, z+dz*o, 0.5, 0.48, 0.09, C(0x24262b), rot);
+        // Slats, not slabs: three seat boards, three back boards,
+        // cast-iron ends with armrests. Same footprint, same seat.
+        for (const o of [-0.19, 0, 0.19]) {
+          solid.box(x+nx*o, 0.48, z+nz*o, 0.15, 0.07, 2.05, C(0x31513c), rot);
+        }
+        for (const o of [0.68, 0.88, 1.08]) {
+          solid.box(x+nx*0.3, o, z+nz*0.3, 0.07, 0.15, 2.05, C(0x31513c), rot);
+        }
+        for (const o of [-0.85, 0.85]) {
+          solid.box(x+dx*o, 0.24, z+dz*o, 0.5, 0.48, 0.09, C(0x24262b), rot);
+          solid.box(x+dx*o, 0.72, z+dz*o, 0.56, 0.06, 0.09, C(0x24262b), rot);
+          solid.box(x+dx*o+nx*0.26, 0.82, z+dz*o+nz*0.26, 0.07, 0.62, 0.09, C(0x24262b), rot);
+        }
         // The whole bench is solid, ends included — one center circle let
         // the player stand inside either end.
         for (const o of [-0.75, 0, 0.75]) colliders.push({ x: x + dx * o, z: z + dz * o, r: 0.33, y: 0, h: 1 });
@@ -11812,9 +12662,10 @@ export function createGame(
         !signals.some((s) => Math.hypot(s.x - x, s.z - z) < 8);
       const carLook = (seed: number, taxiChance: number) => {
         const taxi = seeded(seed * 3 + 1) < taxiChance;
+        const suv = !taxi && seeded(seed * 5 + 2) < 0.38;
         return {
-          taxi,
-          suv: !taxi && seeded(seed * 5 + 2) < 0.38,
+          taxi, suv,
+          archetype: archetypeFor(seeded(seed * 11 + 4), suv, taxi),
           color: taxi ? C(0xf2b705) : C(pick(CAR_COLORS, seeded(seed * 7 + 3))),
         };
       };
@@ -11931,6 +12782,7 @@ export function createGame(
               color: C(0xf2b705),
               suv: false,
               taxi: true,
+              archetype: "sedan" as CarArchetype,
             });
             break;
           }
@@ -12354,6 +13206,31 @@ export function createGame(
     const parkedGrid = makeGrid(parked, 20, (c) => [c.x, c.z, c.x, c.z]);
     const railingGrid = makeGrid(railings, 20, (r) => [Math.min(r.ax, r.bx) - 1, Math.min(r.az, r.bz) - 1, Math.max(r.ax, r.bx) + 1, Math.max(r.az, r.bz) + 1]);
     const signalGrid = makeGrid(trafficSignals, 40, (q) => [q.ix, q.iz, q.ix, q.iz]);
+    // Phase B decals land as two merged meshes and one points glow
+    // for the whole tile, however many frontages fed them.
+    if (!aoDecals.empty) {
+      const mesh = aoDecals.build(shared.aoDecal);
+      mesh.renderOrder = 1;
+      group.add(mesh);
+    }
+    if (!spillDecals.empty) {
+      spill = spillDecals.build(shared.spillDecal);
+      spill.renderOrder = 2;
+      spill.visible = mode === "dusk";
+      group.add(spill);
+    }
+    if (spillGlowPts.length) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(spillGlowPts, 3));
+      geo.setAttribute("color", new THREE.Float32BufferAttribute(spillGlowCols, 3));
+      spillGlow = new THREE.Points(geo, new THREE.PointsMaterial({
+        map: softCircleTexture(), size: 3.4, transparent: true, opacity: 0.5,
+        vertexColors: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      }));
+      spillGlow.visible = mode === "dusk";
+      spillGlow.renderOrder = 3;
+      group.add(spillGlow);
+    }
     partialBuilds.delete(partial);
     const drawn = polys.filter((q) => !q.hidden);
     const buildingBounds = drawn.length ? {
@@ -12364,7 +13241,7 @@ export function createGame(
       key, tx, tz, data, group, polys, segments, roadLines, colliders,
       knockables, parked, parkedCars, pedRoutes, pedSamples, trafficRoutes,
       places, facadeMeshes, shopMeshes, screenMats, photoMats, photoFronts, fronts: builtFronts, ownedMats,
-      lampGlow, lampPools, steam, landCells, dryPolys, subwayEntrances,
+      lampGlow, lampPools, spill, spillGlow, steam, landCells, dryPolys, subwayEntrances,
       trafficSignals, signalLamps, railings, plazas, benches: benchSeats,
       waterPolys, inlandPolys, shallowPolys, stairs: stairSurfaces, foliage, fireEscapes, courts: courtSpots,
       polyGrid, segGrid, colliderGrid, knockableGrid, parkedGrid, railingGrid, signalGrid, buildingBounds,
@@ -12373,6 +13250,76 @@ export function createGame(
 
   // --- streaming: the city arrives before you do ------------------------------
   const tileCache = new Map<string, WorldData>();
+  /** Phase F held bytes: distinct texture + geometry bytes of the
+   * built tiles and aerial massing, shared resources counted once
+   * the way the GPU holds them. Measured on install, unload,
+   * massing change and photo-tier swap — never per frame — and
+   * read by the streamer's byte ceiling and the bench snapshot.
+   * Per-tile rows attribute shared bytes to the first tile that
+   * wears them; the held total is the number that binds. */
+  let heldTextureBytes = 0;
+  let heldGeometryBytes = 0;
+  let aerialHeldBytes = 0;
+  const tileHeldBytes = new Map<string, number>();
+  /** Tallest mapped building per held tile, for the far-LOD skyline
+   * exemption (phaseF.ts farTileDrawn). */
+  const tileTallestM = new Map<string, number>();
+  const heldBytesTotal = () => heldTextureBytes + heldGeometryBytes;
+  const measureHeldBytes = () => {
+    const geos = new Set<string>();
+    const texs = new Set<string>();
+    const mapKeys = ["map", "bumpMap", "normalMap", "roughnessMap", "metalnessMap",
+      "aoMap", "emissiveMap", "alphaMap", "envMap", "lightMap"] as const;
+    let texBytes = 0;
+    let geoBytes = 0;
+    const walk = (group: THREE.Group): number => {
+      let local = 0;
+      group.traverse((object) => {
+        const mesh = object as THREE.Mesh;
+        const geometry = mesh.geometry as THREE.BufferGeometry | undefined;
+        if (geometry && !geos.has(geometry.uuid)) {
+          geos.add(geometry.uuid);
+          let bytes = 0;
+          for (const name of Object.keys(geometry.attributes)) {
+            bytes += geometry.getAttribute(name).array.byteLength;
+          }
+          if (geometry.index) bytes += geometry.index.array.byteLength;
+          const instanced = mesh as THREE.InstancedMesh;
+          if (instanced.isInstancedMesh) {
+            bytes += instanced.instanceMatrix.array.byteLength;
+            if (instanced.instanceColor) bytes += instanced.instanceColor.array.byteLength;
+          }
+          geoBytes += bytes;
+          local += bytes;
+        }
+        const material = mesh.material as THREE.Material | THREE.Material[] | undefined;
+        const materials = Array.isArray(material) ? material : material ? [material] : [];
+        for (const mat of materials) {
+          const record = mat as unknown as Record<string, unknown>;
+          for (const key of mapKeys) {
+            const tex = record[key] as THREE.Texture | null | undefined;
+            if (!tex || texs.has(tex.uuid)) continue;
+            const image = tex.image as { width?: number; height?: number } | undefined;
+            const w = image?.width ?? 0;
+            const h = image?.height ?? 0;
+            if (w > 0 && h > 0) {
+              texs.add(tex.uuid);
+              const bytes = textureGpuBytes(w, h, tex.generateMipmaps !== false);
+              texBytes += bytes;
+              local += bytes;
+            }
+          }
+        }
+      });
+      return local;
+    };
+    tileHeldBytes.clear();
+    for (const tile of tiles.values()) tileHeldBytes.set(tile.key, walk(tile.group));
+    aerialHeldBytes = 0;
+    for (const held of aerialTiles.values()) aerialHeldBytes += walk(held.group);
+    heldTextureBytes = texBytes;
+    heldGeometryBytes = geoBytes;
+  };
   /** Builds in progress, reachable by the stream manager. A generator
    * that throws or is cancelled never returns its TileRuntime, and
    * dropping the reference does not release WebGL allocations: the
@@ -12447,9 +13394,165 @@ export function createGame(
   let explicitPause = false;
   let uiFrameAt = 0;
 
+  // --- Phase G tile fade-in (phaseG.ts) -------------------------------------
+  // A streamed tile dithers in over its massing's grave: opaque
+  // materials cloned with alphaHash (stochastic discard, depth
+  // correct, no sorting), opacity eased to solid, shared
+  // originals restored and clones disposed. Clones share every
+  // texture, so Phase F held bytes do not move; transparent
+  // decals, glass, points and sprites are never cloned. Near
+  // ground, spawn and replacements install solid (tileFadePlan).
+  interface TileFade {
+    tile: TileRuntime;
+    elapsedS: number;
+    durationS: number;
+    startOpacity: number;
+    /** Mesh -> material(s) it wore before the fade. */
+    restore: { mesh: THREE.Mesh; material: THREE.Material | THREE.Material[] }[];
+    clones: { clone: THREE.Material; alphaTest: number }[];
+  }
+  const tileFades = new Map<string, TileFade>();
+  let tileFadesRun = 0;
+  let tileFadeClonesPeak = 0;
+  /** Clone one material for the dither. Material.clone() drops
+   * onBeforeCompile and customProgramCacheKey (own properties
+   * copy() never carries), so the ground-weather, wind and
+   * water shaders are re-attached by hand — a fade that lost
+   * them would flash dry streets and still trees. The alphaHash
+   * define is in the program cache key's layer mask, so the
+   * same custom key cannot collide with the solid program. */
+  const fadeCloneOf = (source: THREE.Material): THREE.Material => {
+    const clone = source.clone();
+    clone.alphaHash = true;
+    clone.opacity = 0.3;
+    clone.onBeforeCompile = source.onBeforeCompile;
+    clone.customProgramCacheKey = source.customProgramCacheKey;
+    return clone;
+  };
+  const finishTileFade = (tile: TileRuntime) => {
+    const fade = tileFades.get(tile.key);
+    if (!fade) return;
+    tileFades.delete(tile.key);
+    for (const { mesh, material } of fade.restore) mesh.material = material;
+    for (const { clone } of fade.clones) clone.dispose();
+  };
+  const beginTileFade = (tile: TileRuntime, fadePlan: ReturnType<typeof tileFadePlan>) => {
+    if (!fadePlan.fade) return;
+    // A third arrival finishes the oldest fade instantly rather
+    // than stacking clone sets on a phone.
+    while (tileFades.size >= fadePlan.maxConcurrent) {
+      const oldest = tileFades.values().next().value as TileFade | undefined;
+      if (!oldest) break;
+      finishTileFade(oldest.tile);
+    }
+    const cloneBySource = new Map<THREE.Material, THREE.Material>();
+    const restore: TileFade["restore"] = [];
+    let tooMany = false;
+    tile.group.traverse((object) => {
+      if (tooMany) return;
+      const mesh = object as THREE.Mesh;
+      if (!mesh.isMesh || (object as THREE.Points).isPoints ||
+          (object as THREE.Sprite).isSprite) return;
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      // Only opaque, depth-writing materials dither. Decals and
+      // glass already blend; a depthWrite-off opaque surface
+      // stippled would show the city through its own holes.
+      if (materials.some((m) => !m || m.transparent || !m.depthWrite)) return;
+      const swapped = materials.map((m) => {
+        let clone = cloneBySource.get(m);
+        if (!clone) {
+          if (cloneBySource.size >= fadePlan.maxClones) { tooMany = true; return m; }
+          clone = fadeCloneOf(m);
+          cloneBySource.set(m, clone);
+        }
+        return clone;
+      });
+      if (tooMany) return;
+      restore.push({ mesh, material: mesh.material });
+      mesh.material = Array.isArray(mesh.material) ? swapped : (swapped[0] as THREE.Material);
+    });
+    if (tooMany || restore.length === 0) {
+      // Nothing swapped yet is left swapped: a tile past the
+      // clone cap installs solid, exactly as before Phase G.
+      for (const { mesh, material } of restore) mesh.material = material;
+      for (const clone of cloneBySource.values()) clone.dispose();
+      return;
+    }
+    tileFades.set(tile.key, {
+      tile, elapsedS: 0, durationS: fadePlan.durationS,
+      startOpacity: fadePlan.startOpacity, restore,
+      clones: [...cloneBySource.entries()].map(([source, clone]) => ({
+        clone, alphaTest: source.alphaTest,
+      })),
+    });
+    tileFadesRun++;
+    tileFadeClonesPeak = Math.max(tileFadeClonesPeak, cloneBySource.size);
+  };
+  const updateTileFades = (dt: number) => {
+    for (const fade of [...tileFades.values()]) {
+      fade.elapsedS += dt;
+      const opacity = tileFadeOpacity(
+        fade.elapsedS / fade.durationS, fade.startOpacity);
+      for (const { clone, alphaTest } of fade.clones) {
+        clone.opacity = opacity;
+        // Leaf cards and fire escapes keep the same texels
+        // through the fade: their alpha test scales with the
+        // dither instead of discarding the whole canopy until
+        // the last frames.
+        if (alphaTest > 0) clone.alphaTest = alphaTest * opacity;
+      }
+      if (fade.elapsedS >= fade.durationS) finishTileFade(fade.tile);
+    }
+  };
+  /** AlphaHash program variants for the shared material set,
+   * compiled one per idle slice after creation so the first
+   * streamed tile does not pay a compile hitch for its own
+   * fade. The clones stay alive (shared textures, no bytes of
+   * their own) because disposing one releases its program.
+   * Facade/shop/brand variants are not in the shared set; their
+   * first fade still compiles those few programs at install. */
+  const fadeProgramKeepAlive: THREE.Material[] = [];
+  let fadeProgramsPrecompiled = 0;
+  {
+    const sources = [
+      shared.sidewalk, shared.asphalt, shared.plaza, shared.grass,
+      shared.land, shared.sand, shared.court, shared.water,
+      shared.paint, shared.crosswalk, shared.roof, shared.fireEscape,
+      shared.awning, shared.solid, shared.foliage, shared.canopyCore,
+      shared.pineFoliage, shared.bark, shared.tuft, shared.glow,
+      shared.trim, shared.massing, shared.lampHeads,
+    ];
+    const queue = [...sources];
+    const step = () => {
+      if (disposed || benchPhaseGOff) return;
+      const source = queue.shift();
+      if (!source) return;
+      try {
+        const clone = fadeCloneOf(source);
+        const group = new THREE.Group();
+        const geo = new THREE.BoxGeometry(1, 1, 1);
+        group.add(new THREE.Mesh(geo, clone));
+        // Instanced variants are distinct programs (props, trees,
+        // parked cars wear these instanced); compile both.
+        group.add(new THREE.InstancedMesh(geo, clone, 1));
+        renderer.compile(group, camera, scene);
+        fadeProgramKeepAlive.push(clone);
+        fadeProgramsPrecompiled++;
+      } catch { /* a GPU that refuses keeps the install-time compile */ }
+      if (queue.length) window.setTimeout(step, 60);
+    };
+    window.setTimeout(step, 900);
+  }
+
   const installTile = (tile: TileRuntime) => {
     const old = tiles.get(tile.key);
     replacements.delete(tile.key);
+    const fadePlan = tileFadePlan({
+      phone, lowPower,
+      distanceM: rectDist(pos.x, pos.z, tile.data.bounds),
+      replacement: !!old, heldTiles: tiles.size,
+      experimentOff: benchPhaseGOff,
+    });
     // The new copy goes in BEFORE the old one comes out. Unloading first
     // freed the photo, subway and brand textures the replacement was
     // about to wear — a frame of missing surfaces, the flickering tile
@@ -12462,6 +13565,13 @@ export function createGame(
     // arrives, the city never blinks out from under it.
     removeAerialTile(tile.key);
     if (old && old !== tile) unloadTile(old);
+    // Phase G: the arrival dithers in (phaseG.ts). Measured
+    // after, so held bytes price the shared originals the clones
+    // borrow textures from — the fade itself holds no bytes.
+    beginTileFade(tile, fadePlan);
+    tileTallestM.set(tile.key,
+      tile.polys.reduce((m, q) => Math.max(m, q.height), 0));
+    measureHeldBytes();
     shadowDirty = true;
     signsDirty = true;
   };
@@ -12558,6 +13668,18 @@ export function createGame(
         for (const mat of Array.isArray(m) ? m : m ? [m] : []) liveMats.add(mat);
       });
     }
+    // Phase G: a fading tile wears clones, so its shared
+    // originals look unused to the sweep above. They are not:
+    // the fade restores them within the second, and disposing a
+    // brand/facade original mid-fade frees the canvas its clone
+    // is still sampling.
+    for (const fade of tileFades.values()) {
+      for (const { material } of fade.restore) {
+        for (const mat of Array.isArray(material) ? material : [material]) {
+          liveMats.add(mat);
+        }
+      }
+    }
     for (const [id, mat] of [...brandMats]) {
       if (!liveMats.has(mat)) {
         mat.dispose();
@@ -12598,6 +13720,9 @@ export function createGame(
     sweepSharedCaches();
   };
   const unloadTile = (tile: TileRuntime) => {
+    // A tile leaving mid-fade gives its shared originals back
+    // before the disposal walk judges what it owns.
+    finishTileFade(tile);
     tileUnloads++;
     // A photograph still in flight must not swap itself onto a material
     // this unload is about to dispose.
@@ -12655,12 +13780,14 @@ export function createGame(
         mat.dispose();
       }
     });
-    // The tile's parked cars wear fresh materials (and a blob-shadow
-    // canvas) of their own; nothing else owns them, so they go with it.
+    // Parked cars wear the shared archetype materials (Phase E):
+    // disposing them here freed the paint/glass/blob maps for every
+    // other tile and forced a GPU re-upload on the next street. Only
+    // the instanced meshes' own buffers go, handled above.
     tile.parkedCars?.group.traverse((o) => {
       const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
-      if (m && !Array.isArray(m)) {
-        m.map?.dispose();
+      if (m && !Array.isArray(m) && !m.userData.shared) {
+        if (!m.map?.userData.shared) m.map?.dispose();
         m.dispose();
       }
     });
@@ -12673,7 +13800,9 @@ export function createGame(
     // store still has it), and photo fronts and subway signs no loaded
     // tile uses are freed instead of accumulating across the island.
     if (phone && current === tile) tileCache.delete(tile.key);
+    if (current === tile) tileTallestM.delete(tile.key);
     sweepSharedCaches();
+    measureHeldBytes();
     signsDirty = true;
   };
 
@@ -12767,7 +13896,7 @@ export function createGame(
   /** Phone ceiling on built city. Manhattan's four tiles come to roughly
    * 1,700; dense Brooklyn reaches this in three, and the fourth waits
    * until the player is actually near it and something behind has gone. */
-  let PHONE_TILE_BUDGET = phone || lowPower ? 2350 : coarse ? 4800 : 6400; // measured: Times Square ~1,150, Sullivan/Washington Sq ~2,940 alone
+  let PHONE_TILE_BUDGET = plan.tileBudget; // measured: Times Square ~1,150, Sullivan/Washington Sq ~2,940 alone
 
   /** Cars the player has touched used to live for the whole session —
    * every shoved parked car and every cab taken kept its own fresh
@@ -12789,11 +13918,14 @@ export function createGame(
       if (dist(car) <= farAt && !surplus) continue;
       scene.remove(car.group);
       car.group.traverse((o) => {
+        if (o instanceof THREE.InstancedMesh) o.dispose();
         const mesh = o as THREE.Mesh;
         if (mesh.geometry && !mesh.geometry.userData.shared) mesh.geometry.dispose();
         const m = mesh.material as THREE.MeshStandardMaterial | undefined;
-        if (m && !Array.isArray(m)) {
-          m.map?.dispose();
+        // Shared archetype materials/textures survive pruning; only a
+        // car's own materials (two-wheeler paint, Softee livery) go.
+        if (m && !Array.isArray(m) && !m.userData.shared) {
+          if (!m.map?.userData.shared) m.map?.dispose();
           m.dispose();
         }
       });
@@ -12812,7 +13944,7 @@ export function createGame(
   // The measured cost rides with the group: recomputing it from the
   // tile cache counted an evicted source as free while its massing
   // still held GPU memory, and the budget waved more in on top.
-  const aerialTiles = new Map<string, { group: THREE.Group; cost: number }>();
+  const aerialTiles = new Map<string, { group: THREE.Group; cost: number; tallestM: number }>();
   const aerialFailed = new Set<string>();
   const removeAerialTile = (key: string) => {
     const held = aerialTiles.get(key);
@@ -12826,6 +13958,7 @@ export function createGame(
       // tile's own.
       if (mesh.geometry && !mesh.geometry.userData.shared) mesh.geometry.dispose();
     });
+    measureHeldBytes();
   };
   const buildAerialTile = (raw: WorldData): THREE.Group => {
     const data = sanitizeTileData(raw);
@@ -13002,7 +14135,7 @@ export function createGame(
     // Four ground stand-ins, not two: a teleport arrival whose
     // neighbors were still fetching stood on navy water at Van
     // Cortlandt, St. George and JFK while "1 to go" never cleared.
-    if (!aloft && aerialTiles.size >= 4) return;
+    if (!aloft && aerialTiles.size >= plan.aerialGroundCap) return;
     const next = [...desiredKeys]
       .filter((key) => !aerialTiles.has(key) && !aerialFailed.has(key) &&
         (aloft
@@ -13021,10 +14154,29 @@ export function createGame(
     // farther stand-ins yield to the ceiling.
     const groundUrgent = !aloft && (desiredDist.get(next) ?? Infinity) < 160;
     if (!groundUrgent && !aerialFitsBudget(builtCost(), aerialHeld, tileCost(data), PHONE_TILE_BUDGET)) return;
+    // Phase F byte ceiling: massing geometry is small, but it is not
+    // free, and a far stand-in past the ceiling waits like any far
+    // tile. Ground-urgent massing stands regardless — streets, not
+    // the harbor plane.
+    if (!groundUrgent && byteCeilingBlocks({
+      heldBytes: heldBytesTotal(),
+      projectedBytes: estimateTileBytes({
+        cost: tileCost(data) * AERIAL_COST_FRACTION,
+        heldBytes: heldBytesTotal(), heldCost: builtCost(),
+        fallbackBytesPerCost: plan.fallbackBytesPerCost, replacement: false,
+      }),
+      ceilingMB: benchByteCeilingOff ? 100_000 : byteCeilingMB,
+      distanceM: rectDist(pos.x, pos.z, data.bounds),
+      heldTiles: tiles.size, replacement: false,
+    })) return;
     try {
       const group = buildAerialTile(data);
-      aerialTiles.set(next, { group, cost: tileCost(data) * AERIAL_COST_FRACTION });
+      aerialTiles.set(next, {
+        group, cost: tileCost(data) * AERIAL_COST_FRACTION,
+        tallestM: data.buildings.reduce((m, b) => Math.max(m, b.height), 0),
+      });
       scene.add(group);
+      measureHeldBytes();
     } catch {
       // Massing is scenery: one malformed outline must never take the
       // streamer, or the frame, with it. The full tile still builds,
@@ -13128,7 +14280,7 @@ export function createGame(
           fetchStrikes.delete(next.key);
           retryAt.delete(next.key);
           tileCache.set(next.key, data);
-          while (tileCache.size > (phone ? MAX_TILES : 12)) {
+          while (tileCache.size > plan.parsedCacheCap) {
             const old = [...tileCache.keys()].find((k) => !tiles.has(k) && k !== next.key);
             if (!old) break;
             tileCache.delete(old);
@@ -13204,7 +14356,23 @@ export function createGame(
       if (buildQueue.length && !tiles.has(k) && !replacements.has(k)) {
         const here = tileAt(pos.x, pos.z);
         const newDist = rectDist(pos.x, pos.z, data.bounds);
-        while (builtCost() + tileCost(data) > PHONE_TILE_BUDGET) {
+        // Phase F: the byte ceiling beside the density proxy. The
+        // projection prices this tile at the held city's measured
+        // bytes-per-cost; eviction below re-measures on every unload,
+        // so the loop spends genuinely-behind ground first and a far
+        // tile that still crosses the ceiling waits as massing.
+        const byteBlocked = () => byteCeilingBlocks({
+          heldBytes: heldBytesTotal(),
+          projectedBytes: estimateTileBytes({
+            cost: tileCost(data), heldBytes: heldBytesTotal(),
+            heldCost: builtCost(),
+            fallbackBytesPerCost: plan.fallbackBytesPerCost,
+            replacement: false,
+          }),
+          ceilingMB: benchByteCeilingOff ? 100_000 : byteCeilingMB,
+          distanceM: newDist, heldTiles: tiles.size, replacement: false,
+        });
+        while (builtCost() + tileCost(data) > PHONE_TILE_BUDGET || byteBlocked()) {
           const far = [...tiles.values()]
             .filter((t) => !(t.tx === here.tx && t.tz === here.tz) && t.key !== k &&
               rectDist(pos.x, pos.z, t.data.bounds) > 70 &&
@@ -13214,7 +14382,8 @@ export function createGame(
           if (!far) break;
           unloadTile(far);
         }
-        if (builtCost() + tileCost(data) > PHONE_TILE_BUDGET && newDist > 70 && tiles.size > 0) {
+        if ((builtCost() + tileCost(data) > PHONE_TILE_BUDGET && newDist > 70 && tiles.size > 0) ||
+            byteBlocked()) {
           room = false;
         }
       }
@@ -13232,7 +14401,19 @@ export function createGame(
         const at = buildQueue.findIndex((d, i) => {
           const qk = tileKey(d.tx ?? 0, d.tz ?? 0);
           return i > 0 && !tiles.has(qk) && !replacements.has(qk) &&
-            builtCost() + tileCost(d) <= PHONE_TILE_BUDGET;
+            builtCost() + tileCost(d) <= PHONE_TILE_BUDGET &&
+            !byteCeilingBlocks({
+              heldBytes: heldBytesTotal(),
+              projectedBytes: estimateTileBytes({
+                cost: tileCost(d), heldBytes: heldBytesTotal(),
+                heldCost: builtCost(),
+                fallbackBytesPerCost: plan.fallbackBytesPerCost,
+                replacement: false,
+              }),
+              ceilingMB: benchByteCeilingOff ? 100_000 : byteCeilingMB,
+              distanceM: rectDist(pos.x, pos.z, d.bounds),
+              heldTiles: tiles.size, replacement: false,
+            });
         });
         if (at > 0) {
           const [next] = buildQueue.splice(at, 1);
@@ -13325,13 +14506,13 @@ export function createGame(
         const x = road.x + (dz / len) * Math.min(3.2, road.seg.width / 2 - 1.2);
         const z = road.z - (dx / len) * Math.min(3.2, road.seg.width / 2 - 1.2);
         if (!buildingAt(x, z) && validSurface(x, z, 0, true)) {
-          const render = buildCars([{ x, z, rot, color: new THREE.Color(0xf2b705), suv: false, taxi: true }], false, true);
+          const render = buildCars([{ x, z, rot, color: new THREE.Color(0xf2b705), suv: false, taxi: true, archetype: "sedan" }], false, true);
           scene.add(render.group);
           dynamicCars.push({
             kind: "dynamic", id: "spawn-cab", color: new THREE.Color(0xf2b705),
             render, group: render.group, x, z, rot,
             y: surfaceAt(x, z, 0, true)?.y ?? 0,
-            vx: 0, vz: 0, angVel: 0, mass: 1.05, suv: false, taxi: true,
+            vx: 0, vz: 0, angVel: 0, mass: 1.05, suv: false, taxi: true, archetype: "sedan",
             damage: freshDamage(), pitch: 0, roll: 0, pitchV: 0, rollV: 0, smokeT: 0,
           });
         }
@@ -13351,14 +14532,15 @@ export function createGame(
       const taxi = seeded(seed * 3 + 1) < 0.42;
       const suv = !taxi && seeded(seed * 5 + 2) < 0.38;
       const color = taxi ? C(0xf2b705) : C(pick(CAR_COLORS, seeded(seed * 7 + 3)));
-      spots.push({ x: 0, z: -4000, rot: 0, color, suv, taxi });
+      const archetype = archetypeFor(seeded(seed * 11 + 4), suv, taxi);
+      spots.push({ x: 0, z: -4000, rot: 0, color, suv, taxi, archetype });
       trafficCars.push({
         kind: "traffic", slot: i, route: null, dist: 0, dir: 1, lane: 0, laneMax: 2,
         cruise: 6.5, speed: 0, swerve: 0, laneGoal: null, dx: 0, dz: -1,
         offX: 0, offZ: 0, offVX: 0, offVZ: 0, rotOff: 0, stunned: 0, honkT: 0,
         stuckT: 0, routeEndT: 0, blockedByPlayer: false,
         x: 0, z: -4000, rot: 0, y: 0, vx: 0, vz: 0, angVel: 0,
-        mass: suv ? 1.22 : 1, suv, taxi, damage: freshDamage(),
+        mass: suv ? 1.22 : 1, suv, taxi, archetype, damage: freshDamage(),
         pitch: 0, roll: 0, pitchV: 0, rollV: 0, smokeT: 0, color: color.clone(),
       });
     }
@@ -13591,6 +14773,32 @@ export function createGame(
     rz: number;
     backpack: boolean;
     faceStyle: number;
+    /** Phase D source of truth (people.ts): presentation, age, hair,
+     * face, build, bag and palette rolls, decided once. Every LOD
+     * renders this profile; nothing re-rolls who they are. */
+    profile: PersonProfile;
+    /** Current season's colours for the profile. */
+    palette: PersonPalette;
+    bareArms: boolean;
+    shorts: boolean;
+    /** Bumped when season/palette changes. */
+    appearanceVersion: number;
+    /** The live street pose, captured from the instanced-parts math. */
+    pose: {
+      x: number; y: number; z: number; yaw: number; scale: number;
+      bob: number; hopDip: number; sway: number; twist: number;
+      lean: number; wobble: number; headYaw: number; headPitch: number;
+      thighL: number; kneeL: number; thighR: number; kneeR: number;
+      shoulderL: number; elbowL: number; rollL: number;
+      shoulderR: number; elbowR: number; rollR: number;
+      footL: number; footR: number;
+      standing: boolean; speed: number; alarm: number; escapeSpeed: number;
+      drawn: boolean;
+      /** A body actually rendered this frame (instanced parts
+       * written) — the dog/leash picture follows this, never the
+       * weaker drawn flag. */
+      rendered: boolean;
+    };
     /** Personal nerve, gait and reaction timing: crowds do not rehearse. */
     nerve: number;
     gait: number;
@@ -13630,8 +14838,16 @@ export function createGame(
     umbrellaBlend?: number;
     /** Stopped for the player: a dog being petted, a word on the corner. */
     pauseT?: number;
+    /** Holding a leash right now: density never hides them from
+     * their dog. */
+    hasDog?: boolean;
     /** What a paused person is actually looking at (their dog, say). */
     pauseLook?: { x: number; z: number } | null;
+    /** Crowd-clock times (see crowdClock): last in view, last
+     * placement. The recycle/admission guards read these so nobody
+     * the player just saw vanishes or materializes in plain sight. */
+    lastSeenAt?: number;
+    placedAt?: number;
   }
   const PED_COUNT = lowPower ? 58 : phone ? 74 : 224;
   let pedLimit = PED_COUNT;
@@ -13690,6 +14906,36 @@ export function createGame(
       Math.hypot(b.x - (id.home?.x ?? cx), b.z - (id.home?.z ?? cz)))[0];
     if (transit) id.transit = { label: transit.desc ?? "subway entrance", x: transit.x, z: transit.z };
   };
+  // The crowd's own clock and view memory. Turning 360° at Times
+  // Square used to churn the whole scene: people behind the camera
+  // were recycled and respawned 60 m away in the direction just
+  // looked at, and LOD slots followed the camera, so every turn
+  // found a different crowd popping in and out. Now a direction
+  // the player looked at in the last few seconds is remembered:
+  // nobody spawns, despawns or demotes there, so turning back
+  // finds the same people wearing the same bodies.
+  let crowdClock = 0;
+  const SECTOR_COUNT = 24;
+  const sectorSeenAt = new Float64Array(SECTOR_COUNT).fill(-1e9);
+  const sectorOf = (x: number, z: number) => {
+    const a = Math.atan2(x - pos.x, z - pos.z);
+    return ((Math.round(a / (Math.PI * 2) * SECTOR_COUNT) % SECTOR_COUNT) +
+      SECTOR_COUNT) % SECTOR_COUNT;
+  };
+  const sectorRecentlySeen = (x: number, z: number, within = 14) =>
+    crowdClock - (sectorSeenAt[sectorOf(x, z)] ?? -1e9) < within;
+  const markViewedSectors = () => {
+    let fx = pos.x - camera.position.x, fz = pos.z - camera.position.z;
+    const l = Math.hypot(fx, fz);
+    if (l < 0.5) { fx = Math.sin(facing); fz = Math.cos(facing); }
+    else { fx /= l; fz /= l; }
+    const centre = Math.atan2(fx, fz);
+    for (let i = 0; i < SECTOR_COUNT; i++) {
+      let d = Math.abs(i / SECTOR_COUNT * Math.PI * 2 - centre) % (Math.PI * 2);
+      if (d > Math.PI) d = Math.PI * 2 - d;
+      if (d < 1.25) sectorSeenAt[i] = crowdClock;
+    }
+  };
   const npcInView = (x: number, z: number, maxD = 430) => {
     const d = Math.hypot(x - pos.x, z - pos.z);
     if (d < 24) return true;
@@ -13700,27 +14946,57 @@ export function createGame(
   };
   const placePed = (ped: Ped, cx: number, cz: number, minR: number, maxR: number) => {
     anchorLife(ped, cx, cz);
-    const pedSamples = [...tiles.values()].flatMap((t) => t.pedSamples);
-    let near = pedSamples.filter((s) => {
-      const d = Math.hypot(s.x - cx, s.z - cz);
-      return d >= minR && d <= maxR;
-    });
-    if (!near.length) near = pedSamples.filter((s) => Math.hypot(s.x - cx, s.z - cz) <= maxR + 140);
+    // Collect matches tile by tile: flatMapping every sample in the
+    // city per placement allocated thousands of entries on the
+    // recycle tick, a hitch exactly when the player turns into a
+    // dense block and the crowd churns.
+    let near: PedSample[] = [];
+    for (const tile of tiles.values()) {
+      for (const sample of tile.pedSamples) {
+        const d = Math.hypot(sample.x - cx, sample.z - cz);
+        if (d >= minR && d <= maxR) near.push(sample);
+      }
+    }
+    if (!near.length) {
+      for (const tile of tiles.values()) {
+        for (const sample of tile.pedSamples) {
+          if (Math.hypot(sample.x - cx, sample.z - cz) <= maxR + 140) near.push(sample);
+        }
+      }
+    }
     const routine = routineDestination(ped);
     ped.speed = ped.baseSpeed * routine.pace * (weatherFeel().rain ? 1.22 : weatherFeel().snow ? 0.82 : 1);
     if (routine.at && near.length > 8) {
       // Purposeful flow, not confetti: rush hour gathers at subway
       // entrances, lunch at delis and cafes, evening on home blocks.
-      near = [...near].sort((a, b) =>
-        Math.hypot(a.x - (routine.at?.x ?? cx), a.z - (routine.at?.z ?? cz)) + seeded(Math.round(a.x * 7 + a.z)) * 150 -
-        (Math.hypot(b.x - (routine.at?.x ?? cx), b.z - (routine.at?.z ?? cz)) + seeded(Math.round(b.x * 7 + b.z)) * 150),
-      ).slice(0, Math.max(8, Math.floor(near.length * 0.38)));
+      // Scores precomputed once, not per sort comparison.
+      const at = routine.at;
+      near = near
+        .map((sample) => ({
+          sample,
+          score: Math.hypot(sample.x - at.x, sample.z - at.z) +
+            seeded(Math.round(sample.x * 7 + sample.z)) * 150,
+        }))
+        .sort((a, b) => a.score - b.score)
+        .slice(0, Math.max(8, Math.floor(near.length * 0.38)))
+        .map((entry) => entry.sample);
     }
     if (minR > 0) {
-      const unseen = near.filter((q) => !npcInView(q.x, q.z, 240));
+      // Unseen means unseen, at any distance: the view test's wide
+      // cone let walkers land 60 m ahead at the frame edge, in
+      // plain sight, 115 m was still readable as a person
+      // appearing (Phase E gate), and the old past-170 m allowance
+      // still landed people in view inside the draw ring when the
+      // sample search widened. Unseen also means unseen lately,
+      // not just outside this frame's cone: a spawn 60 m away in
+      // the direction the player looked two seconds ago is a
+      // person materializing on the turn back.
+      const unseen = near.filter((q) =>
+        !npcInView(q.x, q.z, 340) && !sectorRecentlySeen(q.x, q.z));
       if (unseen.length) near = unseen;
+      else if (ped.route) return; // nowhere unseen to land: stay put, retry later
     }
-    const sample = near[Math.floor(Math.random() * near.length)] ?? pedSamples[0];
+    const sample = near[Math.floor(Math.random() * near.length)];
     if (!sample) return;
     ped.route = sample.route;
     ped.dist = THREE.MathUtils.clamp(sample.dist + (Math.random() - 0.5) * 16, 3, sample.route.total - 3);
@@ -13740,6 +15016,8 @@ export function createGame(
     ped.panic = 0;
     ped.stumble = 0;
     ped.alarm = 0;
+    ped.placedAt = crowdClock;
+    if (minR > 0) ped.lastSeenAt = -1e9;
     const p = pointAt(ped.route.line, ped.dist);
     ped.x = p.x;
     ped.z = p.z;
@@ -13750,6 +15028,14 @@ export function createGame(
     // Priya never walks Rocky on a man's model, or the reverse.
     const firstName = FIRST_NAMES[i % FIRST_NAMES.length] as (typeof FIRST_NAMES)[number];
     const presentation = firstName.presentation;
+    const role = ["office", "student", "nurse", "teacher", "cook", "shopkeeper", "courier", "artist", "doorman", "retiree"][(i * 3 + 1) % 10] ?? "office";
+    const roll = () => Math.random();
+    const profile = personProfileFor(presentation, role, {
+      build: roll(), scale: roll(), age: roll(), hair: roll(), face: roll(),
+      bag: roll(), coat: roll(), pants: roll(), skin: roll(), hairColor: roll(),
+      shoes: roll(), shirt: roll(), bagColor: roll(), accent: roll(),
+      coatLong: roll(), scarf: roll(), bareArms: roll(), shorts: roll(),
+    });
     const ped: Ped = {
       route: [...tiles.values()][0]?.pedRoutes[0] as PedRoute,
       dist: 10,
@@ -13758,10 +15044,9 @@ export function createGame(
       baseSpeed: 0.92 + Math.random() * 0.95,
       identity: (() => {
         const last = ["Chen", "Okafor", "Murphy", "Garcia", "Kim", "Patel", "Johnson", "Rossi", "Haddad", "Novak", "Brown", "Singh", "Lopez", "Cohen", "Williams", "Tanaka", "Ali", "Fischer", "Rivera", "O'Brien"];
-        const roles = ["office", "student", "nurse", "teacher", "cook", "shopkeeper", "courier", "artist", "doorman", "retiree"];
         return {
           name: `${firstName.name} ${last[(i * 7 + 3) % last.length]}`,
-          role: roles[(i * 3 + 1) % roles.length] ?? "office",
+          role,
           shift: ((i * 37) % 17 - 8) / 8,
           presentation, pronouns: pronounsFor(presentation),
           home: null, work: null, lunch: null, transit: null,
@@ -13770,18 +15055,18 @@ export function createGame(
       // Always the same sign: the offset is applied in the walking
       // direction, so oncoming people pass on opposite sides.
       lane: 0.25 + Math.random() * 0.7,
-      scale: scaleFor(presentation, Math.random()),
+      scale: profile.scale,
       phase: Math.random() * Math.PI * 2,
       x: spawn.x,
       z: spawn.z,
       y: 0,
       facing: 0,
-      build: buildFor(presentation, Math.random()),
-      age: Math.random(),
-      hairStyle: hairStyleFor(presentation, Math.random()),
-      bag: Math.floor(Math.random() * 4),
-      coatLong: Math.random() < 0.42,
-      scarf: Math.random() < 0.3,
+      build: profile.build,
+      age: profile.age,
+      hairStyle: profile.hairStyle,
+      bag: profile.bag,
+      coatLong: false,
+      scarf: false,
       cooldown: 5,
       avoidX: 0,
       avoidZ: 0,
@@ -13795,8 +15080,23 @@ export function createGame(
       yaw: 0,
       rx: spawn.x,
       rz: spawn.z,
-      backpack: Math.random() < 0.34,
-      faceStyle: Math.floor(Math.random() * 6),
+      backpack: profile.bag === 1,
+      faceStyle: profile.faceStyle,
+      profile,
+      palette: paletteForProfile(profile, "winter"),
+      bareArms: false,
+      shorts: false,
+      appearanceVersion: 0,
+      pose: {
+        x: spawn.x, y: 0, z: spawn.z, yaw: 0, scale: 1,
+        bob: 0, hopDip: 0, sway: 0, twist: 0, lean: 0, wobble: 0,
+        headYaw: 0, headPitch: 0,
+        thighL: 0, kneeL: 0, thighR: 0, kneeR: 0,
+        shoulderL: 0, elbowL: 0, rollL: 0,
+        shoulderR: 0, elbowR: 0, rollR: 0, footL: 0, footR: 0,
+        standing: false, speed: 0, alarm: 0, escapeSpeed: 0,
+        drawn: false, rendered: false,
+      },
       nerve: 0.68 + Math.random() * 0.62,
       gait: 0.82 + Math.random() * 0.38,
       hopT: 0,
@@ -13810,215 +15110,131 @@ export function createGame(
     // Articulated people, still one instanced mesh per part: pelvis and
     // coat, neck and a face, six haircuts, two-segment arms and legs with
     // hands and shoes, bags and scarves. A crowd of seventy-six on a phone
-    // costs a few dozen draw calls, not seventy-six characters.
-    const cloth = () => new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, side: THREE.DoubleSide, map: detailTexture() });
-    const painted = (kind: "jacket" | "denim" | "hair" | "knit") => {
+    // costs a few dozen draw calls, not seventy-six characters. This
+    // crowd is most of what a phone actually sees, so it wears the
+    // sculpted silhouette (characterModel.ts): broad shoulders, a
+    // waist, joint balls, big hands, pale-soled shoes, hair with
+    // volume — paid for by giving back profile facets nobody
+    // resolves at street distance.
+    const cloth = (vertexColors = false) => new THREE.MeshStandardMaterial({
+      color: 0xffffff, roughness: 0.82, side: THREE.DoubleSide,
+      map: detailTexture(), vertexColors,
+    });
+    const painted = (kind: "jacket" | "denim" | "hair" | "knit", vertexColors = false) => {
       const t = clothingTexture(kind);
       return new THREE.MeshStandardMaterial({
-        color: 0xffffff, roughness: kind === "hair" ? 0.62 : 0.88, side: THREE.DoubleSide,
-        map: t, bumpMap: t, bumpScale: kind === "hair" ? 0.03 : 0.045,
+        color: 0xffffff, roughness: kind === "hair" ? 0.54 : 0.86, side: THREE.DoubleSide,
+        map: t, bumpMap: t, bumpScale: kind === "hair" ? 0.04 : 0.06, vertexColors,
       });
     };
-    const jacketMat = painted("jacket"), denimMat = painted("denim"), hairMat = painted("hair"), knitMat = painted("knit");
-    const skinMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.68, map: skinTexture() });
-    const capsule = (r: number, len: number, drop: number, sx = 1, sz = 1) => {
-      const geo = new THREE.CapsuleGeometry(r, len, 5, 10);
-      geo.scale(sx, 1, sz);
-      geo.translate(0, drop, 0);
-      return geo;
-    };
-    // Shaped, tapered parts rather than uniform capsules: shoulders and
-    // a waist, jaw and ears, palms with thumbs, shoes with soles, hair
-    // with a fringe or locks. Still one instanced mesh per part, so the
-    // phone crowd costs the same few dozen draw calls as before.
-    const batchOf = (...geos: THREE.BufferGeometry[]) => {
-      const batch = new GeoBatch();
-      for (const geo of geos) batch.add(geo, C(0xffffff));
-      return batch.geometry();
-    };
-    const ball = (r: number, x: number, y: number, z: number, sx = 1, sy = 1, sz = 1) => {
-      const geo = new THREE.SphereGeometry(r, 14, 10);
-      geo.scale(sx, sy, sz);
-      geo.translate(x, y, z);
-      return geo;
-    };
-    const boxGeo = (sx: number, sy: number, sz: number, x: number, y: number, z: number, rz = 0) => {
-      const geo = new THREE.BoxGeometry(sx, sy, sz);
-      if (rz) geo.rotateZ(rz);
-      geo.translate(x, y, z);
-      return geo;
-    };
-    const torsoGeo = torsoGeometry(18);
-    torsoGeo.translate(0, -0.32, 0); // hem where the waist cylinder ended, neck at the collar
-    const collarGeo = new THREE.TorusGeometry(0.088, 0.03, 8, 18);
-    collarGeo.rotateX(Math.PI / 2 - 0.16);
-    collarGeo.scale(1, 0.82, 1);
-    collarGeo.translate(0, 0.335, 0.008);
-    const hemGeo = new THREE.CylinderGeometry(0.172, 0.18, 0.065, 16, 1, true);
-    hemGeo.scale(1.06, 1, 0.72);
-    hemGeo.translate(0, -0.315, 0);
-    const detailGeo = batchOf(
-      collarGeo, hemGeo,
-      boxGeo(0.016, 0.37, 0.014, 0, -0.085, 0.142),
-      boxGeo(0.09, 0.025, 0.018, -0.105, -0.19, 0.122, -0.18),
-      boxGeo(0.09, 0.025, 0.018, 0.105, -0.19, 0.122, 0.18),
-      boxGeo(0.07, 0.018, 0.016, -0.105, 0.13, 0.128),
-      ball(0.011, 0, 0.02, 0.14), ball(0.011, 0, -0.1, 0.14), ball(0.011, 0, -0.21, 0.136),
-    );
-    const shirtGeo = capsule(0.058, 0.1, 0.19, 0.78, 0.34);
-    shirtGeo.translate(0, 0, 0.118);
-    const pelvisGeo = pelvisGeometry(16);
-    const skirtGeo = new THREE.CylinderGeometry(0.192, 0.238, 0.46, 16, 2, true);
-    skirtGeo.scale(1.13, 1, 0.79);
-    skirtGeo.translate(0, -0.2, 0);
-    const upperLegGeo = limbGeometry(0.44, 0.092, 0.062, { segments: 12 });
-    const lowerLegGeo = limbGeometry(0.42, 0.066, 0.042, { segments: 12, bulge: 0.22 });
-    const shoeUpper = new THREE.CapsuleGeometry(0.052, 0.13, 6, 12);
-    shoeUpper.rotateX(Math.PI / 2);
-    shoeUpper.scale(0.95, 0.78, 1);
-    shoeUpper.translate(0, -0.025, 0.055);
-    const shoeGeo = batchOf(
-      shoeUpper,
-      boxGeo(0.105, 0.032, 0.295, 0, -0.072, 0.055),
-      ball(0.052, 0, -0.045, 0.175, 0.95, 0.62, 0.8),
-      boxGeo(0.07, 0.012, 0.018, 0, 0.018, 0.075),
-      boxGeo(0.07, 0.012, 0.018, 0, 0.012, 0.115),
-    );
-    const upperArmGeo = limbGeometry(0.32, 0.068, 0.05, { segments: 12 });
-    const lowerArmGeo = limbGeometry(0.3, 0.052, 0.038, { segments: 12, bulge: 0.2 });
-    const handGeo = batchOf(
-      ball(0.047, 0, -0.025, 0, 0.82, 1.28, 0.5),
-      ball(0.018, 0.038, -0.035, 0.018, 0.8, 1.5, 0.7),
-      ...[-0.027, -0.009, 0.009, 0.027].map((x, i) =>
-        ball(0.0105, x, -0.098 + Math.abs(i - 1.5) * 0.005, 0.005, 0.9, 3.1 - Math.abs(i - 1.5) * 0.35, 0.8)),
-    );
-    const neckGeo = new THREE.CylinderGeometry(0.05, 0.062, 0.15, 12);
-    const headGeo = batchOf(
-      ball(0.128, 0, 0.012, -0.004, 0.92, 1.08, 0.98),
-      ball(0.096, 0, -0.082, 0.018, 0.9, 0.92, 0.9),
-      ball(0.021, 0, -0.025, 0.13, 0.82, 1.3, 0.9),
-      ball(0.031, -0.118, -0.01, 0, 0.42, 1, 0.7),
-      ball(0.031, 0.118, -0.01, 0, 0.42, 1, 0.7),
-    );
-    // A face that wraps the skull instead of floating in front of it
-    const faceGeo = new THREE.CylinderGeometry(0.131, 0.119, 0.195, 16, 1, true, -0.78, 1.56);
-    faceGeo.translate(0, -0.014, 0.007);
-    const hairCapGeo = new THREE.SphereGeometry(0.136, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.5);
-    hairCapGeo.scale(0.96, 1.06, 1.01);
-    hairCapGeo.translate(0, 0.02, -0.014);
-    const hairShort = batchOf(
-      hairCapGeo,
-      ball(0.122, 0.014, 0.105, 0.055, 1, 0.4, 0.68),
-      boxGeo(0.026, 0.11, 0.055, -0.116, -0.015, 0.025),
-      boxGeo(0.026, 0.11, 0.055, 0.116, -0.015, 0.025),
-      napeGeometry(14),
-    );
-    const longBack = longHairGeometry(14);
-    const lockL = new THREE.CapsuleGeometry(0.045, 0.28, 5, 10);
-    lockL.translate(-0.118, -0.16, 0.035);
-    const lockR = new THREE.CapsuleGeometry(0.045, 0.28, 5, 10);
-    lockR.translate(0.118, -0.16, 0.035);
-    const hairLongGeo = batchOf(hairCapGeo.clone(), longBack, lockL, lockR,
-      ball(0.12, 0, 0.1, 0.05, 1, 0.38, 0.66));
-    const hairBunGeo = batchOf(hairCapGeo.clone(),
-      ball(0.072, 0, 0.135, -0.115), ball(0.115, 0, -0.03, -0.07, 0.95, 0.9, 0.6));
-    const curlyGeo = batchOf(
-      ball(0.14, 0, 0.045, -0.018, 1, 1, 1),
-      ...Array.from({ length: 14 }, (_, i) => {
-        const a = (i / 14) * Math.PI * 2;
-        return ball(0.055, Math.cos(a) * 0.105, 0.045 + Math.sin(i * 2.7) * 0.075, Math.sin(a) * 0.105 - 0.015);
-      }),
-      ball(0.07, 0, 0.165, -0.01),
-    );
-    const capBatch = new GeoBatch();
-    const capTop = new THREE.SphereGeometry(0.14, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.52);
-    capTop.scale(0.98, 0.92, 1.02);
-    capTop.translate(0, 0.038, -0.008);
-    capBatch.add(capTop, C(0xffffff));
-    capBatch.box(0, 0.052, 0.165, 0.175, 0.022, 0.15, C(0xffffff));
-    capBatch.sphere(0, 0.165, -0.008, 0.025, C(0xffffff), 0.6);
-    const packBody = backpackGeometry(14);
-    const packGeo = batchOf(packBody,
-      boxGeo(0.19, 0.2, 0.05, 0, -0.08, -0.1),
-      boxGeo(0.045, 0.38, 0.025, -0.11, 0.02, 0.085),
-      boxGeo(0.045, 0.38, 0.025, 0.11, 0.02, 0.085),
-      boxGeo(0.16, 0.035, 0.03, 0, 0.24, -0.02));
-    const toteGeo = batchOf(
-      boxGeo(0.35, 0.39, 0.12, 0, 0, 0),
-      boxGeo(0.025, 0.22, 0.025, -0.1, 0.29, 0),
-      boxGeo(0.025, 0.22, 0.025, 0.1, 0.29, 0),
-      boxGeo(0.22, 0.025, 0.025, 0, 0.4, 0),
-    );
-    const scarfGeo = new THREE.TorusGeometry(0.105, 0.038, 8, 18);
-    scarfGeo.rotateX(Math.PI / 2 - 0.15);
-    scarfGeo.scale(1, 0.82, 1);
-    for (const g of [headGeo, faceGeo, hairShort, hairLongGeo, hairBunGeo, curlyGeo]) g.scale(0.9, 0.92, 0.9);
-    const blobGeo = new THREE.PlaneGeometry(1.05, 1.05);
+    const jacketMat = painted("jacket", true), denimMat = painted("denim", true), hairMat = painted("hair", true), knitMat = painted("knit", true);
+    const detailMat = painted("jacket", true), packMat = painted("knit", true);
+    const limbMat = painted("jacket", true), legMat = painted("denim", true);
+    // Double-sided: segmented head/neck/hand shells have open
+    // boundaries, and single-sided skin showed the inside of the
+    // far shell through them at close range.
+    const skinBatchMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff, roughness: 0.56, map: skinTexture(), vertexColors: true,
+      side: THREE.DoubleSide,
+    });
+    // Eyes carry their whites/irises in vertex colours and instance
+    // white; brows instance the hair colour. One "face" part with
+    // one instance colour painted both near-black (owner
+    // screenshots: diamond eyes under a black brow shelf).
+    const eyeMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff, roughness: 0.32, vertexColors: true,
+      side: THREE.DoubleSide,
+    });
+    // Sculpted parts (characterModel.ts), pivot-local: the same body
+    // the player wears skinned, segmented for instancing.
+    const farGeo = (name: string) =>
+      characterFarPartGeometry(name) as THREE.BufferGeometry;
+    const torsoGeo = farGeo("torso");
+    const detailGeo = farGeo("detail");
+    const shirtGeo = farGeo("shirt");
+    const pelvisGeo = farGeo("pelvis");
+    const skirtGeo = farGeo("skirt");
+    const upperLegGeo = farGeo("thigh");
+    const upperLegGeoR = farGeo("thighR");
+    const lowerLegGeo = farGeo("shin");
+    const lowerLegGeoR = farGeo("shinR");
+    const shoeGeo = farGeo("shoe");
+    const shoeGeoR = farGeo("shoeR");
+    const upperArmGeo = farGeo("upperArm");
+    const upperArmGeoR = farGeo("upperArmR");
+    const lowerArmGeo = farGeo("foreArm");
+    const lowerArmGeoR = farGeo("foreArmR");
+    const handGeo = farGeo("hand");
+    const handGeoR = farGeo("handR");
+    const neckGeo = farGeo("neck");
+    const headGeo = farGeo("head");
+    const eyesGeo = farGeo("eyes");
+    const browsGeo = farGeo("brows");
+    const beardGeo = farGeo("beard");
+    const glassesGeo = farGeo("glasses");
+    const hairShort = farGeo("hair0");
+    const hairLongGeo = farGeo("hair1");
+    const hairBunGeo = farGeo("hair2");
+    const curlyGeo = farGeo("hair3");
+    const capGeo = farGeo("cap");
+    const capHairGeo = farGeo("capHair");
+    const packGeo = farGeo("pack");
+    const toteGeo = farGeo("tote");
+    const scarfGeo = farGeo("scarf");
+    const blobGeo = new THREE.PlaneGeometry(0.62, 0.62);
     blobGeo.rotateX(-Math.PI / 2);
-    blobGeo.translate(0, 0.06, 0);
+    blobGeo.translate(0, 0.02, 0);
     const inst = (geo: THREE.BufferGeometry, mat: THREE.Material = cloth()) =>
       new THREE.InstancedMesh(geo, mat, PED_COUNT);
     const meshes = {
       torso: inst(torsoGeo, jacketMat),
-      detail: inst(detailGeo, jacketMat),
+      detail: inst(detailGeo, detailMat),
       shirt: inst(shirtGeo, knitMat),
       pelvis: inst(pelvisGeo, denimMat),
       skirt: inst(skirtGeo, jacketMat),
-      legL: inst(upperLegGeo, denimMat),
-      legR: inst(upperLegGeo, denimMat),
-      shinL: inst(lowerLegGeo, denimMat),
-      shinR: inst(lowerLegGeo, denimMat),
-      shoeL: inst(shoeGeo),
-      shoeR: inst(shoeGeo),
-      armL: inst(upperArmGeo, jacketMat),
-      armR: inst(upperArmGeo, jacketMat),
-      foreL: inst(lowerArmGeo, jacketMat),
-      foreR: inst(lowerArmGeo, jacketMat),
-      handL: inst(handGeo, skinMat),
-      handR: inst(handGeo, skinMat),
-      neck: inst(neckGeo, skinMat),
-      head: inst(headGeo, skinMat),
-      face0: inst(faceGeo, new THREE.MeshStandardMaterial({ map: faceTexture(0), transparent: true, depthWrite: false, roughness: 0.66 })),
-      face1: inst(faceGeo, new THREE.MeshStandardMaterial({ map: faceTexture(1), transparent: true, depthWrite: false, roughness: 0.66 })),
-      face2: inst(faceGeo, new THREE.MeshStandardMaterial({ map: faceTexture(2), transparent: true, depthWrite: false, roughness: 0.66 })),
-      face3: inst(faceGeo, new THREE.MeshStandardMaterial({ map: faceTexture(3), transparent: true, depthWrite: false, roughness: 0.66 })),
-      face4: inst(faceGeo, new THREE.MeshStandardMaterial({ map: faceTexture(4), transparent: true, depthWrite: false, roughness: 0.66 })),
-      face5: inst(faceGeo, new THREE.MeshStandardMaterial({ map: faceTexture(5), transparent: true, depthWrite: false, roughness: 0.66 })),
+      legL: inst(upperLegGeo, legMat),
+      legR: inst(upperLegGeoR, legMat),
+      shinL: inst(lowerLegGeo, legMat),
+      shinR: inst(lowerLegGeoR, legMat),
+      shoeL: inst(shoeGeo, cloth(true)),
+      shoeR: inst(shoeGeoR, cloth(true)),
+      armL: inst(upperArmGeo, limbMat),
+      armR: inst(upperArmGeoR, limbMat),
+      foreL: inst(lowerArmGeo, limbMat),
+      foreR: inst(lowerArmGeoR, limbMat),
+      handL: inst(handGeo, skinBatchMat),
+      handR: inst(handGeoR, skinBatchMat),
+      neck: inst(neckGeo, skinBatchMat),
+      head: inst(headGeo, skinBatchMat),
+      eyes: inst(eyesGeo, eyeMat),
+      brows: inst(browsGeo, hairMat),
+      beard: inst(beardGeo, hairMat),
+      glasses: inst(glassesGeo, cloth(true)),
       hair: inst(hairShort, hairMat),
       hairLong: inst(hairLongGeo, hairMat),
       hairBun: inst(hairBunGeo, hairMat),
       hairCurly: inst(curlyGeo, hairMat),
-      cap: inst(capBatch.geometry()),
-      pack: inst(packGeo, knitMat),
-      tote: inst(toteGeo),
+      cap: inst(capGeo, cloth(true)),
+      capHair: inst(capHairGeo, hairMat),
+      pack: inst(packGeo, packMat),
+      tote: inst(toteGeo, cloth(true)),
       scarf: inst(scarfGeo, knitMat),
       blob: inst(
         blobGeo,
-        new THREE.MeshBasicMaterial({ map: blobShadowTexture(), transparent: true, opacity: 0.62, depthWrite: false }),
+        new THREE.MeshBasicMaterial({ map: blobShadowTexture(), transparent: true, opacity: 0.42, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 }),
       ),
     };
-    const coats = [0x22242a, 0x22242a, 0x2c3444, 0x3d4149, 0x6b5a44, 0x5a2326, 0x2f4034, 0x2f4a6b, 0x8c2f2f, 0x14504e, 0xc8a45c, 0x4a2438, 0xd4d0c6, 0x7d838d, 0x1d4ed8, 0xb3540a, 0x31556b, 0x74343a, 0x8a7a5c, 0x24382e];
-    const pants = [0x2c3444, 0x1c1e24, 0x374151, 0x4a4238, 0x2f4a6b, 0x555a61, 0x22242a, 0x6b5a44, 0x31556b];
-    const skins = [0xf0c8a8, 0xe6b894, 0xe0b08c, 0xc98d64, 0xa06a42, 0x7a4a2c, 0x5c3820, 0x4a2c1a];
-    const hairs = [0x17120e, 0x241a14, 0x3a2a1c, 0x5c4326, 0x8a6a42, 0xc8a878, 0x2a2a2e, 0x6e3a24];
-    const packs = [0x374151, 0x8c2f2f, 0x14504e, 0x2f4a6b, 0x22242a, 0xc8a45c, 0xd4d0c6, 0x4a2438];
-    const shoes = [0x22242a, 0xf0ece2, 0x5a4232, 0x8c2f2f, 0x2f4a6b, 0x3d4149, 0xd63a4e];
-    const accents = [0xc43a32, 0xc8a45c, 0x14504e, 0x2f4a6b, 0xd4d0c6, 0x74343a];
-    const choose = (items: number[]) => C(items[Math.floor(Math.random() * items.length)] ?? 0x333333);
+    // Colours come from the profile palette (people.ts).
     for (let i = 0; i < PED_COUNT; i++) {
       const ped = peds[i];
-      const coat = choose(coats);
-      const pant = choose(pants);
-      const skin = choose(skins);
-      const hair = ped && ped.age > 0.82 ? C(Math.random() < 0.6 ? 0xb9bdc4 : 0x8b9096) : choose(hairs);
-      const bag = choose(packs);
-      const shoe = choose(shoes);
-      const shirt = choose([0xe8e2d4, 0xc9d2dc, 0x8fa3b8, 0xd8c8b0, 0x5a6b7a, 0xb8b0a0, 0x7a4a42]);
-      const accent = choose(accents);
-      if (ped) ped.appearance = { coat:coat.getHex(), pants:pant.getHex(), skin:skin.getHex(), hair:hair.getHex(), shoes:shoe.getHex(), shirt:shirt.getHex(), bag:bag.getHex(), accent:accent.getHex() };
+      if (!ped) continue;
+      const pal = ped.palette;
+      const coat = C(pal.coat), pant = C(pal.pants), skin = C(pal.skin);
+      const hair = C(pal.hair), bag = C(pal.bag), shoe = C(pal.shoes);
+      ped.appearance = { ...pal };
       meshes.torso.setColorAt(i, coat);
       meshes.detail.setColorAt(i, coat.clone().multiplyScalar(0.58));
-      meshes.shirt.setColorAt(i, shirt);
+      meshes.shirt.setColorAt(i, C(pal.shirt));
       meshes.skirt.setColorAt(i, coat.clone().multiplyScalar(0.94));
       meshes.armL.setColorAt(i, coat);
       meshes.armR.setColorAt(i, coat);
@@ -14033,16 +15249,21 @@ export function createGame(
       meshes.shoeR.setColorAt(i, shoe);
       meshes.head.setColorAt(i, skin);
       meshes.neck.setColorAt(i, skin);
+      meshes.eyes.setColorAt(i, C(0xffffff));
+      meshes.brows.setColorAt(i, hair);
+      meshes.beard.setColorAt(i, hair);
+      meshes.glasses.setColorAt(i, C(0x20242c));
       meshes.handL.setColorAt(i, skin);
       meshes.handR.setColorAt(i, skin);
       meshes.hair.setColorAt(i, hair);
       meshes.hairLong.setColorAt(i, hair);
       meshes.hairBun.setColorAt(i, hair);
       meshes.hairCurly.setColorAt(i, hair);
-      meshes.cap.setColorAt(i, accent);
+      meshes.cap.setColorAt(i, C(pal.accent));
+      meshes.capHair.setColorAt(i, hair);
       meshes.pack.setColorAt(i, bag);
       meshes.tote.setColorAt(i, bag);
-      meshes.scarf.setColorAt(i, accent);
+      meshes.scarf.setColorAt(i, C(pal.accent));
     }
     for (const mesh of Object.values(meshes)) {
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -14057,6 +15278,50 @@ export function createGame(
   // The mesh list once, not Object.values per downed pedestrian per
   // frame.
   const pedPartMeshes = Object.values(pedParts);
+
+  // --- the street crowd: one body, one rendering path ------------------------
+  // Phase D layered three renderings over this crowd — instanced far
+  // parts, a mid VAT ring and a pooled near skeleton — and assigned
+  // people between them a few times a second. That assignment is
+  // where the Times Square popping came from: it arrived with the
+  // first Phase D build (puffy procedural heads, disconnected arms),
+  // before the sculpted bodies, and four rounds of retention/dwell/
+  // rationing only made it rarer, because at plaza density the rings
+  // are oversubscribed many times over and every tier swap is a body
+  // changing in plain sight — sometimes a contact shadow whose body
+  // had just been swapped away. The live build never popped because
+  // nobody ever swapped: one instanced-parts body per person, drawn
+  // every frame. That is the crowd again, wearing the sculpted parts
+  // (characterFarPartGeometry: modeled face, beard, glasses, hair)
+  // instead of the old procedural ones. The player and every
+  // simplePerson keep their skinned sculpted bodies; they never
+  // swapped. No near pool, no VAT bake, no assignment churn — and
+  // the phone keeps the memory and draw calls those cost.
+  //
+  // What stays from the pop-fix rounds is the seen memory: who the
+  // player can see (or just saw) is never recycled, density-hidden
+  // or spawned over. Marking it is a few dot products a few times a
+  // second, not a reassignment.
+  let seenTimer = 1; // mark on the first frame
+  const markSeenPeds = (dt: number) => {
+    seenTimer += dt;
+    if (seenTimer < 0.2) return;
+    seenTimer = 0;
+    // The camera-to-player axis is the view axis in third person.
+    let viewX = pos.x - camera.position.x;
+    let viewZ = pos.z - camera.position.z;
+    const viewLen = Math.hypot(viewX, viewZ);
+    if (viewLen < 0.5) { viewX = Math.sin(facing); viewZ = Math.cos(facing); }
+    else { viewX /= viewLen; viewZ /= viewLen; }
+    for (const ped of peds) {
+      const dx = ped.rx - camera.position.x;
+      const dz = ped.rz - camera.position.z;
+      const distance = Math.hypot(dx, dz);
+      if (distance < 3 || dx * viewX + dz * viewZ > -0.12 * distance) {
+        ped.lastSeenAt = crowdClock;
+      }
+    }
+  };
   let pedTimer = 0;
   interface Vehicle { x: number; z: number; y: number; dx: number; dz: number; speed: number; player?: boolean }
   const pedVehicles: Vehicle[] = [];
@@ -14090,21 +15355,33 @@ export function createGame(
       pushVehicle(car.x, car.z, car.y, dx, dz, car.vx * dx + car.vz * dz);
     }
     if (playerCar) pushVehicle(playerCar.x, playerCar.z, playerCar.y, playerCar.dx, playerCar.dz, playerCar.speed, playerCar.player);
+    crowdClock += dt;
+    markViewedSectors();
     pedTimer += dt;
     if (pedTimer > 0.7) {
       pedTimer = 0;
       let moved = 0;
       for (const ped of peds) {
         if ((ped.downT??0)>0 || (ped.hostileT??0)>0 || (ped.fleeT??0)>0 || (ped.phoneT??0)>0 || (ped.faceSpotT??0)>0 || (ped.health??100)<100) continue;
-        if (moved >= (phone ? 5 : 10)) break;
+        if (moved >= (phone ? 2 : 4)) break;
         const dist = Math.hypot(ped.x - px, ped.z - pz);
-        if ((dist > 185 && !npcInView(ped.x, ped.z, 300)) || dist > 320 ||
-            (!ped.route || (!tiles.has(ped.route.tileKey) && dist > 150 && !npcInView(ped.x, ped.z, 260)))) {
+        // Nobody the player saw in the last few seconds is
+        // recycled out of the remembered scene; they walk on
+        // until memory expires or they are truly far away.
+        if (crowdClock - (ped.lastSeenAt ?? -1e9) < 16 && dist <= 340) continue;
+        // Every recycle branch is unseen-only: past 340 m and a
+        // route tile unloading both used to teleport a watched
+        // walker away (small, but a vanish in plain sight).
+        if (!ped.route || ((dist > 185 ||
+              (!tiles.has(ped.route.tileKey) && dist > 150)) &&
+            !npcInView(ped.x, ped.z, 340) &&
+            !sectorRecentlySeen(ped.x, ped.z))) {
           placePed(ped, px, pz, 60, 170);
           moved++;
         }
       }
     }
+    markSeenPeds(dt);
     const matrix = pedMatrix, quat = pedQuat, euler = pedEuler, vec = pedVec, scl = pedScl;
     const setPart = (
       mesh: THREE.InstancedMesh, i: number, x: number, y: number, z: number,
@@ -14116,6 +15393,8 @@ export function createGame(
     };
 
     peds.forEach((ped, i) => {
+      ped.pose.drawn = false;
+      ped.pose.rendered = false;
       if (i >= pedLimit) return; // degraded crowd: hidden, not simulated
       if (!ped.route) {
         // No sidewalk has streamed in yet (or the spawn tile failed):
@@ -14433,16 +15712,24 @@ export function createGame(
       const z = placed.z;
       ped.rx = x;
       ped.rz = z;
-      if (Math.hypot(x - px, z - pz) > 208) {
+      // The draw ring sits where fog and size actually hide a
+      // person: at 208 m a clear day's fog has not even started
+      // (fogNear 220), so walkers vanished in plain sight at the
+      // end of the plaza. Far parts are already instanced for the
+      // whole crowd; this only poses the few walkers out there.
+      if (Math.hypot(x - px, z - pz) > 340) {
         for (const mesh of pedPartMeshes) setPart(mesh, i, x, -6, z, 0, 0, 0.0001);
         return;
       }
       // A walker inside the lens is hidden; an attacker never is. A
       // hostile pedestrian within 2.6 m of the camera used to vanish
-      // and keep subtracting health (2026-12-17).
-      if (Math.hypot(x - camera.position.x, z - camera.position.z) < 2.6 &&
+      // and keep subtracting health (2026-12-17). The radius is the
+      // lens itself now, not 2.6 m: at 2.6 m a person crossing
+      // between camera and player popped out in plain sight.
+      if (Math.hypot(x - camera.position.x, z - camera.position.z) < 1.1 &&
           (ped.hostileT ?? 0) <= 0) { for (const mesh of pedPartMeshes) setPart(mesh, i, x, -6, z, 0, 0, 0.0001); return; }
       const sc = THREE.MathUtils.clamp(ped.scale, 0.88, 1.06);
+      const buildW = 1 + (ped.build - 1) * 0.55;
       // While fleeing they face where they are actually going, turning
       // smoothly rather than snapping between the two headings
       const wantYaw = escSpeed > 1.6 ? Math.atan2(ped.escVX, ped.escVZ) : ped.facing;
@@ -14454,13 +15741,13 @@ export function createGame(
       const run = Math.min(1, ped.alarm * 0.52 + Math.max(0, ped.speed - 1.35) * 0.55 + escSpeed * 0.11);
       const reactU = (ped.reactionT ?? 0) > 0 ? 1 - (ped.reactionT ?? 0) / Math.max(0.1, ped.reactionDur ?? 0.6) : 1;
       const react = (ped.reactionT ?? 0) > 0 ? Math.pow(Math.sin(reactU * Math.PI), 0.7) * (ped.reactionPower ?? 1) : 0;
-      const lean = 0.025 + run * 0.12 + (ped.age > 0.82 ? 0.085 : 0) - 0.42 * react + Math.sin(reactU * 17) * 0.13 * react;
+      const lean = 0.025 + run * 0.12 + ped.profile.lean - 0.42 * react + Math.sin(reactU * 17) * 0.13 * react;
       const wobble = (ped.stumble > 0 ? Math.sin(ped.stumble * 13 + ped.gait * 7) * 0.18 * ped.stumble : 0) + Math.sin(reactU * 13) * 0.24 * react;
       const rx = Math.cos(yaw);
       const rz = -Math.sin(yaw);
       const fx = Math.sin(yaw);
       const fz = Math.cos(yaw);
-      const stride = (0.4 + run * 0.27) * ped.gait * (ped.age > 0.82 ? 0.72 : 1) * (standing ? 0.07 : 1);
+      const stride = (0.4 + run * 0.27) * ped.gait * ped.profile.stride * (standing ? 0.07 : 1);
       const hop = ped.hopT > 0 ? Math.sin(Math.min(1, ped.hopT / 0.4) * Math.PI) * 0.13 : 0;
       const bob = Math.abs(Math.cos(ped.phase)) * (0.024 + run * 0.04) * ped.gait + hop - 0.085 * react;
       const sway = Math.sin(ped.phase) * 0.035;
@@ -14468,30 +15755,53 @@ export function createGame(
       // Exact deck height where they actually stand, dodges included —
       // a walker beside a roadway never sinks to the waist in it.
       const gy = placed.y;
-      const hipY = gy + (0.96 + bob * 0.55) * sc;
-      const shoulderY = gy + (1.43 + bob) * sc;
-      setPart(pedParts.blob, i, x, gy, z, 0, 0, sc);
-      setPart(pedParts.pelvis, i, x + rx * sway * sc, hipY, z + rz * sway * sc, yaw - twist * 0.6, lean * 0.35 + wobble * 0.3, sc, wobble, ped.build);
-      setPart(pedParts.torso, i, x, gy + (1.18 + bob) * sc, z, yaw + twist, lean + wobble * 0.4, sc, wobble + sway * 0.7, ped.build);
-      setPart(pedParts.detail, i, x, gy + (1.18 + bob) * sc, z, yaw + twist, lean + wobble * 0.4, sc, wobble + sway * 0.7, ped.build);
-      setPart(pedParts.shirt, i, x, gy + (1.18 + bob) * sc, z, yaw + twist, lean + wobble * 0.4, ped.coatLong ? 0.0001 : sc, wobble + sway * 0.7, ped.build);
-      setPart(pedParts.skirt, i, x, gy + (1.02 + bob * 0.7) * sc, z, yaw + twist * 0.4, lean * 0.55, ped.coatLong ? sc : 0.0001, wobble * 0.5, ped.build);
+      Object.assign(ped.pose, {
+        x, y: gy, z, yaw, scale: sc, bob, hopDip: hop - 0.085 * react,
+        sway, twist, lean, wobble,
+        headYaw: yaw,
+        headPitch: lean * 0.25,
+        standing,
+        speed: standing ? 0
+          : (ped.hostileT ?? 0) > 0 ? 4.7
+          : (ped.fleeT ?? 0) > 0 ? 5.4
+          : ped.cross ? ped.speed * 1.3 : ped.speed,
+        alarm: ped.alarm, escapeSpeed: escSpeed, drawn: true, rendered: true,
+      });
+      const hipY = gy + (0.97 + bob * 0.55) * sc;
+      const shoulderY = gy + (1.45 + bob) * sc;
+      // The contact blob fades with camera distance (phaseE.ts): at
+      // background range the dark disc read before the body did.
+      setPart(pedParts.blob, i, x, gy, z, 0, 0,
+        sc * contactBlobScale(Math.hypot(x - camera.position.x, z - camera.position.z)));
+      setPart(pedParts.pelvis, i, x + rx * sway * sc, hipY, z + rz * sway * sc, yaw - twist * 0.6, lean * 0.35 + wobble * 0.3, sc, wobble, buildW);
+      setPart(pedParts.torso, i, x, gy + (1.2 + bob) * sc, z, yaw + twist, lean + wobble * 0.4, sc, wobble + sway * 0.7, buildW);
+      setPart(pedParts.detail, i, x, gy + (1.2 + bob) * sc, z, yaw + twist, lean + wobble * 0.4, sc, wobble + sway * 0.7, buildW);
+      setPart(pedParts.shirt, i, x, gy + (1.2 + bob) * sc, z, yaw + twist, lean + wobble * 0.4, ped.coatLong ? 0.0001 : sc, wobble + sway * 0.7, buildW);
+      setPart(pedParts.skirt, i, x, gy + (1.04 + bob * 0.7) * sc, z, yaw + twist * 0.4, lean * 0.55, ped.coatLong ? sc : 0.0001, wobble * 0.5, buildW);
       const headX = x + fx * (0.03 + lean * 0.18) * sc;
       const headZ = z + fz * (0.03 + lean * 0.18) * sc;
-      const headY = gy + (1.64 + bob) * sc;
+      const headY = gy + (1.66 + bob) * sc;
       const wipeEnv = (ped.wipeT ?? 0) > 0
         ? Math.sin(Math.min(1, (2.4 - (ped.wipeT ?? 0)) / 2.4) * Math.PI) : 0;
       const headYaw = yaw + Math.sin(ped.phase * 0.5 + i) * 0.07 - twist * 0.5
         + Math.sin((2.4 - (ped.wipeT ?? 0)) * 14) * 0.2 * wipeEnv; // shaking it off
-      setPart(pedParts.neck, i, headX - fx * 0.015 * sc, gy + (1.51 + bob) * sc, headZ - fz * 0.015 * sc, yaw, lean * 0.5, sc);
+      ped.pose.headYaw = headYaw;
+      setPart(pedParts.neck, i, headX - fx * 0.015 * sc, gy + (1.52 + bob) * sc, headZ - fz * 0.015 * sc, yaw, lean * 0.5, sc);
       setPart(pedParts.head, i, headX, headY, headZ, headYaw, lean * 0.25, sc);
-      [pedParts.face0, pedParts.face1, pedParts.face2, pedParts.face3, pedParts.face4, pedParts.face5]
-        .forEach((mesh, style) => setPart(mesh, i, headX, headY, headZ, headYaw, lean * 0.25, style === ped.faceStyle ? sc : 0.0001));
+      setPart(pedParts.eyes, i, headX, headY, headZ, headYaw, lean * 0.25, sc);
+      setPart(pedParts.brows, i, headX, headY, headZ, headYaw, lean * 0.25, sc);
+      setPart(pedParts.beard, i, headX, headY, headZ, headYaw, lean * 0.25,
+        ped.faceStyle === 1 || ped.faceStyle === 4 ? sc : 0.0001);
+      setPart(pedParts.glasses, i, headX, headY, headZ, headYaw, lean * 0.25,
+        ped.faceStyle === 2 || ped.faceStyle === 5 ? sc : 0.0001);
       const hairMeshes = [pedParts.hair, pedParts.hairLong, pedParts.hairBun, pedParts.hairCurly, null, pedParts.cap];
       hairMeshes.forEach((mesh, style) => {
         if (mesh) setPart(mesh, i, headX, headY, headZ, headYaw, lean * 0.25, style === ped.hairStyle ? sc : 0.0001);
       });
-      setPart(pedParts.scarf, i, headX - fx * 0.02 * sc, gy + (1.5 + bob) * sc, headZ - fz * 0.02 * sc, yaw, lean * 0.4, ped.scarf ? sc : 0.0001, 0, ped.build);
+      // The hair under a cap is hair-coloured, not cap-coloured.
+      setPart(pedParts.capHair, i, headX, headY, headZ, headYaw, lean * 0.25,
+        ped.hairStyle === 5 ? sc : 0.0001);
+      setPart(pedParts.scarf, i, headX - fx * 0.02 * sc, gy + (1.52 + bob) * sc, headZ - fz * 0.02 * sc, yaw, lean * 0.4, ped.scarf ? sc : 0.0001, 0, buildW);
       // Two-segment legs: the knee bends as the leg swings through, the
       // shoe stays flatter than the shin, and the stride is tied to speed
       // so feet plant instead of skating.
@@ -14501,17 +15811,21 @@ export function createGame(
       ) => {
         const thigh = Math.sin(phase) * stride + lean * 0.25;
         const knee = 0.08 + Math.max(0, Math.sin(phase - 0.65)) * (0.5 + run * 0.62) + run * 0.12;
-        const hx = x + rx * side * 0.115 * sc * ped.build + rx * sway * sc;
-        const hz = z + rz * side * 0.115 * sc * ped.build + rz * sway * sc;
-        setPart(upper, i, hx, hipY - 0.03 * sc, hz, yaw, thigh, sc, side * 0.032, ped.build);
-        const kx = hx - fx * Math.sin(thigh) * 0.44 * sc + rx * side * 0.014 * sc;
-        const kz = hz - fz * Math.sin(thigh) * 0.44 * sc + rz * side * 0.014 * sc;
-        const ky = hipY - 0.03 * sc - Math.cos(thigh) * 0.44 * sc;
+        const footPitch = -(thigh + knee) * 0.72 - 0.06 +
+          Math.max(0, Math.sin(phase)) * (0.3 + run * 0.25);
+        if (side < 0) { ped.pose.thighL = thigh; ped.pose.kneeL = knee; ped.pose.footL = footPitch; }
+        else { ped.pose.thighR = thigh; ped.pose.kneeR = knee; ped.pose.footR = footPitch; }
+        const hx = x + rx * side * 0.11 * sc * buildW + rx * sway * sc;
+        const hz = z + rz * side * 0.11 * sc * buildW + rz * sway * sc;
+        setPart(upper, i, hx, hipY - 0.05 * sc, hz, yaw, thigh, sc, side * 0.032, buildW);
+        const kx = hx - fx * Math.sin(thigh) * 0.43 * sc + rx * side * 0.014 * sc;
+        const kz = hz - fz * Math.sin(thigh) * 0.43 * sc + rz * side * 0.014 * sc;
+        const ky = hipY - 0.05 * sc - Math.cos(thigh) * 0.43 * sc;
         const shinPitch = thigh + knee;
-        setPart(shin, i, kx, ky, kz, yaw, shinPitch, sc, side * 0.018, ped.build);
-        const ax = kx - fx * Math.sin(shinPitch) * 0.42 * sc + rx * side * 0.01 * sc;
-        const az = kz - fz * Math.sin(shinPitch) * 0.42 * sc + rz * side * 0.01 * sc;
-        const ay = Math.max(gy + 0.055 * sc, ky - Math.cos(shinPitch) * 0.42 * sc);
+        setPart(shin, i, kx, ky, kz, yaw, shinPitch, sc, side * 0.018, buildW);
+        const ax = kx - fx * Math.sin(shinPitch) * 0.43 * sc + rx * side * 0.01 * sc;
+        const az = kz - fz * Math.sin(shinPitch) * 0.43 * sc + rz * side * 0.01 * sc;
+        const ay = Math.max(gy + 0.06 * sc, ky - Math.cos(shinPitch) * 0.43 * sc);
         setPart(shoe, i, ax, ay, az, yaw, shinPitch * 0.32 - 0.08, sc);
       };
       leg(-1, ped.phase, pedParts.legL, pedParts.shinL, pedParts.shoeL);
@@ -14537,11 +15851,18 @@ export function createGame(
           : swing ? (side > 0 ? swing.shoulder : swing.guard)
           : phonePose ? (phonePose === "call" ? -0.35 : -1.08)
           : armsUp * (side < 0 ? 0.78 + ped.gait * 0.22 : 1.08 - ped.gait * 0.16) + Math.sin(phase) * stride * (0.62 + run * 0.3) * ped.gait + (side < 0 ? flail : -flail * 0.7);
+        // The elbow bends as the arm swings FORWARD (shoulder
+        // negative) and straightens as it trails: the coupling
+        // used to be signed the other way, so the forearm folded
+        // up behind the back and hung straight in front — the
+        // stiff paddle arms of the owner's NPC screenshot. A
+        // walking elbow also never fully straightens.
         let elbow = wipeEnv > 0.02 && !swing
           ? 2.15 * wipeEnv + wipePhase * 0.3 * wipeEnv
           : swing ? (side > 0 ? swing.elbow : swing.guardElbow)
           : phonePose ? (phonePose === "call" ? 2.6 : 0.16)
-          : ped.alarm > 0.4 ? 0.22 : 0.24 + run * 0.72 + Math.max(0, Math.sin(phase)) * 0.22;
+          : ped.alarm > 0.4 ? 0.34
+          : 0.34 + run * 0.62 + Math.max(0, -Math.sin(phase)) * 0.3 * Math.min(1, stride * 2.4);
         // An umbrella hand does not swing: the arm settles into the
         // grip and stays there, which is what keeps the canopy still
         // over the head instead of rowing with every stride. A fight
@@ -14551,37 +15872,71 @@ export function createGame(
           shoulder += (UMBRELLA_POSE.shoulder - shoulder) * grip;
           elbow += (UMBRELLA_POSE.elbow - elbow) * grip;
         }
-        const sx = x + rx * side * 0.225 * sc * ped.build + fx * lean * 0.12 * sc;
-        const sz = z + rz * side * 0.225 * sc * ped.build + fz * lean * 0.12 * sc;
+        if (side < 0) {
+          ped.pose.shoulderL = shoulder; ped.pose.elbowL = elbow;
+          ped.pose.rollL = side * (0.13 + ped.alarm * 0.16 + ped.build * 0.04);
+        } else {
+          ped.pose.shoulderR = shoulder; ped.pose.elbowR = elbow;
+          ped.pose.rollR = side * (0.13 + ped.alarm * 0.16 + ped.build * 0.04);
+        }
+        const sx = x + rx * side * 0.2 * sc * buildW + fx * lean * 0.12 * sc;
+        const sz = z + rz * side * 0.2 * sc * buildW + fz * lean * 0.12 * sc;
         const roll = side * (0.13 + ped.alarm * 0.16 + ped.build * 0.04);
-        setPart(upper, i, sx, shoulderY, sz, yaw + twist, shoulder, sc, roll, ped.build);
-        const ex = sx - fx * Math.sin(shoulder) * 0.32 * sc + rx * side * 0.058 * sc;
-        const ez = sz - fz * Math.sin(shoulder) * 0.32 * sc + rz * side * 0.058 * sc;
-        const ey = shoulderY - Math.cos(shoulder) * 0.32 * sc;
+        setPart(upper, i, sx, shoulderY, sz, yaw + twist, shoulder, sc, roll, buildW);
+        // The elbow is where the upper sleeve actually ends: the
+        // roll's lateral reach (sin(roll) of the segment, not a
+        // flat 7 cm) and the pitch foreshortened by that same
+        // roll. The flat offset placed the forearm 3.5 cm
+        // outboard of the sleeve's end — half the disconnected
+        // elbow in the owner's screenshots; the joint balls and
+        // overlapping ends in characterModel.ts are the other
+        // half, restored from the older crowd.
+        // In the twisted frame the parts are rotated by, so the
+        // joint lands on the sleeve end mid-stride too.
+        const ftx = Math.sin(yaw + twist), ftz = Math.cos(yaw + twist);
+        const rtx = Math.cos(yaw + twist), rtz = -Math.sin(yaw + twist);
+        const ex = sx - ftx * Math.sin(shoulder) * Math.cos(roll) * 0.27 * sc
+          + rtx * Math.sin(roll) * 0.27 * sc;
+        const ez = sz - ftz * Math.sin(shoulder) * Math.cos(roll) * 0.27 * sc
+          + rtz * Math.sin(roll) * 0.27 * sc;
+        const ey = shoulderY - Math.cos(shoulder) * Math.cos(roll) * 0.27 * sc;
         const forePitch = shoulder - elbow;
-        setPart(fore, i, ex, ey, ez, yaw + twist, forePitch, sc, roll * 0.7, ped.build);
-        setPart(
-          hand, i,
-          ex - fx * Math.sin(forePitch) * 0.31 * sc,
-          ey - Math.cos(forePitch) * 0.31 * sc,
-          ez - fz * Math.sin(forePitch) * 0.31 * sc,
-          yaw, forePitch, sc,
-        );
-        return { x: ex - fx * Math.sin(forePitch) * 0.31 * sc, y: ey - Math.cos(forePitch) * 0.31 * sc, z: ez - fz * Math.sin(forePitch) * 0.31 * sc };
+        const foreRoll = roll * 0.7;
+        setPart(fore, i, ex, ey, ez, yaw + twist, forePitch, sc, foreRoll, buildW);
+        // The hand sits at the forearm's end, roll included, by
+        // the same arithmetic — never a flat lateral guess.
+        const hx2 = ex - ftx * Math.sin(forePitch) * Math.cos(foreRoll) * 0.26 * sc
+          + rtx * Math.sin(foreRoll) * 0.26 * sc;
+        const hy2 = ey - Math.cos(forePitch) * Math.cos(foreRoll) * 0.26 * sc;
+        const hz2 = ez - ftz * Math.sin(forePitch) * Math.cos(foreRoll) * 0.26 * sc
+          + rtz * Math.sin(foreRoll) * 0.26 * sc;
+        // The hand is not a paddle in the forearm's plane: it
+        // carries the arm's roll and torso twist, pronates so
+        // the palm faces the thigh and a little backward (thumb
+        // forward), and droops a touch at the wrist. Placed
+        // flat with no roll it read as an open palm presented
+        // to the street (owner NPC screenshot). A phone, a
+        // swing, a wipe or an umbrella grip owns the hand
+        // outright, so the relaxed orientation fades out there.
+        const relaxed = phonePose || swing || wipeEnv > 0.02 ? 0 : 1 - grip;
+        setPart(hand, i, hx2, hy2, hz2,
+          yaw + twist - side * 0.32 * relaxed,
+          forePitch + 0.16 * relaxed, sc, roll * 0.85);
+        return { x: hx2, y: hy2, z: hz2 };
       };
       arm(-1, ped.phase + Math.PI, pedParts.armL, pedParts.foreL, pedParts.handL);
       const rightHand = arm(1, ped.phase, pedParts.armR, pedParts.foreR, pedParts.handR);
       ped.handX = rightHand.x; ped.handY = rightHand.y; ped.handZ = rightHand.z;
       setPart(
         pedParts.pack, i,
-        x - fx * 0.21 * sc, gy + (1.18 + bob) * sc, z - fz * 0.21 * sc,
-        yaw + twist, lean * 0.7, ped.bag === 1 ? sc : 0.0001, 0, ped.build,
+        x, gy + (1.2 + bob) * sc, z,
+        yaw + twist, lean * 0.7, ped.bag === 1 ? sc : 0.0001, 0, buildW,
       );
       setPart(
         pedParts.tote, i,
-        ped.bag === 2 ? rightHand.x + rx * 0.08 * sc : x + rx * 0.31 * sc,
-        ped.bag === 2 ? rightHand.y - 0.24 * sc : gy + (1.02 + bob) * sc,
-        ped.bag === 2 ? rightHand.z + rz * 0.08 * sc : z + rz * 0.31 * sc,
+        ped.bag === 2 ? rightHand.x + rx * 0.05 * sc : x + rx * 0.27 * sc,
+        ped.bag === 2 ? rightHand.y - 0.2 * sc : gy + (1.04 + bob) * sc,
+        ped.bag === 2 ? rightHand.z + rz * 0.05 * sc : z + rz * 0.27 * sc,
         yaw, 0.05, ped.bag === 2 || ped.bag === 3 ? sc : 0.0001,
       );
     });
@@ -14614,12 +15969,62 @@ export function createGame(
     }
     const urban = THREE.MathUtils.clamp(0.52 + places / 95 + tall / 90 + commercial / 70, 0.52, 1.22);
     const time = crowdTimeScale(sceneHour, seasonTheme());
-    const desiredPedLimit = Math.max(12, Math.min(pedQualityCap, Math.round(PED_COUNT * urban * time)));
-    if (desiredPedLimit >= pedLimit) pedLimit = desiredPedLimit;
-    else while (pedLimit > desiredPedLimit) {
-      const ped = peds[pedLimit - 1];
-      if (ped && Math.hypot(ped.rx - pos.x, ped.rz - pos.z) < 130 && npcInView(ped.rx, ped.rz, 200)) break;
-      pedLimit--;
+    let desiredPedLimit = Math.max(12, Math.min(pedQualityCap, Math.round(PED_COUNT * urban * time)));
+    // A dense plaza keeps its crowd through a winter afternoon:
+    // the season scale thinned Times Square to a suburb, and the
+    // shrink that followed read as everybody popping away.
+    if (urban > 1.05 && sceneHour >= 6 && sceneHour < 23) {
+      desiredPedLimit = Math.max(desiredPedLimit,
+        Math.min(pedQualityCap, Math.round(PED_COUNT * 0.92)));
+    }
+    if (desiredPedLimit > pedLimit) {
+      // Admission is a spawn, not a resurrection: a hidden ped has
+      // not simulated, so its last position is stale and raising
+      // the limit in one bite put people back on the sidewalk in
+      // plain sight (Phase E gate pop-in). Each admit first
+      // recycles unseen or past 160 m; if nowhere unseen exists,
+      // admission waits for a later tick. A few per tick also
+      // spreads the placement cost.
+      let admitted = 0;
+      while (pedLimit < desiredPedLimit && admitted < 6) {
+        const ped = peds[pedLimit];
+        if (!ped) break;
+        if ((ped.downT ?? 0) <= 0 && (ped.hostileT ?? 0) <= 0 &&
+            (ped.fleeT ?? 0) <= 0) {
+          placePed(ped, pos.x, pos.z, 60, 170);
+          const dist = Math.hypot(ped.x - pos.x, ped.z - pos.z);
+          // Unseen at any distance, and never admitted at a stale
+          // close spot placePed could not move (nowhere unseen to
+          // land): that was a person materializing behind the
+          // player on the turn back. Admission waits a tick.
+          if (dist < 55 || npcInView(ped.x, ped.z, 340) ||
+              sectorRecentlySeen(ped.x, ped.z)) break;
+          ped.rx = ped.x; ped.rz = ped.z;
+        }
+        pedLimit++;
+        admitted++;
+      }
+    } else if (streamingCount() === 0 && teleportInFlight === 0) {
+      // Hiding is a despawn, rationed like admission: at most two
+      // a tick, and only people truly out of the remembered scene
+      // — unseen for sixteen seconds and outside every recently
+      // viewed sector, at any distance. The old shrink hid a whole
+      // governor bite at once, and a plaza that had a crowd on
+      // load emptied in one tick (owner: "they all popped away");
+      // the distance cap on the guard still hid watched walkers
+      // past 175 m, and a shrink decided while tiles were still
+      // streaming read a half-built neighborhood as a quiet one
+      // and thinned the crowd the load had just placed.
+      let hidden = 0;
+      while (pedLimit > desiredPedLimit && hidden < 2) {
+        const ped = peds[pedLimit - 1];
+        if (ped && (ped.hasDog ||
+            npcInView(ped.rx, ped.rz, 340) ||
+            sectorRecentlySeen(ped.rx, ped.rz) ||
+            crowdClock - (ped.lastSeenAt ?? -1e9) < 16)) break;
+        pedLimit--;
+        hidden++;
+      }
     }
     trafficLimit = Math.max(9, Math.min(trafficQualityCap, Math.round(TRAFFIC_COUNT * (0.62 + urban * 0.42) * time)));
     // Hidden people cost no vertices: zero-scaled instances still ran
@@ -14713,7 +16118,7 @@ export function createGame(
     shownSigns = next;
     // Pills are canvases too: exploring the island must not keep every
     // name ever seen in GPU memory.
-    const signCap = phone ? 32 : 96;
+    const signCap = plan.signCap;
     if (signCache.size > signCap) {
       for (const [id, sprite] of [...signCache]) {
         if (signCache.size <= signCap) break;
@@ -15108,51 +16513,50 @@ export function createGame(
     back.position.z = -0.07; back.rotation.y = Math.PI; group.add(back);
     return group;
   };
-  const personMats = new Map<string, THREE.MeshStandardMaterial>();
-  const personGeos = new Map<string, THREE.BufferGeometry>();
-  const personGeo = (key: string, make: () => THREE.BufferGeometry) => {
-    let geo = personGeos.get(key);
-    if (!geo) { geo = make(); geo.userData.shared = true; personGeos.set(key, geo); }
-    return geo;
-  };
-  const faceMats = new Map<number, THREE.MeshStandardMaterial>();
-  const faceMat = (variant: number) => {
-    const v = ((variant % 6) + 6) % 6;
-    let mat = faceMats.get(v);
-    if (!mat) {
-      mat = new THREE.MeshStandardMaterial({ map: faceTexture(v), transparent: true, depthWrite: false, roughness: 0.66 });
-      faceMats.set(v, mat);
-    }
-    return mat;
-  };
   /** Limb pivots are cached at construction: getObjectByName walks dozens
    * of children, and the walk cycle used to pay that eight times per
    * person per frame. */
   const limbOf = (g: THREE.Object3D, name: string): THREE.Object3D | undefined =>
     (g.userData.limbs as Record<string, THREE.Object3D> | undefined)?.[name] ?? g.getObjectByName(name);
   const simplePerson = (coat: number, skin = 0xc99a78,
-    outfit?: { pants?: number; shortSleeves?: boolean; hair?: number; shoes?: number; faceStyle?: number; hairStyle?: number; shirt?: number; bag?: number; accent?: number; backpack?: boolean; tote?: boolean; scarf?: boolean; coatLong?: boolean }) => {
-    // A rider at arm's length, not a capsule: painted coat and denim,
-    // neck, jaw, hair with strands, a face that wraps, bent knees, hands
-    // and shoes. Materials are cached by colour: an interior full of
-    // people should not compile and retain a fresh set for every body.
-    const group = new THREE.Group();
-    const paintedMat = (color: number, kind: "jacket" | "denim" | "hair" | "knit" | "skin") => {
-      const key = `${kind}:${color}`;
-      let material = personMats.get(key);
-      if (!material) {
-        material = new THREE.MeshStandardMaterial({
-          color, roughness: kind === "skin" ? 0.68 : kind === "hair" ? 0.84 : 0.88,
-          map: kind === "skin" ? skinTexture() : clothingTexture(kind),
-          bumpMap: kind === "skin" ? undefined : clothingTexture(kind),
-          bumpScale: 0.045,
-        });
-        personMats.set(key, material);
-      }
-      return material;
-    };
-    const coatMat = paintedMat(coat, "jacket");
-    const skinMat = paintedMat(skin, "skin");
+    outfit?: { pants?: number; shortSleeves?: boolean; hair?: number; shoes?: number; faceStyle?: number; hairStyle?: number; shirt?: number; bag?: number; accent?: number; backpack?: boolean; tote?: boolean; scarf?: boolean; coatLong?: boolean; bagStyle?: number; bareArms?: boolean; shorts?: boolean; presentation?: Presentation }) => {
+    // The skinned character, same as the player: sculpted body,
+    // hair and modeled face detail in three draw
+    // calls, bones where the limb pivots were. Interiors, transit,
+    // vendors, ballplayers and the fallen all pose through
+    // userData.limbs exactly as before; hair styles mean what
+    // people.ts says (4 is bald, 5 is the cap, 3 is curly).
+    const character = createSkinnedCharacter(characterAtlasTexture());
+    const group = character.group;
+    const pants = outfit?.pants ?? 0x39435a;
+    const bareArms = outfit?.bareArms ?? outfit?.shortSleeves ?? false;
+    const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}`;
+    character.palette.setPalette(characterPaletteColors({
+      coat: hex(coat),
+      coatDark: hex(new THREE.Color(coat).multiplyScalar(0.58).getHex()),
+      shirt: hex(outfit?.shirt ?? 0xd8d2c6), pants: hex(pants),
+      skin: hex(skin), hair: hex(outfit?.hair ?? 0x3a2c22),
+      shoes: hex(outfit?.shoes ?? 0x22242a),
+      accent: hex(outfit?.accent ?? 0xc43a32),
+      bag: hex(outfit?.bag ?? 0x374151),
+      forearm: hex(bareArms ? skin : coat),
+      shin: hex(outfit?.shorts ? skin : pants),
+      sole: "#d8d2c6", dark: "#20242c", lip: "#8a4a42",
+      eyeWhite: "#f2ede6", iris: "#4a3220",
+    }));
+    const presentation = outfit?.presentation ??
+      ((outfit?.hairStyle === 1 || outfit?.hairStyle === 2) ? "woman" : "man");
+    let faceStyle = ((outfit?.faceStyle ?? Math.abs(coat) % 6) % 6 + 6) % 6;
+    if (presentation === "woman" && (faceStyle === 1 || faceStyle === 4)) faceStyle = 0;
+    character.setVariant({
+      hairStyle: outfit?.hairStyle ?? 0,
+      bag: outfit?.bagStyle ?? (outfit?.backpack ? 1 : outfit?.tote ? 3 : 0),
+      coatLong: outfit?.coatLong ?? false,
+      scarf: outfit?.scarf ?? false,
+      bareArms,
+      shorts: outfit?.shorts ?? false,
+      presentation, faceStyle,
+    });
     // Feet on the ground, visibly: one soft contact blob per person.
     const blob = new THREE.Mesh(contactBlobGeo, shared.contactBlob);
     blob.scale.set(0.95, 1, 0.78);
@@ -15160,81 +16564,15 @@ export function createGame(
     blob.name = "contact-blob";
     blob.renderOrder = 1;
     group.add(blob);
-    const torso = new THREE.Mesh(personGeo("torso-loft", () => torsoGeometry(18)), coatMat);
-    torso.position.y = 0.85; group.add(torso);
-    const shirt = new THREE.Mesh(personGeo("new THREE.CapsuleGeometry(0.056, 0.09, 5, 10)", () => new THREE.CapsuleGeometry(0.056, 0.09, 5, 10)), paintedMat(outfit?.shirt ?? 0xd8d2c6, "knit"));
-    shirt.position.set(0, 1.39, 0.112); shirt.scale.set(0.78, 1, 0.34); shirt.rotation.x = -0.1; group.add(shirt);
-    const zipper = new THREE.Mesh(personGeo("new THREE.BoxGeometry(0.016, 0.34, 0.014)", () => new THREE.BoxGeometry(0.016, 0.34, 0.014)), transitMat(0x20242c, 0.55));
-    zipper.position.set(0, 1.13, 0.142); group.add(zipper);
-    const collar = new THREE.Mesh(personGeo("new THREE.TorusGeometry(0.092, 0.024, 7, 16)", () => new THREE.TorusGeometry(0.092, 0.024, 7, 16)), coatMat);
-    collar.position.y = 1.51; collar.rotation.x = Math.PI / 2 - 0.16; collar.scale.set(1, 0.82, 1); group.add(collar);
-    for (const side of [-1, 1]) {
-      const pocket = new THREE.Mesh(personGeo("new THREE.BoxGeometry(0.09, 0.024, 0.016)", () => new THREE.BoxGeometry(0.09, 0.024, 0.016)), transitMat(0x20242c, 0.8));
-      pocket.position.set(side * 0.098, 1.02, 0.122); pocket.rotation.z = side * -0.18; group.add(pocket);
-    }
-    const hips = new THREE.Mesh(personGeo("pelvis-loft", () => pelvisGeometry(16)), paintedMat(outfit?.pants ?? 0x39435a, "denim"));
-    hips.position.y = 0.9; group.add(hips);
-    const neck = new THREE.Mesh(personGeo("new THREE.CylinderGeometry(0.05, 0.06, 0.14, 10)", () => new THREE.CylinderGeometry(0.05, 0.06, 0.14, 10)), skinMat);
-    neck.position.y = 1.52; group.add(neck);
-    const head = new THREE.Mesh(personGeo("new THREE.SphereGeometry(0.118, 18, 14)", () => new THREE.SphereGeometry(0.118, 18, 14)), skinMat);
-    head.position.y = 1.66; head.scale.set(0.92, 1.08, 0.98); group.add(head);
-    const jaw = new THREE.Mesh(personGeo("new THREE.SphereGeometry(0.09, 14, 10)", () => new THREE.SphereGeometry(0.09, 14, 10)), skinMat);
-    jaw.position.set(0, 1.58, 0.018); jaw.scale.set(0.9, 0.92, 0.9); group.add(jaw);
-    const face = new THREE.Mesh(
-      personGeo("new THREE.CylinderGeometry(0.121, 0.11, 0.18, 16, 1, true, -0.78, 1.56)", () => new THREE.CylinderGeometry(0.121, 0.11, 0.18, 16, 1, true, -0.78, 1.56)),
-      faceMat(outfit?.faceStyle ?? Math.abs(coat) % 6));
-    face.position.set(0, 1.648, 0.007); group.add(face);
-    const nose = new THREE.Mesh(personGeo("new THREE.SphereGeometry(0.013, 9, 7)", () => new THREE.SphereGeometry(0.013, 9, 7)), skinMat);
-    nose.position.set(0, 1.638, 0.122); nose.scale.set(0.85, 1.3, 0.8); group.add(nose);
-    for (const side of [-1, 1]) {
-      const ear = new THREE.Mesh(personGeo("new THREE.SphereGeometry(0.028, 9, 7)", () => new THREE.SphereGeometry(0.028, 9, 7)), skinMat);
-      ear.position.set(side * 0.109, 1.655, 0); ear.scale.set(0.42, 1, 0.7); group.add(ear);
-    }
-    const hair = new THREE.Mesh(personGeo("new THREE.SphereGeometry(0.124, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.5)", () => new THREE.SphereGeometry(0.124, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.5)),
-      paintedMat(outfit?.hair ?? 0x3a2c22, "hair"));
-    hair.position.set(0, 1.68, -0.013); hair.scale.set(0.96, 1.05, 1); hair.rotation.x = -0.15; group.add(hair);
-    const back = new THREE.Mesh(personGeo("nape-loft", () => napeGeometry(14)), paintedMat(outfit?.hair ?? 0x3a2c22, "hair"));
-    back.position.set(0, 1.66, 0); back.scale.setScalar(0.92); group.add(back);
-    const fringe = new THREE.Mesh(personGeo("new THREE.SphereGeometry(0.105, 14, 9)", () => new THREE.SphereGeometry(0.105, 14, 9)), paintedMat(outfit?.hair ?? 0x3a2c22, "hair"));
-    fringe.position.set(0.012, 1.755, 0.035); fringe.scale.set(0.95, 0.3, 0.62); fringe.rotation.z = -0.08; group.add(fringe);
-    for (const x of [-0.125, 0.125]) {
-      const legPivot = new THREE.Group();
-      legPivot.name = x < 0 ? "legL" : "legR"; legPivot.position.set(x, 0.88, 0); group.add(legPivot);
-      const thigh = new THREE.Mesh(personGeo("thigh-loft", () => limbGeometry(0.44, 0.092, 0.062, { segments: 12 })), paintedMat(outfit?.pants ?? 0x39435a, "denim")); legPivot.add(thigh);
-      const knee = new THREE.Group();
-      knee.name = x < 0 ? "kneeL" : "kneeR"; knee.position.y = -0.44; legPivot.add(knee);
-      const shin = new THREE.Mesh(personGeo("shin-loft", () => limbGeometry(0.42, 0.066, 0.042, { segments: 12, bulge: 0.22 })), paintedMat(outfit?.pants ?? 0x39435a, "denim")); knee.add(shin);
-      const shoe = new THREE.Mesh(personGeo("new THREE.CapsuleGeometry(0.052, 0.13, 5, 10)", () => new THREE.CapsuleGeometry(0.052, 0.13, 5, 10)), transitMat(outfit?.shoes ?? 0x22242a, 0.72));
-      shoe.rotation.x = Math.PI / 2; shoe.scale.set(0.95, 1, 0.7); shoe.position.set(0, -0.405, 0.06); knee.add(shoe);
-      const sole = new THREE.Mesh(personGeo("new THREE.CapsuleGeometry(0.05, 0.16, 4, 10)", () => new THREE.CapsuleGeometry(0.05, 0.16, 4, 10)), transitMat(0xd8d2c6, 0.82));
-      sole.rotation.x = Math.PI / 2; sole.scale.set(1.02, 1, 0.32); sole.position.set(0, -0.44, 0.06); knee.add(sole);
-      const armPivot = new THREE.Group();
-      armPivot.name = x < 0 ? "armL" : "armR"; armPivot.position.set(Math.sign(x)*0.22, 1.44, 0); group.add(armPivot);
-      armPivot.rotation.z = x < 0 ? -0.13 : 0.13;
-      const cap = new THREE.Mesh(personGeo("new THREE.CapsuleGeometry(0.058, 0.09, 6, 12)", () => new THREE.CapsuleGeometry(0.058, 0.09, 6, 12)), coatMat);
-      cap.rotation.z = Math.sign(x) * 1.05; cap.scale.z = 0.84; cap.position.x = Math.sign(x)*-0.045; cap.position.y = 0.018; armPivot.add(cap);
-      const upper = new THREE.Mesh(personGeo("upperarm-loft", () => limbGeometry(0.31, 0.068, 0.05, { segments: 12 })), coatMat); armPivot.add(upper);
-      const elbow = new THREE.Group(); elbow.name = x < 0 ? "elbowL" : "elbowR"; elbow.position.y = -0.31; elbow.rotation.x = -0.2; armPivot.add(elbow);
-      const fore = new THREE.Mesh(personGeo("forearm-loft", () => limbGeometry(0.29, 0.052, 0.038, { segments: 12, bulge: 0.2 })), outfit?.shortSleeves ? skinMat : coatMat); elbow.add(fore);
-      const cuff = new THREE.Mesh(personGeo("new THREE.CylinderGeometry(0.04, 0.043, 0.055, 10)", () => new THREE.CylinderGeometry(0.04, 0.043, 0.055, 10)), coatMat);
-      cuff.position.y = -0.27; elbow.add(cuff);
-      const hand = new THREE.Mesh(personGeo("new THREE.SphereGeometry(0.042, 11, 8)", () => new THREE.SphereGeometry(0.042, 11, 8)), skinMat);
-      hand.scale.set(0.82, 1.32, 0.5); hand.position.set(0, -0.335, 0.01); elbow.add(hand);
-      const thumb = new THREE.Mesh(personGeo("new THREE.CapsuleGeometry(0.012, 0.035, 4, 7)", () => new THREE.CapsuleGeometry(0.012, 0.035, 4, 7)), skinMat);
-      thumb.position.set(Math.sign(x) * -0.036, -0.35, 0.022); thumb.rotation.z = Math.sign(x) * 0.45; elbow.add(thumb);
-    }
-    if (outfit?.coatLong) { const skirt=new THREE.Mesh(new THREE.CylinderGeometry(0.19,0.24,0.46,14,1,true),coatMat); skirt.position.y=0.78; skirt.scale.set(1.08,1,0.78); group.add(skirt); }
-    if (outfit?.scarf) { const sc=new THREE.Mesh(new THREE.TorusGeometry(0.105,0.038,8,18),paintedMat(outfit.accent??0xc43a32,"knit")); sc.position.y=1.5; sc.rotation.x=Math.PI/2-0.15; group.add(sc); }
-    if (outfit?.backpack) { const bp=new THREE.Mesh(personGeo("pack-loft",()=>backpackGeometry(14)),paintedMat(outfit.bag??0x374151,"knit")); bp.position.set(0,1.16,-0.205); group.add(bp); }
-    if (outfit?.tote && !outfit.backpack) { const tote=new THREE.Mesh(new THREE.BoxGeometry(0.35,0.39,0.12),paintedMat(outfit.bag??0x374151,"knit")); tote.position.set(-0.34,0.86,0); group.add(tote); }
-    if ((outfit?.hairStyle??0)===1) { const long=new THREE.Mesh(personGeo("longhair-loft",()=>longHairGeometry(14)),paintedMat(outfit?.hair??0x3a2c22,"hair")); long.position.set(0,1.66,0); long.scale.setScalar(0.92); group.add(long); }
-    if ((outfit?.hairStyle??0)===2) { const bun=new THREE.Mesh(new THREE.SphereGeometry(0.072,12,9),paintedMat(outfit?.hair??0x3a2c22,"hair")); bun.position.set(0,1.8,-0.11); group.add(bun); }
-    if ((outfit?.hairStyle??0)===4) { const cap=new THREE.Mesh(new THREE.SphereGeometry(0.14,16,10,0,Math.PI*2,0,Math.PI*0.52),paintedMat(outfit?.accent??0xc43a32,"knit")); cap.position.y=1.7; group.add(cap); const brim=new THREE.Mesh(new THREE.BoxGeometry(0.175,0.022,0.15),paintedMat(outfit?.accent??0xc43a32,"knit")); brim.position.set(0,1.71,0.16); group.add(brim); }
-    const limbs: Record<string, THREE.Object3D> = {};
-    for (const n of ["legL","legR","kneeL","kneeR","armL","armR","elbowL","elbowR"]) {
-      const o = group.getObjectByName(n); if (o) limbs[n] = o;
-    }
+    const limbs: Record<string, THREE.Object3D> = {
+      legL: character.bones.legL, legR: character.bones.legR,
+      kneeL: character.bones.kneeL, kneeR: character.bones.kneeR,
+      armL: character.bones.armL, armR: character.bones.armR,
+      elbowL: character.bones.elbowL, elbowR: character.bones.elbowR,
+      handL: character.bones.handL, handR: character.bones.handR,
+    };
     group.userData.limbs = limbs;
+    group.userData.character = character;
     return group;
   };
   const animatePersonWalk = (g: THREE.Group, phase: number, amount: number) => {
@@ -15244,10 +16582,16 @@ export function createGame(
     set("kneeL", 0.06 + Math.max(0, -Math.cos(phase - 0.35)) * 0.62 * Math.abs(amount));
     set("kneeR", 0.06 + Math.max(0, Math.cos(phase - 0.35)) * 0.62 * Math.abs(amount));
     set("armL", -swing * 0.8, -0.13 - Math.abs(amount) * 0.05); set("armR", swing * 0.8, 0.13 + Math.abs(amount) * 0.05);
-    set("elbowL", -0.2 - Math.max(0, swing) * 0.55 - Math.abs(amount) * 0.1);
-    set("elbowR", -0.2 - Math.max(0, -swing) * 0.55 - Math.abs(amount) * 0.1);
-    if (g.userData.phonePose === "film") { set("armR", -1.12, 0.08); set("elbowR", -0.28); }
-    else if (g.userData.phonePose === "call") { set("armR", -0.45, 0.35); set("elbowR", -2.25); }
+    set("elbowL", -0.32 - Math.max(0, swing) * 0.55 - Math.abs(amount) * 0.1);
+    set("elbowR", -0.32 - Math.max(0, -swing) * 0.55 - Math.abs(amount) * 0.1);
+    // Relaxed hands, same as the instanced crowd: pronated so
+    // the palm faces the thigh and a little backward, a slight
+    // wrist droop — never flat paddles in the forearm's plane.
+    const handL = limbOf(g, "handL"), handR = limbOf(g, "handR");
+    if (handL) handL.rotation.set(0.16, 0.3, 0);
+    if (handR) handR.rotation.set(0.16, -0.3, 0);
+    if (g.userData.phonePose === "film") { set("armR", -1.12, 0.08); set("elbowR", -0.28); if (handR) handR.rotation.set(0, 0, 0); }
+    else if (g.userData.phonePose === "call") { set("armR", -0.45, 0.35); set("elbowR", -2.25); if (handR) handR.rotation.set(0, 0, 0); }
   };
   // One body language for every non-instanced person. A hit is a timed
   // pose, never a teleport from upright to flat: snap back, stagger and
@@ -15412,29 +16756,29 @@ export function createGame(
     }
     // Cap with a real brim; the batter gets a helmet and ear flap instead.
     if (role === "batter") {
-      const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.138, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.62),
+      const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.096, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.62),
         transitMat(0x22262e, 0.32));
-      helmet.position.y = 1.685; helmet.scale.set(0.96, 1.02, 1.02); g.add(helmet);
-      const flap = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), transitMat(0x22262e, 0.32));
-      flap.position.set(-0.115, 1.63, 0.01); flap.scale.set(0.35, 1, 0.9); g.add(flap);
-      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.125, 0.016, 14), transitMat(0x22262e, 0.32));
-      brim.position.set(0, 1.725, 0.13); brim.scale.set(0.9, 1, 0.85); g.add(brim);
+      helmet.position.y = 1.668; helmet.scale.set(0.94, 1.18, 1.02); g.add(helmet);
+      const flap = new THREE.Mesh(new THREE.SphereGeometry(0.052, 10, 8), transitMat(0x22262e, 0.32));
+      flap.position.set(-0.082, 1.63, 0.008); flap.scale.set(0.35, 1, 0.9); g.add(flap);
+      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.09, 0.014, 14), transitMat(0x22262e, 0.32));
+      brim.position.set(0, 1.7, 0.1); brim.scale.set(0.9, 1, 0.85); g.add(brim);
     } else {
-      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.128, 16, 11, 0, Math.PI * 2, 0, Math.PI * 0.52),
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.09, 16, 11, 0, Math.PI * 2, 0, Math.PI * 0.55),
         transitMat(capColor, 0.82));
-      cap.position.y = 1.695; cap.scale.set(0.95, 1, 1); g.add(cap);
-      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.108, 0.118, 0.014, 14), transitMat(capColor, 0.82));
-      brim.position.set(0, 1.718, 0.125); brim.scale.set(0.88, 1, 0.92); brim.rotation.x = 0.1; g.add(brim);
+      cap.position.y = 1.664; cap.scale.set(0.94, 1.16, 1.02); g.add(cap);
+      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.078, 0.085, 0.013, 14), transitMat(capColor, 0.82));
+      brim.position.set(0, 1.694, 0.098); brim.scale.set(0.88, 1, 0.92); brim.rotation.x = 0.1; g.add(brim);
       if (team === "citi-field") { // orange button
-        const btn = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 6), transitMat(0xff5910, 0.7));
-        btn.position.y = 1.822; g.add(btn);
+        const btn = new THREE.Mesh(new THREE.SphereGeometry(0.017, 8, 6), transitMat(0xff5910, 0.7));
+        btn.position.y = 1.774; g.add(btn);
       }
     }
     if (role === "catcher") {
       const chest = new THREE.Mesh(new THREE.CapsuleGeometry(0.15, 0.2, 6, 12), transitMat(capColor, 0.9));
       chest.position.set(0, 1.16, 0.085); chest.scale.set(1.12, 1, 0.5); g.add(chest);
-      const mask = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.012, 6, 18), transitMat(0x39424a, 0.4));
-      mask.position.set(0, 1.66, 0.13); mask.scale.y = 1.25; g.add(mask);
+      const mask = new THREE.Mesh(new THREE.TorusGeometry(0.074, 0.01, 6, 18), transitMat(0x39424a, 0.4));
+      mask.position.set(0, 1.66, 0.104); mask.scale.y = 1.25; g.add(mask);
       for (const n of ["kneeL", "kneeR"]) {
         const knee = limbOf(g, n);
         if (!knee) continue;
@@ -15461,8 +16805,8 @@ export function createGame(
     if (role === "umpire") {
       const chest = new THREE.Mesh(new THREE.CapsuleGeometry(0.145, 0.18, 6, 12), transitMat(0x2c3038, 0.9));
       chest.position.set(0, 1.17, 0.08); chest.scale.set(1.1, 1, 0.5); g.add(chest);
-      const mask = new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.011, 6, 18), transitMat(0x22262e, 0.4));
-      mask.position.set(0, 1.66, 0.125); mask.scale.y = 1.2; g.add(mask);
+      const mask = new THREE.Mesh(new THREE.TorusGeometry(0.072, 0.009, 6, 18), transitMat(0x22262e, 0.4));
+      mask.position.set(0, 1.66, 0.102); mask.scale.y = 1.2; g.add(mask);
     }
   };
   const buildBallplayers = (park: typeof BALLPARK_GROUNDS[number]) => {
@@ -17298,23 +18642,18 @@ export function createGame(
     { j: 0x2f6db3, d: 0x46536e, sh: 0xd63a4e, label: "blue jacket" },
   ];
   const paintOutfit = (outfit: typeof OUTFITS[number]) => {
-    const changed = new Set<THREE.Material>();
-    player.root.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
-      for (const m of mats) {
-        if (changed.has(m)) continue;
-        changed.add(m);
-        const mat = m as THREE.MeshStandardMaterial;
-        if (!mat.color) continue;
-        if (mat.userData.outfit === "jacket") {
-          mat.color.setHex(outfit.j);
-          if (mat.userData.outfitAccent) mat.color.multiplyScalar(0.7);
-        } else if (mat.userData.outfit === "jeans") mat.color.setHex(outfit.d);
-        else if (mat.userData.outfit === "shoe") mat.color.setHex(outfit.sh);
-        mat.needsUpdate = true;
-      }
-    });
+    // Palette slots, not a material traverse: jacket, its darker
+    // accent and the sleeves follow the coat; jeans own pants and
+    // shins; shoes are shoes. Skin, hair, pack and face never change.
+    const colors = player.colors;
+    colors.coat.setHex(outfit.j);
+    colors.coatDark.setHex(outfit.j).multiplyScalar(0.7);
+    colors.accent.copy(colors.coatDark);
+    colors.forearm.setHex(outfit.j);
+    colors.pants.setHex(outfit.d);
+    colors.shin.setHex(outfit.d);
+    colors.shoes.setHex(outfit.sh);
+    player.character.palette.setPalette(colors);
   };
   /** The saved outfit count is the wardrobe: reload wears what was bought,
    * reset/square-one returns to the original blue jacket. */
@@ -17713,9 +19052,10 @@ export function createGame(
         const a = ped.appearance;
         const body = simplePerson(a?.coat ?? 0x333333, a?.skin ?? 0xc99a78, {
           pants:a?.pants, hair:a?.hair, shoes:a?.shoes, shirt:a?.shirt, bag:a?.bag, accent:a?.accent,
-          faceStyle:ped.faceStyle, hairStyle:ped.hairStyle, backpack:ped.backpack, tote:ped.bag>0,
-          scarf:ped.scarf, coatLong:ped.coatLong });
-        body.scale.set(ped.scale*ped.build, ped.scale, ped.scale);
+          faceStyle:ped.faceStyle, hairStyle:ped.hairStyle, bagStyle:ped.bag, presentation:ped.profile.presentation,
+          scarf:ped.scarf, coatLong:ped.coatLong,
+          bareArms:ped.bareArms, shorts:ped.shorts });
+        body.scale.set(ped.scale * (1 + (ped.build - 1) * 0.55), ped.scale, ped.scale * (1 + (ped.build - 1) * 0.3));
         body.position.set(ped.rx, ped.y, ped.rz); body.rotation.set(0, ped.yaw, 0, "YXZ");
         startPersonReaction(body, "fall", Math.min(1.3, 0.7 + amount / 80), 8.62);
         scene.add(body); downedGroups.set(ped, body);
@@ -17787,6 +19127,9 @@ export function createGame(
     barkT: number; biteCool: number; phase: number; wander: number;
     dropped: boolean; nerve: number; lastOwnerHealth: number;
     petAt: number; talkAt: number; seed: number; poopT: number; squatT: number;
+    /** Hysteresis latch for the apart-from-owner hide, so the dog
+     * does not blink at one separation threshold. */
+    apartHidden?: boolean;
   }
   const DOG_BREEDS: { breed: string; size: number; coat: number; belly: number; flop: boolean; nerve: number }[] = [
     { breed: "golden retriever", size: 1.12, coat: 0xc9a05e, belly: 0xe2c48e, flop: true, nerve: 0.3 },
@@ -17943,8 +19286,59 @@ export function createGame(
     .map((p) => ({ p, dist: Math.hypot(p.x - pos.x, p.z - pos.z) }))
     .filter((q) => q.dist < maxD && Math.abs(q.p.y - groundY) < 3)
     .sort((a, b) => a.dist - b.dist)[0];
-  const dirtyPrints: { g: THREE.Group; t: number }[] = [];
-  let lastPrint = { x: 1e9, z: 1e9, side: 1 };
+  /** A print left on a moving floor, stored in the vehicle's own
+   * coordinates so it rides the deck (shoeTracks.ts). The vehicle
+   * reference outlives the ride: prints stay on the train floor as
+   * it pulls out, the way they would. */
+  interface DeckPrint {
+    kind: "train" | "bus" | "ferry" | "tram";
+    vehicle?: TransitVehicle;
+    boat?: number;
+    cabin?: number;
+    along?: number;
+    lx: number; lz: number; ly: number; yawOff: number;
+    ox: number; oz: number;
+  }
+  const dirtyPrints: { g: THREE.Group; t: number; deck?: DeckPrint }[] = [];
+  // Spacing is measured in the space the shoe is walking: world
+  // metres on the street, deck metres aboard — world spacing on a
+  // moving train would carpet the car. A new floor (key change)
+  // takes its first print at once, at the door.
+  let lastPrint: { x: number; z: number; side: number; key: object | string | null } =
+    { x: 1e9, z: 1e9, side: 1, key: null };
+  const deckFrameOf = (d: DeckPrint): DeckFrame | null => {
+    if (d.kind === "train" && d.vehicle) {
+      const c = trainPoint(d.vehicle, d.along ?? 7.85);
+      return { x: c.x, z: c.z, y: trainElevationAt(d.vehicle),
+        yaw: Math.atan2(c.dx, c.dz) };
+    }
+    if (d.kind === "bus" && d.vehicle) {
+      const g = d.vehicle.group;
+      return { x: g.position.x, z: g.position.z, y: g.position.y, yaw: g.rotation.y };
+    }
+    if (d.kind === "ferry" && d.boat != null) {
+      const p = ferryPose(d.boat);
+      return { x: p.x, z: p.z, yaw: p.rot,
+        y: ferryDeckY + Math.sin(transitTime * 0.55 + d.boat * 2.4) * 0.14 };
+    }
+    if (d.kind === "tram" && d.cabin != null) {
+      const tram = tramSchedule();
+      const p = d.cabin === 0 ? tramPoint(tram.u, -3.4) : tramPoint(1 - tram.u, 3.4);
+      return { x: p.x, z: p.z, y: p.y - 1.4, yaw: p.rot + (d.cabin ? Math.PI : 0) };
+    }
+    return null;
+  };
+  const currentDeck = (): DeckPrint | null => {
+    const s = transitState;
+    if (!s || !isDeckKind(s.kind)) return null;
+    const blank = { lx: 0, lz: 0, ly: 0, yawOff: 0, ox: 0, oz: 0 };
+    if (s.kind === "train") return { kind: "train", vehicle: s.vehicle,
+      along: s.vehicle.playerCarAlong ?? 7.85, ...blank };
+    if (s.kind === "bus") return { kind: "bus", vehicle: s.vehicle, ...blank };
+    if (s.kind === "ferry") return { kind: "ferry", boat: s.boat, ...blank };
+    if (s.kind === "tram") return { kind: "tram", cabin: s.cabin, ...blank };
+    return null;
+  };
   let poopStepAt = 0;
   let poopSplatAt = 0;
   /** Where every road vehicle's wheels were last frame, by the
@@ -18078,32 +19472,61 @@ export function createGame(
     }
     // Dirty shoes sign their work for a while — anywhere and
     // everywhere a shoe touches a floor: the Marriott rug, a shop
-    // runner, a station platform, a roof, the street it started on.
+    // runner, a station platform, a roof, the street it started on,
+    // and the train, bus, tram and ferry floors under way, anchored
+    // to the vehicle so the prints ride its deck.
+    const deck = currentDeck();
+    const frame = deck ? deckFrameOf(deck) : null;
+    const here = frame ? deckLocal(frame, pos.x, pos.z) : { lx: pos.x, lz: pos.z };
+    const deckKey = deck
+      ? deck.vehicle ?? `${deck.kind}:${deck.boat ?? deck.cabin}` : null;
     if (shoeTrackAllowed({
           dirty: cleanliness() < 85, driving: !!driving, swimming,
           flying: !!flightState, parachuting: !!parachuteState,
           riding: !!cycloneRide || !!wheelRide,
           interior: !!interiorState, transitKind: transitState?.kind ?? null,
           airY: pos.y, speed: speedNow,
-        }) && Math.hypot(pos.x - lastPrint.x, pos.z - lastPrint.z) > 0.85) {
-      lastPrint = { x: pos.x, z: pos.z, side: -lastPrint.side };
+        }) && (deckKey !== lastPrint.key ||
+          Math.hypot(here.lx - lastPrint.x, here.lz - lastPrint.z) > 0.85)) {
+      lastPrint = { x: here.lx, z: here.lz, side: -lastPrint.side, key: deckKey };
       const g = new THREE.Group();
       const print = new THREE.Mesh(new THREE.SphereGeometry(0.11, 9, 6),
         new THREE.MeshStandardMaterial({ color: 0x4a3220, roughness: 1, transparent: true, opacity: 0.75,
           polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
       print.scale.set(0.7, 0.08, 1.5); print.renderOrder = 2; g.add(print);
-      g.position.set(pos.x + Math.cos(facing) * 0.14 * lastPrint.side,
-        shoePrintY(groundY, !!interiorState),
-        pos.z - Math.sin(facing) * 0.14 * lastPrint.side);
+      const px = pos.x + Math.cos(facing) * 0.14 * lastPrint.side;
+      const pz = pos.z - Math.sin(facing) * 0.14 * lastPrint.side;
+      const py = shoePrintY(groundY, !!interiorState);
+      g.position.set(px, py, pz);
       g.rotation.y = facing;
       scene.add(g);
-      dirtyPrints.push({ g, t: 26 });
+      if (deck && frame) {
+        const local = deckLocal(frame, px, pz);
+        deck.lx = local.lx; deck.lz = local.lz;
+        deck.ly = py - frame.y; deck.yawOff = facing - frame.yaw;
+        deck.ox = frame.x; deck.oz = frame.z;
+        dirtyPrints.push({ g, t: 26, deck });
+      } else dirtyPrints.push({ g, t: 26 });
       while (dirtyPrints.length > 44) { const old = dirtyPrints.shift(); if (old) disposeGroup(old.g); }
     }
     for (let i = dirtyPrints.length - 1; i >= 0; i--) {
       const q = dirtyPrints[i] as typeof dirtyPrints[number];
       q.t -= dt;
       if (q.t <= 0) { disposeGroup(q.g); dirtyPrints.splice(i, 1); continue; }
+      if (q.deck) {
+        // The print rides its floor, re-placed from the vehicle's
+        // frame each frame as it moves, turns and bobs. A frame that
+        // jumps — a pooled bus recycled across the city — takes its
+        // prints into disposal instead of teleporting them.
+        const f = deckFrameOf(q.deck);
+        if (!f || Math.hypot(f.x - q.deck.ox, f.z - q.deck.oz) > 25) {
+          disposeGroup(q.g); dirtyPrints.splice(i, 1); continue;
+        }
+        q.deck.ox = f.x; q.deck.oz = f.z;
+        const w = deckWorld(f, q.deck.lx, q.deck.lz);
+        q.g.position.set(w.x, f.y + q.deck.ly, w.z);
+        q.g.rotation.y = f.yaw + q.deck.yawOff;
+      }
       // Poop fades; it does not pop out of existence.
       if (q.t < 4) q.g.traverse((o) => {
         const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
@@ -18173,7 +19596,34 @@ export function createGame(
   let dogAssignT = 0;
   const updateDogs = (dt: number) => {
     const enclosed = !!interiorState || transitState?.kind === "station" || transitState?.kind === "train";
-    for (const d of dogs) { d.g.visible = !!d.owner && !enclosed; d.leash.visible = d.g.visible && !d.dropped; }
+    // Dog, leash and owner are one picture or none of it: the gate
+    // saw a leash and dog with nobody holding it, then the owner
+    // popped in. The owner can be legitimately undrawn (inside the
+    // camera's 2.6 m, past the draw ring, density-hidden) while the
+    // dog stayed visible — so visibility follows the owner's drawn
+    // state from this frame's pedestrian pass, never the dog's own.
+    for (const d of dogs) {
+      const owner = d.owner;
+      // Rendered, not merely drawn, and close enough that the owner
+      // reads as a person: a background dog with a leash running to
+      // nobody the eye can find is the same broken picture.
+      const ownerRendered = !!owner && peds.indexOf(owner) < pedLimit &&
+        (owner.pose.rendered || (owner.downT ?? 0) > 0) &&
+        Math.hypot(owner.rx - pos.x, owner.rz - pos.z) < 320;
+      // And the pair must actually be a pair: a calm dog metres
+      // from where its owner stands, leash running to nobody the
+      // eye can find, hides until the walk brings them back
+      // together. Fleeing, lunging and dropped-leash dogs are
+      // legitimately apart and keep their picture.
+      const separation = owner
+        ? Math.hypot(owner.rx - d.x, owner.rz - d.z) : 0;
+      if (d.apartHidden && separation < 2.9) d.apartHidden = false;
+      else if (!d.apartHidden && separation > 4.2) d.apartHidden = true;
+      const apart = !!owner && !d.dropped && d.fleeT <= 0 &&
+        d.biteT <= 0 && d.happyT <= 0 && d.apartHidden === true;
+      d.g.visible = ownerRendered && !apart && !enclosed;
+      d.leash.visible = d.g.visible && !d.dropped;
+    }
     if (enclosed) {
       for (const q of dogPoops) q.g.visible = false;
       // The dogs and their piles sleep indoors; the shoe prints do not.
@@ -18188,19 +19638,26 @@ export function createGame(
         const owner = d.owner;
         const calm = d.downT <= 0 && d.fleeT <= 0 && d.biteT <= 0;
         const ownerGone = !owner || peds.indexOf(owner) >= pedLimit ||
-          (calm && Math.hypot(owner.rx - pos.x, owner.rz - pos.z) > 215);
+          (calm && Math.hypot(owner.rx - pos.x, owner.rz - pos.z) > 340);
         if (!ownerGone || !calm) continue;
+        if (d.owner) d.owner.hasDog = false;
         d.owner = null;
         // A walker a little way off, never materializing at the player's
         // elbow, never someone mid-fight or already holding a leash.
         const candidates = peds.slice(0, pedLimit).filter((ped) => {
           const dist = Math.hypot(ped.rx - pos.x, ped.rz - pos.z);
+          // The dog materializes beside its new owner, so the pair
+          // must start unseen or far enough that arrival is not a
+          // pop-in on the player's sidewalk.
+          // Unseen at any distance: past 72 m in view, the dog
+          // (and the owner's tier swap to far parts) still popped.
           return dist > 16 && dist < 140 && ped.y < 6 && !dogOf(ped) &&
+            ped.pose.drawn && !npcInView(ped.rx, ped.rz, 340) && !sectorRecentlySeen(ped.rx, ped.rz) &&
             (ped.downT ?? 0) <= 0 && (ped.hostileT ?? 0) <= 0 && (ped.fleeT ?? 0) <= 0 && !ped.cross;
         });
         const pick = candidates[Math.floor(Math.random() * candidates.length)];
         if (!pick) continue;
-        d.owner = pick; d.health = 100; d.dropped = false; d.sickT = 0;
+        d.owner = pick; pick.hasDog = true; d.health = 100; d.dropped = false; d.sickT = 0;
         d.lastOwnerHealth = pick.health ?? 100;
         d.poopT = 24 + Math.random() * 75; d.squatT = 0;
         d.x = pick.rx + Math.cos(pick.yaw) * 1.3; d.z = pick.rz - Math.sin(pick.yaw) * 1.3;
@@ -18342,6 +19799,15 @@ export function createGame(
         }
       }
       // A recycled or teleported owner never drags a dog across the city.
+      if (Math.hypot(owner.rx - d.x, owner.rz - d.z) > 60 &&
+          npcInView(owner.rx, owner.rz, 240)) {
+        // Teleporting the dog to a visible owner is the pop-in the
+        // gate reported; release it and let assignment find an
+        // unseen pair instead.
+        owner.hasDog = false; d.owner = null;
+        d.g.visible = false; d.leash.visible = false;
+        continue;
+      }
       if (Math.hypot(owner.rx - d.x, owner.rz - d.z) > 60) {
         // Beside the owner, on ground that proves itself at the
         // owner's level; nowhere supported, the dog stays where it
@@ -18975,11 +20441,13 @@ export function createGame(
     group.scale.setScalar(isBulkyItem(id) || id === "dog-poop" ? 1 : 1.9);
     group.traverse((o) => { o.castShadow = true; });
     scene.add(group);
-    // Where the camera looks, and the player turns to it: stale
-    // facing threw the item wherever the player last walked, often
-    // behind their back after orbiting the camera (aiming.ts).
-    const aim = cameraAim(viewYaw);
-    facing = aimYaw(aim);
+    // Where the character faces, never where the camera happens to
+    // sit: orbiting the camera to the character's face used to
+    // dictate the throw, snapping the body around and sending the
+    // poop backwards from where it stood facing. Facing already
+    // follows the stick within a tenth of a second, so it is the
+    // aim intent (aiming.ts).
+    const aim = facingAim(facing);
     const fx = aim.x, fz = aim.z;
     projectiles.push({
       id, group, x: pos.x + fx * 0.6, y: groundY + 1.55, z: pos.z + fz * 0.6,
@@ -20155,7 +21623,8 @@ export function createGame(
    * wood door with warm light in its frosted glass. Walking into any
    * of them is the exit the trigger already owned. */
   const interiorShell = (g: THREE.Group, w: number, d: number, h: number, wall: number, floor: number,
-    entrance: "street" | "elevator" | "door" = "street") => {
+    entrance: "street" | "elevator" | "door" = "street",
+    light?: InteriorLightPlan) => {
     const slab = tBox(g, 0, INTERIOR_FLOOR.slab - 0.1, 0, w, 0.2, d, floor);
     slab.material = slabMat(floor);
     slab.userData.noMerge = true; // its bias is the point (slabMat)
@@ -20171,8 +21640,43 @@ export function createGame(
     // not, or its door shrinks to a hatch.
     const headerH = h > 4 ? 1.3 : 0.55;
     tBox(g, 0, h - headerH / 2, d / 2, 3.6, headerH, 0.35, wall);
-    for (let x = -w / 2 + 4; x < w / 2; x += 8) {
-      tBox(g, x, h - 0.19, 0, 2.4, 0.08, 0.7, 0xfff2cf); // flush with the ceiling slab, never floating
+    if (benchPhaseGOff) {
+      for (let x = -w / 2 + 4; x < w / 2; x += 8) {
+        tBox(g, x, h - 0.19, 0, 2.4, 0.08, 0.7, 0xfff2cf); // flush with the ceiling slab, never floating
+      }
+    } else {
+      // Phase G fixtures (phaseG.ts): panels that read as lit,
+      // their light pooled on the floor under them, a cove line
+      // where wall meets ceiling and a skirting shadow where
+      // wall meets floor. Panels+pools are two merged meshes
+      // however wide the room; skirting merges with the shell.
+      const plan = light ?? interiorLightPlan({ experimentOff: benchPhaseGOff });
+      const panels = new GeoBatch();
+      const pools = new GeoBatch();
+      const panelColor = C(plan.panelColor).multiplyScalar(plan.panelBrightness);
+      const poolColor = C(plan.poolColor).multiplyScalar(plan.poolStrength);
+      const poolR = interiorPoolRadius(h);
+      for (const x of ceilingPanelXs(w)) {
+        panels.box(x, h - 0.19, 0, 2.4, 0.08, 0.7, panelColor);
+        pools.add(
+          new THREE.PlaneGeometry(poolR * 2, poolR * 2).rotateX(-Math.PI / 2),
+          poolColor,
+          new THREE.Matrix4().makeTranslation(x, INTERIOR_FLOOR.runner + 0.004, 0));
+      }
+      // Cove wash along the back and side ceilings, dimmer than
+      // the fixtures it bounces from.
+      const coveColor = C(plan.panelColor).multiplyScalar(plan.panelBrightness * 0.42);
+      panels.box(0, h - 0.32, -d / 2 + 0.24, w - 0.4, 0.07, 0.07, coveColor);
+      panels.box(-w / 2 + 0.24, h - 0.32, 0, 0.07, 0.07, d - 0.4, coveColor);
+      panels.box(w / 2 - 0.24, h - 0.32, 0, 0.07, 0.07, d - 0.4, coveColor);
+      g.add(panels.build(shared.interiorPanel, false, false));
+      const poolMesh = pools.build(shared.interiorPool, false, false);
+      poolMesh.renderOrder = 1;
+      g.add(poolMesh);
+      const skirting = C(wall).multiplyScalar(0.52).getHex();
+      tBox(g, 0, 0.22, -d / 2 + 0.21, w - 0.3, 0.2, 0.06, skirting);
+      tBox(g, -w / 2 + 0.21, 0.22, 0, 0.06, 0.2, d - 0.3, skirting);
+      tBox(g, w / 2 - 0.21, 0.22, 0, 0.06, 0.2, d - 0.3, skirting);
     }
     // The door itself, in the 3.6 m opening under the header.
     const openH = h - headerH;
@@ -20667,7 +22171,8 @@ export function createGame(
       : asianJewels ? [0xeee3cc,0x7a6a50,"#6e4a1e"]
       : royalSeafood ? [0xe8d8c4,0x6e2f35,"#6e1224"]
       : palette[kind] ?? identityPalettes[identitySeed%identityPalettes.length] as [number,number,string];
-    interiorShell(g, w, d, h, wall, floor);
+    interiorShell(g, w, d, h, wall, floor, "street",
+      interiorLightPlan({ kind, restaurantTier: rest?.tier, closed: breakIn, experimentOff: benchPhaseGOff }));
     // A floor for the room it is. Every shop used to stand on station
     // concrete, which is half of why a salon and a wine store read as
     // sets: marble under the polish wall, boards under the bottles,
@@ -22512,7 +24017,8 @@ export function createGame(
       museum: [0xe8e2d4, 0x7a7264], theatre: [0x4a2028, 0x2a161c],
     };
     const [wall, floor] = palette[kind] ?? [0xdde0d8, 0x626a62];
-    interiorShell(g, w, d, h, wall, floor, "elevator");
+    interiorShell(g, w, d, h, wall, floor, "elevator",
+      interiorLightPlan({ kind, closed: parent.closed, experimentOff: benchPhaseGOff }));
     const obstacles: InteriorState["obstacles"] = [];
     const rect = (u: number, v: number, hw: number, hd: number) => obstacles.push({ u, v, r: Math.max(hw, hd), hw, hd });
     const sign = (text: string, x: number, y: number, z: number, width = 5, ry = 0, bg = "#20242c") => {
@@ -22778,7 +24284,8 @@ export function createGame(
     const { w, d, h } = door;
     const g = new THREE.Group();
     g.position.set(door.cx, 0, door.cz); scene.add(g);
-    interiorShell(g, w, d, h, door.kind === "msg" ? 0x39424a : 0xd8cdb8, 0x8a8274);
+    interiorShell(g, w, d, h, door.kind === "msg" ? 0x39424a : 0xd8cdb8, 0x8a8274, "street",
+      interiorLightPlan({ kind: door.kind, experimentOff: benchPhaseGOff }));
     const obstacles: { u: number; v: number; r: number; hw?: number; hd?: number }[] = [];
     // Long furniture gets its real rectangle. These rooms guarded a
     // 5.5 m Penn bench with a 1.4 m circle, a 7 m Grand Central bench
@@ -23392,7 +24899,7 @@ export function createGame(
       }
     }
     vendor.people = [];
-    const seller = simplePerson(0xe4e0d4, 0x8a5c40, { hairStyle: 4, accent: def.color, shortSleeves: true });
+    const seller = simplePerson(0xe4e0d4, 0x8a5c40, { hairStyle: 5, accent: def.color, shortSleeves: true });
     { // the apron every cart seller actually wears
       const apron = tBox(seller, 0, 1.05, 0.145, 0.34, 0.72, 0.025, 0xf2eee4);
       apron.rotation.x = 0.05;
@@ -23465,6 +24972,7 @@ export function createGame(
     return false;
   };
   const rebuildVendors = () => {
+    const firstBuild = !vendorGroup;
     const previous = vendors;
     if (vendorGroup) disposeGroup(vendorGroup);
     vendorGroup = new THREE.Group(); scene.add(vendorGroup);
@@ -23497,7 +25005,12 @@ export function createGame(
       .sort((a, b) => Math.hypot(a.x - pos.x, a.z - pos.z) - Math.hypot(b.x - pos.x, b.z - pos.z))) {
       if (vendors.length >= cap) break;
       const homeX = vendor.homeX ?? vendor.x, homeZ = vendor.homeZ ?? vendor.z;
-      if (Math.hypot(homeX - pos.x, homeZ - pos.z) > 165 || !loadedAt(homeX, homeZ) || blocksEntrance(homeX, homeZ)) continue;
+      // A watched cart is retained past the keep ring: dropping
+      // it at 165 m in plain sight was the same vanish as the
+      // crowd's, cart and vendor together.
+      if ((Math.hypot(homeX - pos.x, homeZ - pos.z) > 165 &&
+          !npcInView(homeX, homeZ, 340)) ||
+        !loadedAt(homeX, homeZ) || blocksEntrance(homeX, homeZ)) continue;
       const state = { damage: vendor.damage, rock: vendor.rock, rockV: vendor.rockV,
         slideX: vendor.slideX, slideZ: vendor.slideZ, spin: vendor.spin,
         closedT: vendor.closedT, hitCool: vendor.hitCool };
@@ -23513,7 +25026,14 @@ export function createGame(
     }
     for (const c of candidates) {
       if (vendors.length >= cap) break;
-      if (Math.hypot(c.x - pos.x, c.z - pos.z) > 330 || Math.hypot(c.x - pos.x, c.z - pos.z) < 9) continue;
+      const candidateDist = Math.hypot(c.x - pos.x, c.z - pos.z);
+      if (candidateDist > 330 || candidateDist < 9) continue;
+      // New carts arrive unseen, or far enough that arrival is a
+      // few pixels — never materializing on the corner ahead at
+      // rebuild distance. The first build places the opening
+      // street whole, like the crowd's first placement.
+      if (!firstBuild && candidateDist <= 130 &&
+        (npcInView(c.x, c.z, 340) || sectorRecentlySeen(c.x, c.z))) continue;
       const spot = settleCurb(c.x, c.z);
       if (!loadedAt(spot.x, spot.z) || !isDry(spot.x, spot.z) || buildingAt(spot.x, spot.z) || !laneClearRuntime(spot.x, spot.z, 0.35)) continue;
       if (vendors.some((v) => Math.hypot(v.x - spot.x, v.z - spot.z) < 34)) continue;
@@ -23569,8 +25089,9 @@ export function createGame(
   let neighborCenter = { x: 1e9, z: 1e9 };
   const helpedNeighbors = new Set<string>();
   const rebuildNeighbors = () => {
+    const firstBuild = !neighborGroup;
     const kept = neighbors.filter((n) => Math.hypot(n.x - pos.x, n.z - pos.z) < 190 ||
-      npcInView(n.x, n.z, 260));
+      npcInView(n.x, n.z, 340));
     for (const n of kept) neighborGroup?.remove(n.group);
     if (neighborGroup) disposeGroup(neighborGroup);
     neighborGroup = new THREE.Group(); scene.add(neighborGroup);
@@ -23591,6 +25112,11 @@ export function createGame(
       if (neighbors.length >= cap) break;
       const d = Math.hypot(c.x - pos.x, c.z - pos.z);
       if (d < 16 || d > 330) continue;
+      // A new neighbor arrives unseen or far, never materializing
+      // on the sidewalk ahead at rebuild distance (first build
+      // places the opening street whole).
+      if (!firstBuild && d <= 130 &&
+        (npcInView(c.x, c.z, 340) || sectorRecentlySeen(c.x, c.z))) continue;
       const spot = settleCurb(c.x, c.z);
       if (!loadedAt(spot.x, spot.z) || !isDry(spot.x, spot.z) || buildingAt(spot.x, spot.z) ||
           !laneClearRuntime(spot.x, spot.z, 0.9) || memorialPoolAt(spot.x, spot.z, 8)) continue;
@@ -24050,6 +25576,10 @@ export function createGame(
    * says; manual Winter/Holiday snows on the ground and in the air. */
   const seasonState = () => {
     const theme = seasonTheme();
+    // Bench only (?bench=1): the rainy-night bookmark cannot wait for
+    // the real sky to cooperate. benchRain is never set in ordinary
+    // play — setRain refuses outside a bench session.
+    if (benchRain) return { theme, groundSnow: false, falling: "rain" as const };
     if (seasonMode === "winter" || seasonMode === "holiday") return { theme, groundSnow: true, falling: "snow" as const };
     if (seasonMode !== "auto") return { theme, groundSnow: false, falling: null };
     // A chosen date invents no weather: today's rain does not fall
@@ -24155,30 +25685,34 @@ export function createGame(
     // change, and the stored appearance changes with them so a fallen
     // person is still exactly the person who was standing there.
     {
-      const palettes: Record<string, number[]> = {
-        spring:[0x31556b,0x7a9a7e,0xd8c8b0,0xc45a7a,0x2b6cb0,0xf2b705,0x8fa3b8,0x5a6b7a,0xe4d6c2,0x14504e],
-        summer:[0xffffff,0xf2b705,0x2b6cb0,0xc43a32,0x2f855a,0xff8a5c,0x7ac7d9,0xe8b7c8,0x20242c,0xd8e021,0x31556b],
-        autumn:[0x6b4a2c,0x8c4a22,0x39424a,0x5a2326,0x2f4034,0xc8a45c,0x74343a,0x31556b,0x4a3220,0x7d6a4f],
-        winter:[0x171a20,0x22242a,0x2c3444,0x39424a,0x5a2326,0x14504e,0x6b5a44,0x20242c,0x31556b],
-        holiday:[0x171a20,0x5a161c,0x14532d,0x2c3444,0x39424a,0xc9a45c,0x20242c,0x6e2230],
-      };
-      const palette=palettes[theme]??palettes.winter!;
-      peds.forEach((ped,i)=>{
-        const r=seeded(i*97+theme.length*13), coat=palette[Math.floor(r*palette.length)]??0x333333;
-        const accent=[0xc43a32,0xc8a45c,0x14504e,0x2f4a6b,0xd4d0c6,0x74343a,0xf2b705][Math.floor(seeded(i*31+7)*7)]??0xc43a32;
-        ped.coatLong = theme==="winter"||theme==="holiday" ? seeded(i*17)<0.62 : theme==="autumn" ? seeded(i*17)<0.34 : theme==="spring" ? seeded(i*17)<0.14 : false;
-        ped.scarf = (theme==="winter"||theme==="holiday") ? seeded(i*23)<0.58 : theme==="autumn" ? seeded(i*23)<0.22 : false;
-        if(ped.appearance){ped.appearance.coat=coat;ped.appearance.accent=accent;}
-        const c=C(coat), skin=C(ped.appearance?.skin??0xc98d64), pant=C(ped.appearance?.pants??0x2c3444);
-        pedParts.torso.setColorAt(i,c); pedParts.detail.setColorAt(i,c.clone().multiplyScalar(.58));
-        pedParts.skirt.setColorAt(i,c.clone().multiplyScalar(.94)); pedParts.armL.setColorAt(i,c); pedParts.armR.setColorAt(i,c);
-        const bareArms=theme==="summer"&&seeded(i*41)<0.78;
-        pedParts.foreL.setColorAt(i,bareArms?skin:c); pedParts.foreR.setColorAt(i,bareArms?skin:c);
-        const shorts=theme==="summer"&&seeded(i*43)<0.46;
-        pedParts.shinL.setColorAt(i,shorts?skin:pant); pedParts.shinR.setColorAt(i,shorts?skin:pant);
-        pedParts.scarf.setColorAt(i,C(accent)); pedParts.cap.setColorAt(i,C(accent));
+      // Same rolls, different month (people.ts): coat/accent follow
+      // the season, identity colours stay, and the appearance version
+      // bump repaints near/mid slots so every LOD dresses alike.
+      const season = theme as PersonSeason;
+      peds.forEach((ped, i) => {
+        const outfit = seasonalOutfitFor(ped.profile.rolls, season);
+        ped.coatLong = outfit.coatLong;
+        ped.scarf = outfit.scarf;
+        ped.bareArms = outfit.bareArms;
+        ped.shorts = outfit.shorts;
+        ped.palette = paletteForProfile(ped.profile, season);
+        ped.appearance = { ...ped.palette };
+        ped.appearanceVersion++;
+        const pal = ped.palette;
+        const c = C(pal.coat), skin = C(pal.skin), pant = C(pal.pants);
+        pedParts.torso.setColorAt(i, c);
+        pedParts.detail.setColorAt(i, c.clone().multiplyScalar(0.58));
+        pedParts.skirt.setColorAt(i, c.clone().multiplyScalar(0.94));
+        pedParts.armL.setColorAt(i, c);
+        pedParts.armR.setColorAt(i, c);
+        pedParts.foreL.setColorAt(i, ped.bareArms ? skin : c);
+        pedParts.foreR.setColorAt(i, ped.bareArms ? skin : c);
+        pedParts.shinL.setColorAt(i, ped.shorts ? skin : pant);
+        pedParts.shinR.setColorAt(i, ped.shorts ? skin : pant);
+        pedParts.scarf.setColorAt(i, C(pal.accent));
+        pedParts.cap.setColorAt(i, C(pal.accent));
       });
-      for(const m of pedPartMeshes) if(m.instanceColor)m.instanceColor.needsUpdate=true;
+      for (const m of pedPartMeshes) if (m.instanceColor) m.instanceColor.needsUpdate = true;
     }
     if (theme === "spring") {
       // Blossom lives in the leaf painting; the ground gets the petals.
@@ -25243,7 +26777,15 @@ export function createGame(
         const mesh = o as THREE.Mesh;
         const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
         mesh.material = mats.map((m) => {
-          const copy = (m as THREE.MeshStandardMaterial).clone();
+          // Palette materials clone through their own helper:
+          // Material.clone() would drop the palette shader and the
+          // ghost would lose its colours with its opacity.
+          const palette = (m.userData as {
+            characterMaterial?: { cloneMaterial(): { material: THREE.MeshStandardMaterial } };
+          }).characterMaterial;
+          const copy = palette
+            ? palette.cloneMaterial().material
+            : (m as THREE.MeshStandardMaterial).clone();
           copy.transparent = true; copy.opacity = 0.42; copy.depthWrite = false;
           return copy;
         });
@@ -25581,7 +27123,8 @@ export function createGame(
     const d = stage === "floor" ? 17 : stage === "lobby" ? 15 : 12;
     const h = stage === "lobby" ? 5.4 : 4.4;
     const g = new THREE.Group(); g.position.set(o.cx, 0, o.cz); g.rotation.y = o.rot; scene.add(g);
-    interiorShell(g, w, d, h, stage === "lobby" ? 0xd8d2c4 : 0xe2e6ea, stage === "lobby" ? 0x5c564c : 0x4a5560, stage === "lobby" ? "street" : "elevator");
+    interiorShell(g, w, d, h, stage === "lobby" ? 0xd8d2c4 : 0xe2e6ea, stage === "lobby" ? 0x5c564c : 0x4a5560, stage === "lobby" ? "street" : "elevator",
+      interiorLightPlan({ kind: "office", closed: o.closed, experimentOff: benchPhaseGOff }));
     const obstacles: InteriorState["obstacles"] = [];
     const rect = (u: number, v: number, hw: number, hd: number) => obstacles.push({ u, v, r: Math.max(hw, hd), hw, hd });
     const sign = (lines: string[], x: number, y: number, z: number, sw = 5, sh = 0.9, ry = 0) => {
@@ -26021,7 +27564,8 @@ export function createGame(
     g.position.set(home.cx, 0, home.cz);
     g.rotation.y = home.rot;
     scene.add(g);
-    interiorShell(g, w, d, h, wall, floor, entrance);
+    interiorShell(g, w, d, h, wall, floor, entrance,
+      interiorLightPlan({ kind: "home", experimentOff: benchPhaseGOff }));
     return g;
   };
   const homeEnter = (home: HomeContext, g: THREE.Group, stage: string, w: number, d: number, h: number,
@@ -27513,7 +29057,8 @@ export function createGame(
     const w = 14, d = 9.5, h = 4.2;
     const g = new THREE.Group();
     g.position.set(parent.cx, 0, parent.cz); g.rotation.y = parent.rot; scene.add(g);
-    interiorShell(g, w, d, h, 0xd8dde2, 0x6b7c84, "door");
+    interiorShell(g, w, d, h, 0xd8dde2, 0x6b7c84, "door",
+      interiorLightPlan({ kind: "warehouse", experimentOff: benchPhaseGOff }));
     const obstacles: InteriorState["obstacles"] = [];
     const rect = (u: number, v: number, hw: number, hd: number) => obstacles.push({ u, v, r: Math.max(hw, hd), hw, hd });
     const sign = textSign([`${parent.name} · KITCHEN`], 5.5, 0.7, "#20242c", "#ffffff");
@@ -29203,6 +30748,29 @@ export function createGame(
     if (!enclosed) { updateStadiumBoards(); rebuildEvents(); }
     updateShutters(); updatePhoneReactions(dt);
     updatePlaceSound(dt);
+    // Phase B ground weather: streets soak, dry, settle snow and
+    // melt on the season state's one decision plus the atmosphere
+    // weather word. Two uniforms and three env intensities; the
+    // easing rates live in surfaceDetail.ts.
+    {
+      const season = seasonState();
+      const target = groundWeatherTargets({
+        falling: season.falling,
+        groundSnow: season.groundSnow,
+        weather: currentAtmosphere.weather,
+      });
+      const next = advanceGroundWeather(groundWeather, target, dt);
+      if (Math.abs(next.wet - groundWeather.wet) > 0.0004 ||
+          Math.abs(next.snow - groundWeather.snow) > 0.0004) {
+        groundWeather = next;
+        groundWeatherUniforms.uGroundWet.value = next.wet;
+        groundWeatherUniforms.uGroundSnow.value = next.snow;
+        const env = streetEnvIntensity(next.wet);
+        shared.sidewalk.envMapIntensity = env;
+        shared.asphalt.envMapIntensity = env;
+        shared.plaza.envMapIntensity = env * 0.85;
+      }
+    }
     // One precipitation decision, from the season state alone.
     {
       const falling = seasonState().falling;
@@ -29435,7 +31003,7 @@ export function createGame(
         player.legR.joint.rotation.x = -0.55 - Math.max(0, sn) * 0.75;
         player.legL.mid.rotation.x = 0.5 + Math.max(0, -sn) * 0.8;
         player.legR.mid.rotation.x = 0.5 + Math.max(0, sn) * 0.8;
-        player.hips.position.y = 0.92 + Math.abs(cs) * 0.03;
+        player.hips.position.y = 0.94 + Math.abs(cs) * 0.03;
       } else {
         const stair = climbState.kind === "stair";
         const swing = stair ? 0.72 : 0.6;
@@ -29452,7 +31020,7 @@ export function createGame(
         player.armL.joint.rotation.x = sn * 0.45;
         player.armL.mid.rotation.x = -0.4 - Math.max(0, sn) * 0.3;
         player.armL.joint.rotation.z = -0.14; player.armR.joint.rotation.z = stair ? 0.3 : 0.14;
-        player.hips.position.y = 0.95 + Math.abs(cs) * 0.035;
+        player.hips.position.y = 0.93 + Math.abs(cs) * 0.035;
       }
       return;
     }
@@ -29964,6 +31532,9 @@ export function createGame(
   scene.add(interiorLight);
   const interiorFill = new THREE.HemisphereLight(0xfff0dc, 0x453e36, 0);
   scene.add(interiorFill);
+  /** Phase G: the interior light plan in force (phaseG.ts), for
+   * the bench snapshot. Null on the street. */
+  let interiorLightCurrent: InteriorLightPlan | null = null;
   interface StationService { route: TransitRoute; dir: TransitDirection; side: number; stopIndex: number; kind: "local" | "express" | "all" }
   interface StationSlot {
     side: number; kind: "local" | "express" | "all"; trackV: number; edgeV: number;
@@ -29988,19 +31559,25 @@ export function createGame(
   const disposeGroup = (group: THREE.Group) => {
     scene.remove(group);
     const cachedMats = new Set<THREE.Material>([
-      ...transitMats.values(), ...personMats.values(), ...texPlaneMats.values(),
+      ...transitMats.values(), ...texPlaneMats.values(),
       ...slabMats.values(),
-      ...faceMats.values(), ...Object.values(shared),
+      ...Object.values(shared),
       ...(entranceViewMat ? [entranceViewMat] : []),
       ...(entranceTransomMat ? [entranceTransomMat] : []),
     ]);
+    const disposedSkeletons = new Set<THREE.Skeleton>();
     group.traverse((o) => {
       if (o instanceof THREE.InstancedMesh) o.dispose();
+      if (o instanceof THREE.SkinnedMesh &&
+          !disposedSkeletons.has(o.skeleton)) {
+        disposedSkeletons.add(o.skeleton);
+        o.skeleton.dispose();
+      }
       const mesh = o as THREE.Mesh;
       if (mesh.geometry && !mesh.geometry.userData.shared) mesh.geometry.dispose();
       const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
       mats.forEach((m) => {
-        if (cachedMats.has(m)) return;
+        if (cachedMats.has(m) || m.userData.shared) return;
         const map = (m as THREE.MeshBasicMaterial).map;
         if (map?.userData.owned) map.dispose();
         m.dispose();
@@ -30129,12 +31706,26 @@ export function createGame(
     }
     texPlane(group, stationCeilingTexture(), wallV * 2, 88, 0, P + 5.68, -30, 0, Math.PI / 2, 11);
     texPlane(group, stationCeilingTexture(), wallV * 2, 38, 0, P + 5.68, 55, 0, Math.PI / 2, 11);
+    // Phase G station fixtures: lit panels and their pools on
+    // the platform/mezzanine floors, two merged meshes for the
+    // whole station (phaseG.ts station plan = shipped totals).
+    const stationPlan = interiorLightPlan({ kind: "station", experimentOff: benchPhaseGOff });
+    const stationPanels = new GeoBatch();
+    const stationPools = new GeoBatch();
+    const stationPanelColor = C(stationPlan.panelColor).multiplyScalar(stationPlan.panelBrightness);
+    const stationPoolColor = C(stationPlan.poolColor).multiplyScalar(stationPlan.poolStrength * 0.8);
     for (let z = -72; z <= 72; z += 8) {
       if (z >= 8 && z <= 40) continue; // no beam or fixture crosses a stair shaft
       tBox(group, 0, P + 5.55, z, wallV * 2 - 1, 0.3, 0.45, 0x1f3a3a);
       for (const side of [-1, 1]) {
         tBox(group, side * 7.6, P + 5.58, z + 4, 0.08, 0.22, 0.08, 0x22262e); // fixture stem
-        tBox(group, side * 7.6, P + 5.42, z + 4, 0.35, 0.12, 4.6, 0xfff0d0);
+        if (benchPhaseGOff) tBox(group, side * 7.6, P + 5.42, z + 4, 0.35, 0.12, 4.6, 0xfff0d0);
+        else {
+          stationPanels.box(side * 7.6, P + 5.42, z + 4, 0.35, 0.12, 4.6, stationPanelColor);
+          stationPools.add(
+            new THREE.PlaneGeometry(7, 10).rotateX(-Math.PI / 2), stationPoolColor,
+            new THREE.Matrix4().makeTranslation(side * 7.6, P + 0.045, z + 4));
+        }
       }
     }
     // End walls and tunnel mouths: the platform ends, the tracks go on
@@ -30180,7 +31771,19 @@ export function createGame(
     }
     for (let z = -42; z <= 14; z += 6) for (const v of [-4.5, 4.5]) {
       tBox(group, v, M + 4.58, z + 3, 0.08, 0.24, 0.08, 0x22262e);
-      tBox(group, v, M + 4.42, z + 3, 2.6, 0.12, 0.5, 0xfff0d0);
+      if (benchPhaseGOff) tBox(group, v, M + 4.42, z + 3, 2.6, 0.12, 0.5, 0xfff0d0);
+      else {
+        stationPanels.box(v, M + 4.42, z + 3, 2.6, 0.12, 0.5, stationPanelColor);
+        stationPools.add(
+          new THREE.PlaneGeometry(7, 7).rotateX(-Math.PI / 2), stationPoolColor,
+          new THREE.Matrix4().makeTranslation(v, M - 0.02, z + 3));
+      }
+    }
+    if (!benchPhaseGOff) {
+      group.add(stationPanels.build(shared.interiorPanel, false, false));
+      const stationPoolMesh = stationPools.build(shared.interiorPool, false, false);
+      stationPoolMesh.renderOrder = 1;
+      group.add(stationPoolMesh);
     }
     for (const z of [-40, -18, -4, 10]) for (const v of [-4.5, 4.5]) {
       if (z === -40 && v > 0) continue;
@@ -30317,9 +31920,9 @@ export function createGame(
           }
         }
         group.add(dark.build(shared.solid, false, false));
-        group.add(steel.build(new THREE.MeshStandardMaterial({
-          vertexColors: true, roughness: 0.3, metalness: 0.72,
-        }), false, false));
+        group.add(steel.build(withSurfaceDetail(new THREE.MeshStandardMaterial({
+          vertexColors: true, roughness: 0.75, metalness: 0.8, aoMapIntensity: 0.7,
+        }), "metal", 2, 2), false, false));
       }
       // Enclosed shaft that follows the flight: stepped side walls whose
       // tops track the sloped ceiling and whose ends stop at the landings.
@@ -32118,7 +33721,7 @@ export function createGame(
       // serving window works wherever the player parks it. No static
       // streetSolid — the truck moves.
       scene.add(g);
-      const render = { group: g, commit: () => {},
+      const render = { group: g, commit: () => {}, archetypeCounts: {}, meshCount: 0,
         setColor: () => {}, // Mister Softee livery is not a body-shop color
         setCar: (_i: number, cx: number, cz: number, r: number,
           opts: { y?: number; pitch?: number; roll?: number; hidden?: boolean; spin?: number } = {}) => {
@@ -32773,12 +34376,40 @@ export function createGame(
     // clip through the ceiling or shadow it black.
     {
       const under = (transitState?.kind === "station" && !stationVisual?.elevated) || (transitState?.kind === "train" && trainRideY < -1) || !!interiorState;
-      // Same total light the black-station fix earned, redistributed:
-      // flat ambient was why a salon read as coloured boxes, so the
-      // shaped hemisphere — warm ceiling, darker floor bounce — carries
-      // the room and ambient only fills
-      interiorLight.intensity = under || transitState?.kind === "train" ? 0.52 : 0;
-      interiorFill.intensity = under ? 1.18 : 0;
+      // Phase G interior light (phaseG.ts): the same two lights,
+      // redistributed by room kind — warm hospitality, bright
+      // fluorescent, civic, home — around the total the black-
+      // station fix earned. Stations, trains and unknown kinds
+      // keep the shipped numbers exactly. Intensities and
+      // colours ease across the threshold instead of snapping,
+      // so entering settles like eyes adjusting; leaving eases
+      // faster, before the street can wear the room's warmth.
+      const lightPlan = interiorState
+        ? interiorLightPlan({
+            kind: interiorState.kind,
+            restaurantTier: interiorState.restaurant?.tier,
+            closed: interiorState.closed,
+            experimentOff: benchPhaseGOff,
+          })
+        : under || transitState?.kind === "train"
+          ? interiorLightPlan({ kind: "station", experimentOff: benchPhaseGOff })
+          : null;
+      interiorLightCurrent = lightPlan;
+      const ambientTarget = lightPlan ? lightPlan.ambientIntensity : 0;
+      // An above-ground train keeps the shipped ambient-only
+      // fill; the hemisphere belongs to enclosed rooms.
+      const fillTarget = lightPlan && under ? lightPlan.fillIntensity : 0;
+      const settleS = lightPlan ? lightPlan.easeInS : 0.16;
+      interiorLight.intensity = interiorLightEase(
+        interiorLight.intensity, ambientTarget, dt, settleS);
+      interiorFill.intensity = interiorLightEase(
+        interiorFill.intensity, fillTarget, dt, settleS);
+      if (lightPlan) {
+        const k = interiorLightEase(0, 1, dt, settleS);
+        interiorLight.color.lerp(C(lightPlan.ambientColor), k);
+        interiorFill.color.lerp(C(lightPlan.skyColor), k);
+        interiorFill.groundColor.lerp(C(lightPlan.groundColor), k);
+      }
       for (const tile of tiles.values()) tile.group.visible = !under;
       sky.visible = !under; river.visible = !under; ground.visible = !under; shoreGroup.visible = !under;
       if (under) stars.visible = false;
@@ -34002,7 +35633,7 @@ export function createGame(
       kind: "dynamic", id: spot.id, color: spot.color.clone(),
       render, group: render.group,
       x: spot.x, z: spot.z, rot: spot.rot, y: spot.y ?? 0.1, vx: 0, vz: 0, angVel: 0,
-      mass: spot.suv ? 1.22 : 1, suv: spot.suv, taxi: spot.taxi,
+      mass: spot.suv ? 1.22 : 1, suv: spot.suv, taxi: spot.taxi, archetype: spot.archetype,
       damage: freshDamage(), pitch: 0, roll: 0, pitchV: 0, rollV: 0, smokeT: 0,
     };
     dynamicCars.push(car);
@@ -35943,7 +37574,7 @@ export function createGame(
    * and recycled far away by the usual traffic timer. */
   const takeOverTraffic = (traffic: MovingCar): DynamicCar => {
     const render = buildCars(
-      [{ x: traffic.x, z: traffic.z, rot: traffic.rot, color: traffic.color.clone(), suv: traffic.suv, taxi: traffic.taxi }],
+      [{ x: traffic.x, z: traffic.z, rot: traffic.rot, color: traffic.color.clone(), suv: traffic.suv, taxi: traffic.taxi, archetype: traffic.archetype }],
       false, true,
     );
     scene.add(render.group);
@@ -35951,7 +37582,7 @@ export function createGame(
       kind: "dynamic", id: `traffic:${traffic.slot}:${takeoverCount++}`,
       color: traffic.color.clone(), render, group: render.group,
       x: traffic.x, z: traffic.z, rot: traffic.rot, y: traffic.y, vx: 0, vz: 0, angVel: 0,
-      mass: traffic.mass, suv: traffic.suv, taxi: traffic.taxi,
+      mass: traffic.mass, suv: traffic.suv, taxi: traffic.taxi, archetype: traffic.archetype,
       damage: { ...traffic.damage },
       pitch: traffic.pitch, roll: traffic.roll, pitchV: 0, rollV: 0, smokeT: 0,
     };
@@ -36046,7 +37677,7 @@ export function createGame(
     bus.riders = (bus.riders ?? []).filter((r) => !r.driver);
     (bus.riders ?? []).forEach((r,i)=>{ r.panic = 1; if (!r.seated) { r.u = -3.4 + (i%3)*0.9; r.group.position.z = r.u; }
       startPersonReaction(r.group, "flinch", 0.8); });
-    const render = { group, commit: () => {},
+    const render = { group, commit: () => {}, archetypeCounts: {}, meshCount: 0,
       setColor: () => {}, // MTA livery is not a body-shop color
       setCar: (_i: number, cx: number, cz: number, r: number, opts: { y?: number; pitch?: number; roll?: number; hidden?: boolean; spin?: number } = {}) => {
         group.visible = !opts.hidden; group.position.set(cx, opts.y ?? 0, cz);
@@ -36252,17 +37883,27 @@ export function createGame(
     }
     const rider=simplePerson(passengerColors[Math.floor(Math.random()*passengerColors.length)]??0x333333,
       [0xe8c39a,0xc99a78,0x8a5c40,0x5f3d2c][Math.floor(Math.random()*4)]);
-    rider.name="rider"; rider.visible=false; rider.position.set(0,0.04,-0.3); rider.rotation.x=bike?0.18:0.08;
-    { // Seated, hands to the bars. The standing default pose was half of
-      // why merged riders read as one glitching pile.
+    rider.name="rider"; rider.visible=false;
+    const grip=gripPose(type);
+    rider.position.set(0,grip.rootY,-grip.back);
+    { // Seated, hands on the grips — the same solve the player rides
+      // with (phaseE.ts), so a delivery rider's palms wrap the bars
+      // instead of hovering open beside them.
       const limb=(name:string,x:number,z=0)=>{const o=rider.getObjectByName(name);if(o){o.rotation.x=x;o.rotation.z=z;}return o;};
       const legX=bike?-0.78:type==="scooter"?-0.86:-0.74;
       g.userData.riderLegs=[limb("legL",legX,-0.12),limb("legR",legX,0.12)];
-      limb("armL",bike?-1.02:-0.9,-0.16); limb("armR",bike?-1.02:-0.9,0.16);
-      limb("elbowL",-0.3); limb("elbowR",-0.3);
+      limb("torso",grip.torsoLean);
+      limb("armL",grip.shoulderPitch,-grip.shoulderRoll);
+      limb("armR",grip.shoulderPitch,grip.shoulderRoll);
+      { const al=rider.getObjectByName("armL"); if(al) al.rotation.y=grip.shoulderYaw;
+        const ar=rider.getObjectByName("armR"); if(ar) ar.rotation.y=-grip.shoulderYaw; }
+      limb("elbowL",grip.elbow); limb("elbowR",grip.elbow);
+      { const hl=rider.getObjectByName("handL"); if(hl) hl.rotation.set(grip.wristPitch,-grip.wristPronation,0);
+        const hr=rider.getObjectByName("handR"); if(hr) hr.rotation.set(grip.wristPitch,grip.wristPronation,0); }
     }
     const helmet=new THREE.Mesh(new THREE.SphereGeometry(0.145,14,10,0,Math.PI*2,0,Math.PI*0.58),mat(bike?0xe8e2d4:0x22242a));
-    helmet.position.set(0,1.68,-0.01); rider.add(helmet);
+    helmet.position.set(0,1.68-Math.sin(grip.torsoLean)*0.12,Math.sin(grip.torsoLean)*0.58);
+    helmet.rotation.x=grip.torsoLean*0.8; rider.add(helmet);
     g.add(rider);
     return g;
   };
@@ -36288,7 +37929,7 @@ export function createGame(
     const color=typeof existing?.userData.paint==="number" ? existing.userData.paint as number
       : type==="citibike"?0x1d6fb8:(colors[Math.floor(Math.random()*colors.length)]??0x22242a);
     const group=existing ?? twoWheelerGroup(type,color); group.position.set(x,y,z); group.rotation.y=rot; scene.add(group);
-    const render={ group, commit:()=>{}, setCar:(_i:number,cx:number,cz:number,r:number,opts:{y?:number;pitch?:number;roll?:number;hidden?:boolean;spin?:number}={})=>{
+    const render={ group, commit:()=>{}, archetypeCounts:{}, meshCount:0, setCar:(_i:number,cx:number,cz:number,r:number,opts:{y?:number;pitch?:number;roll?:number;hidden?:boolean;spin?:number}={})=>{
       group.visible=!opts.hidden;
       if (opts.spin != null) setTwoWheelerSpin(group, opts.spin);
       // Rolled around its ground origin, bars and mirrors would dip under
@@ -37315,14 +38956,16 @@ export function createGame(
       const pick = colors[Math.floor(Math.random() * colors.length)] as [number, string];
       carLabel = taxi ? "yellow cab" : pick[1];
       const start = pts[0] as { x: number; z: number };
+      const rideSuv = !taxi && pick[1].includes("SUV");
+      const rideArchetype: CarArchetype = taxi ? "sedan" : rideSuv ? "crossover" : "sedan";
       const render = buildCars([{ x: start.x, z: start.z, rot: 0,
-        color: new THREE.Color(taxi ? 0xf2b705 : pick[0]), suv: !taxi && pick[1].includes("SUV"), taxi }], false, true);
+        color: new THREE.Color(taxi ? 0xf2b705 : pick[0]), suv: rideSuv, taxi, archetype: rideArchetype }], false, true);
       scene.add(render.group);
       car = {
         kind: "dynamic", id: `ride:${Date.now()}`, color: new THREE.Color(taxi ? 0xf2b705 : pick[0]),
         render, group: render.group, x: start.x, z: start.z, rot: 0,
         y: surfaceAt(start.x, start.z, groundY, true)?.y ?? groundY,
-        vx: 0, vz: 0, angVel: 0, mass: 1.05, suv: !taxi && pick[1].includes("SUV"), taxi,
+        vx: 0, vz: 0, angVel: 0, mass: 1.05, suv: rideSuv, taxi, archetype: rideArchetype,
         damage: freshDamage(), pitch: 0, roll: 0, pitchV: 0, rollV: 0, smokeT: 0,
       };
       dynamicCars.push(car);
@@ -38233,7 +39876,7 @@ export function createGame(
     disposeGroup(flightState.group);
     flightState = null;
     player.root.visible = true; blob.visible = true;
-    if (scene.fog instanceof THREE.Fog) { scene.fog.near = 150; scene.fog.far = LOAD_RADIUS + 190; }
+    restoreStreetFog();
   };
   // --- parachute out: the instructor keeps the plane ----------------------
   // parachute.ts owns the physics and the guarantees. This is the door,
@@ -38292,7 +39935,7 @@ export function createGame(
     departingPlane = null;
     player.root.visible = true;
     player.root.rotation.set(0, facing, 0);
-    if (scene.fog instanceof THREE.Fog) { scene.fog.near = 150; scene.fog.far = LOAD_RADIUS + 190; }
+    restoreStreetFog();
   };
   const bailOut = (f: FlightRuntime) => {
     const surface = parachuteSurface(f.x, f.z, f.y);
@@ -38360,7 +40003,7 @@ export function createGame(
     // Street fog again: the landing cleared the
     // canopy but left the aerial haze distances standing over the
     // sidewalk. The instructor's departing plane keeps its own cleanup.
-    if (scene.fog instanceof THREE.Fog) { scene.fog.near = 150; scene.fog.far = LOAD_RADIUS + 190; }
+    restoreStreetFog();
     pos.x = s.x; pos.z = s.z; pos.y = 0; vy = 0;
     facing = s.heading;
     player.root.visible = true;
@@ -39859,6 +41502,19 @@ export function createGame(
     if ((phone || lowPower) && uiHold) return;
     const w = container.clientWidth || 1;
     const h = container.clientHeight || 1;
+    // Earned resolution is area-priced: a rotation or a bigger pane
+    // re-prices the ceiling, and earned pixels past it are handed
+    // back here rather than silently crossing the backing-store
+    // budget the mobile gate was passed with.
+    pixelRatioCeiling = earnedPixelRatioCeiling({
+      start: pixelRatioStart, area: w * h,
+      devicePixelRatio: window.devicePixelRatio || 1,
+      eligible: earnedEligible,
+    });
+    if (pixelRatio > pixelRatioCeiling && pixelRatio > pixelRatioStart) {
+      pixelRatio = Math.max(pixelRatioStart, pixelRatioCeiling);
+      pixelRatioHome = Math.min(pixelRatioHome, pixelRatio);
+    }
     if (w === appliedW && h === appliedH && pixelRatio === appliedPixelRatio) return;
     appliedW = w; appliedH = h; appliedPixelRatio = pixelRatio;
     renderer.setPixelRatio(pixelRatio);
@@ -39873,13 +41529,21 @@ export function createGame(
 
   // --- light modes, applied to every built tile and remembered for new ones ----
   const applyMaterials = (next: LightMode, lampsOn: boolean, windowGlow = 1) => {
+    // A light-mode flip swaps facade/shop materials directly;
+    // finishing any fade first keeps it from stranding clones
+    // on meshes the flip just re-dressed.
+    for (const fade of [...tileFades.values()]) finishTileFade(fade.tile);
     mode = next;
     shadowDirty = true;
     refreshEntranceLight();
+    // Pooled spill follows the same glow curve as the windows that
+    // throw it; one shared opacity for every tile's decals.
+    shared.spillDecal.opacity = lampsOn ? Math.max(0.18, windowGlow) : 0;
     for (const tile of tiles.values()) {
       for (const { id, mesh } of tile.facadeMeshes) {
         mesh.material = facadeMaterial(id, next);
-        (mesh.material as THREE.MeshStandardMaterial).emissiveIntensity = 0.88 * windowGlow;
+        (mesh.material as THREE.MeshStandardMaterial).emissiveIntensity =
+          (facadeDef(id).wall === "glass" ? 1.02 : 0.88) * windowGlow;
       }
       for (const { id, mesh } of tile.shopMeshes) {
         mesh.material = storefrontMaterial(id, next);
@@ -39887,6 +41551,8 @@ export function createGame(
       }
       if (tile.lampGlow) tile.lampGlow.visible = lampsOn;
       if (tile.lampPools) tile.lampPools.visible = lampsOn;
+      if (tile.spill) tile.spill.visible = lampsOn;
+      if (tile.spillGlow) tile.spillGlow.visible = lampsOn;
       for (const mat of tile.screenMats) mat.color.set(lampsOn ? 0xffffff : 0xc3c9d4);
       for (const mat of tile.photoMats) mat.color.set(lampsOn ? 0xc6cde0 : 0xffffff);
     }
@@ -39909,19 +41575,20 @@ export function createGame(
     const lit = elevation < 7;
     const glow = THREE.MathUtils.clamp((8 - elevation) / 10, 0, 1);
     applyMaterials(lit ? "dusk" : "day", lit, Math.max(0.08, glow));
-    (sky.material as THREE.MeshBasicMaterial).map = liveSkyTexture(elevation);
-    (sky.material as THREE.MeshBasicMaterial).needsUpdate = true;
-    stars.visible = elevation < -3;
-    const dayness = THREE.MathUtils.clamp((elevation + 6) / 20, 0, 1);
-    const duskness = Math.max(0, 1 - Math.abs(elevation) / 9);
-    // Golden hour from the real solar elevation (which is sunrise/sunset
-    // by construction, and agrees with the live feed's printed times):
-    // warm low sun, amber fog and sky bounce for roughly the hour the
-    // sun spends between the horizon and ten degrees.
-    const golden = elevation > -2.5 && elevation < 11 ? Math.sin((elevation+2.5)/13.5*Math.PI) : 0;
+    // Phase A: sky, height fog, exposure and the reflection bucket
+    // all read the same sun and weather (atmosphere.ts). Golden hour
+    // is the real solar elevation by construction, and agrees with
+    // the live feed's printed sunrise/sunset times.
+    const weatherText = liveCity?.weather?.description.toLowerCase() ?? "";
+    const weather = weatherKindFromText(weatherText, benchRain);
+    const atmosphere = atmosphereState({
+      elevationDeg: elevation, azimuthRad: azimuth,
+      weather, loadRadius: LOAD_RADIUS,
+    });
+    applyAtmosphere(atmosphere);
+    const dayness = atmosphere.dayness;
+    const golden = atmosphere.golden;
     const lerp = (a: number, b: number, t: number) => new THREE.Color(a).lerp(new THREE.Color(b), t);
-    const fog = lerp(0x353c60, 0xbcc9d6, dayness).lerp(new THREE.Color(0x6a5570), duskness * 0.45).lerp(new THREE.Color(0xd98a5c), golden*0.38);
-    scene.fog = new THREE.Fog(fog, 140 + dayness * 80, LOAD_RADIUS + 180 + dayness * 40);
     hemi.color.copy(lerp(0x8fa3cc, 0xcfe2f5, dayness).lerp(new THREE.Color(0xffc79a),golden*0.42));
     hemi.groundColor.copy(lerp(0x5a5062, 0x8a8578, dayness));
     // The solar math was right and the picture was wrong: at 10:53 on a
@@ -39934,7 +41601,11 @@ export function createGame(
     // player could see better at Dusk than Live, with ground and people
     // gone. Streetlight and sign bounce carry the ambient floor; the sky
     // stays dark and the windows stay lit.
-    hemi.intensity = 1.27 + dayness * 0.17;
+    // Desktop gloss also receives image-based ambient from the
+    // current sky (scene.environment, low intensity); the hemisphere
+    // gives a little back so the street does not wash out. Compact
+    // tiers keep the tuned hemisphere exactly.
+    hemi.intensity = (1.27 + dayness * 0.17) * (desktopGloss ? 0.9 : 1);
     // Shadows that model the street instead of tinting it. The hemisphere
     // floor the canyon fix earned stays untouched — a shadowed block is
     // still sky-lit and readable — but the sun now actually occludes, so
@@ -39955,20 +41626,19 @@ export function createGame(
     groundMat.color.copy(lerp(0xa8aeb8, 0xb4b9c2, dayness));
     riverMat.color.copy(lerp(0x33455e, 0x8fb0c4, dayness));
     shared.lampHeads.emissiveIntensity = 0.1 + glow * 2.3;
-    renderer.toneMappingExposure = 1.32 - dayness * 0.18 + golden*0.07;
     shared.lampPool.opacity = 0.42 + glow * 0.28;
-    const weatherText = liveCity?.weather?.description.toLowerCase() ?? "";
-    const wet = /rain|drizzle|shower|thunder|snow|sleet/.test(weatherText);
-    const murky = wet || /cloud|overcast|fog|haze|smoke/.test(weatherText);
-    if (murky && scene.fog instanceof THREE.Fog) {
-      scene.fog.color.lerp(new THREE.Color(0x7e8a96), 0.55);
-      scene.fog.near = Math.min(scene.fog.near, /fog/.test(weatherText) ? 55 : 105);
-      scene.fog.far = Math.min(scene.fog.far, /fog/.test(weatherText) ? 360 : 560);
-      // Weather may mute daylight; it may not crush a lit city at night.
+    phaseEGlow = glow;
+    phaseEUniforms.glow.value = glow;
+    setCarLampGlow(glow, benchPhaseEOff ? 0 : 1);
+    if (weather !== "clear") {
+      // Weather may mute daylight; it may not crush a lit city at
+      // night. Fog colour and anchors already moved in the
+      // atmosphere state; precipitation belongs to seasonState(),
+      // so Autumn never snows.
+      const wet = weather === "wet" || weather === "fog";
       sun.intensity *= elevation < -2 ? (wet ? 0.82 : 0.9) : wet ? 0.42 : 0.62;
       hemi.intensity *= elevation < -2 ? 0.98 : 0.9;
     }
-    void wet; // precipitation belongs to seasonState(), so Autumn never snows
     shadowDirty = true;
   };
   const setMode = (next: TimeMode, hour?: number, date?: string | null) => {
@@ -39983,31 +41653,56 @@ export function createGame(
       return;
     }
     sceneHour = MODE_SCENE_HOUR[next];
-    liveElevation = next === "day" ? 42 : -2;
     applyMaterials(next, next === "dusk", 1);
-    { const th=seasonTheme(); const low=th==="winter"||th==="holiday"?0.55:th==="autumn"?0.78:th==="spring"?1:1.22;
-      sunDirection.copy(next === "dusk" ? new THREE.Vector3(-300, 150*low+40, 90) : new THREE.Vector3(190, 330*low, 150)); }
-    (sky.material as THREE.MeshBasicMaterial).map = skyTexture(next);
-    (sky.material as THREE.MeshBasicMaterial).needsUpdate = true;
-    stars.visible = next === "dusk";
+    // The presets keep their tuned light, but the sky now stands
+    // where the real sun stands at that hour: Day is a clear
+    // afternoon, Dusk a clear sunset, in whatever season the city is
+    // dressed. Elevation is clamped into the preset's promise — a
+    // December Dusk is still a sunset, not a midnight — while the
+    // azimuth stays honest, so the disc, glow and reflections agree
+    // with the shadows. Presets are clear by name; Live and Custom
+    // carry the weather.
+    const solar = solarPosition(sceneHour);
+    const elevation = next === "day"
+      ? THREE.MathUtils.clamp(solar.elevation, 24, 48)
+      : THREE.MathUtils.clamp(solar.elevation, -2, 2);
+    liveElevation = elevation;
+    applyAtmosphere(atmosphereState({
+      elevationDeg: elevation, azimuthRad: solar.azimuth,
+      weather: "clear", loadRadius: LOAD_RADIUS,
+    }), true);
+    const th = seasonTheme();
+    const low = th === "winter" || th === "holiday" ? 0.55
+      : th === "autumn" ? 0.78 : th === "spring" ? 1 : 1.22;
+    const lightElevation = (next === "dusk" ? 20
+      : THREE.MathUtils.clamp(38 * low, 20, 48)) * Math.PI / 180;
+    sunDirection.set(
+      Math.sin(solar.azimuth) * Math.cos(lightElevation) * 420,
+      Math.sin(lightElevation) * 420 + 30,
+      -Math.cos(solar.azimuth) * Math.cos(lightElevation) * 420);
     if (next === "dusk") {
-      scene.fog = new THREE.Fog(0x353c60, 150, LOAD_RADIUS + 190);
-      hemi.color.set(0xaebde4); hemi.groundColor.set(0x5a5062); hemi.intensity = 1.22; sun.shadow.intensity = 0.62;
+      hemi.color.set(0xaebde4); hemi.groundColor.set(0x5a5062);
+      hemi.intensity = 1.22 * (desktopGloss ? 0.9 : 1); sun.shadow.intensity = 0.62;
       sun.color.set(0xffb98a); sun.intensity = 1.78;
       fill.intensity = 0.27;
       groundMat.color.set(0x9aa0ab); riverMat.color.set(0x5d748c);
       shared.lampHeads.emissiveIntensity = 2.4;
-      renderer.toneMappingExposure = 1.24;
       shared.lampPool.opacity = 0.72;
+      phaseEGlow = 1;
+      phaseEUniforms.glow.value = 1;
+      setCarLampGlow(1, benchPhaseEOff ? 0 : 1);
     } else {
-      scene.fog = new THREE.Fog(0xc2d1e0, 240, LOAD_RADIUS + 230);
-      hemi.color.set(0xd4e6f7); hemi.groundColor.set(0x8f8a7c); hemi.intensity = 1.36; sun.shadow.intensity = 0.72;
+      hemi.color.set(0xd4e6f7); hemi.groundColor.set(0x8f8a7c);
+      hemi.intensity = 1.36 * (desktopGloss ? 0.9 : 1); sun.shadow.intensity = 0.72;
       sun.color.set(0xfff1d8); sun.intensity = 3.3;
       fill.intensity = 0.19;
       groundMat.color.set(0xb4b9c2); riverMat.color.set(0x8fb0c4);
       shared.lampHeads.emissiveIntensity = 0.12;
-      renderer.toneMappingExposure = 1.13;
+      phaseEGlow = 0;
+      phaseEUniforms.glow.value = 0;
+      setCarLampGlow(0, benchPhaseEOff ? 0 : 1);
     }
+    shadowDirty = true;
   };
 
   // --- loop ------------------------------------------------------------------------
@@ -40016,11 +41711,13 @@ export function createGame(
   let hudTimer = 0;
   let signTimer = 0;
   let elapsed = 0;
+  let phaseEWindSecond = -1;
   let shadowCenter = { x: 1e9, z: 1e9 };
   let frameEma = 16;
   let intervalMs = 16.7;
   let qualityTimer = 0;
   let recoveryTimer = 0;
+  let crowdRecoveryTimer = 0;
   refreshSigns(pos.x, pos.z);
 
   const forwardSpeed = (car: CarBody) => car.vx * Math.sin(car.rot) + car.vz * Math.cos(car.rot);
@@ -40120,6 +41817,13 @@ export function createGame(
    * preview behind a panel, so the city under the scrim is the same
    * city — lens and all — not a flatter stand-in. */
   const renderScene = () => {
+    // Clouds drift on wall time, title screen included; a debounced
+    // PMREM rebuild lands here, once, after the slider settles.
+    skyDome.setTime(performance.now() / 1000);
+    if (envPendingBucket && performance.now() >= envPendingAt) {
+      envPendingBucket = "";
+      if (currentAtmosphere.bucket !== envBucket) rebuildEnvironment(currentAtmosphere);
+    }
     if (polish?.enabled) {
       const focusDist = camera.position.distanceTo(new THREE.Vector3(pos.x, groundY + 1.4, pos.z));
       // Sharp first, soft second: the block and the next one stay
@@ -40180,10 +41884,25 @@ export function createGame(
       }
       if (pendingResize) applyResize(); // this frame renders, so the cleared buffer is never presented
       intervalMs = now - last;
+      // Bench sessions record the real frame interval (what the player
+      // feels, GPU wait included) into the preallocated ring. Ordinary
+      // play allocates nothing and records nothing.
+      if (benchFrames && started && intervalMs > 0 && intervalMs < 250) {
+        benchFrames[benchFrameHead] = intervalMs;
+        benchFrameHead = (benchFrameHead + 1) % benchFrames.length;
+        benchFrameCount = Math.min(benchFrameCount + 1, benchFrames.length);
+      }
       const dt = Math.min(0.05, Math.max(0.001, intervalMs / 1000));
       clockDt = clockStepS(intervalMs);
       last = now;
       elapsed += dt;
+      phaseEUniforms.time.value = elapsed;
+      phaseEUniforms.windTime.value = elapsed;
+      if (Math.floor(elapsed) !== phaseEWindSecond) {
+        phaseEWindSecond = Math.floor(elapsed);
+        phaseEUniforms.windAmp.value = benchPhaseEOff ? 0
+          : weatherFeel().wind * windSeasonFactor(seasonTheme());
+      }
       impairment.alcohol = Math.max(0, impairment.alcohol - dt / 240);
       impairment.weed = Math.max(0, impairment.weed - dt / 300);
       impairment.nicotine = Math.max(0, impairment.nicotine - dt / 75);
@@ -40203,6 +41922,10 @@ export function createGame(
       }
       streamingPaused = !!interiorState || transitState?.kind === "station" || now < streamingHoldUntil || teleportInFlight > 0 || ((phone || lowPower) && uiHold);
       if (!streamingPaused) updateStreaming(dt);
+      // Fades finish even while streaming sleeps indoors: a tile
+      // that arrived as the door closed must not still be
+      // stippled when the player comes back out.
+      updateTileFades(dt);
       if (!started && !reduced) camYaw += dt * 0.07;
 
       const prevX = pos.x, prevZ = pos.z;
@@ -40555,7 +42278,7 @@ export function createGame(
           pose[k] += (low[k] - pose[k]) * duck;
       }
       const ease = Math.min(1, dt * (airborne ? 9 : 16));
-      const toward = (obj: THREE.Group, axis: "x" | "y" | "z", want: number) => {
+      const toward = (obj: THREE.Object3D, axis: "x" | "y" | "z", want: number) => {
         obj.rotation[axis] += (want - obj.rotation[axis]) * ease;
       };
       toward(player.legL.joint, "x", pose.legL);
@@ -40574,10 +42297,16 @@ export function createGame(
       toward(player.legR.mid, "z", 0);
       toward(player.armL.joint, "x", pose.armL);
       toward(player.armR.joint, "x", pose.armR);
+      toward(player.armL.joint, "y", 0);
+      toward(player.armR.joint, "y", 0);
+      // Wrists pronate onto handlebar grips while riding; on foot
+      // they hang neutral again.
+      player.character.bones.handL.rotation.set(0, 0, 0);
+      player.character.bones.handR.rotation.set(0, 0, 0);
       toward(player.armL.mid, "x", pose.elbowL);
       toward(player.armR.mid, "x", pose.elbowR);
       const bob = airborne ? 0 : Math.abs(Math.cos(walkPhase)) * 0.042 * gait;
-      player.hips.position.y = 0.96 - duck * 0.34 + tip * 0.07 + bob * (1 - duck * 0.6 + tip * 0.3) + (idle ? Math.sin(elapsed * 1.6) * 0.007 : 0);
+      player.hips.position.y = 0.94 - duck * 0.34 + tip * 0.07 + bob * (1 - duck * 0.6 + tip * 0.3) + (idle ? Math.sin(elapsed * 1.6) * 0.007 : 0);
       toward(player.torso, "x", Math.min(0.15, speedNow * 0.015) + (airborne ? 0.07 : 0) + duck * 0.44 + tip * 0.14 + (idle ? Math.sin(elapsed * 1.6) * 0.012 : 0));
       toward(player.torso, "y", s * 0.085 * gait);
       toward(player.torso, "z", Math.cos(walkPhase) * 0.032 * gait + (idle ? Math.sin(elapsed * 0.5) * 0.018 : 0));
@@ -40595,7 +42324,7 @@ export function createGame(
         // leaning a two-wheeler into its turns. No Lego pawn.
         const vt = driving?.vehicleType;
         const bike = vt === "bicycle" || vt === "citibike";
-        const set = (o: THREE.Group, x: number, z = 0) => { o.rotation.x = x; o.rotation.z = z; };
+        const set = (o: THREE.Object3D, x: number, z = 0) => { o.rotation.x = x; o.rotation.z = z; };
         if (bike) {
           const ph = pedalPhase;
           const amp = Math.min(1, speedNow / 1.2);
@@ -40614,11 +42343,37 @@ export function createGame(
           set(player.armL.joint, -2.85, -0.3); set(player.armR.joint, -2.85, 0.3); // hands up
           player.armL.mid.rotation.x = -0.15; player.armR.mid.rotation.x = -0.15;
           player.torso.rotation.x = 0.08;
+        } else if (vt) {
+          // Hands on the grips, solved in phaseE.ts against the drawn
+          // bar positions: seat offset, torso lean, shoulder/elbow
+          // angles and a pronated wrist, so the palm wraps the grip
+          // instead of presenting an open palm beside the leg shield
+          // (the scooter screenshot — the old seat put the bars
+          // beyond arm's reach entirely).
+          const grip = gripPose(vt);
+          set(player.armL.joint, grip.shoulderPitch, -grip.shoulderRoll);
+          set(player.armR.joint, grip.shoulderPitch, grip.shoulderRoll);
+          // Shoulder yaw flares the elbows outboard of the
+          // wrists; without it they tucked inside the hands,
+          // pinned to the ribs (owner side-view screenshot).
+          player.armL.joint.rotation.y = grip.shoulderYaw;
+          player.armR.joint.rotation.y = -grip.shoulderYaw;
+          player.armL.mid.rotation.x = grip.elbow;
+          player.armR.mid.rotation.x = grip.elbow;
+          // Pronation about the forearm axis (hand-local y, XYZ
+          // order on the hand bones), never a z-roll: the roll
+          // splayed the fingers into jazz hands beside the mirrors
+          // with the wrist bone sitting exactly on the grip.
+          player.character.bones.handL.rotation.set(
+            grip.wristPitch, -grip.wristPronation, 0);
+          player.character.bones.handR.rotation.set(
+            grip.wristPitch, grip.wristPronation, 0);
+          player.torso.rotation.x = grip.torsoLean;
         } else {
-          set(player.armL.joint, bike ? -1.05 : -0.92, -0.14);
-          set(player.armR.joint, bike ? -1.05 : -0.92, 0.14);
+          set(player.armL.joint, -0.92, -0.14);
+          set(player.armR.joint, -0.92, 0.14);
           player.armL.mid.rotation.x = -0.28; player.armR.mid.rotation.x = -0.28;
-          player.torso.rotation.x = bike ? 0.4 : vt === "motorcycle" ? 0.3 : 0.16;
+          player.torso.rotation.x = 0.16;
         }
         if (cycloneRide) player.root.rotation.set(cyclonePitch, facing, 0, "YXZ");
         // Seated means hips on the bench, not standing hips with bent
@@ -40633,11 +42388,12 @@ export function createGame(
           player.root.position.y = groundY + 0.62;
           set(player.armL.joint,-1.15,-0.3); set(player.armR.joint,-1.15,0.3);
         } else if (driving?.vehicleType) {
-          // Seat sits behind the vehicle's center; lean with the steering
-          const back = bike ? 0.3 : 0.34;
-          player.root.position.x -= Math.sin(facing) * back;
-          player.root.position.z -= Math.cos(facing) * back;
-          player.root.position.y = groundY + (bike ? 0.06 : 0.02);
+          // Seat offset from the grip solve: close enough that the
+          // hands land on the bars, lean with the steering.
+          const grip = gripPose(driving.vehicleType);
+          player.root.position.x -= Math.sin(facing) * grip.back;
+          player.root.position.z -= Math.cos(facing) * grip.back;
+          player.root.position.y = groundY + grip.rootY;
           const lean = THREE.MathUtils.clamp(steerNow * Math.min(1, speedNow / 7) * 0.42, -0.45, 0.45);
           player.root.rotation.set(0, facing, lean, "YXZ");
           driving.group.rotation.z = lean * 0.85;
@@ -40648,7 +42404,7 @@ export function createGame(
       blob.position.set(pos.x, groundY + 0.035, pos.z);
       const lift = Math.min(1, pos.y / 1.5);
       blob.scale.setScalar(1 - lift * 0.38);
-      blobMat.opacity = 0.92 - lift * 0.52;
+      blobMat.opacity = 0.78 - lift * 0.46;
 
       if (!enclosedNow) updatePedestrians(
         dt, pos.x, pos.z,
@@ -41138,10 +42894,30 @@ export function createGame(
       {
         const under = (transitState?.kind === "station" && !stationVisual?.elevated) || (transitState?.kind === "train" && trainRideY < -1) || !!interiorState;
         renderer.setClearColor(under ? 0x191611 : 0x000000);
-        for (const tile of tiles.values()) tile.group.visible = !under;
-        for (const held of aerialTiles.values()) held.group.visible = !under;
+        // Phase F far LOD: a tile whose nearest point is past the
+        // fog's far edge (plus margin) is fully hazed yet was still
+        // submitted every frame — desktop holds tiles well past its
+        // fog, and weather fog closes over held ground on every
+        // tier. Skyline tiles keep drawing: height fog clears at
+        // their tops. Visibility only; collision never reads it.
+        const fogFarNow = scene.fog instanceof THREE.Fog ? scene.fog.far : Infinity;
+        for (const tile of tiles.values()) {
+          tile.group.visible = !under && farTileDrawn({
+            rectDistanceM: rectDist(pos.x, pos.z, tile.data.bounds),
+            fogFarM: fogFarNow,
+            tallestM: tileTallestM.get(tile.key) ?? 0,
+          });
+        }
+        for (const [key, held] of aerialTiles) {
+          const [atx = 0, atz = 0] = key.split(",").map(Number);
+          held.group.visible = !under && farTileDrawn({
+            rectDistanceM: rectDist(pos.x, pos.z, tileBounds(atx, atz)),
+            fogFarM: fogFarNow,
+            tallestM: held.tallestM,
+          });
+        }
         sky.visible = !under; river.visible = !under; ground.visible = !under; shoreGroup.visible = !under;
-        if (under) stars.visible = false;
+        stars.visible = !under && currentAtmosphere.starOpacity > 0.02;
         for (const mesh of pedPartMeshes) mesh.visible = !under;
         trafficRender.group.visible = !under;
         effects.group.visible = !under;
@@ -41186,20 +42962,50 @@ export function createGame(
             PHONE_TILE_BUDGET > (phone || lowPower ? 1500 : 3000)) {
           PHONE_TILE_BUDGET = Math.max(phone || lowPower ? 1500 : 3000,
             Math.round(PHONE_TILE_BUDGET * 0.85));
+          byteCeilingMB = cutByteCeiling(byteCeilingMB,
+            memoryPlan({ phone, coarse, lowPower, leanReduced: true, desktopGloss }).heldCeilingMB);
+          noteMemoryPressure();
           perf.quality++;
           streamTimer = 1; // streamer evicts to the new ceiling next tick
         }
       }
-      qualityTimer = frameEma > (phone || lowPower ? 19 : 26) ? qualityTimer + dt : 0;
+      // Streaming and teleport frames prove nothing about steady
+      // state: at a fresh Times Square load they walked the whole
+      // degrade ladder in seconds and the crowd vanished under its
+      // own contact shadows (owner video, 6.5 s full, 7.6 s gone).
+      qualityTimer = frameEma > (phone || lowPower ? 19 : 26) &&
+        streamingCount() === 0 && teleportInFlight === 0
+        ? qualityTimer + dt : 0;
       if (qualityTimer > (phone || lowPower ? 1.2 : 2.2)) {
         // Sustained slowness only: one streaming hitch must not pop the
         // pixel ratio and read as a flicker.
         qualityTimer = 0;
         if (polish?.enabled) {
           // The lens is a luxury; the city is not. It goes first and
-          // does not come back mid-session to flicker.
+          // does not come back mid-session to flicker. The lean grade
+          // layer takes over its vignette from here.
           perf.quality++;
           polish.disable();
+          refreshGradeOverlay();
+        } else if (pixelRatio > pixelRatioStart + 0.001) {
+          // Earned pixels are the lean luxury, and they lose first:
+          // back to the start ratio the gate was passed at, before
+          // density or shadows give, and no re-earning this session
+          // (earn/degrade oscillation would read as flicker).
+          perf.quality++;
+          pixelRatio = pixelRatioStart;
+          pixelRatioHome = pixelRatioStart;
+          earnedRevoked = true;
+          earnTimer = 0;
+          resize(); // pending: reallocs at next frame's start, never blanking this one
+        } else if (!gradeGovernorOff && benchGradeOverride == null &&
+            gradeOverlay.style.display !== "none") {
+          // The grade layer is next: one compositor layer is cheap,
+          // but on the baseline iPad cheap is measured, not assumed —
+          // if frames run slow it goes for the session.
+          perf.quality++;
+          gradeGovernorOff = true;
+          refreshGradeOverlay();
         } else if ((phone || lowPower) && pixelRatio > 0.9) {
           // Pixels are the phone GPU's bill; pay it first, city intact.
           // (Phones start at 1.0, so a >1.0 test here was a dead branch
@@ -41207,12 +43013,6 @@ export function createGame(
           perf.quality++;
           pixelRatio = 0.9;
           resize(); // pending: reallocs at next frame's start, never blanking this one
-        } else if (pedQualityCap > PED_COUNT * 0.52) {
-          // Density gives first, before pixels or stability ever do.
-          perf.quality++;
-          pedQualityCap = Math.max(Math.round(PED_COUNT * 0.52), pedQualityCap - 22);
-          trafficQualityCap = Math.max(10, trafficQualityCap - 6);
-          densityTimer = 2.2;
         } else if (pixelRatio > 0.85) {
           perf.quality++;
           pixelRatio = Math.max(0.85, pixelRatio - 0.15);
@@ -41224,11 +43024,18 @@ export function createGame(
           perf.quality++;
           LOAD_RADIUS -= 30;
           MAX_TILES = Math.max(phone || lowPower ? 4 : 6, MAX_TILES - 1);
-          if (scene.fog instanceof THREE.Fog) scene.fog.far = LOAD_RADIUS + 190;
+          restoreStreetFog();
           streamTimer = 1;
         } else if (pedQualityCap > 36) {
+          // Crowd density gives last, after pixels, grade, shadows
+          // and tile radius: a plaza that empties under the player
+          // reads as the polish breaking the city (owner gate), and
+          // the instanced crowd is not the phone GPU's bill anyway.
+          // Density hiding is unseen-only and the cap climbs back
+          // when frames recover, so even this step never thins the
+          // crowd in view or for the rest of the session.
           perf.quality++;
-          pedQualityCap = Math.max(36, pedQualityCap - 20);
+          pedQualityCap = Math.max(36, pedQualityCap - 8);
           trafficQualityCap = Math.max(9, trafficQualityCap - 5);
           densityTimer = 2.2;
         }
@@ -41253,6 +43060,49 @@ export function createGame(
       } else {
         recoveryTimer = 0;
       }
+      // Crowd density climbs back too: a cap spent in one dense
+      // plaza used to thin every street for the rest of the
+      // session. Admission is unseen-only, so refilling never
+      // pops a person into view; six good seconds buy four back.
+      if ((pedQualityCap < PED_COUNT || trafficQualityCap < TRAFFIC_COUNT) &&
+          frameEma < 17.4 && !uiHold && teleportInFlight === 0 &&
+          streamingCount() === 0) {
+        crowdRecoveryTimer += dt;
+        if (crowdRecoveryTimer > 6) {
+          crowdRecoveryTimer = 0;
+          pedQualityCap = Math.min(PED_COUNT, pedQualityCap + 4);
+          trafficQualityCap = Math.min(TRAFFIC_COUNT, trafficQualityCap + 3);
+          densityTimer = 2.2;
+        }
+      } else {
+        crowdRecoveryTimer = 0;
+      }
+      // And earn: sustained frames at refresh rate over a settled
+      // city buy one step of pixel ratio toward the ceiling, then
+      // the clock restarts and the new ratio must prove itself
+      // again. Title screen, panels, teleports, streaming and
+      // flight prove nothing and do not count. A bench session
+      // waits (bookmark rows stay comparable at the start ratio);
+      // the bench resolution experiment jumps to the ceiling for
+      // the measured A/B instead.
+      if (started && earnedEligible && !earnedRevoked &&
+          pixelRatioCeiling - pixelRatioStart >= EARN_MIN_GAIN &&
+          pixelRatio < pixelRatioCeiling - 0.001 &&
+          frameEma < 17.4 && !uiHold && teleportInFlight === 0 &&
+          !flightState && !parachuteState && transitState?.kind !== "tram" &&
+          streamingCount() === 0 &&
+          (!benchMode || benchResolutionOverride === true)) {
+        earnTimer += dt;
+        if (earnTimer > EARN_SECONDS) {
+          earnTimer = 0;
+          pixelRatio = nextEarnedPixelRatio(pixelRatio, pixelRatioCeiling);
+          pixelRatioHome = pixelRatio;
+          earnedSteps++;
+          resize(); // pending: reallocs at next frame's start, never blanking this one
+        }
+      } else {
+        earnTimer = 0;
+      }
     } catch (error) {
       // One bad frame never kills the walk; the next frame tries again.
       // But never silently: a throw before render, repeated every
@@ -41268,9 +43118,376 @@ export function createGame(
   };
   frame();
 
+  // --- Phase 0 bench hooks ---------------------------------------------------
+  // Defined here, after every system they read exists. Inert outside a
+  // bench session: reads report enabled:false, mutations refuse.
+  const benchHooks: GameHandle["debug"]["bench"] = {
+    enabled: benchMode,
+    frameSamples: () => {
+      if (!benchFrames || benchFrameCount === 0) return [];
+      const out: number[] = [];
+      const start = (benchFrameHead - benchFrameCount + benchFrames.length) % benchFrames.length;
+      for (let i = 0; i < benchFrameCount; i++) {
+        out.push(benchFrames[(start + i) % benchFrames.length] ?? 0);
+      }
+      return out;
+    },
+    resetFrameSamples: () => { benchFrameHead = 0; benchFrameCount = 0; },
+    snapshot: () => {
+      const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+      return {
+        enabled: benchMode,
+        drawCalls: renderer.info.render.calls,
+        triangles: renderer.info.render.triangles,
+        points: renderer.info.render.points,
+        lines: renderer.info.render.lines,
+        geometries: renderer.info.memory.geometries,
+        textures: renderer.info.memory.textures,
+        programs: renderer.info.programs?.length ?? 0,
+        pixelRatio, pixelRatioHome,
+        canvasWidth: Math.round(size.x), canvasHeight: Math.round(size.y),
+        phone, coarse, lowPower, desktopGloss,
+        lensEnabled: polish?.enabled ?? false,
+        maxTiles: MAX_TILES, loadRadius: LOAD_RADIUS,
+        tileBudget: PHONE_TILE_BUDGET, builtTileCost: builtCost(),
+        loadedTiles: tiles.size, streaming: streamingCount(),
+        shadowMapSize: sun.shadow.mapSize.x, shadowsOn: sun.castShadow,
+        worstFrameMs: perf.worstFrameMs, worstBuildStepMs: perf.worstBuildStepMs,
+        qualitySteps: perf.quality, heapMB: perf.heapMB || null,
+        gpu: gpuName, timeMode, benchRain,
+        envExperimentOn: scene.environment != null,
+        atmosphere: {
+          bucket: currentAtmosphere.bucket,
+          elevationDeg: currentAtmosphere.elevationDeg,
+          weather: currentAtmosphere.weather,
+          fogNear: currentAtmosphere.fogNear,
+          fogFar: currentAtmosphere.fogFar,
+          exposure: renderer.toneMappingExposure,
+          cloudCoverage: currentAtmosphere.cloudCoverage,
+          starOpacity: currentAtmosphere.starOpacity,
+          environmentIntensity: scene.environmentIntensity,
+          envRebuilds, envBuildMs,
+          envPending: envPendingBucket !== "",
+          atmosphereTextureMB:
+            (skyDome.textureBytes + environment.textureBytes) / 1_048_576,
+        },
+        surfaces: {
+          detailPairs: surfaceDetailStats().pairs,
+          detailTextureMB: surfaceDetailStats().bytes / 1_048_576,
+          groundWet: groundWeather.wet,
+          groundSnow: groundWeather.snow,
+          spillOpacity: shared.spillDecal.opacity,
+        },
+        // Phase C: the AA actually granted, the grade layer's state
+        // and weights, and where earned resolution stands — the
+        // numbers a lean bookmark row is judged with.
+        perceptual: {
+          antialias: antialiasActual,
+          gradeOn: gradeOverlay.style.display !== "none",
+          gradeGovernorOff,
+          ...leanGradeFor(currentAtmosphere),
+          pixelRatioStart, pixelRatioCeiling,
+          earnedSteps, earnedRevoked, earnedEligible, leanReduced,
+          backingPixels: Math.round(size.x * size.y),
+        },
+        // Characters: the street crowd is one instanced-parts body
+        // per person (no tiers to count); the skinned sculpted body
+        // is the player and every simplePerson.
+        characters: {
+          counts: { near: 0, mid: 0, far: Math.min(pedLimit, peds.length) },
+          crowdPath: "single-instanced-sculpt-parts",
+          nearWorstTriangles: characterVisibleTriangles("near", {
+            hairStyle: 3, bag: 1, coatLong: true, scarf: true,
+            bareArms: false, shorts: false, presentation: "woman", faceStyle: 2,
+          }),
+        },
+        // Phase E: archetypes in the loaded fleet, paint/glass plans
+        // in force, lamp glow on the dusk curve, water variant, wind
+        // amplitude, compact leaf-card counts.
+        phaseE: (() => {
+          const parkedCounts: Record<string, number> = {};
+          let parkedMeshes = 0;
+          for (const tile of tiles.values()) {
+            if (!tile.parkedCars) continue;
+            parkedMeshes += tile.parkedCars.meshCount;
+            for (const [kind, n] of Object.entries(tile.parkedCars.archetypeCounts)) {
+              parkedCounts[kind] = (parkedCounts[kind] ?? 0) + (n ?? 0);
+            }
+          }
+          return {
+            compact: COMPACT_DEVICE,
+            trafficArchetypes: trafficRender.archetypeCounts,
+            trafficMeshes: trafficRender.meshCount,
+            parkedArchetypes: parkedCounts,
+            parkedMeshes,
+            parkedGroupMeshes: carGroupMeshes(false, true),
+            movingGroupMeshes: carGroupMeshes(true, true),
+            paint: paintPlan(COMPACT_DEVICE),
+            glass: glassPlan(COMPACT_DEVICE),
+            lampGlow: phaseEGlow,
+            lampMoving: lampGlow(phaseEGlow, true),
+            lampParked: lampGlow(phaseEGlow, false),
+            water: waterPlan(COMPACT_DEVICE),
+            windAmp: phaseEUniforms.windAmp.value,
+            leafCardsCompact: {
+              street: leafCardCount("street", false),
+              park: leafCardCount("park", false),
+              pine: leafCardCount("pine", false),
+              shrub: leafCardCount("shrub", false),
+            },
+            experimentOff: benchPhaseEOff,
+          };
+        })(),
+        // Phase F: the memory plan in force, held bytes measured
+        // from the live tile groups (shared counted once), the
+        // ceiling they answer to, and how this session started.
+        phaseF: {
+          tier: plan.tier,
+          leanReduced,
+          pressureStamped,
+          diedLastSession,
+          maxTiles: MAX_TILES,
+          loadRadius: LOAD_RADIUS,
+          tileBudget: PHONE_TILE_BUDGET,
+          builtTileCost: builtCost(),
+          heldTextureMB: heldTextureBytes / 1_048_576,
+          heldGeometryMB: heldGeometryBytes / 1_048_576,
+          heldMB: heldBytesTotal() / 1_048_576,
+          aerialMB: aerialHeldBytes / 1_048_576,
+          aerialTiles: aerialTiles.size,
+          ceilingMB: byteCeilingMB,
+          ceilingOff: benchByteCeilingOff,
+          parsedCache: tileCache.size,
+          parsedCacheCap: plan.parsedCacheCap,
+          signCap: plan.signCap,
+          tileMB: Object.fromEntries(
+            [...tileHeldBytes].map(([k, b]) => [k, b / 1_048_576])),
+        },
+        // Phase G: tile fades run/active, clone peak, programs
+        // precompiled, and the interior light plan in force.
+        phaseG: {
+          experimentOff: benchPhaseGOff,
+          fadesRun: tileFadesRun,
+          fadesActive: tileFades.size,
+          fadeClonesPeak: tileFadeClonesPeak,
+          fadeProgramsPrecompiled,
+          interior: interiorLightCurrent ? {
+            category: interiorLightCurrent.category,
+            ambientIntensity: interiorLightCurrent.ambientIntensity,
+            fillIntensity: interiorLightCurrent.fillIntensity,
+            panelBrightness: interiorLightCurrent.panelBrightness,
+            poolStrength: interiorLightCurrent.poolStrength,
+          } : null,
+          interiorAmbientNow: interiorLight.intensity,
+          interiorFillNow: interiorFill.intensity,
+        },
+      };
+    },
+    memoryEstimate: () => {
+      // Walk the live scene once, on demand only. Distinct textures and
+      // geometries by uuid, so a shared facade canvas is counted once —
+      // the same sharing the GPU sees. Canvas textures are RGBA8 with
+      // mipmaps unless the texture says otherwise; render targets (the
+      // lens) are not in the scene graph and are reported separately
+      // by the plan, not hidden inside this number.
+      const textures = new Map<string, { w: number; h: number; mip: boolean }>();
+      const geometries = new Set<string>();
+      let geometryBytes = 0;
+      const mapKeys = ["map", "bumpMap", "normalMap", "roughnessMap", "metalnessMap",
+        "aoMap", "emissiveMap", "alphaMap", "envMap", "lightMap"] as const;
+      scene.traverse((object) => {
+        const mesh = object as THREE.Mesh;
+        const geometry = mesh.geometry as THREE.BufferGeometry | undefined;
+        if (geometry && !geometries.has(geometry.uuid)) {
+          geometries.add(geometry.uuid);
+          for (const name of Object.keys(geometry.attributes)) {
+            const attr = geometry.getAttribute(name);
+            geometryBytes += attr.count * attr.itemSize * attr.array.BYTES_PER_ELEMENT;
+          }
+          if (geometry.index) {
+            geometryBytes += geometry.index.count * geometry.index.array.BYTES_PER_ELEMENT;
+          }
+          const instanced = mesh as THREE.InstancedMesh;
+          if (instanced.isInstancedMesh && instanced.instanceMatrix) {
+            geometryBytes += instanced.count * 16 * 4;
+          }
+        }
+        const material = mesh.material as THREE.Material | THREE.Material[] | undefined;
+        const materials = Array.isArray(material) ? material : material ? [material] : [];
+        for (const mat of materials) {
+          const record = mat as unknown as Record<string, unknown>;
+          for (const key of mapKeys) {
+            const tex = record[key] as THREE.Texture | null | undefined;
+            if (!tex || textures.has(tex.uuid)) continue;
+            const image = tex.image as { width?: number; height?: number } | undefined;
+            const w = image?.width ?? 0;
+            const h = image?.height ?? 0;
+            if (w > 0 && h > 0) {
+              textures.set(tex.uuid, { w, h, mip: tex.generateMipmaps !== false });
+            }
+          }
+        }
+      });
+      let textureBytesTotal = 0;
+      let largest = { w: 0, h: 0, bytes: 0 };
+      for (const tex of textures.values()) {
+        const bytes = Math.ceil(tex.w * tex.h * 4 * (tex.mip ? 4 / 3 : 1));
+        textureBytesTotal += bytes;
+        if (bytes > largest.bytes) largest = { w: tex.w, h: tex.h, bytes };
+      }
+      // Phase A resources the material walk cannot price honestly:
+      // the sky's cloud-noise tile (a shader uniform, not a map) and
+      // the half-float PMREM target (counted above as RGBA8 with
+      // mipmaps if a glossy material referenced it).
+      const envTex = environment.texture();
+      const envCounted = envTex ? textures.get(envTex.uuid) : undefined;
+      if (envCounted) {
+        textureBytesTotal -= Math.ceil(
+          envCounted.w * envCounted.h * 4 * (envCounted.mip ? 4 / 3 : 1));
+      }
+      textureBytesTotal += skyDome.textureBytes + environment.textureBytes;
+      return {
+        textureCount: textures.size + 1 + (envCounted ? 0 : 1) + 1,
+        textureMB: textureBytesTotal / 1_048_576,
+        largestTexture: { width: largest.w, height: largest.h, mb: largest.bytes / 1_048_576 },
+        geometryCount: geometries.size,
+        geometryMB: geometryBytes / 1_048_576,
+        rendererTextures: renderer.info.memory.textures,
+        rendererGeometries: renderer.info.memory.geometries,
+      };
+    },
+    capturePng: () => {
+      if (!benchMode) return null;
+      try {
+        renderScene();
+        return renderer.domElement.toDataURL("image/png");
+      } catch { return null; }
+    },
+    setRain: (on) => {
+      if (!benchMode) return false;
+      benchRain = on;
+      seasonBuilt = ""; // next season tick rebuilds decorations for rain
+      // The sky agrees at once: rainy-night is a weather state, not
+      // only falling water.
+      if (timeMode === "live") applyLive();
+      else if (timeMode === "custom") applySolar();
+      return true;
+    },
+    envExperiment: (on, intensity = 0.35) => {
+      if (!benchMode) return false;
+      if (on && !environment.texture()) return false;
+      benchEnvOverride = on;
+      benchEnvIntensity = Math.min(1, Math.max(0,
+        Number.isFinite(intensity) ? intensity : 0.35));
+      applySceneEnvironment();
+      return true;
+    },
+    gradeExperiment: (on) => {
+      if (!benchMode) return false;
+      benchGradeOverride = on;
+      refreshGradeOverlay();
+      return true;
+    },
+    resolutionExperiment: (on) => {
+      if (!benchMode) return false;
+      benchResolutionOverride = on;
+      earnTimer = 0;
+      if (on === true) {
+        // Straight to the ceiling: the measured A/B against the
+        // start ratio, governor still armed if it cannot hold.
+        pixelRatio = Math.max(pixelRatio, pixelRatioCeiling);
+        pixelRatioHome = pixelRatio;
+        resize();
+      } else if (on === false) {
+        pixelRatio = pixelRatioStart;
+        pixelRatioHome = pixelRatioStart;
+        resize();
+      }
+      return true;
+    },
+    phaseEExperiment: (off) => {
+      if (!benchMode) return false;
+      benchPhaseEOff = off === true;
+      phaseEUniforms.amp.value = benchPhaseEOff ? 0 : 1;
+      phaseEWindSecond = -1; // wind amplitude re-reads next frame
+      setCarLampGlow(phaseEGlow, benchPhaseEOff ? 0 : 1);
+      trafficRender.commit();
+      return true;
+    },
+    phaseFExperiment: (off) => {
+      if (!benchMode) return false;
+      benchByteCeilingOff = off === true;
+      streamTimer = 1; // the streamer re-judges waiting tiles at once
+      return true;
+    },
+    phaseGExperiment: (off) => {
+      if (!benchMode) return false;
+      benchPhaseGOff = off === true;
+      // Turning it off mid-fade finishes the dither solid; the
+      // interior rig re-reads the plan next frame either way.
+      if (benchPhaseGOff) {
+        for (const fade of [...tileFades.values()]) finishTileFade(fade.tile);
+      }
+      return true;
+    },
+    timeRender: (options = {}) => {
+      if (!benchMode) return null;
+      const frames = Math.min(120, Math.max(1, Math.floor(options.frames ?? 30)));
+      const skyWas = sky.visible;
+      const fogWas = scene.fog;
+      if (options.sky === false) sky.visible = false;
+      if (options.fog === false) scene.fog = null;
+      const gl = renderer.getContext();
+      try {
+        // One warm render so shader compiles and target resizes are not
+        // billed to the measurement, then finish() after each frame so
+        // the number is GPU time, not submission time.
+        if (options.lens === false || !polish?.enabled) renderer.render(scene, camera);
+        else renderScene();
+        gl.finish();
+        const t0 = performance.now();
+        for (let i = 0; i < frames; i++) {
+          if (options.lens === false || !polish?.enabled) renderer.render(scene, camera);
+          else renderScene();
+          gl.finish();
+        }
+        const totalMs = performance.now() - t0;
+        return { frames, totalMs, perFrameMs: totalMs / frames };
+      } catch {
+        return null;
+      } finally {
+        sky.visible = skyWas;
+        scene.fog = fogWas;
+      }
+    },
+    probeSignals: () => {
+      const nav = navigator as Navigator & { deviceMemory?: number };
+      const gl = renderer.getContext();
+      return {
+        compactFloor: phone, coarsePointer: coarse, softwareGpu: lowPower,
+        gpuRenderer: gpuName,
+        deviceMemoryGB: nav.deviceMemory ?? null,
+        hardwareConcurrency: nav.hardwareConcurrency ?? null,
+        maxTouchPoints: nav.maxTouchPoints ?? null,
+        maxTextureSize: gl.getParameter(gl.MAX_TEXTURE_SIZE) as number,
+        reloadedUnderPressure: pressureStamped || diedLastSession,
+        devicePixelRatio: window.devicePixelRatio || 1,
+        screenWidth: window.screen.width, screenHeight: window.screen.height,
+        userAgent: navigator.userAgent,
+      };
+    },
+  };
+
   return {
     dispose: () => {
       disposed = true;
+      // A rebuilt game in the same tab is not a death: the next
+      // session must not come back lean-reduced for it.
+      if (!benchMode) {
+        noteCleanExit();
+        window.removeEventListener("pagehide", noteCleanExit);
+        if (sessionHeartbeat != null) window.clearInterval(sessionHeartbeat);
+      }
       teleportGeneration++; // no trip arrives in a torn-down city
       cancelAnimationFrame(raf);
       observer.disconnect();
@@ -41295,8 +43512,18 @@ export function createGame(
       endParachuteClean();
       audio.close();
       polish?.dispose();
+      // The player's skeleton, palette material and shared
+      // geometries go, so a rebuilt game never reuses a disposed
+      // GPU buffer.
+      player.character.dispose();
+      disposeCharacterGeometries();
+      skyDome.dispose();
+      environment.dispose();
+      setCityEnvironment(null);
+      scene.environment = null;
       renderer.dispose();
       renderer.forceContextLoss();
+      gradeOverlay.remove();
       el.remove();
     },
     start: () => {
@@ -41381,7 +43608,10 @@ export function createGame(
         cones.castShadow = true; cones.receiveShadow = true;
         cones.frustumCulled = false; liveConstruction.add(cones); constructionConeMesh=cones; poseConstructionCones();
       }
+      // Fresh weather moves the sky in Custom too, not only Live:
+      // the hour is chosen, the weather is still the city's.
       if (timeMode === "live") applyLive();
+      else if (timeMode === "custom") applySolar();
     },
     setProgress: (next) => { progress = { ...next, achievements: [...next.achievements], unlocks: [...next.unlocks], inventory: { ...next.inventory }, stats: { ...next.stats },
       // Deep-cloned on ingress: the game mutates memory, passport and
@@ -41683,6 +43913,7 @@ export function createGame(
         };
       },
       resetCarToRoad: () => { const ok = resetCarToRoad(true); sendHud(); return ok; },
+      bench: benchHooks,
     },
   };
 }

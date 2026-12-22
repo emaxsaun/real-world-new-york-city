@@ -48,9 +48,9 @@ export function pigeonSpecks(seed: number, count: number): PigeonSpeck[] {
     specks.push({
       dx: Math.cos(a) * dist,
       dz: Math.sin(a) * dist,
-      r: 0.035 + seeded(seed + i * 419 + 3) * 0.075,
+      r: 0.018 + seeded(seed + i * 419 + 3) * 0.038,
       tone: seeded(seed + i * 531 + 11),
-      stretch: 1 + seeded(seed + i * 677 + 5) * 0.8,
+      stretch: 1 + seeded(seed + i * 677 + 5) * 0.5,
       rot: seeded(seed + i * 713 + 9) * Math.PI,
     });
   }
@@ -61,6 +61,6 @@ export function pigeonSpecks(seed: number, count: number): PigeonSpeck[] {
  * never bright enough to read as paint. */
 export function pigeonSpeckColor(tone: number): [number, number, number] {
   const t = Math.max(0, Math.min(1, tone));
-  const v = 0.92 - t * 0.34;
+  const v = 0.76 - t * 0.28;
   return [v, v * 0.99, v * 0.94];
 }

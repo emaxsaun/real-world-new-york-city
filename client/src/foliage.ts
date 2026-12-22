@@ -19,9 +19,10 @@
 // game.ts) anti-aliases the leaf edges themselves, which MSAA alone
 // never touches, and the same cards cast the dappled shadow.
 //
-// Phones keep their exact old card counts and their full-size core:
-// the orientation and normals improve them for free, the density is a
-// desktop luxury and stays one.
+// Phase E: compact crowns carry more of their own silhouette — card
+// counts up by half, core shrunk and darkened toward the desktop
+// heart — and every card sways in the vertex shader (phaseE.ts wind
+// chunks, installed in game.ts). Desktop density is unchanged.
 
 import * as THREE from "three";
 
@@ -48,11 +49,13 @@ export interface LeafCardOptions {
  * the phone gate was passed with; desktop density is what lets the
  * cards carry the silhouette instead of the blob. */
 export function leafCardCount(kind: "street" | "park" | "pine" | "shrub", desktop: boolean): number {
-  // A pine now stands in six tiers instead of three, so three cards a
-  // tier on a phone (eighteen a tree, smaller cards) covers the skirt
-  // the old cone showed; desktop twenty a tier is the same 120 cards
-  // the five old tiers carried.
-  if (!desktop) return kind === "shrub" || kind === "pine" ? 3 : 4;
+  // Compact (Phase E): six cards a cluster broadleaf, four a pine
+  // tier/shrub cluster — the cards, not the core, draw the crown edge
+  // on a phone now. Each card is four triangles; a street tree goes
+  // 32 -> 48 cards (+64 tris), a park tree 24 -> 36, a pine 18 -> 24,
+  // a shrub 9 -> 12, paid back by the shrunken core below and by car
+  // geometry no longer rebuilt per tile.
+  if (!desktop) return kind === "shrub" || kind === "pine" ? 4 : 6;
   // Denser again after the reference screenshots: the crown edge is
   // where the budget shows, and a desktop GPU instancing one shared
   // geometry barely notices a fifth more cards. Phones above, exact.
@@ -183,10 +186,11 @@ export const PINE_TIERS: CanopyCenter[] = [
 export const PINE_CARD_SQUASH = 0.55;
 /** The dark heart inside a tier, as a share of the card shell. The
  * outer cards stand at 0.86-1.12 of the shell before their own width,
- * so even a phone's fuller core (its cards are sparse and need the
- * body) never reaches the silhouette, and its squashed top and skirt
- * stay inside the shell's vertical reach too. */
+ * so even a phone's core (0.64 of shell since Phase E, with four
+ * cards a tier carrying the edge) never reaches the silhouette, and
+ * its squashed top and skirt stay inside the shell's vertical reach
+ * too. */
 export function pineCoreRadius(shellRadius: number, desktop: boolean): number {
-  return shellRadius * (desktop ? 0.58 : 0.72);
+  return shellRadius * (desktop ? 0.58 : 0.64);
 }
 export const PINE_CORE_SQUASH = 0.62;

@@ -173,6 +173,19 @@ routing by OSRM. Yellow-cab fares follow the NYC TLC meter
 surcharges; rideshare prices are a labelled in-game estimate, not a
 real app quote.
 
+## People
+
+The sculpted bodies, eyes, eyebrows, hairstyles and beard
+(`client/src/characterSculpt.ts`) are derived from Quaternius
+"Universal Base Characters" (free Standard pack,
+https://quaternius.com/packs/universalbasecharacters.html), dedicated
+to the public domain under CC0 1.0 Universal
+(https://creativecommons.org/publicdomain/zero/1.0/); credit is given
+in the game's City Guide, though CC0 does not require it. The
+transform and decimation pipeline is `tools/character-pipeline.py`
+then `tools/character-decimate.mjs`; proportions are softened,
+garments are runtime shells, and no other game's assets are used.
+
 ## Software
 
 The title screen's painted key art (`client/src/assets/key-art.webp`) is a

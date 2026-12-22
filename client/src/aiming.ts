@@ -1,9 +1,22 @@
-// Where a throw or a shot goes. viewYaw is the yaw from the player to
-// the camera, so the camera looks the opposite way; movement already
-// reads it this way, and a throw that read stale facing instead went
-// wherever the player last walked, often straight at the camera.
+// Where a throw or a shot goes. A throw leaves along the
+// character's facing — the body is the aim, and movement already
+// turns it toward the stick within a tenth of a second, so facing
+// is the player's intent made visible. The camera does not get a
+// vote: orbiting it around to the character's face used to dictate
+// the throw, snapping the body 180° and sending the poop backwards
+// from where the character stood facing (2026-12-21, on the train:
+// "throw direction camera dictates backwards poop, should
+// character facing/aim intent"). viewYaw is the yaw from the player
+// to the camera, so the camera looks the opposite way; that read
+// survives only for picking the hoop the player is looking at.
 
 export interface Aim { x: number; z: number }
+
+/** The way the character faces: forward is (sin, cos), the same
+ * convention movement, seats and vehicles already share. */
+export function facingAim(facing: number): Aim {
+  return { x: Math.sin(facing), z: Math.cos(facing) };
+}
 
 export function cameraAim(viewYaw: number): Aim {
   return { x: -Math.sin(viewYaw), z: -Math.cos(viewYaw) };

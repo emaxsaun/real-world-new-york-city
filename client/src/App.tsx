@@ -38,6 +38,9 @@ import { formatOpeningHours } from "./openingHours";
 import { datePresets, holidayName, parseSceneDate, sceneDateIso, sceneDateLabel, seasonForDate } from "./sceneDate";
 import { escapeDecision } from "./pointerLock";
 import { activeStickySection, bottomHudSlot, guideSectionDoor, missionArrowDeg, noticeLeftBehind, panelCollapsesBottomMenu, stickySectionScrollTop, toggledPanel, topHudSlot, worldPaused, type NoticeAnchor } from "./hudLayers";
+import { benchEnabledFromUrl } from "./bench";
+import { webgpuSpikeEnabledFromUrl } from "./phaseH";
+import { BenchPanel } from "./BenchPanel";
 
 // The address field carries the server schema's own limits
 // (geocode query: 2-160 characters), so page and server agree.
@@ -66,7 +69,7 @@ function TitleBackdrop({ children }: { children: ReactNode }) {
     <div className="absolute inset-0 overflow-hidden bg-[#10142b] text-[#eef1ff]">
       <img src={keyArt} alt="" className="absolute inset-0 h-full w-full object-cover object-[50%_68%]" />
       <div className="absolute inset-0 bg-gradient-to-b from-[#0b0f24]/78 via-transparent to-[#0b0f24]/88" />
-      <div className="relative flex h-full flex-col items-center px-5 pt-[max(1.4rem,env(safe-area-inset-top))] pb-[max(0.6rem,env(safe-area-inset-bottom))] sm:pb-[max(1.2rem,env(safe-area-inset-bottom))]">
+      <div className="relative flex h-full flex-col items-center px-5 pt-[max(1.4rem,env(safe-area-inset-top))] pb-[calc(0.6rem+var(--rw-bottom-lift))] sm:pb-[calc(1.2rem+var(--rw-bottom-lift))]">
         <div className="mt-[4vh] text-center">
           <div className="text-[10px] font-extrabold tracking-[0.42em] text-[#7de7f7] sm:text-[11px]">
             ALL FIVE BOROUGHS · THE REAL STREETS
@@ -378,6 +381,15 @@ function GameScreen({
 }) {
   const queryClient = useQueryClient();
   const containerRef = useRef<HTMLDivElement>(null);
+  // Phase 0 benchmark session (?bench=1): the panel mounts, frame
+  // sampling records, and bench teleports neither award landmarks nor
+  // move the saved place. Without the flag none of this exists.
+  // Phase H's WebGPU spike flag (?webgpu=1) opens the same panel —
+  // the panel is where the spike reports — and nothing else: the
+  // renderer stays WebGL either way (phaseH.ts).
+  const benchMode = useMemo(
+    () => benchEnabledFromUrl(window.location.search, window.location.hash) ||
+      webgpuSpikeEnabledFromUrl(window.location.search, window.location.hash), []);
   const topHudRef = useRef<HTMLDivElement>(null);
   const [topHud, setTopHud] = useState({ bottom: 326, width: 0 });
   const gameRef = useRef<GameHandle | null>(null);
@@ -895,11 +907,12 @@ function GameScreen({
           // Where you are, in case the WebView reloads under memory
           // pressure: progress is already durable on the server, and a
           // reload should hand back the same sidewalk, not Times Square.
-          if (startedRef.current && next.restorable && Date.now() - placeSavedAt.current > 2000) {
+          if (!benchMode && startedRef.current && next.restorable && Date.now() - placeSavedAt.current > 2000) {
             placeSavedAt.current = Date.now();
             try { sessionStorage.setItem("rwnyc-place", JSON.stringify({ x: next.x, z: next.z, y: next.y, at: Date.now() })); } catch { /* storage is best-effort */ }
           }
         }, {
+        bench: benchMode,
         fetchTile: (tx, tz, fresh) => fetchTileRef.current(tx, tz, fresh),
         fetchBuilding: async (x, z, hint) =>
           (await api.getBuilding({ x, z, name: hint?.name ?? null, address: hint?.address ?? null, height: hint?.height ?? null })).building,
@@ -946,7 +959,11 @@ function GameScreen({
     if (progressRef.current) game.setProgress(progressRef.current);
     if (targetRef.current) game.setBeacon({ x: targetRef.current.x, z: targetRef.current.z });
     if (startedRef.current) game.start();
-    else {
+    else if (benchMode) {
+      // A bench session steps straight in: the bookmarks are the door,
+      // and the saved place stays wherever ordinary play left it.
+      startedRef.current = true; setStarted(true); game.start();
+    } else {
       try {
         const saved = JSON.parse(sessionStorage.getItem("rwnyc-place") ?? "null") as { x: number; z: number; y?: number; at: number } | null;
         if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.z) && Date.now() - saved.at < 2 * 3600_000 &&
@@ -1029,7 +1046,8 @@ function GameScreen({
   // Each place carries its own found radius: a theatre doorway is
   // found from its sidewalk, a park from anywhere inside it.
   useEffect(() => {
-    if (!hud || !started) return;
+    // Bench teleports are measurement, not discovery.
+    if (!hud || !started || benchMode) return;
     for (const lm of landmarks) {
       if (foundSet.has(lm.name) || marking.current.has(lm.name)) continue;
       if (Math.hypot(lm.x - hud.x, lm.z - hud.z) < lm.radius) {
@@ -1553,6 +1571,10 @@ function GameScreen({
       >
         <div ref={containerRef} className="absolute inset-0 select-none" aria-label="3D New York City" />
 
+        {benchMode && (
+          <BenchPanel getGame={() => gameRef.current} started={started} onStart={start} />
+        )}
+
         {topSlot === "gameError" && gameError && (
           <div className="absolute inset-x-4 z-30 rounded-2xl bg-[#3a1020]/95 p-4 text-sm text-[#ffd7e4]" style={{ top: noticeTop }}>
             <p>The 3D city could not start: {gameError}</p>
@@ -1964,7 +1986,7 @@ function GameScreen({
               guideSpyQueued.current = true;
               window.requestAnimationFrame(() => { guideSpyQueued.current = false; syncGuideSection(); });
             }} className={titleGuideOpen
-              ? "absolute inset-0 z-40 w-full overflow-x-hidden overflow-y-auto bg-[#0b0e1a] p-4 text-sm text-[#eef1ff] [overflow-wrap:anywhere]"
+              ? "guide-sheet absolute inset-0 z-40 w-full overflow-x-hidden overflow-y-auto bg-[#0b0e1a] p-4 text-sm text-[#eef1ff] [overflow-wrap:anywhere]"
               : `${plate} absolute right-3 z-30 w-[min(330px,calc(100%-24px))] sm:w-[382px] overflow-x-hidden overflow-y-auto rounded-3xl p-4 text-sm [overflow-wrap:anywhere]`}
             style={titleGuideOpen ? undefined : tallPanel}>
             {/* Title, close and the section pills pin as one block, the
@@ -1973,7 +1995,7 @@ function GameScreen({
                 to jump between, the one on screen lit,
                 and the close never scrolls away either. Exact time
                 is not a pill here: it is the clock's own modal. */}
-            <div id="info-panel-header" className={`sticky -top-4 z-10 -mx-4 -mt-4 rounded-t-3xl border-b border-white/8 px-4 pt-4 pb-2.5 ${titleGuideOpen ? "bg-[#0b0e1a]" : "bg-[#0b0e1a]/95"}`}>
+            <div id="info-panel-header" className={`sticky -top-4 z-10 -mx-4 -mt-4 rounded-t-3xl border-b border-white/8 px-4 pt-4 pb-2.5 ${titleGuideOpen ? "guide-sheet-header bg-[#0b0e1a]" : "bg-[#0b0e1a]"}`}>
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <h2 className="font-display text-lg leading-tight font-extrabold tracking-tight">City Guide</h2>
@@ -2412,6 +2434,13 @@ function GameScreen({
                 based on service patterns, not real-time predictions. Cab, rideshare and GPS
                 routes are calculated over the real street map by the public OSRM router.
                 Yellow-cab fares use the TLC meter; rideshare prices are estimates.
+              </GuideRow>
+              <GuideRow label="People">
+                Character bodies, hairstyles and beard are derived from{" "}
+                <a className="underline" href="https://quaternius.com/packs/universalbasecharacters.html" target="_blank" rel="noreferrer">
+                  Quaternius Universal Base Characters
+                </a>{" "}
+                (CC0 1.0 Universal), reshaped, clothed and decimated for the game.
               </GuideRow>
               <GuideRow label="Estimates & gameplay">
                 Traffic signals use New York-scale timing because no free live signal feed is
@@ -2991,7 +3020,7 @@ function GameScreen({
             Enter would take, and a count. Tap the count for the full list,
             x to collapse it to a chip. Tab still cycles the bar's action. */}
         {bottomSlot === "transit" && hud?.transit && (
-          <div className={`pointer-events-none absolute inset-x-0 z-20 flex justify-center px-3 ${driving ? "bottom-[168px]" : compactHud ? "" : "bottom-3"}`} style={!driving && compactHud ? { bottom: cardBottom } : undefined}>
+          <div className={`pointer-events-none absolute inset-x-0 z-20 flex justify-center px-3 ${driving ? "bottom-[168px]" : compactHud ? "" : "bottom-3"}`} style={!driving && compactHud ? { bottom: `calc(${cardBottom}px + var(--rw-bottom-lift))` } : undefined}>
             {cardMode === "chip" ? (
               <button
                 type="button"
@@ -3069,7 +3098,7 @@ function GameScreen({
 
         {/* A car within reach */}
         {bottomSlot === "vehicle" && hud?.nearCar && (
-          <div className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center px-4 ${compactHud ? "" : "bottom-3"}`} style={compactHud ? { bottom: cardBottom } : undefined}>
+          <div className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center px-4 ${compactHud ? "" : "bottom-3"}`} style={compactHud ? { bottom: `calc(${cardBottom}px + var(--rw-bottom-lift))` } : undefined}>
             <button
               type="button"
               onPointerDown={(e) => {

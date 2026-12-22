@@ -167,6 +167,15 @@ respawn somewhere else in the city with everything reset.
   recover with R when wedged, and pause cleanly on phone or desktop.
   Vehicle tires squish what they actually cover; dirty shoes track
   indoors and out; pigeon specks gather where pigeons actually gather.
+- **A second visual polish pass** — analytic sky and height haze,
+  image-based light, shared material maps and grounding shadows,
+  sculpted stylized-realistic people, shaped vehicles, lean water,
+  denser trees and street detail, streamed tiles that fade in, and
+  interiors lit by what each place actually is. Phones and tablets
+  stay lean: no full-screen lens, measured texture/geometry ceilings,
+  and memory-pressure recovery instead of a reload. The iPhone Safari
+  and Home Screen versions fill the screen in portrait, with safe-area
+  room for the Dynamic Island, home indicator and Guide close button.
 
 It is still a living prototype. OpenStreetMap has gaps, a tile can arrive
 late, and a real block can occasionally expose a bug that a hundred other
@@ -245,10 +254,17 @@ server/   Bun HTTP server, action API, OSM tile pipeline, live feeds
   and budget devices keep exact performance budgets and never allocate
   the desktop effects. Interior floor layers carry a depth-bias ladder
   so rugs, marble and plank finishes hold at grazing camera angles.
-- **Hardening pass.** External code audits were
-  reviewed finding by finding; the real issues were ported into the
-  current code rather than applied as a stale patch, then regression-
-  tested citywide. That pass covered save-state validation, geometry and
+- **Second polish, measured.** Sky/atmosphere, surfaces/local light,
+  lean grade and earned resolution, sculpted characters, vehicles and
+  water, LOD/memory ceilings, tile fade-in and kind-aware interior
+  light were added phase by phase with device gates. Street crowds use
+  one stable rendering path so Times Square stays full instead of
+  swapping bodies in plain sight. WebGPU remains an opt-in probe only;
+  WebGL is the baseline and no migration is claimed.
+- **Hardening pass.** External code audits were reviewed finding by 
+  finding; the real issues were ported into the current code rather than
+  applied as a stale patch, then regression- tested citywide. 
+  That pass covered save-state validation, geometry and
   tile-eviction safety, single-flight tile loading, teleport generation
   guards, atomic world resets, weather/audio/traffic edge cases, bridge
   and arrival handling, storefront placement across tile seams, and
@@ -331,6 +347,7 @@ License. Places enrichment from Overture Maps, with per-record source
 licenses retained. Transit data from the MTA. Building and city-life
 records from NYC Open Data. Landmark photographs from Wikimedia Commons
 under their respective Creative Commons licenses — full credits in
-[DATA-SOURCES.md](DATA-SOURCES.md). Chain storefronts are drawn locally
+[DATA-SOURCES.md](DATA-SOURCES.md). Sculpted character bodies derive
+from Quaternius Universal Base Characters (CC0). Chain storefronts are drawn locally
 from brand colours and wordmarks; trademarks belong to their owners.
 This is a non-commercial fan-made city.

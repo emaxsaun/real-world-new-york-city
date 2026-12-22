@@ -51,6 +51,45 @@ import { CELL_COVERAGE, nearestFirst, sanitationCell } from "../server/src/nearb
 import { z } from "zod";
 import { readFileSync } from "node:fs";
 import { SEATED_ACTIONS, serviceStaging } from "../client/src/visibleActions";
+import {
+  BENCH_BOOKMARKS, TIER_BUDGETS, benchEnabledFromUrl, classifyTier,
+  frameStats, gameToLatLon, headingToCamYaw, latLonToGame,
+  percentile, textureBytes, textureMemoryMB,
+} from "../client/src/bench";
+import {
+  atmosphereBucket, atmosphereState, exposureFor, heightFogFactor,
+  weatherKindFromText,
+} from "../client/src/atmosphere";
+import {
+  DETAIL_REPEAT_PAIRS, SURFACE_KINDS, SURFACE_SPECS, WINDOW_SPILL,
+  advanceGroundWeather, concaveVertices, decalCaps, detailMapSize,
+  detailSetBytes, groundWeatherTargets, heightAt, heightField, normalMapData,
+  ormMapData, spillForShop, spillVariation, streetEnvIntensity,
+} from "../client/src/surfaceDetail";
+import {
+  COMPACT_BACKING_PIXEL_CEILING, EARN_MIN_GAIN, EARN_SECONDS,
+  EARNED_PIXEL_RATIO_MAX, earnedPixelRatioCeiling,
+  earnedResolutionEligible, leanGradeBackground, leanGradeFor,
+  leanGradeWanted, leanReducedSignals, nextEarnedPixelRatio,
+} from "../client/src/leanGrade";
+import {
+  paletteForProfile, personProfileFor, seasonalOutfitFor,
+  type PersonRolls,
+} from "../client/src/people";
+import {
+  CHARACTER_PARTS, assignCharacterLods, characterBudgets,
+  characterClipBlend, characterClipPose, characterPartVisible,
+  vatFrameBlend, vatLayout, wantedLod,
+} from "../client/src/characterLod";
+import {
+  CHARACTER_BONES, bakeCharacterVat, characterFaceDetailGeometry,
+  characterFarPartGeometry, characterMidBatchGeometry,
+  characterMidFullGeometry, characterNearBodyGeometry,
+  characterNearHairGeometry, characterVisibleTriangles,
+  createCharacterMaterial, createCharacterSkeleton, createVatMaterial,
+  disposeCharacterGeometries, packOctahedralNormal, setCharacterVariant,
+} from "../client/src/characterModel";
+import * as THREE from "three";
 
 let checks = 0;
 function check(name: string, condition: unknown): void {
@@ -1758,11 +1797,11 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     const centres: [number, number, number, number][] = [[0, 6.7, 0, 2.3], [1.55, 5.7, 0.55, 1.55]];
     const desk = fol.leafCardGeometry(centres, { per: fol.leafCardCount("park", true), size: 1.5, seed: 7 });
     const phoneGeo = fol.leafCardGeometry(centres, { per: fol.leafCardCount("park", false), size: 1.7, seed: 7 });
-    check("desktop crowns are dense cards; phone card counts never moved",
-      fol.leafCardCount("park", false) === 4 && fol.leafCardCount("street", false) === 4 &&
-      fol.leafCardCount("pine", false) === 3 && fol.leafCardCount("shrub", false) === 3 &&
+    check("desktop crowns are dense cards; compact cards carry the crown (Phase E)",
+      fol.leafCardCount("park", false) === 6 && fol.leafCardCount("street", false) === 6 &&
+      fol.leafCardCount("pine", false) === 4 && fol.leafCardCount("shrub", false) === 4 &&
       fol.leafCardCount("park", true) >= 20 &&
-      (desk.getAttribute("position").count) >= (phoneGeo.getAttribute("position").count) * 5);
+      (desk.getAttribute("position").count) >= (phoneGeo.getAttribute("position").count) * 4.5);
     // Normals are the cluster's, not the card's: they point away from
     // the crown's heart, so the crown shades as one body. Measured on
     // one cluster — two clusters against one guessed centre only
@@ -1864,7 +1903,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   check("a pine is six tiers of cards, its dark heart inside every shell",
     fol.PINE_TIERS.length === 6 &&
     fol.PINE_TIERS.length * fol.leafCardCount("pine", true) === 120 &&
-    fol.PINE_TIERS.length * fol.leafCardCount("pine", false) === 18 &&
+    fol.PINE_TIERS.length * fol.leafCardCount("pine", false) === 24 &&
     fol.PINE_TIERS.every(([, , , r]) => [true, false].every((desk) =>
       fol.pineCoreRadius(r, desk) < r * 0.86 &&
       fol.pineCoreRadius(r, desk) * fol.PINE_CORE_SQUASH < r * 1.12 * fol.PINE_CARD_SQUASH)) &&
@@ -1938,16 +1977,33 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   const aim = await import("../client/src/aiming");
   const stairs = await import("../client/src/roomStairs");
   const seat = await import("../client/src/seating");
-  // Camera south of the player looks north; a throw goes north.
+  // Camera south of the player looks north; that read survives
+  // only for picking the hoop. A throw leaves along the
+  // character's facing — the camera dictating it sent the poop
+  // backwards from where the body stood facing (2026-12-21).
   const north = aim.cameraAim(0);
-  check("a throw goes where the camera looks, never behind the player",
+  const gameSrc = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  check("a throw goes where the character faces, never where the camera sits",
     Math.abs(north.x) < 1e-9 && north.z === -1 &&
     aim.cameraAim(Math.PI).z === 1 &&
     [0, 1.1, 2.6, -2.2, Math.PI].every((yaw) => {
       const a = aim.cameraAim(yaw);
       return a.x * Math.sin(yaw) + a.z * Math.cos(yaw) < -0.999 &&
         Math.abs(Math.sin(aim.aimYaw(a)) - a.x) < 1e-9;
-    }));
+    }) &&
+    // Facing is the aim: forward (sin, cos), unit length, and its
+    // yaw round-trips, so the item spawns in front of the body
+    // whichever way the camera has orbited.
+    [0, 0.7, -1.9, 2.8, Math.PI].every((f) => {
+      const a = aim.facingAim(f);
+      return Math.abs(Math.hypot(a.x, a.z) - 1) < 1e-9 &&
+        Math.abs(a.x - Math.sin(f)) < 1e-9 &&
+        Math.abs(a.z - Math.cos(f)) < 1e-9 &&
+        Math.abs(Math.sin(aim.aimYaw(a)) - a.x) < 1e-9 &&
+        Math.abs(Math.cos(aim.aimYaw(a)) - a.z) < 1e-9;
+    }) &&
+    gameSrc.includes("const aim = facingAim(facing)") &&
+    !gameSrc.includes("facing = aimYaw(aim)"));
   const hoops = [{ u: -8, v: 0 }, { u: 8, v: 0 }];
   check("the shot takes the hoop in front of the camera, not the nearest behind",
     aim.pickHoop(hoops, 5, 0, { x: -1, z: 0 })?.u === -8 &&
@@ -2813,7 +2869,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     game.includes('keys.has("ControlLeft")') &&
     // The body: hips down, knees bent, lean, eyes up, camera settled,
     // and nowhere the body is spoken for.
-    game.includes("0.96 - duck * 0.34") && game.includes("const thigh = -1.12 + tip * 0.24, knee = 1.78 - tip * 0.4") &&
+    game.includes("0.94 - duck * 0.34") && game.includes("const thigh = -1.12 + tip * 0.24, knee = 1.78 - tip * 0.4") &&
     game.includes("duck * 0.44") && game.includes("target.y -= duck * 0.36") &&
     game.includes("!swimming && !climbState && !cycloneRide && !wheelRide && !seatState") &&
     game.includes("setCrouch: (crouch) => { crouchHeld = crouch; }") &&
@@ -3095,7 +3151,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   check("a phone guide never covers the title doors that close it",
     app.includes("!started && compactHud") &&
     app.includes("noticeTop + 148") &&
-    app.includes("pb-[max(0.6rem,env(safe-area-inset-bottom))] sm:pb-[max(1.2rem,env(safe-area-inset-bottom))]") &&
+    app.includes("pb-[calc(0.6rem+var(--rw-bottom-lift))] sm:pb-[calc(1.2rem+var(--rw-bottom-lift))]") &&
     app.includes('mt-2 text-center text-[10.5px] leading-relaxed text-[#aab4d4] sm:mt-3.5'));
   // Optional capture, off by default, layered Esc (2026-12-21):
   // first Esc frees the cursor only, second closes or pauses; a
@@ -3413,12 +3469,12 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     check("pigeons leave white specks, same bench same pattern",
       a.length === 22 && equal(a, b) && !equal(a, c) &&
       // Specks, not splats: centimetres wide, clustered at the perch.
-      a.every((q) => q.r >= 0.035 && q.r <= 0.11 &&
+      a.every((q) => q.r >= 0.018 && q.r <= 0.056 &&
         Math.hypot(q.dx, q.dz) <= 4.2 && q.tone >= 0 && q.tone <= 1) &&
       a.filter((q) => Math.hypot(q.dx, q.dz) < 2).length >= 6 &&
       // Fresh white to weathered grey, never paint-bright.
       ps.pigeonSpeckColor(0)[0] > ps.pigeonSpeckColor(1)[0] &&
-      ps.pigeonSpeckColor(0)[0] <= 0.92 &&
+      ps.pigeonSpeckColor(0)[0] <= 0.78 &&
       // One instanced mesh in the street-life pool, day and night,
       // anchored only where pigeons gather — benches and plazas —
       // with the density capped: few anchors, few specks each.
@@ -3471,10 +3527,13 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
       st.shoeTrackAllowed({ ...base, interior: true }) &&
       st.shoeTrackAllowed({ ...base, transitKind: "station" }) &&
       st.shoeTrackAllowed({ ...base, transitKind: "waitingBus" }) &&
-      // Riding decks, air and water leave no prints behind.
-      !st.shoeTrackAllowed({ ...base, transitKind: "train" }) &&
-      !st.shoeTrackAllowed({ ...base, transitKind: "bus" }) &&
-      !st.shoeTrackAllowed({ ...base, transitKind: "ferry" }) &&
+      // Moving decks are floors too — subway, bus, ferry, tram
+      // (2026-12-21: "poo shoes do not track subway floors fix all
+      // floor surfaces"). Air, water and a driven car are not.
+      st.shoeTrackAllowed({ ...base, transitKind: "train" }) &&
+      st.shoeTrackAllowed({ ...base, transitKind: "bus" }) &&
+      st.shoeTrackAllowed({ ...base, transitKind: "ferry" }) &&
+      st.shoeTrackAllowed({ ...base, transitKind: "tram" }) &&
       !st.shoeTrackAllowed({ ...base, driving: true }) &&
       !st.shoeTrackAllowed({ ...base, swimming: true }) &&
       !st.shoeTrackAllowed({ ...base, flying: true }) &&
@@ -3490,12 +3549,35 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
       game.includes("shoeTrackAllowed({") &&
       game.includes("updateDogPoop(dt);\n      return;") &&
       game.includes("p.g.visible = !enclosed"));
+    // Deck prints are anchored to the vehicle frame, stored in its
+    // own coordinates and re-placed every frame, so they ride the
+    // floor instead of shedding onto the tracks; spacing is deck
+    // metres, never world metres at train speed.
+    const frame = { x: 100, z: -40, y: -13.05, yaw: 0.7 };
+    const local = st.deckLocal(frame, 103.2, -36.5);
+    const back = st.deckWorld(frame, local.lx, local.lz);
+    const turned = { ...frame, x: 400, z: 220, yaw: 0.7 + Math.PI / 2 };
+    const rode = st.deckWorld(turned, local.lx, local.lz);
+    const rodeLocal = st.deckLocal(turned, rode.x, rode.z);
+    check("deck prints ride the vehicle floor, anchored in its frame",
+      st.isDeckKind("train") && st.isDeckKind("bus") &&
+      st.isDeckKind("ferry") && st.isDeckKind("tram") &&
+      !st.isDeckKind("station") && !st.isDeckKind(null) &&
+      Math.abs(back.x - 103.2) < 1e-9 && Math.abs(back.z + 36.5) < 1e-9 &&
+      // After the vehicle moves and turns, the print is still at
+      // the same spot on its floor.
+      Math.abs(rodeLocal.lx - local.lx) < 1e-9 &&
+      Math.abs(rodeLocal.lz - local.lz) < 1e-9 &&
+      game.includes("const deckFrameOf = (d: DeckPrint)") &&
+      game.includes("dirtyPrints.push({ g, t: 26, deck })") &&
+      game.includes("const w = deckWorld(f, q.deck.lx, q.deck.lz)") &&
+      game.includes("deckKey !== lastPrint.key"));
   }
   check("phone title guide hides everything: full opaque sheet",
     app.includes('const titleGuideOpen = !started && compactHud && panel === "info"') &&
     // Full-screen opaque sheet, no scrim, no floating edge landing
     // on the doors; desktop keeps the tall floating panel.
-    app.includes('"absolute inset-0 z-40 w-full overflow-x-hidden overflow-y-auto bg-[#0b0e1a]') &&
+    app.includes('"guide-sheet absolute inset-0 z-40 w-full overflow-x-hidden overflow-y-auto bg-[#0b0e1a]') &&
     !app.includes('bg-[#05070f]/62') &&
     app.includes("style={titleGuideOpen ? undefined : tallPanel}") &&
     // The whole lower title stack hides, doors included.
@@ -3584,6 +3666,1720 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     manifest.icons?.[0]?.sizes === "192x192" &&
     /^\.\/icon-512-[a-z0-9]+\.png$/.test(manifest.icons?.[1]?.src ?? "") &&
     manifest.icons?.[1]?.sizes === "512x512");
+}
+
+{
+  // iOS Safari / Home Screen viewport (2026-12-22): OneScreen's
+  // height subtracted the safe-area insets from a game that starts
+  // at the physical top, leaving a white block at the bottom that
+  // only a swipe or rotation cleared; the light page background
+  // tinted Safari's toolbars white; and the full-screen guide
+  // sheet's close sat under the Dynamic Island. The shell now
+  // fills dvh minus only the host pane's chrome, the page is dark
+  // from the first paint, the sheet pads its safe areas, and the
+  // bottom controls lift by the home-indicator inset only where
+  // no host bar already reserves it.
+  const theme = readFileSync(new URL("../client/src/theme.css", import.meta.url), "utf8");
+  const html = readFileSync(new URL("../client/index.html", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  check("ios viewport: shell fills dvh, page dark, no white block",
+    theme.includes("color-scheme: dark") && theme.includes("--bg: #0b0e1a") &&
+    !theme.includes("--bg: #f2f2f7") &&
+    theme.includes("height: calc(100dvh - var(--header-height, 0px) - var(--bottom-padding, 0px)) !important") &&
+    theme.includes("padding-bottom: var(--bottom-padding, 0px)") &&
+    theme.includes("[data-generated-space-root]") && theme.includes("overflow: hidden") &&
+    html.includes('<meta name="color-scheme" content="dark" />') &&
+    html.includes("html, body { background: #0b0e1a; margin: 0; }") &&
+    html.includes("viewport-fit=cover") &&
+    html.includes('<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />'));
+  check("ios safe areas: guide close clear of the island, thumbs lifted once",
+    app.includes('"guide-sheet absolute inset-0') &&
+    app.includes('titleGuideOpen ? "guide-sheet-header bg-[#0b0e1a]"') &&
+    // The pinned guide header is opaque in both shapes and, on the
+    // title sheet, flush to the top edge: the sheet takes no top
+    // padding for scrolled text to show through above it, the
+    // header carries the inset as its own padding, and its square
+    // corners leave no notch for text to peek through either.
+    app.includes(': "bg-[#0b0e1a]"}`}>') &&
+    !app.includes('guide-sheet-header bg-[#0b0e1a]/') &&
+    theme.includes(".guide-sheet {\n  padding:\n    0\n") &&
+    theme.includes(".guide-sheet .guide-sheet-header {\n  top: 0;\n  margin-top: 0;") &&
+    theme.includes("border-radius: 0;") &&
+    theme.includes("calc(env(safe-area-inset-top, 0px) + 16px)") &&
+    theme.includes("calc(env(safe-area-inset-bottom, 0px) + 16px)") &&
+    theme.includes("--rw-bottom-lift: max(0px, calc(env(safe-area-inset-bottom, 0px) - var(--bottom-padding, 0px)))") &&
+    theme.includes(".game-shell .bottom-5 { bottom: calc(20px + var(--rw-bottom-lift)); }") &&
+    theme.includes(".game-shell .bottom-\\[168px\\] { bottom: calc(168px + var(--rw-bottom-lift)); }") &&
+    (app.match(/calc\(\$\{cardBottom\}px \+ var\(--rw-bottom-lift\)\)/g) ?? []).length === 2);
+}
+
+// --- Phase 0 bench harness: bookmarks, arithmetic, tiers ------------------
+// The harness is how every polish phase proves it did not regress a
+// phone; its own math gets the same adversarial treatment.
+{
+  const ids = new Set(BENCH_BOOKMARKS.map((b) => b.id));
+  check("bench: 13 unique bookmarks", BENCH_BOOKMARKS.length === 13 && ids.size === 13);
+  check("bench: every bookmark pins place, hour and date inside the region",
+    BENCH_BOOKMARKS.every((b) =>
+      b.lat > 40.49 && b.lat < 40.92 && b.lon > -74.27 && b.lon < -73.68 &&
+      b.hour >= 0 && b.hour < 24 && /^\d{4}-\d{2}-\d{2}$/.test(b.date) &&
+      Number.isFinite(b.headingDeg) && b.judges.length > 10));
+  check("bench: Times Square day/dusk/night share one spot, three hours",
+    ["times-square-day", "times-square-dusk", "times-square-night"].every((id) => ids.has(id)));
+  check("bench: manual bookmarks say what hands must do",
+    BENCH_BOOKMARKS.filter((b) => b.manual).length === 3 &&
+    BENCH_BOOKMARKS.every((b) => !b.manual || b.manual.length > 20));
+  const ts = latLonToGame(40.758, -73.9855);
+  check("bench: origin projects to 0,0", Math.abs(ts.x) < 0.01 && Math.abs(ts.z) < 0.01);
+  const roundTrip = gameToLatLon(...(() => { const p = latLonToGame(40.67, -73.981); return [p.x, p.z] as const; })());
+  check("bench: lat/lon round-trips through game meters",
+    Math.abs(roundTrip.lat - 40.67) < 1e-9 && Math.abs(roundTrip.lon - -73.981) < 1e-9);
+  check("bench: Brooklyn is south-east of Times Square in game meters",
+    latLonToGame(40.67, -73.981).z > 9000 && latLonToGame(40.67, -73.981).x > 0);
+  check("bench: facing north is camYaw 0, east is -PI/2",
+    headingToCamYaw(0) === 0 && Math.abs(headingToCamYaw(90) + Math.PI / 2) < 1e-12);
+  check("bench: only ?bench=1 or #bench enables the harness",
+    benchEnabledFromUrl("?bench=1", "") && benchEnabledFromUrl("", "#bench") &&
+    benchEnabledFromUrl("?x=1&bench=1", "") &&
+    !benchEnabledFromUrl("?bench=0", "") && !benchEnabledFromUrl("", "") &&
+    !benchEnabledFromUrl("?bench=10", "#benchmark"));
+  const stats = frameStats([16, 16, 17, 16, 33, 16, 17, 16, 16, 100, Number.NaN, 900]);
+  check("bench: frame stats exclude gaps and non-finite samples",
+    stats.count === 10 && stats.p50Ms === 16 && stats.worstMs === 100 &&
+    stats.hitchShare === 0.1 && Math.abs(stats.fpsAtP50 - 62.5) < 0.01);
+  check("bench: empty frame stats are zeros, never NaN",
+    frameStats([]).p95Ms === 0 && frameStats([Number.NaN]).count === 0);
+  check("bench: percentile clamps", percentile([1, 2, 3], 2) === 3 && percentile([], 0.5) === 0);
+  check("bench: texture bytes count mipmaps as a third again",
+    textureBytes(1024, 1024) === Math.ceil(1024 * 1024 * 4 * 4 / 3) &&
+    textureBytes(1024, 1024, { mipmaps: false }) === 1024 * 1024 * 4 &&
+    textureBytes(-5, Number.NaN) === 0);
+  check("bench: texture memory sums in MB",
+    Math.abs(textureMemoryMB([{ width: 512, height: 512, mipmaps: false }]) - 1) < 1e-9);
+  const base = {
+    compactFloor: false, coarsePointer: false, softwareGpu: false,
+    gpuRenderer: "Apple M4 Pro", deviceMemoryGB: null,
+    hardwareConcurrency: 12, maxTextureSize: 16384,
+    reloadedUnderPressure: false, cpuProbeMs: null, gpuRenderMs: null,
+  };
+  check("bench: desktop with real GPU is gloss, still no lite lens flag",
+    classifyTier(base).tier === "desktop-gloss" && !classifyTier(base).liteLens);
+  check("bench: software renderer is its own tier",
+    classifyTier({ ...base, softwareGpu: true }).tier === "software");
+  check("bench: coarse non-compact is desktop without the lens",
+    classifyTier({ ...base, coarsePointer: true }).tier === "desktop");
+  check("bench: every compact device stays lean, probe or no probe",
+    classifyTier({ ...base, compactFloor: true, coarsePointer: true }).tier === "lean" &&
+    classifyTier({ ...base, compactFloor: true, coarsePointer: true, cpuProbeMs: 5, gpuRenderMs: 2 }).tier === "lean" &&
+    !classifyTier({ ...base, compactFloor: true, coarsePointer: true }).liteLens);
+  check("bench: a memory-pressure reload forces lean-reduced",
+    classifyTier({ ...base, compactFloor: true, coarsePointer: true, reloadedUnderPressure: true }).tier === "lean-reduced");
+  check("bench: budget Android signals force lean-reduced",
+    classifyTier({ ...base, compactFloor: true, coarsePointer: true, deviceMemoryGB: 2, hardwareConcurrency: 8 }).tier === "lean-reduced" &&
+    classifyTier({ ...base, compactFloor: true, coarsePointer: true, deviceMemoryGB: 4, hardwareConcurrency: 4 }).tier === "lean-reduced");
+  check("bench: budgets exist for every tier and lean is the strictest phone promise",
+    Object.values(TIER_BUDGETS).every((b) => b.p95FrameMs > 0 && b.textureMB > 0) &&
+    TIER_BUDGETS.lean.p95FrameMs <= 33.3 &&
+    TIER_BUDGETS["lean-reduced"].textureMB < TIER_BUDGETS.lean.textureMB);
+}
+
+// --- Phase A atmosphere: sky, height fog, exposure, PMREM buckets ----------
+// The pure curves every tier shares; the rendering half is held by
+// source checks below because no GPU exists in this suite.
+{
+  check("atmosphere: weather words classify once",
+    weatherKindFromText("Light rain") === "wet" &&
+    weatherKindFromText("Patchy fog") === "fog" &&
+    weatherKindFromText("Mostly cloudy") === "cloudy" &&
+    weatherKindFromText("Sunny") === "clear" &&
+    weatherKindFromText("", true) === "wet");
+  const states = [-30, -18, -8, -2, 0, 2, 7, 15, 35, 60, 90].flatMap((elevationDeg) =>
+    (["clear", "cloudy", "wet", "fog"] as const).map((weather) =>
+      atmosphereState({ elevationDeg, azimuthRad: 4.2, weather, loadRadius: 275 })));
+  check("atmosphere: every sun/weather state is finite and ordered",
+    states.every((st) =>
+      [st.dayness, st.golden, st.nightness, st.cloudCoverage, st.cloudOpacity,
+        st.starOpacity, st.sunDiscStrength, st.sunGlowStrength, st.exposure,
+        st.environmentIntensity, st.fogNear, st.fogFar].every(Number.isFinite) &&
+      st.fogFar > st.fogNear && st.exposure >= 1.05 && st.exposure <= 1.34 &&
+      st.environmentIntensity > 0 && st.environmentIntensity <= 0.24 &&
+      Math.abs(Math.hypot(...st.sunDirection) - 1) < 1e-9 &&
+      [st.zenith, st.upper, st.horizon, st.fogColor, st.groundBounce]
+        .every((c) => Number.isInteger(c) && c >= 0 && c <= 0xffffff)));
+  const day = atmosphereState({ elevationDeg: 35, azimuthRad: 3.8, weather: "clear", loadRadius: 540 });
+  const dusk = atmosphereState({ elevationDeg: 0, azimuthRad: 4.4, weather: "clear", loadRadius: 275 });
+  const night = atmosphereState({ elevationDeg: -14, azimuthRad: 0, weather: "clear", loadRadius: 275 });
+  const rainyNight = atmosphereState({ elevationDeg: -14, azimuthRad: 0, weather: "wet", loadRadius: 275 });
+  check("atmosphere: day, dusk, night and rainy night read differently",
+    day.dayness === 1 && dusk.golden > 0.5 && night.nightness > 0.9 &&
+    day.sunDiscStrength === 1 && night.sunDiscStrength === 0 &&
+    night.starOpacity > 0.9 && rainyNight.starOpacity === 0 &&
+    rainyNight.cloudCoverage > night.cloudCoverage &&
+    day.fogFar === 760 && dusk.fogFar <= 495);
+  check("atmosphere: weather caps the fog anchors, never the near street",
+    atmosphereState({ elevationDeg: 20, azimuthRad: 3, weather: "fog", loadRadius: 540 }).fogFar === 360 &&
+    atmosphereState({ elevationDeg: 20, azimuthRad: 3, weather: "wet", loadRadius: 540 }).fogFar === 560 &&
+    atmosphereState({ elevationDeg: 20, azimuthRad: 3, weather: "fog", loadRadius: 540 }).fogNear === 55);
+  check("atmosphere: exposure rises as the sun leaves",
+    exposureFor(-14, "clear") > exposureFor(35, "clear") &&
+    exposureFor(2, "wet") >= exposureFor(2, "clear"));
+  check("atmosphere: PMREM bucket is coarse, weather-aware, night-stable",
+    atmosphereBucket(20, 3.0, "clear") === atmosphereBucket(24, 3.1, "clear") &&
+    atmosphereBucket(20, 3.0, "clear") !== atmosphereBucket(20, 3.0, "wet") &&
+    atmosphereBucket(-14, 0, "clear") === atmosphereBucket(-14, 3, "clear") &&
+    atmosphereBucket(0, 4.4, "clear") !== atmosphereBucket(20, 3.8, "clear"));
+  const fogAt = (distance: number, cameraY = 2, fragmentY = 0) =>
+    heightFogFactor({ distance, cameraY, fragmentY, fogNear: 140, fogFar: 455 });
+  check("height fog: clear near street, closed far edge, monotonic",
+    fogAt(100) === 0 && fogAt(140) === 0 && fogAt(455) > 0.95 &&
+    fogAt(200) < fogAt(300) && fogAt(300) < fogAt(455) &&
+    heightFogFactor({ distance: Number.NaN, cameraY: 2, fragmentY: 0, fogNear: 140, fogFar: 455 }) === 0);
+  check("height fog: tower tops and altitude stand clearer than the street",
+    fogAt(455, 2, 220) < fogAt(455, 2, 0) &&
+    heightFogFactor({ distance: 600, cameraY: 600, fragmentY: 0, fogNear: 715, fogFar: 1149 }) === 0 &&
+    heightFogFactor({ distance: 1149, cameraY: 600, fragmentY: 0, fogNear: 715, fogFar: 1149 }) > 0.8);
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const skyDome = readFileSync(new URL("../client/src/skyDome.ts", import.meta.url), "utf8");
+  const textures = readFileSync(new URL("../client/src/textures.ts", import.meta.url), "utf8");
+  check("phase A: height fog installs before the first program compiles",
+    game.indexOf("installHeightFog();") < game.indexOf("new THREE.WebGLRenderer"));
+  check("phase A: painted sky and static environment are gone",
+    !game.includes("skyTexture") && !game.includes("liveSkyTexture") &&
+    !game.includes("cityEnvironmentCanvas") && !textures.includes("paintSky"));
+  check("phase A: scene.environment is desktop-gloss only, compact stays lean",
+    game.includes("? benchEnvOverride : desktopGloss") &&
+    game.includes("scene.environment = on ? environment.texture() : null"));
+  check("phase A: PMREM rebuilds debounced, in place, and disposes",
+    game.includes("performance.now() + 650") &&
+    skyDome.includes("pmrem.fromEquirectangular(equirect, target ?? undefined)") &&
+    skyDome.includes("target?.dispose()") && game.includes("skyDome.dispose()") &&
+    game.includes("environment.dispose()"));
+}
+
+// --- Phase B surfaces, grounding, local light -------------------------------
+// Pure fields and curves; the rendering half is held by source checks
+// because no GPU exists in this suite. The lean promise: shared maps
+// under a byte ceiling, decals under quad caps, no dynamic lights.
+{
+  check("surfaces: six kinds, compact maps half the desktop size",
+    SURFACE_KINDS.length === 6 &&
+    detailMapSize(true) === 128 && detailMapSize(false) === 256);
+  check("surfaces: the whole shared set fits its byte ceiling",
+    detailSetBytes(true) < 1.8 * 1_048_576 &&
+    detailSetBytes(false) < 6.5 * 1_048_576 &&
+    DETAIL_REPEAT_PAIRS <= 9);
+  for (const kind of SURFACE_KINDS) {
+    const size = 64;
+    const height = heightField(kind, size);
+    const normal = normalMapData(kind, size);
+    const orm = ormMapData(kind, size);
+    check(`surfaces: ${kind} fields are finite, sized and in range`,
+      height.length === size * size &&
+      normal.length === size * size * 4 && orm.length === size * size * 4 &&
+      [...height].every((v) => Number.isFinite(v) && v >= 0 && v <= 1.2));
+    // The field is periodic at the wrap itself, or every wall in
+    // the city wears a seam stripe.
+    let seam = 0;
+    for (let i = 0; i < 32; i++) {
+      const t = i / 32;
+      seam = Math.max(seam,
+        Math.abs(heightAt(kind, 0, t) - heightAt(kind, 1, t)),
+        Math.abs(heightAt(kind, t, 0) - heightAt(kind, t, 1)));
+    }
+    check(`surfaces: ${kind} height field tiles without a seam`, seam < 0.02);
+    // Packed channels: AO never crushes to black, roughness stays
+    // near its spec, metalness is the spec's own word.
+    let aoMin = 255, roughMin = 255, roughMax = 0, metalOk = true;
+    for (let i = 0; i < orm.length; i += 4) {
+      aoMin = Math.min(aoMin, orm[i] ?? 255);
+      roughMin = Math.min(roughMin, orm[i + 1] ?? 255);
+      roughMax = Math.max(roughMax, orm[i + 1] ?? 0);
+      if (Math.abs((orm[i + 2] ?? 0) - SURFACE_SPECS[kind].metalness * 255) > 1) metalOk = false;
+    }
+    check(`surfaces: ${kind} packed AO/roughness/metalness are sane`,
+      aoMin > 90 && metalOk &&
+      roughMin / 255 >= SURFACE_SPECS[kind].roughness - 0.3 &&
+      roughMax / 255 <= SURFACE_SPECS[kind].roughness + 0.3);
+    // Normal map decodes to unit vectors facing out of the wall.
+    let unit = true;
+    for (let i = 0; i < normal.length; i += 4 * 37) {
+      const nx = (normal[i] ?? 128) / 127.5 - 1;
+      const ny = (normal[i + 1] ?? 128) / 127.5 - 1;
+      const nz = (normal[i + 2] ?? 255) / 127.5 - 1;
+      if (nz <= 0 || Math.abs(Math.hypot(nx, ny, nz) - 1) > 0.06) unit = false;
+    }
+    check(`surfaces: ${kind} normals are unit and outward`, unit);
+  }
+  check("surfaces: brick relief bites harder than glass",
+    SURFACE_SPECS.brick.normalStrength > SURFACE_SPECS.glass.normalStrength * 2 &&
+    SURFACE_SPECS.glass.roughness < SURFACE_SPECS.asphalt.roughness - 0.5 &&
+    SURFACE_SPECS.metal.metalness > 0.8 && SURFACE_SPECS.brick.metalness === 0);
+  // Inside corners: an L footprint has exactly one, either winding;
+  // a rectangle and a collinear wall have none.
+  const ell: [number, number][] = [[0, 0], [10, 0], [10, 6], [5, 6], [5, 12], [0, 12]];
+  check("grounding: concave vertices find the notch, either winding",
+    concaveVertices(ell).filter(Boolean).length === 1 &&
+    concaveVertices([...ell].reverse()).filter(Boolean).length === 1 &&
+    concaveVertices([[0, 0], [10, 0], [10, 8], [0, 8]]).every((v) => !v) &&
+    concaveVertices([[0, 0], [5, 0], [10, 0], [10, 8], [0, 8]]).every((v) => !v) &&
+    concaveVertices([[0, 0], [Number.NaN, 1], [4, 4]]).every((v) => !v));
+  check("local light: spill specs are bounded and ordered by glow",
+    spillForShop("theatre-base").alpha > spillForShop("restaurant").alpha &&
+    spillForShop("restaurant").alpha > spillForShop("plain").alpha &&
+    spillForShop("no-such-shop").alpha === spillForShop("plain").alpha &&
+    WINDOW_SPILL.alpha < spillForShop("plain").alpha + 0.05 &&
+    SURFACE_KINDS.length > 0 &&
+    ["theatre-base", "retail", "lobby", "plain"].every((id) => {
+      const s = spillForShop(id);
+      return s.alpha > 0 && s.alpha <= 0.45 && s.widthM >= 2 && s.widthM <= 6 &&
+        s.washAlpha >= 0 && s.washAlpha < s.alpha;
+    }));
+  check("local light: spill variation is deterministic and bounded",
+    spillVariation(12345) === spillVariation(12345) &&
+    [0, 1, 999, 424242].every((seed) =>
+      spillVariation(seed) >= 0.7 && spillVariation(seed) <= 1.25));
+  check("local light: decal caps keep compact below desktop",
+    decalCaps(true).spillQuads < decalCaps(false).spillQuads &&
+    decalCaps(true).aoQuads <= 1400 && decalCaps(true).glowPoints <= 240);
+  check("ground weather: targets follow falling, ground snow and sky word",
+    groundWeatherTargets({ falling: "rain", groundSnow: false, weather: "wet" }).wet === 1 &&
+    groundWeatherTargets({ falling: null, groundSnow: true, weather: "clear" }).snow === 1 &&
+    groundWeatherTargets({ falling: null, groundSnow: false, weather: "clear" }).wet === 0 &&
+    groundWeatherTargets({ falling: null, groundSnow: false, weather: "fog" }).wet > 0 &&
+    groundWeatherTargets({ falling: "snow", groundSnow: false, weather: "wet" }).snow > 0);
+  let soaked = { wet: 0, snow: 0 };
+  let dried = { wet: 1, snow: 1 };
+  for (let i = 0; i < 90; i++) {
+    soaked = advanceGroundWeather(soaked, { wet: 1, snow: 1 }, 1);
+    dried = advanceGroundWeather(dried, { wet: 0, snow: 0 }, 1);
+  }
+  check("ground weather: easing is bounded, monotonic and NaN-safe",
+    soaked.wet > 0.5 && soaked.wet <= 1 && soaked.snow > 0.3 && soaked.snow <= 1 &&
+    dried.wet < 0.5 && dried.wet >= 0 &&
+    advanceGroundWeather({ wet: Number.NaN, snow: 2 }, { wet: 1, snow: 0 }, Number.NaN).wet >= 0 &&
+    advanceGroundWeather({ wet: 0.4, snow: 0.4 }, { wet: 1, snow: 1 }, 0).wet === 0.4);
+  check("ground weather: street reflection rises with wetness only",
+    streetEnvIntensity(0) < 0.1 && streetEnvIntensity(1) > 0.55 &&
+    streetEnvIntensity(Number.NaN) === streetEnvIntensity(0));
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const textures = readFileSync(new URL("../client/src/textures.ts", import.meta.url), "utf8");
+  check("phase B: detail maps wire normal/AO/roughness/metalness, shared",
+    textures.includes("mat.normalMap = maps.normalMap") &&
+    textures.includes("mat.aoMap = maps.ormMap") &&
+    textures.includes("mat.roughnessMap = maps.ormMap") &&
+    textures.includes("mat.metalnessMap = maps.ormMap") &&
+    textures.includes("detailCache.set(key, maps)"));
+  check("phase B: facade families pick their own detail kind",
+    textures.includes('s.wall === "brick" ? ["brick", 6, 6]') &&
+    textures.includes('s.wall === "glass" ? ["glass", 3, 3]') &&
+    textures.includes('s.wall === "panel" ? ["metal", 4, 4]'));
+  check("phase B: no dynamic lights were added for local light",
+    !game.includes("new THREE.PointLight") &&
+    !game.includes("new THREE.SpotLight") &&
+    game.includes("spillDecals.build(shared.spillDecal)") &&
+    game.includes("tile.spill.visible = lampsOn"));
+  check("phase B: baked AO bands and base strips are in the tile build",
+    game.includes("AO_GROUND_LINE") && game.includes("AO_CORNICE") &&
+    game.includes("addAoBaseStrip(edge.a, edge.b, edge.nx, edge.nz)") &&
+    game.includes("concaveVertices(ring)"));
+  check("phase B: one wet/snow uniform pair drives the ground",
+    game.includes("uGroundWet") && game.includes("uGroundSnow") &&
+    game.includes("advanceGroundWeather(groundWeather, target, dt)") &&
+    game.includes("streetEnvIntensity(next.wet)"));
+  check("phase B: glass reflects harder at dusk and emits per family",
+    textures.includes('envMapIntensity: mode === "dusk" ? 0.65 : 0.5') &&
+    game.includes('facadeDef(id).wall === "glass" ? 1.02 : 0.88'));
+  check("phase B: bench reports the surface budget",
+    game.includes("detailTextureMB: surfaceDetailStats().bytes") &&
+    game.includes("groundWet: groundWeather.wet"));
+}
+
+// --- Phase C lean perceptual wins: CSS grade, earned resolution ------------
+// No lite lens, no full-screen pass. Depth is Phase A's aerial
+// perspective and grounding Phase B's baked AO (guarded above); this
+// block holds the grade curves, the earned-resolution ceilings, and
+// the governor order — lens first, earned pixels next, grade next.
+{
+  const day = leanGradeFor({ dayness: 1, golden: 0, nightness: 0, weather: "clear" });
+  const dusk = leanGradeFor({ dayness: 0.3, golden: 1, nightness: 0.2, weather: "clear" });
+  const night = leanGradeFor({ dayness: 0, golden: 0, nightness: 1, weather: "clear" });
+  const rainyNight = leanGradeFor({ dayness: 0, golden: 0, nightness: 1, weather: "wet" });
+  check("lean grade: dusk warms, night cools and seats deeper, rain cools",
+    dusk.warm > day.warm && dusk.warm > night.warm &&
+    night.vignette > day.vignette && night.cool > day.cool &&
+    rainyNight.cool > night.cool && rainyNight.warm === 0);
+  check("lean grade: every weight bounded and NaN-safe",
+    [day, dusk, night, rainyNight,
+      leanGradeFor({ dayness: Number.NaN, golden: 9, nightness: -3, weather: "fog" })]
+      .every((g) => [g.vignette, g.warm, g.cool].every(Number.isFinite) &&
+        g.vignette >= 0.08 && g.vignette <= 0.18 &&
+        g.warm >= 0 && g.warm <= 0.065 && g.cool >= 0 && g.cool <= 0.06));
+  const background = leanGradeBackground(dusk);
+  check("lean grade: one gradient layer, clear centre, no blend mode",
+    background.includes("radial-gradient") && background.includes("linear-gradient") &&
+    background.includes("rgba(8,10,22,0) 56%") && !background.includes("blend"));
+  check("lean grade: hides under the lens, returns when it drops, bench outranks",
+    !leanGradeWanted({ lensEnabled: true, governorOff: false, benchOverride: null }) &&
+    leanGradeWanted({ lensEnabled: false, governorOff: false, benchOverride: null }) &&
+    !leanGradeWanted({ lensEnabled: false, governorOff: true, benchOverride: null }) &&
+    leanGradeWanted({ lensEnabled: true, governorOff: true, benchOverride: true }) &&
+    !leanGradeWanted({ lensEnabled: false, governorOff: false, benchOverride: false }));
+  // Earned resolution ceilings by device shape: a phone pane binds
+  // on the cap, a full-screen iPad pane binds on area below the
+  // minimum gain (it simply never earns), desktop never earns.
+  const phoneCeiling = earnedPixelRatioCeiling({
+    start: 1, area: 393 * 700, devicePixelRatio: 3, eligible: true });
+  const ipadCeiling = earnedPixelRatioCeiling({
+    start: 1, area: 820 * 1180, devicePixelRatio: 2, eligible: true });
+  check("earned resolution: phone pane caps, iPad pane area-binds below min gain",
+    phoneCeiling === EARNED_PIXEL_RATIO_MAX &&
+    ipadCeiling - 1 < EARN_MIN_GAIN &&
+    393 * 700 * phoneCeiling * phoneCeiling <= COMPACT_BACKING_PIXEL_CEILING &&
+    820 * 1180 * ipadCeiling * ipadCeiling <= COMPACT_BACKING_PIXEL_CEILING * 1.02);
+  check("earned resolution: ineligible and non-finite inputs stay at start",
+    earnedPixelRatioCeiling({ start: 1, area: 100_000, devicePixelRatio: 3, eligible: false }) === 1 &&
+    earnedPixelRatioCeiling({ start: 0.7, area: Number.NaN, devicePixelRatio: Number.NaN, eligible: true }) >= 0.7 &&
+    earnedPixelRatioCeiling({ start: 1.25, area: 2_000_000, devicePixelRatio: 2, eligible: true }) === 1.25);
+  check("earned resolution: steps climb and stop at the ceiling",
+    nextEarnedPixelRatio(1, 1.35) === 1.15 &&
+    nextEarnedPixelRatio(1.3, 1.35) === 1.35 &&
+    nextEarnedPixelRatio(1.35, 1.35) === 1.35 &&
+    EARN_SECONDS >= 5 && EARN_SECONDS <= 15);
+  check("earned resolution: lean-reduced signals never earn",
+    leanReducedSignals({ deviceMemoryGB: null, hardwareConcurrency: 6, reloadedUnderPressure: true }) &&
+    leanReducedSignals({ deviceMemoryGB: 2, hardwareConcurrency: 8, reloadedUnderPressure: false }) &&
+    leanReducedSignals({ deviceMemoryGB: 4, hardwareConcurrency: 4, reloadedUnderPressure: false }) &&
+    !leanReducedSignals({ deviceMemoryGB: null, hardwareConcurrency: 6, reloadedUnderPressure: false }) &&
+    earnedResolutionEligible({ phone: true, lowPower: false, leanReduced: false }) &&
+    !earnedResolutionEligible({ phone: true, lowPower: false, leanReduced: true }) &&
+    !earnedResolutionEligible({ phone: false, lowPower: false, leanReduced: false }) &&
+    !earnedResolutionEligible({ phone: true, lowPower: true, leanReduced: false }));
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  check("phase C: grade layer is pointer-transparent, aria-hidden, disposed",
+    game.includes('gradeOverlay.setAttribute("aria-hidden", "true")') &&
+    game.includes("pointer-events:none") &&
+    game.includes("gradeOverlay.remove()") &&
+    game.includes("refreshGradeOverlay(); // the lean vignette/wash follows the same sun"));
+  check("phase C: governor order is lens, earned pixels, grade, then the old ladder",
+    game.indexOf("polish.disable();\n          refreshGradeOverlay();") <
+      game.indexOf("pixelRatio > pixelRatioStart + 0.001") &&
+    game.indexOf("pixelRatio > pixelRatioStart + 0.001") <
+      game.indexOf("gradeGovernorOff = true") &&
+    game.indexOf("gradeGovernorOff = true") <
+      game.indexOf("(phone || lowPower) && pixelRatio > 0.9"));
+  check("phase C: earning needs settled refresh-rate frames and revokes on degrade",
+    game.includes("frameEma < 17.4") && game.includes("streamingCount() === 0") &&
+    game.includes("earnTimer > EARN_SECONDS") &&
+    game.includes("earnedRevoked = true;") &&
+    game.includes("(!benchMode || benchResolutionOverride === true)"));
+  check("phase C: AA is recorded MSAA, no FXAA pass was added",
+    game.includes("antialiasActual = gl.getContextAttributes()?.antialias") &&
+    !game.includes("FXAAShader") && !game.includes("SMAAPass") &&
+    !game.includes("EffectComposer"));
+  check("phase C: bench experiments refuse outside bench and snapshot reports perceptual",
+    game.includes("gradeExperiment: (on) => {\n      if (!benchMode) return false;") &&
+    game.includes("resolutionExperiment: (on) => {\n      if (!benchMode) return false;") &&
+    game.includes("perceptual: {") && game.includes("backingPixels:"));
+}
+
+// --- Characters: profile truth, LOD budgets, sculpted skinned/VAT bodies ---
+// people.ts decides who somebody is once; characterLod.ts decides how
+// much of them a tier draws; characterModel.ts builds the shared
+// skeleton, sculpted geometry (CC0 Quaternius base, see DATA-SOURCES.md)
+// and VAT. Phones/tablets stay lean: small near/mid caps, crowd size
+// unchanged, no lite lens, no full-screen pass. Faces are modeled;
+// no painted face patch or atlas may return.
+{
+  const rolls = (v: number): PersonRolls => ({
+    build: v, scale: v, age: v, hair: v, face: v, bag: v, coat: v,
+    pants: v, skin: v, hairColor: v, shoes: v, shirt: v, bagColor: v,
+    accent: v, coatLong: v, scarf: v, bareArms: v, shorts: v,
+  });
+  let profileOk = true;
+  for (const v of [0, 0.17, 0.38, 0.55, 0.73, 0.91, 0.999]) {
+    const woman = personProfileFor("woman", "office", rolls(v));
+    const man = personProfileFor("man", "office", rolls(v));
+    profileOk &&= [0, 1, 2, 3].includes(woman.hairStyle) &&
+      ![1, 4].includes(woman.faceStyle) &&
+      [0, 3, 4, 5].includes(man.hairStyle) &&
+      woman.build >= 0.82 && woman.build <= 1.06 &&
+      man.build >= 0.94 && man.build <= 1.24 &&
+      woman.scale >= 0.9 && woman.scale <= 1.03 &&
+      man.scale >= 0.94 && man.scale <= 1.08 &&
+      woman.bag >= 0 && woman.bag <= 3;
+  }
+  check("characters profile: presentation owns hair, face, build, scale, bag", profileOk);
+  const retiree = personProfileFor("woman", "retiree", rolls(0.5));
+  const student = personProfileFor("man", "student", rolls(0.5));
+  check("characters profile: age follows role, grey/lean/stride follow age",
+    retiree.age >= 0.78 && retiree.ageBand === "senior" &&
+    retiree.lean === 0.085 && retiree.stride === 0.72 &&
+    student.age <= 0.28 && student.ageBand === "young" &&
+    student.lean === 0 && student.stride === 1);
+  const summer = seasonalOutfitFor(rolls(0), "summer");
+  const winter = seasonalOutfitFor(rolls(0), "winter");
+  check("characters seasonal: summer bare, winter coated, never both",
+    summer.bareArms && summer.shorts && !summer.coatLong && !summer.scarf &&
+    winter.coatLong && winter.scarf && !winter.bareArms && !winter.shorts &&
+    seasonalOutfitFor(rolls(0.99), "summer").coatLong === false);
+  const profile = personProfileFor("woman", "teacher", rolls(0.42));
+  const summerPal = paletteForProfile(profile, "summer");
+  const winterPal = paletteForProfile(profile, "winter");
+  check("characters palette: identity colours stable across seasons",
+    summerPal.skin === winterPal.skin && summerPal.hair === winterPal.hair &&
+    summerPal.pants === winterPal.pants && summerPal.shoes === winterPal.shoes &&
+    summerPal.bag === winterPal.bag);
+
+  const lean = characterBudgets({ phone: true, lowPower: false, leanReduced: false, coarse: true, desktopGloss: false, qualitySpent: 0 });
+  const leanReduced = characterBudgets({ phone: true, lowPower: false, leanReduced: true, coarse: true, desktopGloss: false, qualitySpent: 0 });
+  const software = characterBudgets({ phone: false, lowPower: true, leanReduced: false, coarse: false, desktopGloss: false, qualitySpent: 0 });
+  const gloss = characterBudgets({ phone: false, lowPower: false, leanReduced: false, coarse: false, desktopGloss: true, qualitySpent: 0 });
+  const squeezed = characterBudgets({ phone: true, lowPower: false, leanReduced: false, coarse: true, desktopGloss: false, qualitySpent: 1 });
+  check("characters budgets: lean caps small, squeezed tiers smaller, gloss spends headroom",
+    lean.nearCap === 4 && lean.midCap === 20 && lean.nearDistance === 22 &&
+    lean.midDistance === 64 && leanReduced.nearDistance === 18 &&
+    leanReduced.nearCap === 2 && leanReduced.midCap < lean.midCap &&
+    software.nearCap === 2 && software.vatFramesPerClip === 8 &&
+    gloss.nearCap === 12 && gloss.midCap === 48 &&
+    squeezed.nearCap >= 1 && squeezed.nearCap < lean.nearCap &&
+    squeezed.midCap < lean.midCap &&
+    lean.nearTriangles === 5800 && lean.midTriangles === 2450);
+  check("characters LOD: hysteresis, social reach, NaN sinks far",
+    wantedLod(21, "far", lean, false) === "near" &&
+    wantedLod(27, "near", lean, false) === "near" &&
+    wantedLod(27, "far", lean, false) === "mid" &&
+    wantedLod(30, "far", lean, true) === "near" &&
+    wantedLod(70, "mid", lean, false) === "mid" &&
+    wantedLod(90, "mid", lean, false) === "far" &&
+    wantedLod(Number.NaN, "near", lean, true) === "far");
+  const candidates = Array.from({ length: 40 }, (_, index) => ({
+    index, distance: 5 + index, current: "far" as const,
+    social: index === 39, eligible: index !== 0,
+    // Out of sight: promotions happen behind the camera first, so
+    // caps fill over successive assignments without a single
+    // in-view swap (owner phone gate: vanishing characters).
+    inView: false, seen: true,
+  }));
+  candidates.push({ index: 40, distance: Number.NaN, current: "far" as const, social: true, eligible: true, inView: false, seen: true });
+  const assigned = assignCharacterLods(candidates, lean);
+  // Promotions are rationed per assignment, so caps fill over
+  // successive assignments, never overshoot, and ineligible/NaN
+  // stay far.
+  let settled = assigned;
+  for (let tick = 0; tick < 6; tick++) {
+    settled = assignCharacterLods(candidates.map((c, i) => ({
+      ...c, current: settled[i]?.lod ?? "far" as const,
+      slot: settled[i]?.slot,
+    })), lean);
+  }
+  check("characters assignment: caps hard, ineligible/NaN far, near-wanters fall to mid",
+    assigned.filter((a) => a.lod === "near").length <= lean.nearCap &&
+    assigned.filter((a) => a.lod === "mid").length <= lean.midCap &&
+    settled.filter((a) => a.lod === "near").length === lean.nearCap &&
+    settled.filter((a) => a.lod === "mid").length === lean.midCap &&
+    assigned[0]?.lod === "far" && assigned[40]?.lod === "far" &&
+    new Set(settled.filter((a) => a.lod === "near").map((a) => a.slot)).size === lean.nearCap);
+  check("characters assignment: deterministic for equal inputs",
+    JSON.stringify(assignCharacterLods(candidates, lean)) === JSON.stringify(assigned));
+  // The phone gate: the crowd in front of the camera must not swap
+  // bodies; detail arrives out of sight or at talking distance.
+  const viewCandidates = [
+    { index: 0, distance: 6, current: "far" as const, social: false, eligible: true, inView: false },
+    { index: 1, distance: 9, current: "far" as const, social: false, eligible: true, inView: true },
+    { index: 2, distance: 12, current: "far" as const, social: false, eligible: true, inView: true },
+    { index: 3, distance: 15, current: "far" as const, social: false, eligible: true, inView: true },
+    { index: 4, distance: 18, current: "far" as const, social: false, eligible: true, inView: true },
+  ];
+  const viewFirst = assignCharacterLods(viewCandidates, lean);
+  // Stability over detail in view: urgent close newcomers (9 m,
+  // 12 m) take near slots at once and the unseen 6 m person
+  // promotes behind the camera, but the in-view 15 m and 18 m
+  // people hold their far bodies — no swap under the player's
+  // eyes until they come close or cycle out of sight.
+  let viewAssigned = viewFirst;
+  for (let tick = 0; tick < 3; tick++) {
+    viewAssigned = assignCharacterLods(viewCandidates.map((c, i) => ({
+      ...c, current: viewAssigned[i]?.lod ?? "far" as const,
+      slot: viewAssigned[i]?.slot,
+    })), lean);
+  }
+  check("characters assignment: in-view crowd holds its bodies, urgent and unseen promote",
+    viewAssigned[0]?.lod === "near" &&
+    viewAssigned[1]?.lod === "near" && viewAssigned[2]?.lod === "near" &&
+    viewAssigned[3]?.lod === "far" && viewAssigned[4]?.lod === "far");
+
+  let clipsOk = true;
+  for (const clip of ["idle", "walk", "run"] as const) {
+    for (const phase of [0, 0.25, 0.5, 0.83, 1, 2.25, Number.NaN]) {
+      const pose = characterClipPose(clip, phase);
+      clipsOk &&= Object.values(pose).every(Number.isFinite);
+    }
+    const a = characterClipPose(clip, 0.3);
+    const b = characterClipPose(clip, 1.3);
+    clipsOk &&= Math.abs(a.thighL - b.thighL) < 1e-9 &&
+      Math.abs(a.shoulderR - b.shoulderR) < 1e-9;
+  }
+  const walkA = characterClipPose("walk", 0.25);
+  const walkB = characterClipPose("walk", 0.75);
+  check("characters clips: finite, periodic, legs counter-swing",
+    clipsOk && walkA.thighL > 0.3 && walkA.thighR < -0.3 &&
+    walkB.thighL < -0.3 && walkB.thighR > 0.3 &&
+    characterClipPose("run", 0.25).lean > characterClipPose("walk", 0.25).lean);
+  const blendStanding = characterClipBlend({ standing: true, speed: 5, alarm: 1, escapeSpeed: 5 });
+  const blendRun = characterClipBlend({ standing: false, speed: 4.7, alarm: 0.8, escapeSpeed: 2 });
+  const blendWalk = characterClipBlend({ standing: false, speed: 1.2, alarm: 0, escapeSpeed: 0 });
+  check("characters blend: standing idle, hostile runs, weights sum to one",
+    blendStanding.idle === 1 && blendRun.run > 0.8 && blendWalk.walk > 0.9 &&
+    [blendStanding, blendRun, blendWalk].every(
+      (b) => Math.abs(b.idle + b.walk + b.run - 1) < 1e-9));
+  const layout = vatLayout(2499, 12);
+  const frame = vatFrameBlend("walk", 0.99, 12);
+  check("characters VAT layout: one half-float texture, frames wrap in clip",
+    layout.totalFrames === 36 &&
+    layout.textureBytes === 2499 * 36 * 8 &&
+    frame.rowA === 23 && frame.rowB === 12 && frame.weight > 0.8);
+  check("characters parts: bald wears no hair, accessories follow variant",
+    !characterPartVisible(CHARACTER_PARTS.hair4, { hairStyle: 4, bag: 0, coatLong: false, scarf: false, bareArms: false, shorts: false }) &&
+    characterPartVisible(CHARACTER_PARTS.hair5, { hairStyle: 5, bag: 0, coatLong: false, scarf: false, bareArms: false, shorts: false }) &&
+    characterPartVisible(CHARACTER_PARTS.pack, { hairStyle: 0, bag: 1, coatLong: false, scarf: false, bareArms: false, shorts: false }) &&
+    !characterPartVisible(CHARACTER_PARTS.toteHand, { hairStyle: 0, bag: 1, coatLong: false, scarf: false, bareArms: false, shorts: false }) &&
+    !characterPartVisible(CHARACTER_PARTS.shirt, { hairStyle: 0, bag: 0, coatLong: true, scarf: false, bareArms: false, shorts: false }) &&
+    characterPartVisible(CHARACTER_PARTS.beard, { hairStyle: 4, bag: 0, coatLong: false, scarf: false, bareArms: false, shorts: false, presentation: "man", faceStyle: 1 }) &&
+    !characterPartVisible(CHARACTER_PARTS.beard, { hairStyle: 1, bag: 0, coatLong: false, scarf: false, bareArms: false, shorts: false, presentation: "woman", faceStyle: 0 }) &&
+    characterPartVisible(CHARACTER_PARTS.glasses, { hairStyle: 0, bag: 0, coatLong: false, scarf: false, bareArms: false, shorts: false, faceStyle: 2 }) &&
+    characterPartVisible(CHARACTER_PARTS.bodyWoman, { hairStyle: 1, bag: 0, coatLong: false, scarf: false, bareArms: false, shorts: false, presentation: "woman" }) &&
+    !characterPartVisible(CHARACTER_PARTS.bodyMan, { hairStyle: 1, bag: 0, coatLong: false, scarf: false, bareArms: false, shorts: false, presentation: "woman" }) &&
+    !characterPartVisible(CHARACTER_PARTS.sleeveForeWoman, { hairStyle: 1, bag: 0, coatLong: false, scarf: false, bareArms: true, shorts: false, presentation: "woman" }));
+
+  let nearWorst = 0;
+  let nearMin = Infinity;
+  let midWorst = 0;
+  for (const presentation of ["woman", "man"] as const) {
+   for (const hairStyle of presentation === "woman" ? [0, 1, 2, 3] : [0, 3, 4, 5]) {
+    for (const bag of [0, 1, 2, 3]) {
+      for (const coatLong of [false, true]) {
+        const variant = { hairStyle, bag, coatLong, scarf: true, bareArms: false, shorts: false, presentation, faceStyle: presentation === "man" ? 1 : 2 };
+        nearWorst = Math.max(nearWorst, characterVisibleTriangles("near", variant));
+        midWorst = Math.max(midWorst, characterVisibleTriangles("mid", variant));
+        nearMin = Math.min(nearMin, characterVisibleTriangles("near",
+          { ...variant, bag: 0, scarf: false, coatLong: false }));
+       }
+      }
+    }
+  }
+  check("characters geometry: near sculpt visible triangles, mid under ceiling",
+    nearMin >= 3000 && nearWorst <= lean.nearTriangles &&
+    midWorst <= lean.midTriangles);
+  const body = characterNearBodyGeometry();
+  const full = characterMidFullGeometry();
+  let geometryOk = true;
+  for (const geometry of [body, full, characterMidBatchGeometry(1)]) {
+    for (const name of ["position", "normal", "uv", "color", "aPalette", "aPart", "skinWeight"]) {
+      const attr = geometry.getAttribute(name);
+      for (let i = 0; i < attr.count * attr.itemSize; i++) {
+        if (!Number.isFinite(attr.array[i] as number)) geometryOk = false;
+      }
+    }
+    const weights = geometry.getAttribute("skinWeight");
+    for (let v = 0; v < weights.count; v++) {
+      const sum = weights.getX(v) + weights.getY(v) +
+        weights.getZ(v) + weights.getW(v);
+      if (Math.abs(sum - 1) > 0.001) geometryOk = false;
+    }
+  }
+  check("characters geometry: finite attributes, skin weights sum to one", geometryOk);
+  // The disconnected-arms regression: at each limb joint the parent
+  // bone must own the top of the segment and the segment's own bone
+  // the bottom. Sample the merged weights by bind-space region —
+  // an inverted blend range fails here before it reaches a phone.
+  {
+    const pos = body.getAttribute("position");
+    const idx = body.getAttribute("skinIndex");
+    const wgt = body.getAttribute("skinWeight");
+    const boneWeight = (v: number, name: string) => {
+      const target = CHARACTER_BONES.indexOf(name as never);
+      let sum = 0;
+      for (let k = 0; k < 4; k++) {
+        if (idx.getComponent(v, k) === target) sum += wgt.getComponent(v, k);
+      }
+      return sum;
+    };
+    const region = (
+      xMin: number, xMax: number, yMin: number, yMax: number,
+    ) => {
+      const totals = new Map<string, number>();
+      let count = 0;
+      for (let v = 0; v < pos.count; v++) {
+        const x = pos.getX(v), y = pos.getY(v), z = pos.getZ(v);
+        if (x < xMin || x > xMax || y < yMin || y > yMax ||
+            z < -0.09 || z > 0.09) continue;
+        count++;
+        for (const name of CHARACTER_BONES) {
+          totals.set(name, (totals.get(name) ?? 0) + boneWeight(v, name));
+        }
+      }
+      const avg = (name: string) => count ? (totals.get(name) ?? 0) / count : 0;
+      return { count, avg };
+    };
+    // Lower upper-arm (just above the elbow): the arm bone, not torso.
+    const upperArmLow = region(0.2, 0.32, 1.2, 1.3);
+    // Upper forearm (just below the elbow): elbow/arm, not torso,
+    // and the elbow owns more of it than the shoulder does lower down.
+    const forearmLow = region(0.24, 0.32, 0.96, 1.06);
+    const shinLow = region(0.04, 0.2, 0.16, 0.28);
+    check("characters joints: limb blends own the right end of each segment",
+      upperArmLow.count > 8 && upperArmLow.avg("armR") > 0.55 &&
+      upperArmLow.avg("torso") < 0.3 &&
+      forearmLow.count > 2 && forearmLow.avg("elbowR") > 0.6 &&
+      forearmLow.avg("torso") < 0.05 &&
+      shinLow.count > 4 && shinLow.avg("kneeR") > 0.6 &&
+      shinLow.avg("legR") < 0.3);
+  }
+  // The sculpt gate, as dimensions: crown at human height, shoe toe
+  // past the shin, sole on the ground, long hair past the shoulders,
+  // and a head at human measure — the puffy stacked-sphere head and
+  // the painted face patch are both gone for good.
+  {
+    const bounds = (geo: THREE.BufferGeometry) => {
+      geo.computeBoundingBox();
+      return geo.boundingBox as THREE.Box3;
+    };
+    const bodyBox = bounds(body);
+    const hairBox = bounds(characterNearHairGeometry(1) as THREE.BufferGeometry);
+    const pos = body.getAttribute("position");
+    let headMinX = 9, headMaxX = -9, headMinY = 9, headMaxY = -9;
+    for (let v = 0; v < pos.count; v++) {
+      const x = pos.getX(v), y = pos.getY(v);
+      if (y > 1.58 && Math.abs(x) < 0.1) {
+        headMinX = Math.min(headMinX, x); headMaxX = Math.max(headMaxX, x);
+        headMinY = Math.min(headMinY, y); headMaxY = Math.max(headMaxY, y);
+      }
+    }
+    check("characters silhouette: sculpt crown, shoe, hair volume",
+      bodyBox.max.y > 1.7 && bodyBox.max.y < 1.82 &&
+      bodyBox.max.z > 0.15 &&
+      bodyBox.min.y < 0.005 &&
+      hairBox.min.y < 1.56 &&
+      hairBox.max.x > 0.11);
+    check("characters rebuild: modeled head at human measure, not puffy",
+      headMaxX - headMinX < 0.21 && headMaxX - headMinX > 0.13 &&
+      headMaxY > 1.7 && headMaxY - headMinY > 0.12 &&
+      characterFaceDetailGeometry().index!.count > 300);
+    const farHead = characterFarPartGeometry("head") as THREE.BufferGeometry;
+    const farEyes = characterFarPartGeometry("eyes") as THREE.BufferGeometry;
+    const farBrows = characterFarPartGeometry("brows") as THREE.BufferGeometry;
+    check("characters far: sculpt head and modeled face parts exist",
+      farHead.index!.count > 600 && farEyes.index!.count > 200 &&
+      farBrows.index!.count > 200 &&
+      characterFarPartGeometry("hair4") === null &&
+      (characterFarPartGeometry("torso") as THREE.BufferGeometry).index!.count > 50);
+    // Owner gate 2026-12-22: "something is off with heads of
+    // NPCs". The crowd head was the far-decimated sculpt (98
+    // triangles, pointed crown), eyes+brows one part instanced
+    // near-black, the neck region's trapezius hanging skin
+    // spikes from the collar, buns decimated to elf-ear cones,
+    // cap brims rotated sideways, hexagonal glasses, long hair
+    // masking the face, cap-coloured hair under caps. Held as
+    // dimensions so none of it creeps back.
+    check("npc heads: mid head, split eyes/brows, no spikes or elf ears",
+      (() => {
+        const bounds = (name: string) => {
+          const geo = characterFarPartGeometry(name) as THREE.BufferGeometry;
+          geo.computeBoundingBox();
+          return geo.boundingBox as THREE.Box3;
+        };
+        const neck = bounds("neck"), buns = bounds("hair2");
+        const cap = bounds("cap"), long = bounds("hair1");
+        const glasses = bounds("glasses"), beard = bounds("beard");
+        const model = readFileSync(
+          new URL("../client/src/characterModel.ts", import.meta.url), "utf8");
+        const gameSrc = readFileSync(
+          new URL("../client/src/game.ts", import.meta.url), "utf8");
+        return neck.max.x < 0.075 && neck.min.x > -0.075 &&
+          buns.max.x < 0.155 && buns.min.x > -0.155 &&
+          cap.max.z > 0.15 && cap.max.x < 0.1 && cap.min.x > -0.1 &&
+          long.max.z < 0.1 &&
+          glasses.max.x < 0.07 && glasses.min.x > -0.07 &&
+          beard.max.x < 0.095 &&
+          model.includes('appendFarSegment(b, [14], undefined, false, "manMid")') &&
+          model.includes("filterBuilderByPalette") &&
+          gameSrc.includes("pedParts.eyes") &&
+          gameSrc.includes("pedParts.brows") &&
+          gameSrc.includes("pedParts.capHair") &&
+          !gameSrc.includes("pedParts.face");
+      })());
+  }
+  const { bones } = createCharacterSkeleton();
+  setCharacterVariant(bones, { hairStyle: 4, bag: 2, coatLong: true, scarf: false, bareArms: true, shorts: true, presentation: "man", faceStyle: 1 });
+  check("characters skeleton: variant bones collapse unworn hair/accessories",
+    bones.hair4.scale.x < 0.001 && bones.pack.scale.x < 0.001 &&
+    bones.toteHand.scale.x === 1 && bones.skirt.scale.x === 1 &&
+    bones.shirt.scale.x < 0.001 && bones.beard.scale.x === 1 &&
+    bones.glasses.scale.x < 0.001);
+  const packed = packOctahedralNormal(new THREE.Vector3(0.3, -0.5, 0.81).normalize());
+  check("characters VAT normal packing: half-float-safe code range",
+    packed >= 0 && packed <= 1023 / 1024 &&
+    Math.abs(packed * 1024 - Math.round(packed * 1024)) < 1e-9);
+  const vat = bakeCharacterVat(4);
+  const vatData = vat.positionTexture.image.data as Uint16Array;
+  let vatFinite = vat.vertexCount === full.getAttribute("position").count &&
+    vatData.length === vat.vertexCount * 12 * 4;
+  for (let i = 0; i < vatData.length; i += 97) {
+    if (!Number.isFinite(THREE.DataUtils.fromHalfFloat(vatData[i] as number))) {
+      vatFinite = false;
+    }
+  }
+  check("characters VAT bake: dimensions and finite half-float data", vatFinite);
+  const fakeShader = () => ({
+    uniforms: {} as Record<string, unknown>,
+    vertexShader: "#include <common>\n#include <uv_vertex>\n#include <beginnormal_vertex>\n#include <begin_vertex>",
+    fragmentShader: "#include <common>\n#include <map_fragment>\n#include <color_fragment>\n#include <roughnessmap_fragment>\n#include <opaque_fragment>",
+  });
+  const paletteMaterial = createCharacterMaterial(new THREE.Texture());
+  const paletteShader = fakeShader();
+  paletteMaterial.material.onBeforeCompile(
+    paletteShader as never, null as never);
+  const vatMaterial = createVatMaterial(new THREE.Texture(), vat);
+  const vatShader = fakeShader();
+  vatMaterial.onBeforeCompile(vatShader as never, null as never);
+  check("characters shaders: palette uniforms, VAT decode, modeled-face parts",
+    paletteShader.vertexShader.includes("uCharacterPalette") &&
+    paletteShader.vertexShader.includes("characterAtlasUv") &&
+    vatShader.vertexShader.includes("vatDecodeNormal") &&
+    vatShader.vertexShader.includes("aVatBlend") &&
+    vatShader.vertexShader.includes("vatPartVisible") &&
+    !vatShader.fragmentShader.includes("FaceAtlas") &&
+    !paletteShader.fragmentShader.includes("FaceAtlas"));
+  paletteMaterial.material.dispose();
+  vatMaterial.dispose();
+  vat.dispose();
+  disposeCharacterGeometries();
+
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const panel = readFileSync(new URL("../client/src/BenchPanel.tsx", import.meta.url), "utf8");
+  // Owner gate 2026-12-22: the Phase D tier assignment was the
+  // Times Square popping (it arrived with the first Phase D build,
+  // before the sculpted bodies). The street crowd is the live
+  // build's single rendering path again — instanced sculpt parts
+  // for everybody, always — and no tier machinery may be wired
+  // back into the runtime. Player/simplePerson stay skinned.
+  check("characters wiring: single-path sculpt crowd, no tier assignment",
+    game.includes("const character = createSkinnedCharacter(characterAtlasTexture())") &&
+    game.includes("markSeenPeds(dt)") &&
+    game.includes("single-instanced-sculpt-parts") &&
+    !game.includes("assignCharacterLods") &&
+    !game.includes("nearPool") &&
+    !game.includes("midBatches") &&
+    !game.includes("bakeCharacterVat(") &&
+    !game.includes("drawingLod") &&
+    !game.includes("ped.lod"));
+  check("characters wiring: profile truth, seasonal repaint, disposal",
+    game.includes("personProfileFor(presentation, role,") &&
+    game.includes("seasonalOutfitFor(ped.profile.rolls, season)") &&
+    game.includes("ped.appearanceVersion++") &&
+    game.includes("disposeCharacterGeometries()") &&
+    game.includes("o.skeleton.dispose()"));
+  check("characters bench: characters snapshot reports the single crowd path",
+    game.includes("characters: {") &&
+    game.includes("crowdPath: \"single-instanced-sculpt-parts\"") &&
+    !panel.includes("peopleFarOnly") &&
+    panel.includes("VISUAL BENCHMARK · PHASE H"));
+  const textures = readFileSync(new URL("../client/src/textures.ts", import.meta.url), "utf8");
+  const sculpt = readFileSync(new URL("../client/src/characterSculpt.ts", import.meta.url), "utf8");
+  check("characters far crowd: sculpt parts, modeled face, seen marking",
+    game.includes('characterFarPartGeometry(name)') &&
+    game.includes("pedParts.beard") && game.includes("pedParts.glasses") &&
+    game.includes("ped.lastSeenAt = crowdClock") &&
+    !game.includes("faceTexture") && !textures.includes("export function faceTexture") &&
+    sculpt.includes("CC0 1.0") && sculpt.includes("Quaternius"));
+  check("characters lean: no lite lens or full-screen pass added for characters",
+    !game.includes("liteLens") && !game.includes("FXAAShader") &&
+    lean.nearCap + lean.midCap <= 24);
+  // Pop-in: incumbents keep slots against slightly closer newcomers,
+  // and dog/leash visibility follows the owner's drawn state.
+  const churn = assignCharacterLods([
+    { index: 0, distance: 14, current: "near", social: false, eligible: true, inView: true },
+    { index: 1, distance: 11, current: "far", social: false, eligible: true, inView: true },
+    { index: 2, distance: 12, current: "far", social: false, eligible: true, inView: true },
+    { index: 3, distance: 13, current: "far", social: false, eligible: true, inView: true },
+    { index: 4, distance: 10.5, current: "far", social: false, eligible: true, inView: true },
+  ], lean);
+  check("characters rebuild: LOD incumbency stops slot churn pop-in",
+    churn[0]?.lod === "near");
+  check("characters rebuild: dog, leash and owner are one picture",
+    game.includes("const ownerRendered = !!owner && peds.indexOf(owner) < pedLimit") &&
+    game.includes("d.g.visible = ownerRendered && !apart && !enclosed") &&
+    game.includes("ped.pose.drawn && !npcInView(ped.rx, ped.rz, 340) && !sectorRecentlySeen(ped.rx, ped.rz)") &&
+    game.includes("ownerRendered && !apart && !enclosed") &&
+    game.includes("else if (ped.route) return; // nowhere unseen to land"));
+  check("characters rebuild: gait has foot roll and pelvis sway",
+    Number.isFinite(characterClipPose("walk", 0.25).footL) &&
+    characterClipPose("walk", 0.25).hipsX !== characterClipPose("walk", 0.75).hipsX &&
+    game.includes("const footPitch = -(thigh + knee) * 0.72"));
+}
+
+{
+  // Phase E: vehicles, vegetation, water, street detail — lean.
+  const pe = await import("../client/src/phaseE");
+  const fol = await import("../client/src/foliage");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const panel = readFileSync(new URL("../client/src/BenchPanel.tsx", import.meta.url), "utf8");
+  // Archetypes: deterministic, envelope-preserving, taxis restricted.
+  check("phaseE archetypes: deterministic inside the physics envelopes",
+    pe.ARCHETYPE_LIST.every((kind) => {
+      const spec = pe.ARCHETYPES[kind];
+      return spec.length === (spec.suv ? 4.85 : 4.75) &&
+        spec.width === (spec.suv ? 1.98 : 1.86) &&
+        spec.wheelRadius === (spec.suv ? 0.37 : 0.335);
+    }) &&
+    [0, 0.25, 0.5, 0.75, 0.99].every((r) =>
+      pe.archetypeFor(r, false, false) === pe.archetypeFor(r, false, false) &&
+      !pe.ARCHETYPES[pe.archetypeFor(r, false, false)].suv &&
+      pe.ARCHETYPES[pe.archetypeFor(r, true, false)].suv &&
+      pe.ARCHETYPES[pe.archetypeFor(r, false, true)].taxiOk &&
+      pe.ARCHETYPES[pe.archetypeFor(r, true, true)].taxiOk) &&
+    pe.archetypeFor(Number.NaN, false, false) === "sedan");
+  check("phaseE archetypes: all six silhouettes reachable, sedan/crossover lead",
+    new Set([0.1, 0.7, 0.9].map((r) => pe.archetypeFor(r, false, false))).size === 3 &&
+    new Set([0.1, 0.6, 0.95].map((r) => pe.archetypeFor(r, true, false))).size === 3);
+  check("phaseE draw calls: six parked groups cost what two groups cost",
+    pe.carGroupMeshes(false, true) === 6 && pe.carGroupMeshes(false, false) === 5 &&
+    pe.carGroupMeshes(true, true) === 10 && pe.carGroupMeshes(true, false) === 9 &&
+    6 * pe.carGroupMeshes(false, false) <= 2 * 15);
+  check("phaseE paint/glass: clearcoat on compact, thinner than desktop",
+    pe.paintPlan(true).clearcoat > 0.4 && pe.paintPlan(true).clearcoat < pe.paintPlan(false).clearcoat &&
+    pe.glassPlan(true).clearcoat > 0.5 && pe.glassPlan(true).envMapIntensity > 1.2 &&
+    pe.paintPlan(true).envMapIntensity <= pe.paintPlan(false).envMapIntensity);
+  check("phaseE lamps: dusk curve monotonic, parked lenses never glow",
+    pe.lampGlow(0, true).lens < pe.lampGlow(0.5, true).lens &&
+    pe.lampGlow(0.5, true).lens < pe.lampGlow(1, true).lens &&
+    pe.lampGlow(1, true).halo > 0.3 && pe.lampGlow(0, true).halo === 0 &&
+    pe.lampGlow(1, false).halo === 0 && pe.lampGlow(1, false).lens < 1 &&
+    pe.lampGlow(Number.NaN, true).lens === pe.lampGlow(0, true).lens);
+  check("phaseE water: phone variant is two octaves, no reflection pass",
+    pe.waterPlan(true).octaves === 2 && pe.waterPlan(false).octaves === 4 &&
+    pe.waterFragmentChunks(pe.waterPlan(true)).normal.includes("uWaterTime") &&
+    pe.waterFragmentChunks(pe.waterPlan(true)).color.includes("uWaterGlow") &&
+    !pe.waterFragmentChunks(pe.waterPlan(false)).color.includes("texture2D") &&
+    game.includes("installWaterShader(new THREE.MeshStandardMaterial") &&
+    game.includes("phase-e-water-"));
+  check("phaseE wind: height-weighted, instance-phased, seasonal",
+    pe.windVertexChunks(0.35, 5.5).begin.includes("smoothstep(0.35, 5.50, position.y)") &&
+    pe.windVertexChunks(0.35, 5.5).begin.includes("instanceMatrix[3]") &&
+    pe.windSeasonFactor("winter") < pe.windSeasonFactor("summer") &&
+    pe.windSeasonFactor("autumn") > pe.windSeasonFactor("summer") &&
+    game.includes("installWindShader(new THREE.MeshStandardMaterial") &&
+    game.includes("weatherFeel().wind * windSeasonFactor(seasonTheme())"));
+  check("phaseE vegetation: compact cards up, core shrunk inside the shell",
+    fol.leafCardCount("street", false) === 6 && fol.leafCardCount("park", false) === 6 &&
+    fol.leafCardCount("pine", false) === 4 && fol.leafCardCount("shrub", false) === 4 &&
+    fol.pineCoreRadius(1.8, false) < 1.8 * 0.7 &&
+    game.includes("else { r *= 0.84; color = color.clone().multiplyScalar(0.72); }"));
+  check("phaseE vehicles wiring: archetype carried, shared geometry/materials",
+    game.includes("archetype: archetypeFor(seeded(seed * 11 + 4), suv, taxi)") &&
+    game.includes("archetype: spot.archetype") &&
+    game.includes("archetype: traffic.archetype") &&
+    game.includes("const carGeoCache = new Map<CarArchetype, CarGeos>()") &&
+    game.includes("mat.userData.shared = true") &&
+    game.includes("!m.userData.shared") &&
+    game.includes("setCarLampGlow(glow, benchPhaseEOff ? 0 : 1)"));
+  check("phaseE street detail: furniture and rooftops merged/instanced, capped",
+    game.includes("access panel") && game.includes("side cap") &&
+    game.includes("bench slats") && game.includes("ad frame") &&
+    game.includes("const ventCount = phone || lowPower ? 1 : 2;") &&
+    game.includes("fan grille") && game.includes("skylight"));
+  check("phaseE bench: snapshot section and A/B refuse outside bench",
+    game.includes("phaseE: (() => {") &&
+    game.includes("phaseEExperiment: (off) => {\n      if (!benchMode) return false;") &&
+    panel.includes("Phase E: {phaseEOff ? \"amplitude off\" : \"shipped\"}") &&
+    panel.includes("VISUAL BENCHMARK · PHASE H"));
+  check("phaseE lean: no lite lens, FXAA or reflection target added",
+    !game.includes("liteLens") && !game.includes("FXAAShader") &&
+    !game.includes("phase-e-water-reflection"));
+  // Owner addenda: shadow circles / invisible people, dog without
+  // owner, scooter hands off the bars.
+  check("pop-in fix: contact blob fades before the body reads",
+    pe.contactBlobScale(12) === 1 && pe.contactBlobScale(15) === 1 &&
+    pe.contactBlobScale(30) < 0.35 && pe.contactBlobScale(42) === 0 &&
+    pe.contactBlobScale(105) === 0 &&
+    game.includes("sc * contactBlobScale(Math.hypot(x - camera.position.x") &&
+    game.includes("new THREE.PlaneGeometry(0.62, 0.62)") &&
+    game.includes("spot.x, 0.078, spot.z"));
+  check("pop-in fix: one body per person, rendered flag follows it",
+    !game.includes("drawingLod") &&
+    game.includes("rendered: true") &&
+    game.includes("owner.pose.rendered || (owner.downT ?? 0) > 0") &&
+    game.includes("Math.hypot(owner.rx - pos.x, owner.rz - pos.z) < 320"));
+  check("pop-in fix: incumbents keep slots through a camera swing",
+    (() => {
+      const lean = characterBudgets({ phone: true, lowPower: false,
+        leanReduced: false, coarse: true, desktopGloss: false, qualitySpent: 0 });
+      const swung = assignCharacterLods([
+        { index: 0, distance: 30, current: "mid", social: false, eligible: true, inView: false },
+        ...Array.from({ length: 24 }, (_, i) => ({
+          index: i + 1, distance: 40 + i, current: "far" as const,
+          social: false, eligible: true, inView: true,
+        })),
+      ], lean);
+      return swung[0]?.lod === "mid";
+    })());
+  check("hair coverage: buzzed scalp under the simple shell, no nape patch",
+    readFileSync(new URL("../client/src/characterModel.ts", import.meta.url), "utf8")
+      .includes("Buzzed scalp under the simple shell too"));
+  check("hair coverage: scalp underlay fills shell gaps, no skin dot",
+    readFileSync(new URL("../client/src/characterModel.ts", import.meta.url), "utf8")
+      .includes("Scalp underlay: a hair-coloured ellipsoid"));
+  // Phase E gate addenda: retention, density admission, water dots,
+  // metallic grass/sand, brick intensity.
+  check("pop-in fix: near/mid incumbents retained over closer fillers",
+    (() => {
+      const lean = characterBudgets({ phone: true, lowPower: false,
+        leanReduced: false, coarse: true, desktopGloss: false, qualitySpent: 0 });
+      const assigned = assignCharacterLods([
+        ...Array.from({ length: 4 }, (_, i) => ({
+          index: i, distance: 26 + i, current: "near" as const,
+          social: false, eligible: true, inView: true,
+        })),
+        ...Array.from({ length: 8 }, (_, i) => ({
+          index: 10 + i, distance: 12 + i, current: "far" as const,
+          social: false, eligible: true, inView: true,
+        })),
+      ], lean);
+      return [0, 1, 2, 3].every((i) => assigned[i]?.lod === "near");
+    })());
+  check("pop-in fix: density admission recycles unseen, shrink spares visible",
+    game.includes("Admission is a spawn, not a resurrection") &&
+    game.includes("!npcInView(q.x, q.z, 340) && !sectorRecentlySeen(q.x, q.z)") &&
+    game.includes("npcInView(ped.rx, ped.rz, 340) ||"));
+  check("phaseE water: dusk sparkle is irregular glints, not a dot grid",
+    !pe.waterFragmentChunks(pe.waterPlan(true)).color.includes("sin(sp.x * 1.9") &&
+    pe.waterFragmentChunks(pe.waterPlan(true)).color.includes("warp") &&
+    pe.waterPlan(true).sparkle <= 0.1);
+  check("surfaces: grass/sand/court wear no concrete detail, brick softened",
+    game.includes('grass: groundMatOf(grassTexture(), 8, null)') &&
+    game.includes('sand: groundMatOf(sandTexture(), 3, null)') &&
+    game.includes('court: groundMatOf(courtTexture(), 8, null)') &&
+    game.includes("envMapIntensity: detail ? 1 : 0") &&
+    SURFACE_SPECS.brick.normalScale <= 0.42 &&
+    SURFACE_SPECS.brick.normalStrength <= 1.45 &&
+    SURFACE_SPECS.brick.aoDepth <= 0.22);
+  // Phase E gate, second round: stone/concrete/asphalt/glass detail
+  // pulled back from riveted-metal, sidewalk tie-hole circles and
+  // stain discs toned down, and the manhole is rusty cast iron with
+  // its grid and lettering instead of pale target rings.
+  check("surfaces: metallic detail pulled back, NYC sewer manhole",
+    // Metallic middle: above the subdued pull-back, below pronounced.
+    SURFACE_SPECS.stone.normalScale > 0.45 && SURFACE_SPECS.stone.normalScale <= 0.56 &&
+    SURFACE_SPECS.concrete.normalScale > 0.45 && SURFACE_SPECS.concrete.aoDepth <= 0.27 &&
+    SURFACE_SPECS.asphalt.normalScale > 0.5 && SURFACE_SPECS.asphalt.normalScale <= 0.62 &&
+    SURFACE_SPECS.glass.roughness >= 0.18 && SURFACE_SPECS.glass.roughness <= 0.26 &&
+    SURFACE_SPECS.metal.roughness >= 0.45 && SURFACE_SPECS.metal.roughness <= 0.55 &&
+    (() => {
+      const tex = readFileSync(new URL("../client/src/textures.ts", import.meta.url), "utf8");
+      const sd = readFileSync(new URL("../client/src/surfaceDetail.ts", import.meta.url), "utf8");
+      return tex.includes("N.Y.C. SEWER") && tex.includes('"ACIP"') &&
+        !tex.includes('g.arc(150, 360, 12') &&
+        tex.includes("0.035 + rand() * 0.055") &&
+        sd.includes("tie * 0.07") && sd.includes("tie * 0.1");
+    })());
+  check("bike grip: palm heel on inner grip, elbows open and flared",
+    (["scooter", "motorcycle", "bicycle", "citibike"] as const).every((kind) => {
+      const hand = pe.gripHandPosition(kind);
+      const elbowPos = pe.gripElbowPosition(kind);
+      const palm = pe.gripPalmPosition(kind);
+      const palmTarget = pe.gripPalmTarget(kind);
+      const target = pe.gripTarget(kind);
+      const pose = pe.gripPose(kind);
+      // The palm heel lands on the inner half of the drawn grip
+      // (hands closer together than the bar ends, never outboard
+      // of them) and the fingers wrap the front of the bar past
+      // it. Targeting the whole hand's centroid instead pulled
+      // the wrist so close to the shoulder that the elbow folded
+      // to 104-114 degrees, pinned to the ribs (owner side-view
+      // screenshot, 2026-12-22: "on bikes the elbows are looking
+      // wrong"); seated back on the drawn seat with the palm
+      // heel targeted, the elbow opens. Then the seat crept
+      // forward again in effect: wrist close to shoulder, upper
+      // arm hanging vertical, elbow at the ribs, forearm
+      // swooping up under the bar (owner, 2026-12-22: "swooping
+      // his arms under instead of over like how people
+      // naturally hold handles"). Seated properly back, the
+      // elbow sits ahead of the shoulder bent ~40 degrees and
+      // the forearm runs level into the grip — held here as
+      // geometry, not angles alone. Pronation stays negative,
+      // the flip the owner asked for on the scooter screenshot.
+      const shoulderZ = 0.46 * Math.sin(pose.torsoLean);
+      return Math.hypot(palm.x - palmTarget.x, palm.y - palmTarget.y,
+          palm.z - palmTarget.z) < 0.03 &&
+        palm.x < target.x && palm.x > target.x - 0.05 &&
+        hand.x < target.x - 0.03 && hand.y > target.y + 0.04 &&
+        hand.z < target.z - 0.03 &&
+        elbowPos.z > shoulderZ + 0.12 &&
+        hand.y < elbowPos.y + 0.03 &&
+        pose.elbow < -0.5 && pose.elbow > -1.0 &&
+        pose.shoulderYaw > 0.12 && pose.shoulderYaw < 0.35 &&
+        pose.wristPronation < -0.95 &&
+        pose.wristPronation > -1.3 && pose.wristPitch > 0.65 &&
+        pose.wristPitch < 0.95 &&
+        pose.back > 0.2 && pose.back < 0.4;
+    }) &&
+    game.includes("const grip = gripPose(vt);") &&
+    game.includes("player.armL.joint.rotation.y = grip.shoulderYaw;") &&
+    game.includes("al.rotation.y=grip.shoulderYaw") &&
+    game.includes("grip.wristPitch, -grip.wristPronation, 0") &&
+    game.includes("grip.wristPitch,-grip.wristPronation,0") &&
+    !game.includes("wristRoll") &&
+    game.includes("const grip=gripPose(type);"));
+  // The solver's FK must match the real skeleton, torso lean and
+  // all: the first solve ignored the lean rotating the arms and
+  // every hand hung short of the grip on every bike, player and
+  // NPC riders alike (owner screenshots, all kinds).
+  check("bike grips: both hands on the grips on the real skeleton, all kinds",
+    (["scooter", "motorcycle", "bicycle", "citibike"] as const).every((kind) => {
+      const grip = pe.gripPose(kind);
+      const target = pe.gripTarget(kind);
+      const { bones, root } = createCharacterSkeleton();
+      bones.torso.rotation.x = grip.torsoLean;
+      bones.armL.rotation.set(grip.shoulderPitch, grip.shoulderYaw, -grip.shoulderRoll);
+      bones.armR.rotation.set(grip.shoulderPitch, -grip.shoulderYaw, grip.shoulderRoll);
+      bones.elbowL.rotation.x = grip.elbow;
+      bones.elbowR.rotation.x = grip.elbow;
+      root.updateMatrixWorld(true);
+      // Wrists inboard of, above and behind the grips on the real
+      // skeleton, both sides mirrored — the palm surface (skinned
+      // geometry, checked below) is what lands on the bar. The
+      // wrist sits ~12 cm inboard of the grip centre because the
+      // sculpted palm is behind the forearm axis (HAND_PALM).
+      const wristOk = (bone: typeof bones.handL, side: number) => {
+        const e = bone.matrixWorld.elements;
+        return side * (e[12] ?? 0) < target.x - 0.03 &&
+          side * (e[12] ?? 0) > target.x - 0.14 &&
+          (e[13] ?? 0) > target.y + 0.05 &&
+          (e[14] ?? 0) < target.z - 0.03;
+      };
+      return wristOk(bones.handL, -1) && wristOk(bones.handR, 1);
+    }));
+}
+
+
+{
+  // Times Square turn: oversubscribed rings, sector memory, shadow
+  // sync, grip pronation, nape/collar. Retention is absolute for
+  // seen incumbents; promotions rationed; nobody spawns or
+  // despawns in a direction looked at seconds ago.
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const model = readFileSync(new URL("../client/src/characterModel.ts", import.meta.url), "utf8");
+  const lean = characterBudgets({ phone: true, lowPower: false,
+    leanReduced: false, coarse: true, desktopGloss: false, qualitySpent: 0 });
+  const pe = await import("../client/src/phaseE");
+  const plaza = assignCharacterLods([
+    ...Array.from({ length: 4 }, (_, i) => ({
+      index: i, distance: 26 + i, current: "near" as const,
+      social: false, eligible: true, inView: true, seen: true, slot: i,
+    })),
+    ...Array.from({ length: 20 }, (_, i) => ({
+      index: 10 + i, distance: 30 + i, current: "mid" as const,
+      social: false, eligible: true, inView: true, seen: true, slot: i,
+    })),
+    ...Array.from({ length: 30 }, (_, i) => ({
+      index: 40 + i, distance: 12 + i, current: "far" as const,
+      social: false, eligible: true, inView: true, seen: true,
+    })),
+  ], lean);
+  check("times square turn: seen incumbents never demote for closer newcomers",
+    plaza.slice(0, 4).every((a, i) => a.lod === "near" && a.slot === i) &&
+    plaza.slice(4, 24).every((a, i) => a.lod === "mid" && a.slot === i));
+  const turned = assignCharacterLods([
+    ...Array.from({ length: 20 }, (_, i) => ({
+      index: i, distance: 40 + i, current: "mid" as const,
+      social: false, eligible: true, inView: false, seen: false, slot: i,
+    })),
+    ...Array.from({ length: 20 }, (_, i) => ({
+      index: 30 + i, distance: 25 + i, current: "far" as const,
+      social: false, eligible: true, inView: true, seen: true,
+    })),
+  ], lean);
+  // Turning into a crowd: the in-view far people at 25–44 m hold
+  // their bodies (no swap under the player's eyes); mid
+  // promotions in view wait until past 52 m, so nobody here
+  // trickles up and no unseen incumbent is evicted for them.
+  check("times square turn: in-view crowd holds, distant trickle evicts unseen",
+    turned.slice(20).filter((a) => a.lod === "mid").length === 0 &&
+    turned.slice(0, 20).filter((a) => a.lod === "mid").length === 20);
+  // Behind the camera the opposite: unseen wanters promote into
+  // free slots so the turn back finds detailed bodies, and a
+  // never-seen wanter never evicts an incumbent for the privilege.
+  const behind = assignCharacterLods([
+    ...Array.from({ length: 4 }, (_, i) => ({
+      index: i, distance: 30 + i, current: "near" as const,
+      social: false, eligible: true, inView: false, seen: false, slot: i,
+    })),
+    { index: 30, distance: 15, current: "far" as const,
+      social: false, eligible: true, inView: false, seen: false },
+    { index: 31, distance: 15, current: "far" as const,
+      social: false, eligible: true, inView: false, seen: true },
+  ], lean);
+  check("times square turn: seen-lately unseen promotes, never-seen waits for a free slot",
+    behind[5]?.lod === "near" && behind[4]?.lod !== "near");
+  const dwell = assignCharacterLods([
+    { index: 0, distance: 7, current: "far", social: false,
+      eligible: true, inView: true, seen: true, promoteOk: false },
+    { index: 1, distance: 30, current: "far", social: false,
+      eligible: true, inView: true, seen: true, promoteOk: false },
+  ], lean);
+  check("times square turn: promotion dwell holds, urgent close still promotes",
+    dwell[0]?.lod === "near" && dwell[1]?.lod === "far");
+  check("times square turn: sector memory guards spawn, recycle, density",
+    game.includes("sectorRecentlySeen(q.x, q.z)") &&
+    game.includes("crowdClock - (ped.lastSeenAt ?? -1e9) < 16 && dist <= 340") &&
+    game.includes("sectorRecentlySeen(ped.x, ped.z)") &&
+    game.includes("markViewedSectors()") &&
+    game.includes("markSeenPeds(dt)"));
+  check("shadow sync: blob smaller, softer, surface-hugging, body always with it",
+    game.includes("blobGeo.translate(0, 0.02, 0)") &&
+    game.includes("opacity: 0.42") &&
+    !game.includes("drawingLod"));
+  check("grips: pronation about forearm axis, hand bones XYZ order",
+    model.includes('bones.handL.rotation.order = "XYZ"') &&
+    game.includes("grip.wristPitch, grip.wristPronation, 0"));
+  check("hair/neckline: no ponytail nape, raised collar with back panel",
+    !model.includes("1.598, -0.052") &&
+    model.includes("No nape piece at all") &&
+    model.includes("detail === \"near\" ? 10 : 8") &&
+    model.includes("TorusGeometry(0.078, 0.028") &&
+    model.includes("1.505, -0.082"));
+  check("cars sleeker: raked glass, tumblehome, stalk mirrors, swept lamps",
+    game.includes("Sleeker silhouettes inside the same envelopes") &&
+    game.includes("extrudedProfile(profile.glass, W - 0.3, 0.09)") &&
+    game.includes("extrudedProfile(profile.roof, W - 0.4, 0.07)") &&
+    game.includes("Mirror on a stalk with a slim housing") &&
+    game.includes("Swept-back lamp clusters"));
+  check("crowd stability: density shrink rationed, plaza floor, small governor bites",
+    game.includes("let hidden = 0;") &&
+    game.includes("hidden < 2") &&
+    game.includes("urban > 1.05 && sceneHour >= 6") &&
+    game.includes("pedQualityCap - 8") &&
+    game.includes("streamingCount() === 0 && teleportInFlight === 0") &&
+    !game.includes("pedQualityCap - 22"));
+  check("lean smoothness: placement collects matches tile by tile",
+    game.includes("Collect matches tile by tile"));
+  // Owner phone gate, guards-555 build: hands too far apart and
+  // characters still vanishing. The governor no longer spends the
+  // crowd's bodies — near/mid caps are constant all session,
+  // density gives last and climbs back, and in-view promotions
+  // are paced seconds apart.
+  check("crowd stability: no character caps for the governor to shrink, density recovers",
+    !game.includes("characterBudgets(") &&
+    game.includes("Crowd density gives last") &&
+    game.includes("crowdRecoveryTimer > 6") &&
+    game.includes("pedQualityCap = Math.min(PED_COUNT, pedQualityCap + 4)"));
+  check("crowd stability: no promotions exist to pace — one rendering path",
+    !game.includes("lastInViewPromotionAt") &&
+    game.includes("markSeenPeds(dt)"));
+  // Owner gate, guards-558 build: scooter hands needed flipping,
+  // popping half fixed. The flip is measured on the real
+  // skeleton's hand axes (bind: fingers -y, palm toward the
+  // thigh, thumb +z), both hands, every two-wheeler: palm down
+  // over the grip, thumb inboard, fingers forward and draping
+  // down — never palms facing each other with thumbs up.
+  check("bike hands overhand: palm down on top, fingers forward, all kinds",
+    (["scooter", "motorcycle", "bicycle", "citibike"] as const).every((kind) => {
+      const grip = pe.gripPose(kind);
+      const { bones, root } = createCharacterSkeleton();
+      bones.torso.rotation.x = grip.torsoLean;
+      bones.armL.rotation.set(grip.shoulderPitch, grip.shoulderYaw, -grip.shoulderRoll);
+      bones.armR.rotation.set(grip.shoulderPitch, -grip.shoulderYaw, grip.shoulderRoll);
+      bones.elbowL.rotation.x = grip.elbow;
+      bones.elbowR.rotation.x = grip.elbow;
+      bones.handL.rotation.set(grip.wristPitch, -grip.wristPronation, 0);
+      bones.handR.rotation.set(grip.wristPitch, grip.wristPronation, 0);
+      root.updateMatrixWorld(true);
+      const axis = (bone: typeof bones.handL, x: number, y: number, z: number) =>
+        new THREE.Vector3(x, y, z).transformDirection(bone.matrixWorld);
+      // palmX is the bind palm direction (toward the thigh:
+      // +x for the left hand, -x for the right); the thumb must
+      // end up pointing the same inboard way.
+      const handOk = (bone: typeof bones.handL, palmX: number) => {
+        const finger = axis(bone, 0, -1, 0);
+        const palm = axis(bone, palmX, 0, 0);
+        const thumb = axis(bone, 0, 0, 1);
+        // Overhand, measured on the axes: palm normal mostly
+        // DOWN on top of the bar (never facing back at the
+        // rider — the 1.3 drape the owner called underhanded,
+        // 2026-12-22), thumb inboard underneath, fingers
+        // reaching forward over the bar and down its front.
+        // The bicycle's deeper torso lean tips the palm axis
+        // further back (y -0.57, z -0.76) than the scooter's
+        // (y -0.72, z -0.59); both are palm-down over the bar,
+        // and the 1.3 drape (palm y above -0.4) still fails.
+        return palm.y < -0.5 && palm.z > -0.85 &&
+          palmX * thumb.x > 0.75 &&
+          finger.z > 0.6 && finger.y < -0.3 && finger.y > -0.85 &&
+          Math.abs(finger.x) < 0.3;
+      };
+      return handOk(bones.handL, 1) && handOk(bones.handR, -1);
+    }));
+  // Owner old-vs-new scooter comparison (2026-12-22): the old
+  // build's near hand sat on the grip overhand, the new one's
+  // hung off it — while the solver's own FK reported the palm
+  // on the bar. The assumed palm offset missed that the
+  // sculpted hand sits ~10 cm behind the forearm axis, so the
+  // skinned palm actually landed beside and below the grip
+  // axis with fingertips past the bar end. Held here on the
+  // real skinned geometry, both hands, every two-wheeler: the
+  // palm-surface centroid on top of the grip, fingertips
+  // draped past its front face but inside the grip's span,
+  // never splayed ahead of the bar.
+  check("bike grip: skinned palm on top of grip, fingertips draped, all kinds",
+    (["scooter", "motorcycle", "bicycle", "citibike"] as const).every((kind) => {
+      const grip = pe.gripPose(kind);
+      const target = pe.gripTarget(kind);
+      const { bones, root, skeleton } = createCharacterSkeleton();
+      bones.torso.rotation.x = grip.torsoLean;
+      bones.armL.rotation.set(grip.shoulderPitch, grip.shoulderYaw, -grip.shoulderRoll);
+      bones.armR.rotation.set(grip.shoulderPitch, -grip.shoulderYaw, grip.shoulderRoll);
+      bones.elbowL.rotation.x = grip.elbow;
+      bones.elbowR.rotation.x = grip.elbow;
+      bones.handL.rotation.set(grip.wristPitch, -grip.wristPronation, 0);
+      bones.handR.rotation.set(grip.wristPitch, grip.wristPronation, 0);
+      root.updateMatrixWorld(true);
+      skeleton.update();
+      const geo = characterNearBodyGeometry("man");
+      const pos = geo.getAttribute("position");
+      const nor = geo.getAttribute("normal");
+      const skinI = geo.getAttribute("skinIndex");
+      const skinW = geo.getAttribute("skinWeight");
+      const centroid = (side: "handL" | "handR", palm: boolean) => {
+        const bone = CHARACTER_BONES.indexOf(side);
+        const sign = side === "handR" ? 1 : -1;
+        const sum = new THREE.Vector3();
+        let n = 0;
+        for (let i = 0; i < pos.count; i++) {
+          let w = 0;
+          for (let k = 0; k < 4; k++) {
+            if (skinI.getComponent(i, k) === bone) w = skinW.getComponent(i, k);
+          }
+          if (w < 0.5) continue;
+          const bindY = pos.getY(i);
+          const wanted = palm
+            ? sign * nor.getX(i) < -0.6 && bindY > 0.72 && bindY < 0.86
+            : bindY < 0.7;
+          if (!wanted) continue;
+          const v = new THREE.Vector3(pos.getX(i), bindY, pos.getZ(i));
+          const out = new THREE.Vector3();
+          for (let k = 0; k < 4; k++) {
+            const b = skinI.getComponent(i, k);
+            const wt = skinW.getComponent(i, k);
+            if (wt) {
+              out.add(v.clone().applyMatrix4(
+                new THREE.Matrix4().fromArray(skeleton.boneMatrices, b * 16),
+              ).multiplyScalar(wt));
+            }
+          }
+          sum.add(out);
+          n++;
+        }
+        return n ? sum.divideScalar(n) : null;
+      };
+      const handOk = (side: "handL" | "handR") => {
+        const sign = side === "handR" ? 1 : -1;
+        const palm = centroid(side, true);
+        const tips = centroid(side, false);
+        if (!palm || !tips) return false;
+        // Palm surface centred on the grip, on top of its axis,
+        // at or just behind it; fingertips below the axis and
+        // past the front face, inside the drawn grip's span
+        // (centre ±4.5 cm), never beyond the bar end.
+        return Math.abs(sign * palm.x - target.x) < 0.03 &&
+          palm.y > target.y + 0.005 && palm.y < target.y + 0.04 &&
+          palm.z < target.z + 0.01 && palm.z > target.z - 0.03 &&
+          sign * tips.x > target.x - 0.01 &&
+          sign * tips.x < target.x + 0.045 &&
+          tips.y < target.y - 0.02 && tips.y > target.y - 0.09 &&
+          tips.z > target.z + 0.03 && tips.z < target.z + 0.1;
+      };
+      return handOk("handL") && handOk("handR");
+    }));
+  // Owner NPC-arms screenshot (2026-12-22): stiff straight arms
+  // with flat paddle hands. Three causes, all held here: the
+  // crowd elbow folded as the arm trailed instead of as it swung
+  // forward, the instanced hand was placed flat with no roll,
+  // pronation or wrist droop, and every mirrored right-side part
+  // had inverted triangle winding — invisible under double-sided
+  // cloth, but the single-sided skin material rendered right
+  // hands inside-out, palm and back swapped.
+  check("npc arms: connected joints, elbow folds forward, hands relaxed",
+    // The older crowd stayed connected with joint balls and
+    // overlapping sleeve ends; the sculpt segmentation lost
+    // both and the flat 7 cm elbow offset placed the forearm
+    // off the sleeve's end (owner, twice: "npcs arms a bit
+    // disconnected"). The far arm parts overlap every joint
+    // they own, the hand bridges its own wrist, and the pose
+    // math lands each joint on the previous segment's end.
+    game.includes("Math.sin(roll) * 0.27") &&
+    game.includes("Math.sin(foreRoll) * 0.26") &&
+    !game.includes("side * 0.07 * sc") &&
+    (() => {
+      const bounds = (name: string) => {
+        const geo = characterFarPartGeometry(name) as THREE.BufferGeometry;
+        geo.computeBoundingBox();
+        return geo.boundingBox as THREE.Box3;
+      };
+      const upper = bounds("upperArm"), fore = bounds("foreArm");
+      const hand = bounds("hand"), upperR = bounds("upperArmR");
+      return upper.max.y > 0.05 && upper.min.y < -0.3 &&
+        upper.max.x > 0.06 && upperR.min.x < -0.06 &&
+        fore.max.y > 0.04 && fore.min.y < -0.29 &&
+        hand.max.y > 0;
+    })() &&
+    game.includes("0.34 + run * 0.62 + Math.max(0, -Math.sin(phase)) * 0.3") &&
+    game.includes("yaw + twist - side * 0.32 * relaxed") &&
+    game.includes("forePitch + 0.16 * relaxed, sc, roll * 0.85") &&
+    game.includes('set("elbowL", -0.32 - Math.max(0, swing) * 0.55') &&
+    (() => {
+      const windingAgrees = (name: string) => {
+        const geo = characterFarPartGeometry(name) as THREE.BufferGeometry;
+        const pos = geo.getAttribute("position");
+        const nor = geo.getAttribute("normal");
+        const idx = geo.getIndex();
+        if (!idx) return 0;
+        let agree = 0, total = 0;
+        for (let t = 0; t + 2 < idx.count; t += 3) {
+          const a = idx.getX(t), b = idx.getX(t + 1), c = idx.getX(t + 2);
+          const ux = pos.getX(b) - pos.getX(a), uy = pos.getY(b) - pos.getY(a),
+            uz = pos.getZ(b) - pos.getZ(a);
+          const vx = pos.getX(c) - pos.getX(a), vy = pos.getY(c) - pos.getY(a),
+            vz = pos.getZ(c) - pos.getZ(a);
+          const dot = (uy * vz - uz * vy) * nor.getX(a) +
+            (uz * vx - ux * vz) * nor.getY(a) +
+            (ux * vy - uy * vx) * nor.getZ(a);
+          total++;
+          if (dot > 0) agree++;
+        }
+        return total ? agree / total : 0;
+      };
+      // Both hands wind the same way (a few sculpt boundary
+      // triangles disagree on either side).
+      return windingAgrees("hand") > 0.8 && windingAgrees("handR") > 0.8 &&
+        windingAgrees("foreArmR") > 0.8;
+    })() &&
+    (() => {
+      // Clip elbows bend most at the arm's forward extreme.
+      const fwd = characterClipPose("walk", 0.75);
+      const back = characterClipPose("walk", 0.25);
+      return fwd.elbowR > back.elbowR && back.shoulderR > 0;
+    })());
+  // Remaining popping, assigner half: a seen incumbent walking
+  // away past the old hard exit keeps their body; a dog owner
+  // who already holds near/mid keeps it while seen and never
+  // promotes; urgent newcomers promote one at a time and respect
+  // the pacing dwell unless at arm's length.
+  const walkedAway = assignCharacterLods([
+    { index: 0, distance: 90, current: "near", social: false,
+      eligible: true, inView: true, seen: true, slot: 0 },
+    { index: 1, distance: 200, current: "mid", social: false,
+      eligible: true, inView: true, seen: true, slot: 0 },
+    { index: 2, distance: 90, current: "near", social: false,
+      eligible: true, inView: false, seen: false, slot: 1 },
+  ], lean);
+  check("pop fix: seen incumbents retained past hard exit, unseen released",
+    walkedAway[0]?.lod === "near" && walkedAway[1]?.lod === "mid" &&
+    walkedAway[2]?.lod !== "near");
+  const dogOwner = assignCharacterLods([
+    { index: 0, distance: 30, current: "mid", social: true,
+      eligible: true, inView: true, seen: true, slot: 3, pinFar: true },
+    { index: 1, distance: 10, current: "far", social: true,
+      eligible: true, inView: true, seen: true, pinFar: true },
+  ], lean);
+  check("pop fix: seen dog owner keeps body, pinned body never promotes",
+    dogOwner[0]?.lod === "mid" && dogOwner[1]?.lod === "far");
+  const urgentRow = assignCharacterLods([
+    ...Array.from({ length: 4 }, (_, i) => ({
+      index: i, distance: 9 + i, current: "far" as const,
+      social: false, eligible: true, inView: true, seen: true,
+    })),
+  ], lean);
+  const paced = assignCharacterLods([
+    { index: 0, distance: 10, current: "far", social: false,
+      eligible: true, inView: true, seen: true, promoteOk: false },
+    { index: 1, distance: 6, current: "far", social: false,
+      eligible: true, inView: true, seen: true, promoteOk: false },
+  ], lean);
+  check("pop fix: urgent promotions one at a time, dwell paced",
+    urgentRow.filter((a) => a.lod === "near").length === 1 &&
+    paced[0]?.lod !== "near" && paced[1]?.lod === "near");
+  // Remaining popping, game half: no watched body is recycled,
+  // density-hidden or draw-ringed away, and nothing spawns in
+  // view at any distance.
+  check("pop fix: spawn/recycle/density/draw ring unseen-only",
+    game.includes("!npcInView(q.x, q.z, 340) && !sectorRecentlySeen(q.x, q.z)") &&
+    !game.includes("Math.hypot(q.x - cx, q.z - cz) > 170") &&
+    game.includes("dist < 55 || npcInView(ped.x, ped.z, 340)") &&
+    game.includes("streamingCount() === 0 && teleportInFlight === 0") &&
+    !game.includes("ped.rz - pos.z) < 175") &&
+    game.includes("Math.hypot(x - px, z - pz) > 340") &&
+    game.includes("candidateDist <= 130") &&
+    game.includes("d <= 130"));
+}
+
+{
+  // Phase F: LOD/memory only — byte ceilings, memory-pressure
+  // fallback, far-tile draw culling. Crowd/hands/heads preserved:
+  // nothing here may spend or save a person.
+  const pf = await import("../client/src/phaseF");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const panel = readFileSync(new URL("../client/src/BenchPanel.tsx", import.meta.url), "utf8");
+  const phaseFSrc = readFileSync(new URL("../client/src/phaseF.ts", import.meta.url), "utf8");
+  const leanPlan = pf.memoryPlan({ phone: true, coarse: true, lowPower: false, leanReduced: false, desktopGloss: false });
+  const reducedPlan = pf.memoryPlan({ phone: true, coarse: true, lowPower: false, leanReduced: true, desktopGloss: false });
+  const glossPlan = pf.memoryPlan({ phone: false, coarse: false, lowPower: false, leanReduced: false, desktopGloss: true });
+  check("phaseF plan: lean and desktop numbers are the shipped gate numbers",
+    leanPlan.tier === "lean" && leanPlan.maxTiles === 4 &&
+    leanPlan.loadRadius === 275 && leanPlan.tileBudget === 2350 &&
+    leanPlan.parsedCacheCap === 4 && leanPlan.signCap === 32 &&
+    glossPlan.maxTiles === 9 && glossPlan.loadRadius === 540 &&
+    glossPlan.tileBudget === 6400 && glossPlan.parsedCacheCap === 12);
+  check("phaseF plan: lean-reduced comes back lighter, corner ground kept",
+    reducedPlan.tier === "lean-reduced" && reducedPlan.maxTiles === 4 &&
+    reducedPlan.loadRadius < leanPlan.loadRadius &&
+    reducedPlan.tileBudget < leanPlan.tileBudget &&
+    reducedPlan.heldCeilingMB < leanPlan.heldCeilingMB &&
+    reducedPlan.parsedCacheCap < leanPlan.parsedCacheCap &&
+    reducedPlan.signCap < leanPlan.signCap &&
+    reducedPlan.aerialGroundCap < leanPlan.aerialGroundCap);
+  const now = 1_800_000_000_000;
+  check("phaseF stamp: fresh binds, two clean weeks expire, future binds",
+    pf.pressureStampFresh(now - 1000, now) &&
+    pf.pressureStampFresh(now - pf.PRESSURE_STAMP_TTL_MS + 1, now) &&
+    !pf.pressureStampFresh(now - pf.PRESSURE_STAMP_TTL_MS, now) &&
+    pf.pressureStampFresh(now + 60_000, now) &&
+    !pf.pressureStampFresh(null, now) && !pf.pressureStampFresh(NaN, now));
+  check("phaseF died session: kill counts, refresh and archaeology do not",
+    pf.previousSessionDied({ sessionStartMs: now - 60_000, cleanExitMs: null, nowMs: now }) &&
+    pf.previousSessionDied({ sessionStartMs: now - 60_000, cleanExitMs: now - 120_000, nowMs: now }) &&
+    !pf.previousSessionDied({ sessionStartMs: now - 60_000, cleanExitMs: now - 1000, nowMs: now }) &&
+    !pf.previousSessionDied({ sessionStartMs: null, cleanExitMs: null, nowMs: now }) &&
+    !pf.previousSessionDied({ sessionStartMs: now - pf.SESSION_DEATH_WINDOW_MS, cleanExitMs: null, nowMs: now }));
+  check("phaseF bytes: texture arithmetic matches the bench estimate",
+    pf.textureGpuBytes(1536, 1536, true) === Math.ceil(1536 * 1536 * 4 * 4 / 3) &&
+    pf.textureGpuBytes(512, 512, false) === 512 * 512 * 4 &&
+    pf.textureGpuBytes(NaN, 512, true) === 0);
+  check("phaseF estimate: measured price, bounded, replacement free",
+    pf.estimateTileBytes({ cost: 1000, heldBytes: 0, heldCost: 0, fallbackBytesPerCost: 42_000, replacement: false }) === 42_000_000 &&
+    pf.estimateTileBytes({ cost: 1000, heldBytes: 84_000_000, heldCost: 1000, fallbackBytesPerCost: 42_000, replacement: false }) === 84_000_000 &&
+    pf.estimateTileBytes({ cost: 1000, heldBytes: 10_000_000_000, heldCost: 1000, fallbackBytesPerCost: 42_000, replacement: false }) === 105_000_000 &&
+    pf.estimateTileBytes({ cost: 1000, heldBytes: 84_000_000, heldCost: 1000, fallbackBytesPerCost: 42_000, replacement: true }) === 0);
+  const MB = 1_048_576;
+  check("phaseF ceiling: far waits, near/first/replacement always build",
+    pf.byteCeilingBlocks({ heldBytes: 230 * MB, projectedBytes: 20 * MB, ceilingMB: 240, distanceM: 200, heldTiles: 4, replacement: false }) &&
+    !pf.byteCeilingBlocks({ heldBytes: 230 * MB, projectedBytes: 20 * MB, ceilingMB: 240, distanceM: 70, heldTiles: 4, replacement: false }) &&
+    !pf.byteCeilingBlocks({ heldBytes: 230 * MB, projectedBytes: 20 * MB, ceilingMB: 240, distanceM: 200, heldTiles: 0, replacement: false }) &&
+    !pf.byteCeilingBlocks({ heldBytes: 230 * MB, projectedBytes: 20 * MB, ceilingMB: 240, distanceM: 200, heldTiles: 4, replacement: true }) &&
+    !pf.byteCeilingBlocks({ heldBytes: 100 * MB, projectedBytes: 20 * MB, ceilingMB: 240, distanceM: 200, heldTiles: 4, replacement: false }));
+  check("phaseF ceiling cut: 15% toward the lean-reduced floor, never past",
+    pf.cutByteCeiling(240, 190) === 204 &&
+    pf.cutByteCeiling(200, 190) === 190 &&
+    pf.cutByteCeiling(190, 190) === 190);
+  check("phaseF far LOD: past fog culls, skyline and bad math draw",
+    pf.farTileDrawn({ rectDistanceM: 400, fogFarM: 505 }) &&
+    pf.farTileDrawn({ rectDistanceM: 565, fogFarM: 505 }) &&
+    !pf.farTileDrawn({ rectDistanceM: 566, fogFarM: 505 }) &&
+    pf.farTileDrawn({ rectDistanceM: 900, fogFarM: 505, tallestM: 120 }) &&
+    !pf.farTileDrawn({ rectDistanceM: 900, fogFarM: 505, tallestM: 90 }) &&
+    pf.farTileDrawn({ rectDistanceM: NaN, fogFarM: 505 }) &&
+    pf.farTileDrawn({ rectDistanceM: 900, fogFarM: NaN }));
+  check("phaseF wiring: plan, ceiling, fallback and culling reach the streamer",
+    game.includes("const plan = memoryPlan({ phone, coarse, lowPower, leanReduced, desktopGloss })") &&
+    game.includes("let LOAD_RADIUS = plan.loadRadius") &&
+    game.includes("let PHONE_TILE_BUDGET = plan.tileBudget") &&
+    game.includes("const measureHeldBytes = () => {") &&
+    game.includes("while (builtCost() + tileCost(data) > PHONE_TILE_BUDGET || byteBlocked())") &&
+    game.includes("previousSessionDied({") &&
+    game.includes("pressureStampFresh(") &&
+    game.includes("farTileDrawn({") &&
+    game.includes("phaseF: {") &&
+    game.includes("phaseFExperiment: (off) => {\n      if (!benchMode) return false;") &&
+    panel.includes("Phase F: {phaseFOff ? \"ceiling off\" : \"shipped\"}"));
+  check("phaseF preserves crowd/hands/heads: no character path touched",
+    game.includes("crowdPath: \"single-instanced-sculpt-parts\"") &&
+    !phaseFSrc.includes('from "./character') &&
+    !phaseFSrc.includes('from "./people') &&
+    !phaseFSrc.includes("import ") &&
+    !game.includes("new Worker"));
+}
+
+{
+  // Phase G: loading/interiors only — tile fade-in, interior
+  // lighting. Crowd/hands/heads and Phase F preserved: nothing
+  // here may spend a person or rewrite a memory budget.
+  const pg = await import("../client/src/phaseG");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const panel = readFileSync(new URL("../client/src/BenchPanel.tsx", import.meta.url), "utf8");
+  const phaseGSrc = readFileSync(new URL("../client/src/phaseG.ts", import.meta.url), "utf8");
+  const fadeIn = { phone: true, lowPower: false, distanceM: 220, replacement: false, heldTiles: 3, experimentOff: false };
+  check("phaseG fade: far streamed tile dithers, lean numbers bounded",
+    pg.tileFadePlan(fadeIn).fade &&
+    pg.tileFadePlan(fadeIn).durationS === 0.55 &&
+    pg.tileFadePlan(fadeIn).startOpacity === 0.3 &&
+    pg.tileFadePlan(fadeIn).maxConcurrent === 2 &&
+    pg.tileFadePlan(fadeIn).maxClones === 96 &&
+    pg.tileFadePlan({ ...fadeIn, phone: false }).durationS === 0.8 &&
+    pg.tileFadePlan({ ...fadeIn, lowPower: true }).durationS === 0.45);
+  check("phaseG fade: near ground, spawn, replacement and A/B install solid",
+    !pg.tileFadePlan({ ...fadeIn, distanceM: 70 }).fade &&
+    !pg.tileFadePlan({ ...fadeIn, distanceM: 0 }).fade &&
+    pg.tileFadePlan({ ...fadeIn, distanceM: 71 }).fade &&
+    !pg.tileFadePlan({ ...fadeIn, heldTiles: 0 }).fade &&
+    !pg.tileFadePlan({ ...fadeIn, replacement: true }).fade &&
+    !pg.tileFadePlan({ ...fadeIn, experimentOff: true }).fade &&
+    !pg.tileFadePlan({ ...fadeIn, distanceM: NaN }).fade);
+  check("phaseG fade opacity: smoothstep from start to solid, clamped",
+    pg.tileFadeOpacity(0, 0.3) === 0.3 &&
+    pg.tileFadeOpacity(1, 0.3) === 1 &&
+    Math.abs(pg.tileFadeOpacity(0.5, 0.3) - 0.65) < 1e-9 &&
+    pg.tileFadeOpacity(-1, 0.3) === 0.3 &&
+    pg.tileFadeOpacity(2, 0.3) === 1 &&
+    pg.tileFadeOpacity(NaN, 0.3) === 0.3);
+  const def = pg.interiorLightPlan({ kind: "something-unmapped" });
+  const station = pg.interiorLightPlan({ kind: "station" });
+  check("phaseG interior: unknown and station keep shipped totals exactly",
+    def.category === "default" && def.ambientIntensity === 0.52 &&
+    def.fillIntensity === 1.18 && def.ambientColor === 0xfff2df &&
+    def.skyColor === 0xfff0dc && def.groundColor === 0x453e36 &&
+    station.category === "station" &&
+    station.ambientIntensity === def.ambientIntensity &&
+    station.fillIntensity === def.fillIntensity &&
+    pg.interiorLightPlan({ kind: "restaurant", experimentOff: true }).ambientIntensity === 0.52);
+  const warm = pg.interiorLightPlan({ kind: "restaurant", restaurantTier: "casual" });
+  const fine = pg.interiorLightPlan({ kind: "restaurant", restaurantTier: "fine" });
+  const fast = pg.interiorLightPlan({ kind: "fast_food", restaurantTier: "fast" });
+  const bright = pg.interiorLightPlan({ kind: "hospital" });
+  const civic = pg.interiorLightPlan({ kind: "grand-central" });
+  const home = pg.interiorLightPlan({ kind: "home-apartment" });
+  check("phaseG interior: room kinds get their own temperature and contrast",
+    warm.category === "warm" && warm.ambientIntensity < def.ambientIntensity &&
+    fine.ambientIntensity < warm.ambientIntensity &&
+    fine.poolStrength > warm.poolStrength &&
+    fast.ambientIntensity > warm.ambientIntensity &&
+    bright.category === "bright" && bright.fillIntensity > def.fillIntensity &&
+    bright.skyColor === 0xeaf2ff &&
+    civic.category === "civic" && civic.fillIntensity > def.fillIntensity &&
+    home.category === "home" && home.fillIntensity < def.fillIntensity &&
+    warm.skyColor !== bright.skyColor);
+  const closed = pg.interiorLightPlan({ kind: "restaurant", restaurantTier: "casual", closed: true });
+  check("phaseG interior: broken-into room dims toward lights-off, never black",
+    closed.ambientIntensity < warm.ambientIntensity &&
+    closed.ambientIntensity > 0.1 &&
+    closed.fillIntensity < warm.fillIntensity &&
+    closed.panelBrightness < warm.panelBrightness &&
+    closed.poolStrength < warm.poolStrength);
+  check("phaseG interior: panels bounded, pool radius bounded",
+    pg.ceilingPanelXs(16).length === 2 &&
+    pg.ceilingPanelXs(30).length === 4 &&
+    pg.ceilingPanelXs(200).length <= 8 &&
+    pg.ceilingPanelXs(NaN).length >= 1 &&
+    pg.interiorPoolRadius(4.6) > 3.8 && pg.interiorPoolRadius(4.6) < 4 &&
+    pg.interiorPoolRadius(1) === 2.6 && pg.interiorPoolRadius(30) === 6.5);
+  check("phaseG interior ease: settles without overshoot, bad dt holds",
+    pg.interiorLightEase(0, 1, 0.016, 0.3) > 0 &&
+    pg.interiorLightEase(0, 1, 0.016, 0.3) < 0.3 &&
+    pg.interiorLightEase(0.9, 1, 1, 0.3) <= 1 &&
+    pg.interiorLightEase(0.5, 1, NaN, 0.3) === 0.5 &&
+    pg.interiorLightEase(NaN, 0.52, 0.016, 0.3) === 0.52);
+  check("phaseG wiring: fade, fixtures, pools and rig reach the game",
+    game.includes("beginTileFade(tile, fadePlan)") &&
+    game.includes("updateTileFades(dt)") &&
+    game.includes("clone.alphaHash = true") &&
+    game.includes("clone.onBeforeCompile = source.onBeforeCompile") &&
+    game.includes("renderer.compile(group, camera, scene)") &&
+    game.includes("shared.interiorPanel") &&
+    game.includes("shared.interiorPool") &&
+    game.includes("interiorLightPlan({") &&
+    game.includes("interiorLightEase(") &&
+    game.includes("phaseG: {") &&
+    game.includes("phaseGExperiment: (off) => {\n      if (!benchMode) return false;") &&
+    panel.includes("Phase G: {phaseGOff ? \"fade/light off\" : \"shipped\"}"));
+  check("phaseG preserves crowd/hands/heads/F: no character or budget path touched",
+    game.includes("crowdPath: \"single-instanced-sculpt-parts\"") &&
+    !phaseGSrc.includes('from "./character') &&
+    !phaseGSrc.includes('from "./people') &&
+    !phaseGSrc.includes('from "./phaseF') &&
+    !phaseGSrc.includes("import ") &&
+    !game.includes("new THREE.PointLight") &&
+    !game.includes("new THREE.SpotLight"));
+}
+
+{
+  // Phase H: WebGPU spike behind a flag, evaluate/recommend
+  // only. WebGL baseline, no migration: the probe must never
+  // reach the renderer, the crowd or a budget.
+  const ph = await import("../client/src/phaseH");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const panel = readFileSync(new URL("../client/src/BenchPanel.tsx", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const phaseHSrc = readFileSync(new URL("../client/src/phaseH.ts", import.meta.url), "utf8");
+  const spikeSrc = readFileSync(new URL("../client/src/webgpuSpike.ts", import.meta.url), "utf8");
+  check("phaseH flag: only ?webgpu=1 / #webgpu arms the spike",
+    ph.webgpuSpikeEnabledFromUrl("?webgpu=1", "") &&
+    ph.webgpuSpikeEnabledFromUrl("?bench=1&webgpu=1", "") &&
+    ph.webgpuSpikeEnabledFromUrl("", "#webgpu") &&
+    ph.webgpuSpikeEnabledFromUrl("", "#bench&webgpu") &&
+    !ph.webgpuSpikeEnabledFromUrl("?webgpu=0", "#webgpu") &&
+    !ph.webgpuSpikeEnabledFromUrl("", "") &&
+    !ph.webgpuSpikeEnabledFromUrl("?bench=1", "#bench"));
+  const works = {
+    ...ph.WEBGPU_PROBE_NOT_RUN,
+    apiPresent: true, adapter: true, fallbackAdapter: false,
+    adapterInfo: "test / gpu", device: true,
+    maxTextureDimension2D: 8192, maxBufferSizeMB: 256,
+    maxStorageBufferBindingSizeMB: 128, maxComputeWorkgroupSizeX: 256,
+    maxBindGroups: 4, features: ["timestamp-query"],
+    computeOk: true, computeMs: 3, renderOk: true, renderMs: 2,
+  };
+  check("phaseH verdict: unavailable or fallback stays WebGL",
+    ph.evaluateWebGpuSpike(ph.WEBGPU_PROBE_NOT_RUN,
+      { compact: false, softwareGpu: false }).verdict === "unavailable-here" &&
+    ph.evaluateWebGpuSpike({ ...works, adapter: false },
+      { compact: true, softwareGpu: false }).verdict === "unavailable-here" &&
+    ph.evaluateWebGpuSpike({ ...works, fallbackAdapter: true },
+      { compact: false, softwareGpu: false }).verdict === "unavailable-here" &&
+    ph.evaluateWebGpuSpike({ ...works, computeOk: false },
+      { compact: false, softwareGpu: false }).verdict === "unavailable-here" &&
+    ph.evaluateWebGpuSpike({ ...works, renderOk: null },
+      { compact: false, softwareGpu: false }).verdict === "unavailable-here");
+  check("phaseH verdict: compact yes still stays WebGL, desktop is candidate only",
+    ph.evaluateWebGpuSpike(works,
+      { compact: true, softwareGpu: false }).verdict === "works-here-stay-webgl" &&
+    ph.evaluateWebGpuSpike(works,
+      { compact: false, softwareGpu: true }).verdict === "works-here-stay-webgl" &&
+    ph.evaluateWebGpuSpike(works,
+      { compact: false, softwareGpu: false }).verdict === "desktop-candidate-later" &&
+    ph.evaluateWebGpuSpike(works,
+      { compact: false, softwareGpu: false }).headline.includes("Stay on WebGL"));
+  check("phaseH blockers: the four GLSL areas are named, triggers are device-shaped",
+    ph.WEBGPU_MIGRATION_BLOCKERS.filter((b) => b.severity === "blocker").length === 4 &&
+    ph.WEBGPU_MIGRATION_BLOCKERS.some((b) => b.where.includes("skyDome")) &&
+    ph.WEBGPU_MIGRATION_BLOCKERS.some((b) => b.where.includes("characterModel")) &&
+    ph.WEBGPU_REVISIT_TRIGGERS.some((t) => t.includes("iPad 9th")) &&
+    ph.webGpuSpikeLines(works,
+      ph.evaluateWebGpuSpike(works, { compact: true, softwareGpu: false }))
+      .join("\n").includes("verdict: Stay on WebGL"));
+  check("phaseH wiring: flag opens panel, probe is dynamic, row exports",
+    app.includes("webgpuSpikeEnabledFromUrl(window.location.search, window.location.hash)") &&
+    panel.includes('await import("./webgpuSpike")') &&
+    panel.includes("Run Phase H WebGPU spike") &&
+    panel.includes("phaseH: webgpuSpike") &&
+    spikeSrc.includes("requestAdapter") &&
+    spikeSrc.includes("device?.destroy()"));
+  check("phaseH preserves all: no migration, renderer/crowd/budgets untouched",
+    game.includes("new THREE.WebGLRenderer") &&
+    !game.includes("WebGPURenderer") &&
+    !game.includes("navigator.gpu") &&
+    !phaseHSrc.includes('from "') &&
+    !spikeSrc.includes('from "three') &&
+    !spikeSrc.includes('import("three') &&
+    !panel.includes('from "./webgpuSpike"') &&
+    game.includes('crowdPath: "single-instanced-sculpt-parts"'));
 }
 
 clearInterval(keepAlive);

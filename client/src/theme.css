@@ -31,13 +31,17 @@
 }
 
 :root {
-  color-scheme: light dark;
-  --bg: #f2f2f7;
-  --surface: #ffffff;
-  --text: #1c1c1e;
-  --dim: #6b7280;
-  --border: #e5e7eb;
-  --accent: #0f766e;
+  /* The game is a night city on every screen. A light page background
+     is what iOS Safari sampled for its toolbars and what showed as
+     the white block under the title and gameplay on the live site
+     and the Home Screen app (2026-12-22). */
+  color-scheme: dark;
+  --bg: #0b0e1a;
+  --surface: #10142b;
+  --text: #eef1ff;
+  --dim: #aab4d4;
+  --border: rgb(255 255 255 / 0.12);
+  --accent: #ff2e88;
   --on-accent: #ffffff;
   --radius: 12px;
   --space-surface: var(--surface);
@@ -45,18 +49,47 @@
   --space-muted: var(--dim);
   --space-border: var(--border);
   --space-accent: var(--accent);
+  /* How far the bottom controls lift for the home indicator. Where
+     a host already reserves its tab bar as --bottom-padding (and
+     reports it as the bottom inset too), the shell ends above that
+     bar — lifting again would float the thumbs. On the direct site
+     and the Home Screen there is no host bar, so the full inset
+     lifts them. */
+  --rw-bottom-lift: max(0px, calc(env(safe-area-inset-bottom, 0px) - var(--bottom-padding, 0px)));
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0f0f0f;
-    --surface: #1a1a1a;
-    --text: #f0f0f0;
-    --dim: #9ca3af;
-    --border: #2d2d2d;
-    --accent: #2dd4bf;
-    --on-accent: #042f2e;
-  }
+/* The shell fills the dynamic viewport exactly, in Safari, on the
+   Home Screen and in the pane alike. OneScreen's own height also
+   subtracts the top and bottom safe-area insets: right for a page
+   that starts below the notch, wrong here — with viewport-fit=cover
+   and a translucent status bar the game starts at the physical top,
+   so subtracting the top inset left a status-bar-sized white block
+   at the bottom that only a swipe or a rotation cleared, and the
+   root's bottom padding left another pale strip in Safari. Only the
+   host's own header and tab bar (the pane's chrome, absent on the
+   direct site) come off the height; the safe areas are handled
+   where they belong, as padding on the HUD, the title and the
+   guide sheet. The page itself never scrolls, so there is nothing
+   to swipe and dvh tracks Safari's toolbar as it comes and goes. */
+html, body {
+  background: #0b0e1a;
+  overscroll-behavior: none;
+}
+body { margin: 0; }
+[data-generated-space-root] {
+  overflow: hidden;
+  background: #0b0e1a;
+}
+.hatch-space-root[data-hatch-space-root] {
+  box-sizing: border-box;
+  height: 100dvh;
+  min-height: 100dvh;
+  padding-top: var(--header-height, 0px);
+  padding-bottom: var(--bottom-padding, 0px);
+  background: #0b0e1a;
+}
+[data-hatch-one-screen] {
+  height: calc(100dvh - var(--header-height, 0px) - var(--bottom-padding, 0px)) !important;
 }
 
 /* Phone tap targets: at least 32px tall. */
@@ -125,6 +158,55 @@
 }
 .hud-bottom-frame {
   padding-bottom: calc(var(--twsa-safe-area-inset-bottom, 0px) + 12px);
+}
+
+/* Bottom-anchored HUD keeps its exact learned offsets, lifted as one
+   stack by the home-indicator inset on the direct site / Home
+   Screen (--rw-bottom-lift is 0 in the pane, where the shell already
+   ends above the host bar). Every row moves together, so PAUSE,
+   PUNCH/KICK and the card above the thumbs keep their spacing. */
+.game-shell .bottom-3 { bottom: calc(12px + var(--rw-bottom-lift)); }
+.game-shell .bottom-5 { bottom: calc(20px + var(--rw-bottom-lift)); }
+.game-shell .bottom-\[100px\] { bottom: calc(100px + var(--rw-bottom-lift)); }
+.game-shell .bottom-\[116px\] { bottom: calc(116px + var(--rw-bottom-lift)); }
+.game-shell .bottom-\[168px\] { bottom: calc(168px + var(--rw-bottom-lift)); }
+
+/* The phone title-screen City Guide is a full-screen sheet, so its
+   own padding carries the safe areas: the close button and section
+   pills sit below the Dynamic Island instead of under it (the
+   rotate-to-escape bug, 2026-12-22), the last rows clear the home
+   indicator, and a landscape notch gets its side. The sticky header
+   stretches edge to edge over the status area, its background
+   covering it, with the title and close a real 16px below the
+   inset however deep the sheet is scrolled.
+
+   The sheet itself takes no top padding (2026-12-22): a sticky
+   header sticks below its scroll container's top padding, so the
+   padded sheet left a strip above the pinned header where scrolled
+   text showed through. The header carries the whole top inset as
+   its own padding instead and pins flush to the sheet's top edge,
+   square-cornered and opaque, so nothing bleeds above it; a soft
+   shadow under its border keeps the text emerging below it from
+   reading as bleed through it. Layout at rest is unchanged: the
+   header's top, height and the content below it sit exactly where
+   the padded sheet put them. */
+.guide-sheet {
+  padding:
+    0
+    calc(env(safe-area-inset-right, 0px) + 16px)
+    calc(env(safe-area-inset-bottom, 0px) + 16px)
+    calc(env(safe-area-inset-left, 0px) + 16px);
+}
+.guide-sheet .guide-sheet-header {
+  top: 0;
+  margin-top: 0;
+  margin-right: calc(-16px - env(safe-area-inset-right, 0px));
+  margin-left: calc(-16px - env(safe-area-inset-left, 0px));
+  padding-top: calc(env(safe-area-inset-top, 0px) + 16px);
+  padding-right: calc(env(safe-area-inset-right, 0px) + 16px);
+  padding-left: calc(env(safe-area-inset-left, 0px) + 16px);
+  border-radius: 0;
+  box-shadow: 0 12px 16px -12px rgb(0 0 0 / 0.55);
 }
 
 /* City Guide rows. The live feeds and the controls are long by

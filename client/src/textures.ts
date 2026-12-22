@@ -7,6 +7,10 @@
 // kind, height); this file only knows how each era looks.
 
 import * as THREE from "three";
+import {
+  SURFACE_SPECS, detailMapSize, detailTextureBytes,
+  normalMapData, ormMapData, type SurfaceKind,
+} from "./surfaceDetail";
 
 export type LightMode = "dusk" | "day";
 
@@ -275,69 +279,90 @@ export function massingTexture(): THREE.CanvasTexture {
   return massingTex;
 }
 
-/** The city a glossy surface reflects: sky above, a bright horizon band,
- * dark towers with lit windows around, street bounce below. Painted once
- * as a small equirect canvas and turned into a reflection environment by
- * the game; only glass, car paint and water sample it, so a budget phone
- * never pays for reflections on brick. */
-export function cityEnvironmentCanvas(): HTMLCanvasElement {
-  const [c, g] = canvas(512, 256);
-  const rand = rng(90210);
-  const sky = g.createLinearGradient(0, 0, 0, 256);
-  sky.addColorStop(0, "#4a6d9e");
-  sky.addColorStop(0.3, "#8fabca");
-  sky.addColorStop(0.46, "#d9e2ea");
-  sky.addColorStop(0.52, "#e8ddc8");
-  sky.addColorStop(0.58, "#5c564e");
-  sky.addColorStop(0.78, "#33302c");
-  sky.addColorStop(1, "#1e1c1a");
-  g.fillStyle = sky;
-  g.fillRect(0, 0, 512, 256);
-  // A sun worth glinting, and soft cloud light
-  const sun = g.createRadialGradient(150, 62, 2, 150, 62, 74);
-  sun.addColorStop(0, "rgba(255,250,235,1)");
-  sun.addColorStop(0.16, "rgba(255,238,200,0.85)");
-  sun.addColorStop(1, "rgba(255,238,200,0)");
-  g.fillStyle = sun;
-  g.fillRect(60, 0, 190, 150);
-  for (let i = 0; i < 42; i++) {
-    g.fillStyle = `rgba(244,248,252,${0.1 + rand() * 0.2})`;
-    g.beginPath();
-    g.ellipse(rand() * 512, 18 + rand() * 78, 22 + rand() * 58, 4 + rand() * 8, 0, 0, Math.PI * 2);
-    g.fill();
-  }
-  // Towers around the horizon, near ones dark, far ones hazed
-  for (const [tone, base, tall] of [["rgba(112,120,134,0.75)", 138, 58], ["rgba(52,56,66,0.95)", 146, 86]] as [string, number, number][]) {
-    let x = -8;
-    while (x < 520) {
-      const w = 12 + rand() * 34;
-      const h = 16 + rand() * rand() * tall;
-      g.fillStyle = tone;
-      g.fillRect(x, base - h, w, h + 26);
-      g.fillStyle = "rgba(255,220,170,0.55)";
-      for (let i = 0; i < w * h / 130; i++) {
-        if (rand() < 0.5) g.fillRect(x + 2 + rand() * (w - 4), base - h + 3 + rand() * h, 1.6, 2.4);
-      }
-      g.fillStyle = "rgba(190,210,232,0.4)";
-      for (let i = 0; i < w * h / 200; i++) g.fillRect(x + 2 + rand() * (w - 4), base - h + 3 + rand() * h, 1.6, 2.4);
-      x += w + 1 + rand() * 7;
-    }
-  }
-  // Street level: shop glow and lamp pools in the bounce
-  for (let i = 0; i < 90; i++) {
-    g.fillStyle = rand() < 0.6 ? `rgba(255,206,140,${0.14 + rand() * 0.3})` : `rgba(170,200,235,${0.1 + rand() * 0.2})`;
-    g.beginPath();
-    g.ellipse(rand() * 512, 140 + rand() * 26, 3 + rand() * 13, 2 + rand() * 4, 0, 0, Math.PI * 2);
-    g.fill();
-  }
-  return c;
-}
-
+/** The city a glossy surface reflects. Phase A rebuilds this PMREM
+ * from the current sky on atmosphere-bucket changes (skyDome.ts),
+ * in the same render target, so materials created after the first
+ * build pick it up from here and keep seeing the new sky. Only
+ * glass, car paint and water sample it on compact tiers, so a
+ * budget phone never pays for reflections on brick. */
 let cityEnv: THREE.Texture | null = null;
-/** The game builds the reflection environment once it has a renderer;
- * materials created after that pick it up from here. */
+/** The game registers the reflection environment once it has a
+ * renderer, and clears it on dispose. */
 export function setCityEnvironment(tex: THREE.Texture | null): void { cityEnv = tex; }
 export function cityEnvironment(): THREE.Texture | null { return cityEnv; }
+
+// ---------------------------------------------------------------------------
+// Phase B surface detail: one shared normal + packed AO/roughness/
+// metalness pair per material kind, generated once from the pure
+// fields in surfaceDetail.ts (256² desktop, 128² compact). The same
+// packed texture rides the aoMap, roughnessMap and metalnessMap
+// slots — three reads .r/.g/.b — so brick, stone, concrete, asphalt,
+// metal and glass finally answer light differently for two small
+// uploads per kind and repeat, shared by every tile. Repeats are
+// part of the cache key because a texture carries one transform;
+// the pair count is capped in surfaceDetail.ts and held by guards,
+// so a new repeat is a budget decision. Detail textures are never
+// disposed with a tile: pruneMaterialCaches frees albedo/emissive
+// only, and these outlive every neighborhood.
+
+export interface SurfaceDetailMaps {
+  normalMap: THREE.DataTexture;
+  ormMap: THREE.DataTexture;
+  normalScale: number;
+}
+
+const detailCache = new Map<string, SurfaceDetailMaps>();
+
+function detailDataTexture(data: Uint8Array, size: number, rx: number, ry: number) {
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = BUDGET_DEVICE ? 2 : COMPACT_DEVICE ? 4 : 8;
+  tex.repeat.set(rx, ry);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function surfaceDetailMaps(
+  kind: SurfaceKind, repeatX: number, repeatY: number,
+): SurfaceDetailMaps {
+  const key = `${kind}:${repeatX}x${repeatY}`;
+  const hit = detailCache.get(key);
+  if (hit) return hit;
+  const size = detailMapSize(COMPACT_DEVICE);
+  const maps: SurfaceDetailMaps = {
+    normalMap: detailDataTexture(normalMapData(kind, size), size, repeatX, repeatY),
+    ormMap: detailDataTexture(ormMapData(kind, size), size, repeatX, repeatY),
+    normalScale: SURFACE_SPECS[kind].normalScale,
+  };
+  detailCache.set(key, maps);
+  return maps;
+}
+
+/** Dress a standard material in a kind's detail maps. Roughness and
+ * metalness stay the caller's to set: the packed channels multiply
+ * them, so 1 means "as authored in surfaceDetail.ts". */
+export function withSurfaceDetail<T extends THREE.MeshStandardMaterial>(
+  mat: T, kind: SurfaceKind, repeatX: number, repeatY: number,
+  normalScale?: number,
+): T {
+  const maps = surfaceDetailMaps(kind, repeatX, repeatY);
+  mat.normalMap = maps.normalMap;
+  const scale = normalScale ?? maps.normalScale;
+  mat.normalScale.set(scale, scale);
+  mat.aoMap = maps.ormMap;
+  mat.roughnessMap = maps.ormMap;
+  mat.metalnessMap = maps.ormMap;
+  return mat;
+}
+
+/** Live detail-map GPU bytes and pair count, for the bench budget. */
+export function surfaceDetailStats(): { pairs: number; bytes: number } {
+  const per = detailTextureBytes(detailMapSize(COMPACT_DEVICE));
+  return { pairs: detailCache.size, bytes: detailCache.size * 2 * per };
+}
 
 // ---------------------------------------------------------------------------
 // Windows: the detail you actually stand in front of
@@ -473,10 +498,12 @@ export interface FacadeDef {
   floorH: number;
   base: string;
   masonry: boolean;
+  /** Wall material family: picks the Phase B detail maps and the
+   * lit-window emissive weight. */
+  wall: "brick" | "stone" | "concrete" | "glass" | "panel" | "siding";
 }
 
 interface Style extends FacadeDef {
-  wall: "brick" | "stone" | "concrete" | "glass" | "panel" | "siding";
   windows: "punched" | "curtain" | "ribbon" | "sparse";
   frame: string;
   glass: string;
@@ -526,11 +553,13 @@ function drawWall(g: CanvasRenderingContext2D, s: Style, w: number, h: number, p
   g.fillStyle = s.base;
   g.fillRect(0, 0, w, h);
   if (s.wall === "brick") {
-    g.fillStyle = shade(s.base, 0.78);
+    g.fillStyle = shade(s.base, 0.87);
     g.fillRect(0, 0, w, h);
     const course = Math.max(5, 0.082 * ppm);
     const brick = 0.225 * ppm;
-    const tones = [0.82, 0.92, 1, 1.08, 1.16, 0.72].map((f) => shade(s.base, f));
+    // Narrow tone spread: real brick varies, but the old 0.72–1.16
+    // checkerboard read louder than the windows (Phase E gate).
+    const tones = [0.9, 0.95, 1, 1.04, 1.08, 0.86].map((f) => shade(s.base, f));
     let row = 0;
     for (let y = 0; y < h; y += course, row++) {
       const off = row % 2 ? brick / 2 : 0;
@@ -805,24 +834,44 @@ export function facadeMaterial(id: string, mode: LightMode): THREE.MeshStandardM
   const s = STYLES.find((x) => x.id === id) ?? (STYLES[3] as Style);
   const [map, emissive] = facadeCanvases(s, mode);
   const facadeTex = toTexture(map);
-  const mat = new THREE.MeshStandardMaterial({
+  // Phase B detail: real normal + packed AO/roughness/metalness per
+  // wall family, shared citywide (surfaceDetail.ts). The repeats put
+  // the detail tile near two metres on a facade UV unit of bays and
+  // floors, so brick courses and stone joints land at their real
+  // scale. Roughness 1 reads the packed channel as authored; panel
+  // walls scale the metal channel down to painted metal, glass
+  // scales it to a dielectric glint and reflects the current sky
+  // harder after dark, when the fresnel edge is the whole look.
+  const detail: [SurfaceKind, number, number] =
+    s.wall === "brick" ? ["brick", 6, 6]
+    : s.wall === "stone" ? ["stone", 6, 6]
+    : s.wall === "glass" ? ["glass", 3, 3]
+    : s.wall === "panel" ? ["metal", 4, 4]
+    : ["concrete", 4, 4];
+  const mat = withSurfaceDetail(new THREE.MeshStandardMaterial({
     map: facadeTex,
-    // The painted wall is its own relief: recesses and mortar are the
-    // dark parts, lintels and sills the pale ones, so the same canvas as
-    // a bump map gives the sun something to model at no extra memory.
-    // Curtain glass stays smooth and reflects the city instead.
     ...(s.wall === "glass"
-      ? { envMap: cityEnvironment() ?? undefined, envMapIntensity: 0.85 }
-      : { bumpMap: facadeTex, bumpScale: 0.16 }),
+      ? {
+          envMap: cityEnvironment() ?? undefined,
+          envMapIntensity: mode === "dusk" ? 0.65 : 0.5,
+        }
+      : {}),
     vertexColors: true,
-    roughness: s.wall === "glass" ? 0.18 : s.wall === "panel" ? 0.72 : 0.94,
-    metalness: s.wall === "glass" ? 0.12 : 0,
+    roughness: 1,
+    metalness: s.wall === "glass" ? 0.04 : s.wall === "panel" ? 0.16 : 0,
+    aoMapIntensity: s.wall === "glass" ? 0.35 : s.wall === "brick" ? 0.62 : 0.6,
     side: THREE.DoubleSide,
     shadowSide: THREE.BackSide,
     ...(emissive
-      ? { emissive: new THREE.Color(0xffffff), emissiveMap: toTexture(emissive), emissiveIntensity: 0.88 }
+      ? {
+          emissive: new THREE.Color(0xffffff),
+          emissiveMap: toTexture(emissive),
+          // Curtain glass throws its lit floors harder than punched
+          // masonry windows; per-pane variation is painted in.
+          emissiveIntensity: s.wall === "glass" ? 1.02 : 0.88,
+        }
       : {}),
-  });
+  }), detail[0], detail[1], detail[2]);
   facadeCache.set(key, mat);
   return mat;
 }
@@ -1207,20 +1256,24 @@ export function storefrontMaterial(id: string, mode: LightMode): THREE.MeshStand
   const s = SHOPS.find((x) => x.id === id) ?? (SHOPS[0] as ShopDef);
   const [map, emissive] = storefrontCanvases(s, mode);
   const shopTex = toTexture(map);
-  const mat = new THREE.MeshStandardMaterial({
+  // Glass detail at a whisper: streaked roughness so the shopfront
+  // catches the sky unevenly, relief kept low enough that piers and
+  // fascia do not ripple. The reflection strengthens at dusk, when
+  // the lit interior and the street compete in the same pane.
+  const mat = withSurfaceDetail(new THREE.MeshStandardMaterial({
     map: shopTex,
-    bumpMap: shopTex,
-    bumpScale: 0.1,
     envMap: cityEnvironment() ?? undefined,
-    envMapIntensity: 0.38,
+    envMapIntensity: mode === "dusk" ? 0.4 : 0.28,
     vertexColors: true,
-    roughness: 0.52,
+    roughness: 0.55,
+    metalness: 0.04,
+    aoMapIntensity: 0.7,
     side: THREE.DoubleSide,
     shadowSide: THREE.BackSide,
     ...(emissive
       ? { emissive: new THREE.Color(0xffffff), emissiveMap: toTexture(emissive), emissiveIntensity: 0.95 }
       : {}),
-  });
+  }), "glass", 6, 2, 0.18);
   shopCache.set(key, mat);
   return mat;
 }
@@ -1282,19 +1335,68 @@ export function asphaltTexture(): THREE.CanvasTexture {
     }
     g.stroke();
   }
-  // A manhole, because it is New York
-  g.fillStyle = "#26282d";
-  g.beginPath();
-  g.arc(150, 360, 24, 0, Math.PI * 2);
-  g.fill();
-  g.strokeStyle = "rgba(150,155,165,0.5)";
-  g.lineWidth = 3;
-  g.beginPath();
-  g.arc(150, 360, 20, 0, Math.PI * 2);
-  g.stroke();
-  g.beginPath();
-  g.arc(150, 360, 12, 0, Math.PI * 2);
-  g.stroke();
+  // A manhole, because it is New York: rusty cast iron, the raised
+  // basket-weave grid, N.Y.C. SEWER over ACIP — not the pale
+  // concentric rings that read as a target catching the light.
+  {
+    const mx = 150, my = 360, mr = 27;
+    g.fillStyle = "#3a2c24";
+    g.beginPath(); g.arc(mx, my, mr, 0, Math.PI * 2); g.fill();
+    g.fillStyle = "#5d4232";
+    g.beginPath(); g.arc(mx, my, mr - 3.5, 0, Math.PI * 2); g.fill();
+    // Rust mottle inside the rim
+    for (let i = 0; i < 90; i++) {
+      const a = rand() * Math.PI * 2, rr = Math.sqrt(rand()) * (mr - 5);
+      g.fillStyle = rand() < 0.5
+        ? `rgba(122,76,48,${0.15 + rand() * 0.3})`
+        : `rgba(46,34,28,${0.15 + rand() * 0.3})`;
+      g.beginPath();
+      g.ellipse(mx + Math.cos(a) * rr, my + Math.sin(a) * rr,
+        1.5 + rand() * 4, 1 + rand() * 2.5, rand() * 3, 0, Math.PI * 2);
+      g.fill();
+    }
+    // Raised grid bars, clipped to the cover, clear of the lettering
+    // bands; each bar catches a worn highlight on its top edge.
+    g.save();
+    g.beginPath(); g.arc(mx, my, mr - 4, 0, Math.PI * 2); g.clip();
+    for (let row = -4; row <= 4; row++) {
+      if (row === 0 || row === 3) continue; // lettering bands
+      const by = my + row * 5.6 - 1.6;
+      for (let col = -3; col <= 3; col++) {
+        const vertical = (row + col) % 2 === 0;
+        const bx = mx + col * 7.4 + (row % 2 ? 3.7 : 0);
+        const bw = vertical ? 2.6 : 5.6, bh = vertical ? 4.4 : 2.6;
+        g.fillStyle = "#2e211a";
+        g.fillRect(bx - bw / 2, by - bh / 2 + 0.8, bw, bh);
+        g.fillStyle = "#7d5a40";
+        g.fillRect(bx - bw / 2, by - bh / 2, bw, bh);
+        g.fillStyle = "rgba(214,178,142,0.5)";
+        g.fillRect(bx - bw / 2, by - bh / 2, bw, 0.9);
+      }
+    }
+    g.restore();
+    // Rim: dark seat, worn iron lip, two pick holes
+    g.strokeStyle = "#241a14"; g.lineWidth = 2.4;
+    g.beginPath(); g.arc(mx, my, mr - 1.2, 0, Math.PI * 2); g.stroke();
+    g.strokeStyle = "rgba(150,112,84,0.65)"; g.lineWidth = 1.4;
+    g.beginPath(); g.arc(mx, my, mr - 3.4, 0, Math.PI * 2); g.stroke();
+    g.fillStyle = "#17110d";
+    for (const hx of [mx - mr + 3.4, mx + mr - 3.4]) {
+      g.beginPath(); g.arc(hx, my, 1.9, 0, Math.PI * 2); g.fill();
+    }
+    // Cast lettering, shadowed like the bars
+    g.textAlign = "center"; g.textBaseline = "middle";
+    g.font = "700 8.5px Archivo, Arial, sans-serif";
+    g.fillStyle = "#2e211a";
+    g.fillText("N.Y.C. SEWER", mx, my - 0.6);
+    g.fillStyle = "#8a6547";
+    g.fillText("N.Y.C. SEWER", mx, my - 1.5);
+    g.font = "700 9px Archivo, Arial, sans-serif";
+    g.fillStyle = "#2e211a";
+    g.fillText("ACIP", mx, my + 17.4);
+    g.fillStyle = "#8a6547";
+    g.fillText("ACIP", mx, my + 16.5);
+  }
   return toTexture(c);
 }
 
@@ -1348,7 +1450,7 @@ export function sidewalkTexture(): THREE.CanvasTexture {
     g.fill();
   }
   for (let i = 0; i < 16; i++) {
-    g.fillStyle = `rgba(52,53,58,${0.1 + rand() * 0.16})`;
+    g.fillStyle = `rgba(52,53,58,${0.035 + rand() * 0.055})`;
     g.beginPath();
     g.ellipse(rand() * 512, rand() * 512, 20 + rand() * 70, 12 + rand() * 40, rand() * 3, 0, Math.PI * 2);
     g.fill();
@@ -2177,179 +2279,6 @@ export function blobShadowTexture(): THREE.CanvasTexture {
   return toTexture(c, false);
 }
 
-/** The sky, with the horizon where the horizon actually is. The sphere
- * is centred on the player, so the equator — the middle of this canvas —
- * is eye level; the old 32 px gradient put its pale haze and its dusk
- * glow well below that line, which is why the visible sky was one flat
- * blue that never met the fog. Now the haze band sits on the equator in
- * the fog's own family of colour, the zenith has real depth, and one
- * seeded field of clouds — lit tops, grey bellies, flattened by distance
- * near the horizon — is recoloured by the hour instead of redrawn as a
- * different sky. 1024 px wide, half that on a phone: still smaller than
- * one facade. */
-interface SkyPalette {
-  stops: [number, string][];
-  cloudLit: string;
-  cloudShade: string;
-  cloudAlpha: number;
-}
-function paintSky(pal: SkyPalette): HTMLCanvasElement {
-  // 2048 across on a desktop: the sphere wraps the whole horizon, so a
-  // MacBook frame shows a fifth of the canvas stretched over three
-  // thousand pixels, and 1536 texels with a sharpening lens over them
-  // was the pixelated cloud the player kept seeing. Phones keep their
-  // canvas exactly; the softer painting below helps them for free.
-  const [c, g] = hiCanvas(1024, 512, COMPACT_DEVICE ? 1 : 2);
-  const grad = g.createLinearGradient(0, 0, 0, 512);
-  for (const [at, color] of pal.stops) grad.addColorStop(at, color);
-  g.fillStyle = grad;
-  g.fillRect(0, 0, 1024, 512);
-  const rand = rng(481516);
-  // A genuinely elliptical gradient: the context is scaled so the
-  // falloff reaches zero at the ellipse edge in every direction. A
-  // circular gradient clipped by a flat ellipse is what painted the
-  // hard rings and swirls across the first gloss sky.
-  const soft = (x: number, y: number, rx: number, ry: number, color: string, alpha: number, core = 0.35) => {
-    g.save(); g.translate(x, y); g.scale(1, Math.max(0.05, ry / rx));
-    const grad = g.createRadialGradient(0, 0, 1, 0, 0, rx);
-    // Fade to the cloud's own colour at zero alpha, through a smooth
-    // curve: fading to transparent BLACK greyed every edge, and one
-    // hard stop at the core left a visible ring the lens then
-    // sharpened into pixels.
-    const m = color.match(/[\d.]+/g)?.map(Number) ?? [255, 255, 255, 1];
-    const at = (f: number) => `rgba(${m[0] ?? 255},${m[1] ?? 255},${m[2] ?? 255},${((m[3] ?? 1) * f).toFixed(3)})`;
-    grad.addColorStop(0, at(1));
-    grad.addColorStop(Math.min(0.9, core), at(0.88));
-    grad.addColorStop(Math.min(0.96, core + (1 - core) * 0.45), at(0.42));
-    grad.addColorStop(Math.min(0.99, core + (1 - core) * 0.78), at(0.12));
-    grad.addColorStop(1, at(0));
-    g.globalAlpha = alpha; g.fillStyle = grad;
-    g.beginPath(); g.arc(0, 0, rx, 0, Math.PI * 2); g.fill(); g.restore();
-  };
-  // High cirrus first: long, thin, barely there
-  for (let i = 0; i < 20; i++) {
-    const y = 26 + rand() * 110;
-    const x = rand() * 1024, w = 90 + rand() * 260;
-    const thin = 4 + rand() * 8;
-    const a = pal.cloudAlpha * (0.12 + rand() * 0.16);
-    for (const ox of [-1024, 0, 1024]) soft(x + ox, y, w, thin, pal.cloudLit, a, 0.08);
-  }
-  // Cumulus: clusters of soft puffs, shade under, light on top, squashed
-  // and hazed as they approach the equator at y=256. Fewer than the first
-  // gloss sky carried — thirty-eight of them at that alpha was not a
-  // sunny day with clouds, it was overcast with lumps, and the Day
-  // preset is the one place the player asks for sun by name.
-  for (let i = 0; i < 21; i++) {
-    const t = rand();
-    const y = 58 + Math.pow(t, 1.35) * 182; // 58..240, denser low
-    const near = Math.max(0, Math.min(1, (y - 58) / 182));
-    const x = rand() * 1024;
-    const w = (46 + rand() * 130) * (1 + near * 0.7);
-    const h = (13 + rand() * 22) * (1 - near * 0.55);
-    const alpha = pal.cloudAlpha * (0.5 + rand() * 0.5) * (1 - near * 0.42);
-    // Puffs are decided before the wrap copies, so a cloud crossing the
-    // seam is the same cloud on both sides of it
-    const puffs = Array.from({ length: 9 + Math.floor(rand() * 9) }, () => ({
-      dx: (rand() - 0.5) * w, dy: (rand() - 0.5) * h * 0.8,
-      pr: w * (0.14 + rand() * 0.2), ph: h * (0.55 + rand() * 0.6),
-    }));
-    for (const ox of [-1024, 0, 1024]) {
-      for (const puff of puffs) {
-        const px = x + ox + puff.dx;
-        const py = y + puff.dy;
-        const pr = puff.pr;
-        const ph = puff.ph;
-        // Belly first, offset down; then the lit body over it, both
-        // fading to nothing at their own edges
-        soft(px, py + ph * 0.42, pr, ph * 0.72, pal.cloudShade, alpha * 0.42, 0.1);
-        soft(px, py - ph * 0.2, pr, ph, pal.cloudLit, alpha, 0.16);
-      }
-    }
-  }
-  g.globalAlpha = 1;
-  return c;
-}
-
-const DAY_SKY: SkyPalette = {
-  stops: [
-    [0, "#1f4f96"], [0.16, "#3568b2"], [0.32, "#6190c6"], [0.43, "#9db8d2"],
-    [0.485, "#bfcfe0"], [0.5, "#c6d2de"], [0.54, "#a9b2ba"], [0.72, "#7e868e"], [1, "#565d64"],
-  ],
-  cloudLit: "rgba(252,253,255,0.95)", cloudShade: "rgba(146,162,186,0.8)", cloudAlpha: 0.82,
-};
-const DUSK_SKY: SkyPalette = {
-  stops: [
-    [0, "#101736"], [0.18, "#1f2952"], [0.34, "#3c3c6e"], [0.43, "#6a4c72"],
-    [0.478, "#b06a64"], [0.5, "#d98a5e"], [0.53, "#6a5560"], [0.72, "#3a3644"], [1, "#23222c"],
-  ],
-  cloudLit: "rgba(238,176,150,0.8)", cloudShade: "rgba(52,48,86,0.9)", cloudAlpha: 0.7,
-};
-const NIGHT_SKY: SkyPalette = {
-  stops: [
-    [0, "#04060f"], [0.2, "#080e22"], [0.38, "#101831"], [0.47, "#1c2340"],
-    [0.5, "#272c46"], [0.54, "#1a1c2a"], [1, "#101118"],
-  ],
-  cloudLit: "rgba(70,82,112,0.5)", cloudShade: "rgba(10,13,26,0.8)", cloudAlpha: 0.34,
-};
-
-const skyCache = new Map<string, THREE.CanvasTexture>();
-export function skyTexture(mode: LightMode): THREE.CanvasTexture {
-  const hit = skyCache.get(mode);
-  if (hit) return hit;
-  const tex = toTexture(paintSky(mode === "dusk" ? DUSK_SKY : DAY_SKY), false);
-  tex.wrapS = THREE.RepeatWrapping;
-  skyCache.set(mode, tex);
-  return tex;
-}
-
-/** Continuous sky for Live time: night, dawn/dusk and day palettes blended
- * by the sun's actual elevation, cached by whole degree. The cloud field
- * is seeded, so the same clouds take the colour of the hour. */
-const liveSkyCache = new Map<number, THREE.CanvasTexture>();
-export function liveSkyTexture(elevationDeg: number): THREE.CanvasTexture {
-  const key = Math.round(Math.max(-18, Math.min(45, elevationDeg)));
-  const hit = liveSkyCache.get(key);
-  if (hit) return hit;
-  const rgb = (hex: string): [number, number, number] => {
-    if (hex.startsWith("rgba")) {
-      const n = hex.match(/[\d.]+/g)?.map(Number) ?? [0, 0, 0];
-      return [n[0] ?? 0, n[1] ?? 0, n[2] ?? 0];
-    }
-    return [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
-  };
-  const mix = (a: string, b: string, t: number, alpha = 1) => {
-    const pa = rgb(a), pb = rgb(b);
-    const c = pa.map((v, i) => Math.round(v + ((pb[i] ?? v) - v) * t));
-    return `rgba(${c.join(",")},${alpha})`;
-  };
-  const blend = (a: SkyPalette, b: SkyPalette, t: number): SkyPalette => ({
-    // Both palettes carry their haze on the equator; sample each at the
-    // union of stops by nearest stop so the horizon never drifts.
-    stops: [0, 0.16, 0.32, 0.43, 0.482, 0.5, 0.54, 0.72, 1].map((at) => {
-      const near = (pal: SkyPalette) =>
-        pal.stops.reduce((best, stop) => Math.abs(stop[0] - at) < Math.abs(best[0] - at) ? stop : best)[1];
-      return [at, mix(near(a), near(b), t)] as [number, string];
-    }),
-    cloudLit: mix(a.cloudLit, b.cloudLit, t, 0.9),
-    cloudShade: mix(a.cloudShade, b.cloudShade, t, 0.88),
-    cloudAlpha: a.cloudAlpha + (b.cloudAlpha - a.cloudAlpha) * t,
-  });
-  const pal = key < 0
-    ? blend(NIGHT_SKY, DUSK_SKY, Math.max(0, Math.min(1, (key + 12) / 12)))
-    : blend(DUSK_SKY, DAY_SKY, Math.max(0, Math.min(1, key / 14)));
-  const tex = toTexture(paintSky(pal), false);
-  tex.wrapS = THREE.RepeatWrapping;
-  // A desktop sky is 2048 texels wide now; four hours of it is plenty
-  // and the oldest goes first, never ten skies sitting on the GPU.
-  while (liveSkyCache.size >= 4) {
-    const oldest = liveSkyCache.keys().next().value;
-    if (oldest == null) break;
-    liveSkyCache.get(oldest)?.dispose(); liveSkyCache.delete(oldest);
-  }
-  liveSkyCache.set(key, tex);
-  return tex;
-}
-
 // ---------------------------------------------------------------------------
 // Brand-true storefronts
 //
@@ -3136,143 +3065,6 @@ export function* storefrontAtlas(
 }
 
 
-/** Faces at street distance, in six variants: eyelids and irises, nose
- * and lip shading, glasses, facial hair and age lines on transparent
- * planes. Skin and hair geometry carry the person; these keep a head from
- * reading as a blank egg — or as the same person six hundred times. */
-const faceTexes = new Map<number, THREE.CanvasTexture>();
-export function faceTexture(variant = 0): THREE.CanvasTexture {
-  const v = ((variant % 6) + 6) % 6;
-  const hit = faceTexes.get(v);
-  if (hit) return hit;
-  const [c, g] = canvas(256, 256);
-  g.clearRect(0, 0, 256, 256);
-  g.lineCap = "round";
-  const eyeY = 112 + (v % 3) * 3;
-  const eyeGap = 43 + (v % 2) * 4;
-  const iris = ["#2b1d16", "#3a2415", "#24343a", "#1d1712", "#4a2f1c", "#2e3a2c"][v] ?? "#2b1d16";
-  // Bone structure before features: temples and eye sockets fall away,
-  // cheekbones and the bridge catch a little light, and the jaw is shaded
-  // into the neck. All translucent, so one drawing works over every skin
-  // tone without painting a mask over it.
-  const soft = (x: number, y: number, rx: number, ry: number, color: string) => {
-    const grad = g.createRadialGradient(x, y, 2, x, y, Math.max(rx, ry));
-    grad.addColorStop(0, color);
-    grad.addColorStop(1, "rgba(0,0,0,0)");
-    g.fillStyle = grad;
-    g.beginPath(); g.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); g.fill();
-  };
-  for (const side of [-1, 1]) {
-    soft(128 + side * 76, 82, 34, 48, "rgba(92,58,46,0.15)");
-    soft(128 + side * eyeGap, eyeY + 3, 34, 20, "rgba(82,50,42,0.2)");
-    soft(128 + side * 58, 151, 38, 27, "rgba(255,226,202,0.13)");
-    soft(128 + side * 66, 176, 34, 30, "rgba(116,68,54,0.14)");
-    soft(128 + side * 48, 224, 42, 25, "rgba(76,46,38,0.16)");
-  }
-  soft(128, 64, 62, 34, "rgba(255,232,210,0.1)");
-  soft(128, 238, 48, 20, "rgba(70,42,34,0.18)");
-  // Brows with individual weight and arch
-  g.strokeStyle = v === 5 ? "rgba(90,82,76,0.9)" : "rgba(38,27,22,0.92)";
-  g.lineWidth = v % 3 === 0 ? 7.5 : 6;
-  for (const side of [-1, 1]) {
-    const cx = 128 + side * eyeGap;
-    g.beginPath();
-    g.moveTo(cx - side * 30, eyeY - 24);
-    g.quadraticCurveTo(cx - side * 4, eyeY - 36 - (v % 2) * 5, cx + side * 29, eyeY - 25 + (v % 3) * 2);
-    g.stroke();
-  }
-  // Eyes: sclera, iris, pupil, catchlight, upper and lower lids
-  for (const side of [-1, 1]) {
-    const cx = 128 + side * eyeGap;
-    g.fillStyle = "rgba(248,244,238,0.98)";
-    g.beginPath(); g.ellipse(cx, eyeY, 19.5, 9.5, 0, 0, Math.PI * 2); g.fill();
-    g.fillStyle = iris;
-    g.beginPath(); g.arc(cx, eyeY, 8.6, 0, Math.PI * 2); g.fill();
-    g.fillStyle = "#100c0a";
-    g.beginPath(); g.arc(cx, eyeY, 4.1, 0, Math.PI * 2); g.fill();
-    g.fillStyle = "rgba(255,255,255,0.95)";
-    g.beginPath(); g.arc(cx + 3.5, eyeY - 3.5, 2.4, 0, Math.PI * 2); g.fill();
-    g.strokeStyle = "rgba(32,23,20,0.95)";
-    g.lineWidth = 4.6;
-    g.beginPath(); g.moveTo(cx - 20, eyeY - 1); g.quadraticCurveTo(cx, eyeY - 14, cx + 20, eyeY - 1); g.stroke();
-    g.strokeStyle = "rgba(90,58,48,0.42)";
-    g.lineWidth = 3;
-    g.beginPath(); g.moveTo(cx - 17, eyeY + 8); g.quadraticCurveTo(cx, eyeY + 14, cx + 17, eyeY + 8); g.stroke();
-    g.strokeStyle = "rgba(90,58,48,0.3)";
-    g.beginPath(); g.moveTo(cx - 19, eyeY - 15); g.quadraticCurveTo(cx, eyeY - 22, cx + 19, eyeY - 15); g.stroke();
-  }
-  // Nose bridge, tip shadow and nostrils
-  g.strokeStyle = "rgba(96,62,46,0.42)";
-  g.lineWidth = 6;
-  g.beginPath(); g.moveTo(134, eyeY + 8); g.quadraticCurveTo(141, 148, 132, 166); g.stroke();
-  g.strokeStyle = "rgba(255,230,210,0.2)";
-  g.lineWidth = 5;
-  g.beginPath(); g.moveTo(124, eyeY + 10); g.quadraticCurveTo(121, 145, 124, 162); g.stroke();
-  g.fillStyle = "rgba(72,45,36,0.62)";
-  for (const x of [114, 142]) {
-    g.beginPath(); g.ellipse(x, 171, 7, 4, x < 128 ? -0.25 : 0.25, 0, Math.PI * 2); g.fill();
-  }
-  // Lips, not a line
-  const mouthY = 202 + (v % 3) * 3;
-  const mouthW = 34 + (v % 2) * 6;
-  g.fillStyle = v % 2 ? "rgba(146,78,70,0.88)" : "rgba(124,68,62,0.9)";
-  g.beginPath();
-  g.moveTo(128 - mouthW, mouthY);
-  g.quadraticCurveTo(112, mouthY - 10, 128, mouthY - 5);
-  g.quadraticCurveTo(144, mouthY - 10, 128 + mouthW, mouthY);
-  g.quadraticCurveTo(144, mouthY + 13, 128, mouthY + 14);
-  g.quadraticCurveTo(112, mouthY + 13, 128 - mouthW, mouthY);
-  g.fill();
-  g.strokeStyle = "rgba(70,38,36,0.82)";
-  g.lineWidth = 4;
-  g.beginPath(); g.moveTo(128 - mouthW, mouthY); g.quadraticCurveTo(128, mouthY + 5, 128 + mouthW, mouthY); g.stroke();
-  if (v === 2 || v === 5) {
-    // Glasses
-    g.strokeStyle = v === 2 ? "rgba(24,24,28,0.94)" : "rgba(70,52,38,0.92)";
-    g.lineWidth = 6;
-    for (const side of [-1, 1]) {
-      const cx = 128 + side * eyeGap;
-      g.beginPath(); g.roundRect(cx - 34, eyeY - 25, 68, 50, 13); g.stroke();
-      g.beginPath(); g.moveTo(cx + side * 34, eyeY - 12); g.lineTo(cx + side * 58, eyeY - 18); g.stroke();
-    }
-    g.beginPath(); g.moveTo(128 - eyeGap + 34, eyeY - 10); g.quadraticCurveTo(128, eyeY - 18, 128 + eyeGap - 34, eyeY - 10); g.stroke();
-  }
-  if (v === 1 || v === 4) {
-    // Beard / stubble following the jaw, with the mouth left clear
-    g.fillStyle = v === 1 ? "rgba(35,27,23,0.72)" : "rgba(48,36,29,0.42)";
-    g.beginPath();
-    g.moveTo(62, 132);
-    g.quadraticCurveTo(66, 224, 128, 242);
-    g.quadraticCurveTo(190, 224, 194, 132);
-    g.quadraticCurveTo(176, 190, 158, 196);
-    g.quadraticCurveTo(146, 184, 128, 186);
-    g.quadraticCurveTo(110, 184, 98, 196);
-    g.quadraticCurveTo(80, 190, 62, 132);
-    g.fill();
-    g.globalCompositeOperation = "destination-out";
-    g.beginPath(); g.ellipse(128, mouthY + 2, 42, 18, 0, 0, Math.PI * 2); g.fill();
-    g.globalCompositeOperation = "source-over";
-  }
-  if (v === 5) {
-    // Age: forehead and smile lines, lightly
-    g.strokeStyle = "rgba(96,64,52,0.34)";
-    g.lineWidth = 3.5;
-    for (const y of [58, 72]) {
-      g.beginPath(); g.moveTo(82, y); g.quadraticCurveTo(128, y - 7, 174, y); g.stroke();
-    }
-    for (const side of [-1, 1]) {
-      g.beginPath();
-      g.moveTo(128 + side * 24, 166);
-      g.quadraticCurveTo(128 + side * 48, 188, 128 + side * 42, 214);
-      g.stroke();
-    }
-  }
-  const tex = toTexture(c, false);
-  faceTexes.set(v, tex);
-  return tex;
-}
-
-
 // ---------------------------------------------------------------------------
 // People, cars and the subway: painted surfaces, Dreamcast-era style.
 // Shenmue and GTA III did not win on polygons; they won because every
@@ -3321,7 +3113,7 @@ export function clothingTexture(kind: "jacket" | "denim" | "hair" | "knit"): THR
     for (let i = 0; i < 700; i++) {
       const x = rand() * 256;
       const light = rand();
-      g.strokeStyle = light > 0.9 ? "rgba(255,246,232,0.26)" : `rgba(20,16,12,${0.05 + rand() * 0.13})`;
+      g.strokeStyle = light > 0.88 ? "rgba(255,246,232,0.38)" : `rgba(16,12,9,${0.08 + rand() * 0.18})`;
       g.lineWidth = 0.55 + rand() * 0.9;
       g.beginPath();
       g.moveTo(x, -6);
@@ -3330,7 +3122,7 @@ export function clothingTexture(kind: "jacket" | "denim" | "hair" | "knit"): THR
     }
     const sheen = g.createLinearGradient(0, 0, 0, 256);
     sheen.addColorStop(0, "rgba(255,255,255,0.22)");
-    sheen.addColorStop(0.2, "rgba(255,244,226,0.3)");
+    sheen.addColorStop(0.2, "rgba(255,244,226,0.2)");
     sheen.addColorStop(0.38, "rgba(255,255,255,0)");
     sheen.addColorStop(1, "rgba(0,0,0,0.2)");
     g.fillStyle = sheen;
@@ -3346,7 +3138,7 @@ export function clothingTexture(kind: "jacket" | "denim" | "hair" | "knit"): THR
       const x = rand() * 256;
       const grad = g.createLinearGradient(x, 0, x + 9 + rand() * 16, 0);
       grad.addColorStop(0, "rgba(255,255,255,0)");
-      grad.addColorStop(0.5, `rgba(235,240,250,${0.045 + rand() * 0.1})`);
+      grad.addColorStop(0.5, `rgba(235,240,250,${0.07 + rand() * 0.15})`);
       grad.addColorStop(1, "rgba(255,255,255,0)");
       g.fillStyle = grad;
       g.fillRect(x, 0, 26, 256);
@@ -3358,7 +3150,7 @@ export function clothingTexture(kind: "jacket" | "denim" | "hair" | "knit"): THR
       for (let y = 2; y < 256; y += 7) g.fillRect(x + 5, y, 2, 3.6);
     }
     // Whiskering where the leg bends, darker toward the cuff
-    g.strokeStyle = "rgba(240,245,255,0.18)";
+    g.strokeStyle = "rgba(240,245,255,0.28)";
     for (let i = 0; i < 12; i++) {
       g.lineWidth = 1.6;
       g.beginPath();
@@ -3397,8 +3189,8 @@ export function clothingTexture(kind: "jacket" | "denim" | "hair" | "knit"): THR
       const w = 18 + rand() * 34;
       const fold = g.createLinearGradient(x, 0, x + w, 0);
       fold.addColorStop(0, "rgba(0,0,0,0)");
-      fold.addColorStop(0.46, `rgba(0,0,0,${0.1 + rand() * 0.13})`);
-      fold.addColorStop(0.62, "rgba(255,255,255,0.13)");
+      fold.addColorStop(0.46, `rgba(0,0,0,${0.08 + rand() * 0.1})`);
+      fold.addColorStop(0.62, "rgba(255,255,255,0.11)");
       fold.addColorStop(1, "rgba(0,0,0,0)");
       g.fillStyle = fold;
       g.fillRect(x, 0, w, 256);
@@ -3412,7 +3204,7 @@ export function clothingTexture(kind: "jacket" | "denim" | "hair" | "knit"): THR
       g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
     }
     // Creases that break horizontally, and cloth darkening downward
-    g.strokeStyle = "rgba(0,0,0,0.15)";
+    g.strokeStyle = "rgba(0,0,0,0.22)";
     for (let i = 0; i < 14; i++) {
       const y = 30 + rand() * 200;
       g.lineWidth = 1 + rand() * 1.6;
@@ -3424,13 +3216,36 @@ export function clothingTexture(kind: "jacket" | "denim" | "hair" | "knit"): THR
     const drape = g.createLinearGradient(0, 0, 0, 256);
     drape.addColorStop(0, "rgba(255,255,255,0.08)");
     drape.addColorStop(0.55, "rgba(0,0,0,0)");
-    drape.addColorStop(1, "rgba(0,0,0,0.27)");
+    drape.addColorStop(1, "rgba(0,0,0,0.34)");
     g.fillStyle = drape;
     g.fillRect(0, 0, 256, 256);
   }
   speckle(g, rand, 256, 256, 500, 0.06, 1.6);
   const tex = toTexture(c);
   clothCache.set(kind, tex);
+  return tex;
+}
+
+/** Character atlas: jacket cloth, denim, hair and skin in
+ * quadrants of one canvas, so a skinned or VAT person is one material
+ * and one draw call with painted detail intact. Compact devices get
+ * 256² (128² a quadrant); desktop 512². The quadrant layout is the
+ * contract characterModel.ts shades against: jacket top-left, denim
+ * top-right, hair bottom-left, skin bottom-right. */
+let characterAtlasTex: THREE.CanvasTexture | null = null;
+export function characterAtlasTexture(): THREE.CanvasTexture {
+  if (characterAtlasTex) return characterAtlasTex;
+  const [c, g] = canvas(512, 512);
+  const draw = (tex: THREE.CanvasTexture, x: number, y: number) => {
+    g.drawImage(tex.image as HTMLCanvasElement, x, y, 256, 256);
+  };
+  draw(clothingTexture("jacket"), 0, 0);
+  draw(clothingTexture("denim"), 256, 0);
+  draw(clothingTexture("hair"), 0, 256);
+  draw(skinTexture(), 256, 256);
+  const tex = toTexture(c, false);
+  tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+  characterAtlasTex = tex;
   return tex;
 }
 
