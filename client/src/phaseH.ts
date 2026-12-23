@@ -506,6 +506,36 @@ const clampLook = (v: number, lo: number, hi: number) =>
  * roughly halved and pushed outward. Night keeps its mood —
  * less exposure than day, more lift, the deepest vignette of
  * the set — it just stops crushing the street to black. */
+// Owner A/B at West 46th/Times Square (2026-12-23, off vs on):
+// the off frame read softer and bloomier than the on frame —
+// the desktop lens grades while WebGPU is off and pauses while
+// the composite presents, and daytime bloom sat at its floor
+// behind a strict highlight mask while clarity/contrast kept
+// the on frame hard. The rebalance gives the composite the
+// softness back: bloom and halation up in every atmosphere
+// (day most, proportionally), clarity/local-tone/contrast
+// eased, saturation and exposure untouched so the richness
+// stays, and the shader's highlight mask, ring radii and
+// shoulder widened to match (webgpuComposite.ts). Still a
+// grade, not a wash: bloom remains highlight-masked, so
+// midtone facades and sign text keep their edges.
+//
+// Second owner A/B, same corner (2026-12-23): the softness
+// inverted by time of day — at dusk/night off was softer and
+// on sharper/richer, while live daytime on was bloomier with
+// the sky blown white. Clarity and local tone had no night
+// term at all, so the unsharp ran at daytime strength against
+// night's hard window edges, and daytime bloom was feeding on
+// the sky and clouds themselves. The grade is now split by
+// time of day: night/dusk bloom and halation climb well past
+// day while clarity, local tone and contrast fall away (the
+// shader widens the bloom rings, lowers the highlight
+// threshold for lit windows and signs, and blends a whisper
+// of the neighbour blur back in); day keeps its bloom for
+// signs and glass glints but the shader refuses sky/cloud
+// bloom, exposure eases a step with the shadow lift paying
+// the street back, and highlights shoulder earlier. Richness
+// (saturation, split tone) stays in both.
 export function webgpuCompositeLookFor(
   input: WebGpuCompositeLookInput,
 ): WebGpuCompositeLook {
@@ -535,41 +565,52 @@ export function webgpuCompositeLookFor(
     // fog and interiors sit between. The lift runs the other
     // way — deepest where the frame is darkest.
     exposure: clampLook(
-      1.065 - nightness * 0.025 - wet * 0.01 - fog * 0.02 - interior * 0.005,
-      1.02, 1.08),
+      1.052 - nightness * 0.012 - wet * 0.008 - fog * 0.018 -
+        interior * 0.004,
+      1.02, 1.06),
     shadowLift: clampLook(
-      0.044 + nightness * 0.016 + wet * 0.008 + interior * 0.008 -
+      0.048 + nightness * 0.014 + wet * 0.008 + interior * 0.008 -
         fog * 0.004,
-      0.035, 0.07),
+      0.035, 0.072),
     saturation: clampLook(
-      1.18 + golden * 0.05 + nightness * 0.02 - wet * 0.04 - fog * 0.02 -
+      1.18 + golden * 0.05 + nightness * 0.01 - wet * 0.04 - fog * 0.02 -
         interior * 0.03,
       1.12, 1.24),
+    // Contrast now falls at night instead of rising: against
+    // lit-window edges it was half the dusk hardness.
     contrast: clampLook(
-      1.045 + nightness * 0.025 + golden * 0.008 - fog * 0.035 - wet * 0.008,
-      1.01, 1.08),
+      1.026 - nightness * 0.014 + golden * 0.004 - fog * 0.026 -
+        wet * 0.006,
+      1.01, 1.04),
+    // Bloom is a night effect first: day keeps enough for
+    // signs and glints (the shader keeps it off the sky),
+    // dusk and night climb well past it so windows and signs
+    // actually glow.
     bloom: clampLook(
-      0.17 + nightness * 0.13 + golden * 0.05 + wet * 0.05 +
-        interior * 0.04 - fog * 0.01,
-      0.17, 0.34),
+      0.26 + nightness * 0.20 + golden * 0.07 + wet * 0.05 +
+        interior * 0.03 - fog * 0.01,
+      0.24, 0.56),
+    // Clarity is a day effect: full against sunlit detail,
+    // nearly half at night, where the same unsharp against
+    // hard window edges read as sharpness, not detail.
     clarity: clampLook(
-      0.32 - fog * 0.14 - wet * 0.05 - interior * 0.02,
-      0.18, 0.34),
-    // Local tone follows clarity's weather logic at a gentler
-    // weight: fog keeps its haze, interiors keep their pools
-    // soft, night keeps a little separation between the lit
-    // signs and the street they light.
+      0.235 - nightness * 0.105 - golden * 0.02 - fog * 0.11 -
+        wet * 0.03 - interior * 0.02,
+      0.08, 0.25),
+    // Local tone follows clarity: separation by day, soft
+    // pools of light by night. Fog keeps its haze, interiors
+    // keep their practicals gentle.
     localTone: clampLook(
-      0.16 - fog * 0.07 - wet * 0.02 - interior * 0.03 +
-        nightness * 0.02,
-      0.08, 0.19),
+      0.125 - nightness * 0.05 - fog * 0.055 - wet * 0.015 -
+        interior * 0.03,
+      0.05, 0.15),
     // Halation follows bloom's logic at a fraction of its
     // weight: night and wet streets fringe their signs,
     // fog keeps its haze uncoloured, interiors barely.
     halation: clampLook(
-      0.035 + nightness * 0.025 + wet * 0.012 - fog * 0.02 -
-        interior * 0.015,
-      0.012, 0.07),
+      0.06 + nightness * 0.06 + golden * 0.02 + wet * 0.015 -
+        fog * 0.025 - interior * 0.02,
+      0.02, 0.14),
     vignette: clampLook(
       0.13 + nightness * 0.05 + golden * 0.015 - interior * 0.025 -
         fog * 0.015 - wet * 0.01,
@@ -587,9 +628,9 @@ export function webgpuCompositeLookFor(
     wet,
     interior,
     sky: interior ? 0 : clampLook(
-      0.55 + dayness * 0.30 + golden * 0.15 - wet * 0.25 - fog * 0.35 -
-        nightness * 0.20,
-      0.15, 1),
+      0.48 + dayness * 0.24 + golden * 0.12 - wet * 0.22 - fog * 0.32 -
+        nightness * 0.18,
+      0.12, 0.9),
     dayness,
     golden,
     nightness,
@@ -600,7 +641,7 @@ export function webgpuCompositeLookFor(
     sunStrength: interior
       ? 0
       : clampLook(input.sunStrength * 0.24 * (1 - wet * 0.55) * (1 - fog),
-        0, 0.32),
+        0, 0.34),
     time: Number.isFinite(input.time) ? input.time : 0,
   };
 }

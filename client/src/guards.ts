@@ -102,8 +102,21 @@ export function sanitizeTileData(data: WorldData): WorldData {
       const ring = cleanRing(h);
       return ring && polygonArea(ring) >= 0.5 && !ringSelfIntersects(ring) ? [ring] : [];
     });
+    // A FISP filing is three short filed strings and a cycle; anything
+    // else in that slot is not a filing and must not reach the facade
+    // resolver (or bloat a tile the phone has to hold).
+    const fisp = b.fisp && typeof b.fisp.m === "string" && b.fisp.m.trim()
+      ? {
+          m: b.fisp.m.slice(0, 120),
+          w: typeof b.fisp.w === "string" ? b.fisp.w.slice(0, 120) : undefined,
+          o: typeof b.fisp.o === "string" ? b.fisp.o.slice(0, 120) : undefined,
+          c: isFiniteNumber(b.fisp.c) ? b.fisp.c : undefined,
+          bin: typeof b.fisp.bin === "string" ? b.fisp.bin.slice(0, 12) : undefined,
+        }
+      : undefined;
     return [{
       ...b,
+      fisp,
       pts: pts.flat(),
       height,
       levels: isFiniteNumber(b.levels) && b.levels >= 1 && b.levels <= 200 ? b.levels : null,

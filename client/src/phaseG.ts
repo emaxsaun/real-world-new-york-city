@@ -60,8 +60,8 @@ export interface TileFadePlan {
    * watch a tile assemble. */
   durationS: number;
   /** Opacity the dither starts from. Never zero: the massing
-   * leaves in the install frame, and a tile at zero would show
-   * the harbor through its own streets for a beat. */
+   * underlay stays through the crossfade, but a tile at zero
+   * would still read as the plain city assembling itself. */
   startOpacity: number;
   /** Fades allowed at once; a third install finishes the oldest
    * instantly rather than stacking clone sets on a phone. */

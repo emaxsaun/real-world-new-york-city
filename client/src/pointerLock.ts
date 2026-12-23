@@ -44,6 +44,8 @@ export function pointerLockWanted(ctx: PointerLockContext): boolean {
  * a shooter's sensitivity instead of a drag's, with each event
  * clamped so a trackpad flick or a driver hiccup cannot spin the
  * city in one frame. Pitch keeps the drag camera's exact limits. */
+
+import { clampCameraPitch } from "./cameraStability";
 export const LOCK_YAW_PER_PX = 0.0028;
 export const LOCK_PITCH_PER_PX = 0.0024;
 export const LOCK_MAX_EVENT_PX = 140;
@@ -55,7 +57,9 @@ export function pointerLockLook(
     Number.isFinite(v) ? Math.max(-LOCK_MAX_EVENT_PX, Math.min(LOCK_MAX_EVENT_PX, v)) : 0;
   return {
     camYaw: camYaw - clamp(movementX) * LOCK_YAW_PER_PX,
-    camPitch: Math.max(0.04, Math.min(1.15, camPitch + clamp(movementY) * LOCK_PITCH_PER_PX)),
+    // The drag camera's exact limits, look-up included: mouse up
+    // tilts from the street to the rooftop, no level lock.
+    camPitch: clampCameraPitch(camPitch + clamp(movementY) * LOCK_PITCH_PER_PX),
   };
 }
 

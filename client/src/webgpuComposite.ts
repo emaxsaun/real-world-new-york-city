@@ -199,12 +199,28 @@ const WGSL = /* wgsl */ `
   fn lumaOf(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
   }
-  // Highlights only, squared so midtones stay put: a lit sign
-  // or lamp blooms, a bright facade merely glows a little.
+  // Highlights only, so midtones stay put: a lit sign or lamp
+  // blooms, a bright facade merely glows a little. The mask is
+  // time-of-day aware (W46 A/Bs, 2026-12-23): by day the
+  // threshold sits high and sky/cloud colours are refused —
+  // bloom feeding on the sky itself was blowing it white —
+  // while saturated signs and glass glints still pass. At
+  // dusk/night the threshold drops so lit windows and signs
+  // glow properly, and nothing is refused: the sky is dark.
   fn highlight(c: vec3<f32>) -> vec3<f32> {
     let peak = max(c.r, max(c.g, c.b));
-    let mask = smoothstep(0.52, 0.96, peak);
-    return c * mask * mask;
+    let low = min(c.r, min(c.g, c.b));
+    let dusk = max(params.nightness, params.golden * 0.65);
+    let threshold = mix(0.56, 0.32, dusk);
+    var mask = smoothstep(threshold, threshold + 0.42, peak);
+    let blueField = smoothstep(0.02, 0.16, c.b - max(c.r, c.g)) *
+      smoothstep(0.50, 0.80, peak);
+    let neutralBright = (1.0 - smoothstep(0.03, 0.14, peak - low)) *
+      smoothstep(0.66, 0.90, peak);
+    let skyLike = max(blueField, neutralBright * 0.9);
+    mask *= 1.0 - 0.82 * skyLike * params.dayness *
+      (1.0 - params.golden * 0.35);
+    return c * pow(mask, mix(1.6, 1.25, dusk));
   }
 
   @fragment fn fs(in: VsOut) -> @location(0) vec4<f32> {
@@ -223,6 +239,14 @@ const WGSL = /* wgsl */ `
       sampleFrame(in.uv + vec2<f32>(0.0, -ct.y))) * 0.25;
     let detail = clamp(base - blur, vec3<f32>(-0.14), vec3<f32>(0.14));
     var c = base + detail * params.clarity;
+    // Night softness: blend a whisper of the neighbour blur
+    // back in after dark, so the composite is the softer of
+    // the two frames at night (the lens it replaces softens
+    // the off frame) while daytime detail stays untouched.
+    let softness = clamp(params.nightness * 0.17 +
+      params.golden * 0.06, 0.0, 0.20) *
+      (1.0 - params.interior * 0.45);
+    c = mix(c, blur, softness);
 
     // Bloom: two rings of eight highlight taps. Wet weather
     // weights the vertical taps, so neon streaks down wet
@@ -239,15 +263,21 @@ const WGSL = /* wgsl */ `
     // being sampled for bloom, so the wider separation
     // costs arithmetic, not texture taps.
     var ringAverage = vec3<f32>(0.0);
+    // Rings widen after dark: a tight daytime halo for glints,
+    // a broad soft one at night so a tower of lit windows
+    // glows as a field instead of speckling.
+    let innerR = 6.5 + params.nightness * 4.5 + params.golden * 1.5;
+    let outerR = 20.0 + params.nightness * 15.0 + params.golden * 4.0;
     for (var i = 0; i < 8; i++) {
       let dir = dirs[i];
       let vertical = abs(dir.y);
       let innerW = 1.0 + params.wet * vertical * 0.35;
       bloomColor += highlight(sampleFrame(
-        in.uv + dir * params.texel * 5.0)) * innerW;
+        in.uv + dir * params.texel * innerR)) * innerW;
       bloomWeight += innerW;
-      let outerW = 0.62 + params.wet * vertical * 0.55;
-      let outerSample = sampleFrame(in.uv + dir * params.texel * 14.0);
+      let outerW = 0.75 + params.nightness * 0.55 +
+        params.wet * vertical * 0.55;
+      let outerSample = sampleFrame(in.uv + dir * params.texel * outerR);
       bloomColor += highlight(outerSample) * outerW;
       bloomWeight += outerW;
       ringAverage += outerSample;
@@ -281,9 +311,9 @@ const WGSL = /* wgsl */ `
     let richSky = vec3<f32>(
       base.r * (0.95 + params.golden * 0.15),
       base.g * (1.00 + params.golden * 0.05),
-      min(1.0, base.b * (1.13 - params.golden * 0.22) +
-        0.04 * (1.0 - params.golden)));
-    c = mix(c, richSky, skyMask * 0.62);
+      min(0.97, base.b * (1.09 - params.golden * 0.20) +
+        0.025 * (1.0 - params.golden)));
+    c = mix(c, richSky, skyMask * 0.52);
 
     // Sun glow at the projected sun, masked to sky and true
     // highlights so it cannot shine through a tower.
@@ -319,7 +349,13 @@ const WGSL = /* wgsl */ `
     c = mix(vec3<f32>(satLuma), c, params.saturation);
     c = (c - 0.5) * params.contrast + 0.5;
     c *= params.exposure;
-    c -= max(c - vec3<f32>(0.82), vec3<f32>(0.0)) * 0.35;
+    // Highlight shoulder, earlier and firmer by day so sky
+    // and glass roll off instead of clipping white; later at
+    // night so lit windows keep their glow.
+    let knee = mix(0.80, 0.71,
+      params.dayness * (1.0 - params.golden * 0.4));
+    let shoulder = mix(0.42, 0.58, params.dayness);
+    c -= max(c - vec3<f32>(knee), vec3<f32>(0.0)) * shoulder;
     // Shadow-only lift, every atmosphere: full at black,
     // squared falloff so midtones barely move and highlights
     // not at all. This is what opens a shaded facade, the

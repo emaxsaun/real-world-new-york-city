@@ -76,7 +76,12 @@ const soft = async <T,>(load: () => Promise<T>): Promise<T | null> => {
 };
 
 interface CityAtWork { fiscalYear: number; people: number;
-  agencies: { name: string; people: number; regularHours: number; overtimeHours: number }[] }
+  agencies: { name: string; people: number; regularHours: number; overtimeHours: number }[];
+  /** Aggregate job titles with headcount and average annual base
+   * salary (per-Annum rows only): the shape of the city's workforce
+   * for fictional NPC jobs, never a person. No name column is ever
+   * selected. */
+  titles: { title: string; people: number; avgSalary: number | null }[] }
 let cityAtWorkCache: { at: number; value: CityAtWork } | null = null;
 let schoolLocationsCache: { at: number; rows: Row[] } | null = null;
 
@@ -342,10 +347,26 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
       return name ? [{ name, people: num(r, "n") ?? 0,
         regularHours: Math.round(num(r, "hours") ?? 0), overtimeHours: Math.round(num(r, "ot") ?? 0) }] : [];
     });
+    // The workforce's shape by title (2026-12-23 audit): headcounts
+    // and average annual base salary per title, aggregate only, so
+    // fictional NPC jobs can follow the real city's proportions —
+    // teachers first by a mile — without any person's record.
+    const titleRows = await soft(() => socrata("k397-673e", {
+      "$select": "title_description,count(*) as n,avg(base_salary) as avg_salary",
+      "$where": `fiscal_year=${fiscalYear} AND title_description IS NOT NULL AND pay_basis='per Annum'`,
+      "$group": "title_description", "$order": "n DESC", "$limit": "14",
+    }));
+    const titles = (titleRows ?? []).flatMap((r) => {
+      const title = text(r, "title_description");
+      const avg = num(r, "avg_salary");
+      return title ? [{ title, people: num(r, "n") ?? 0,
+        avgSalary: avg != null && avg > 0 ? Math.round(avg) : null }] : [];
+    });
     const value = {
       fiscalYear,
       people: agencies.reduce((s, a) => s + a.people, 0),
       agencies: agencies.filter((a) => /SANITATION|POLICE|FIRE|PARKS|TRANSPORTATION|ENVIRONMENTAL|LIBRAR|HEALTH|BUILDINGS|DEPT OF ED PEDAGOGICAL/i.test(a.name)).slice(0, 10),
+      titles,
     };
     cityAtWorkCache = { at: Date.now(), value };
     return value;

@@ -276,6 +276,70 @@ export function clampCameraDistance(distance: number): number {
   return clamp(distance, CAMERA_MIN_DISTANCE, CAMERA_MAX_DISTANCE);
 }
 
+// --- pitch: street to rooftop ---------------------------------------------
+// Pitch is the orbit's elevation: positive raises the camera above the
+// target and looks down at the street, the shipped framing. The old
+// floor was +0.04 rad — near level — so dragging up stopped dead and a
+// player standing at a tower's door could never look up at it
+// (2026-12-23, the old-office addresses: "with dragging around you get
+// locked and cant look up"). Pitch now runs negative to a worm's-eye
+// -1.08 rad. The orbit below is what makes that honest geometry instead
+// of a camera buried under the sidewalk: as pitch goes negative the
+// camera sinks toward the ground and stops at a knee-high floor, and
+// the gaze point keeps rising past the player, so the last of the drag
+// is pure head-tilt — facade, setbacks and rooftop filling the frame
+// the way they do from the pavement. In the air the floor never binds
+// (the target is far above it), so free-fly keeps the plain orbit it
+// shipped with, below the board looking up at it included.
+
+export const CAMERA_PITCH_MIN = -1.08;
+export const CAMERA_PITCH_MAX = 1.15;
+/** How low the look-up camera sits over the ground it is over. Matches
+ * the under-surface clamp in the game, so the solved position is the
+ * drawn position, never a second correction. */
+export const CAMERA_GROUND_CLEARANCE = 0.7;
+
+export function clampCameraPitch(pitch: number): number {
+  if (!Number.isFinite(pitch)) return 0.21;
+  return clamp(pitch, CAMERA_PITCH_MIN, CAMERA_PITCH_MAX);
+}
+
+export interface CameraOrbit {
+  /** Horizontal distance from the target's column to the camera. */
+  horizontal: number;
+  /** Camera height (world y). */
+  y: number;
+  /** Height of the point the camera looks at (world y). The target's
+   * own height except when the ground floor has lifted the camera off
+   * its orbit, where it rises so the gaze tilts up instead of the
+   * camera tunnelling down. */
+  lookY: number;
+  /** How far the ground floor lifted the camera off the raw orbit. */
+  lift: number;
+}
+
+export function cameraOrbit(
+  pitch: number, distance: number, targetY: number, groundY: number,
+): CameraOrbit {
+  const p = clampCameraPitch(pitch);
+  const d = Math.max(0.4, Number.isFinite(distance) ? distance : CAMERA_DEFAULT_DISTANCE);
+  const horizontal = Math.cos(p) * d;
+  const rawY = targetY + Math.sin(p) * d;
+  const floorY = groundY + CAMERA_GROUND_CLEARANCE;
+  const y = Math.max(floorY, rawY);
+  const lift = y - rawY;
+  // Unfloored, the gaze point is the target exactly (the identity
+  // camY + tan(-p)·horizontal = targetY). Floored, the gaze elevation
+  // eases from the full -p toward 0.82·-p as the lift grows: at the
+  // deepest look-up that is ~51 degrees of tilt, rooftop in frame
+  // with the player still at its foot, and the blend keeps the first
+  // touch of floor from jumping the view.
+  const tilt = -p;
+  const gaze = tilt > 0 ? tilt * (1 - 0.18 * clamp(lift / 3, 0, 1)) : tilt;
+  const lookY = tilt > 0 ? y + Math.tan(gaze) * horizontal : targetY;
+  return { horizontal, y, lookY, lift };
+}
+
 /** Pinch: fingers twice as far apart, camera half as far away. Measured
  * from the gesture's start, never accumulated per move, so jitter in one
  * touch report cannot walk the distance away. */

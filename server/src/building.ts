@@ -12,8 +12,14 @@
 // new law tenement, garden apartments, artists' joint living-work,
 // one- and two-family house — with legal stories and legal class A/B
 // homes, which is the single best open signal for what kind of home is
-// behind the door. DOB Permit Issuance (ipu4-2q9a) carries the recent
-// work types filed on the lot. ACRIS Real Property Legals (8h5j-fqxa)
+// behind the door. DOB NOW: Build job filings (w9ak-ipjd) carry the
+// recent work filed on the lot — the legacy Permit Issuance dataset
+// stopped issuing in June 2020 (found in the 2026-12-23 audit, when
+// its rows were still being shown as recent). LL84 benchmarking
+// (5zyy-y8am) carries the posted energy grade, LPC Individual
+// Landmark Sites (buis-pvji) the designation, and the same DOB NOW
+// filings flag a standing sidewalk shed or scaffold. ACRIS Real
+// Property Legals (8h5j-fqxa)
 // joined to Master (bnx9-e6tj) carries the recorded documents — deeds,
 // mortgages — with dates and amounts, and no party names are ever
 // queried (PLUTO's owner name is not selected either). Where Wikimedia
@@ -26,6 +32,11 @@
 // returns null and the interior is built from what did.
 
 import { createSingleFlight, USER_AGENT } from "./guards";
+import { boroughName, fetchFispFilings, fispLotKey, fispSummary } from "./fisp";
+import {
+  fetchEnergyGrades, fetchLandmarkSites, fetchLotWorks, normalizeBbl,
+  type EnergyGrade, type LandmarkSite,
+} from "./lotData";
 
 const ORIGIN = { lat: 40.758, lon: -73.9855 };
 const METERS_PER_LAT = 111_320;
@@ -219,13 +230,27 @@ function classLabel(cls: string): string {
   return "building";
 }
 
-const DOB_WORK: Record<string, string> = {
-  OT: "general construction", PL: "plumbing", EQ: "construction equipment",
-  EW: "equipment work", AL: "alteration", NB: "new building", DM: "demolition",
-  FO: "foundation", EL: "electrical", MH: "mechanical", BL: "boiler",
-  SD: "standpipe", SP: "sprinkler", FS: "fuel storage", CC: "curb cut",
-  FN: "fence", SG: "sign", SH: "sidewalk shed", SC: "scaffold",
-};
+/** DOB NOW work-type flag columns, in plain words, most visible
+ * first: a shed on the sidewalk outranks plumbing in the walls. */
+const DOB_NOW_WORK: [string, string][] = [
+  ["shed", "sidewalk shed"], ["scaffold", "scaffold"],
+  ["sidewalk_shed_work_type_", "sidewalk shed"],
+  ["suspended_scaffold_work_type_", "suspended scaffold"],
+  ["general_construction_work_type_", "general construction"],
+  ["structural_work_type_", "structural work"],
+  ["full_demolition_work_type_", "demolition"],
+  ["foundation_work_type_", "foundation"],
+  ["earth_work_work_type_", "excavation"],
+  ["mechanical_systems_work_type_", "mechanical work"],
+  ["plumbing_work_type_", "plumbing"],
+  ["sprinkler_work_type", "sprinkler"],
+  ["boiler_equipment_work_type_", "boiler"],
+  ["solar_work_type_", "solar"],
+  ["green_roof_work_type_", "green roof"],
+  ["sign", "sign"], ["fence", "fence"], ["antenna", "antenna"],
+];
+const DOB_NOW_SELECT = "job_type,filing_status,filing_date,first_permit_date," +
+  DOB_NOW_WORK.map(([col]) => col).join(",");
 const ACRIS_DOC: Record<string, string> = {
   DEED: "deed", MTGE: "mortgage", AGMT: "agreement", ASST: "assignment",
   "TL&R": "tax lien", RPTT: "transfer tax return", SAT: "satisfaction of mortgage",
@@ -277,6 +302,20 @@ export interface BuildingRecord {
     dobClass: string | null; legalStories: number | null;
     legalClassA: number | null; legalClassB: number | null; buildings: number;
   } | null;
+  /** Latest FISP (Local Law 11) facade filing on the lot, when the
+   * building is over six stories and a filing records materials:
+   * what the exterior wall is made of, as the inspector filed it. */
+  facade: {
+    materials: string; wall: string | null; summary: string;
+    cycle: number | null; bin: string | null;
+  } | null;
+  /** Posted energy grade from the lot's LL84 benchmarking score. */
+  energy: EnergyGrade | null;
+  /** A permitted sidewalk shed / scaffold stands on the lot today. */
+  shed: boolean;
+  scaffold: boolean;
+  /** LPC individual landmark designation on the lot. */
+  landmarkSite: LandmarkSite | null;
   photo: BuildingPhoto | null;
   dob: { work: string; jobType: string | null; issued: string | null }[];
   acris: { document: string; recorded: string | null; amount: number | null }[];
@@ -339,7 +378,8 @@ async function loadBuildingRecord(x: number, z: number,
     historicDistrict: null, landmark: null, buildingsOnLot: null,
     retailAreaSqFt: null, garageAreaSqFt: null, buildingFrontFt: null,
     buildingDepthFt: null, basementCode: null, complexLot: false,
-    lotDistanceM: null, hpd: null, hpdBuilding: null, photo: null,
+    lotDistanceM: null, hpd: null, hpdBuilding: null, facade: null,
+    energy: null, shed: false, scaffold: false, landmarkSite: null, photo: null,
     dob: [], acris: [], sources: [],
   };
   const lat = ORIGIN.lat - z / METERS_PER_LAT;
@@ -394,7 +434,14 @@ async function loadBuildingRecord(x: number, z: number,
   const yearBuilt = num(row, "yearbuilt");
   const yearAltered = num(row, "yearalter1");
 
-  const [hpdRows, hpdBuildingRows, dobRows, acrisDocs, photo] = await Promise.all([
+  const bbl = normalizeBbl(bblNum);
+  const lotOpts = () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 11000);
+    return { controller, timer, opts: { signal: controller.signal, userAgent: USER_AGENT } };
+  };
+  const [hpdRows, hpdBuildingRows, dobRows, acrisDocs, photo, facade,
+    energy, works, landmarkSite] = await Promise.all([
     boro != null && block != null && lot != null
       ? soft(() => socrata("tesw-yqqr", {
           "$limit": "2",
@@ -410,12 +457,12 @@ async function loadBuildingRecord(x: number, z: number,
           "$select": "housenumber,streetname,dobbuildingclass,legalstories,legalclassa,legalclassb,lifecycle",
         }))
       : Promise.resolve(null),
-    bblNum != null
-      ? soft(() => socrata("ipu4-2q9a", {
+    bbl
+      ? soft(() => socrata("w9ak-ipjd", {
           "$limit": "60",
-          "$order": "issuance_date DESC",
-          "$where": `bbl=${Math.round(bblNum)}`,
-          "$select": "job_type,work_type,permit_type,issuance_date",
+          "$order": "filing_date DESC",
+          "$where": `bbl='${bbl}'`,
+          "$select": DOB_NOW_SELECT,
         }))
       : Promise.resolve(null),
     boro != null && block != null && lot != null && boro !== 5
@@ -438,6 +485,54 @@ async function loadBuildingRecord(x: number, z: number,
         })
       : Promise.resolve(null),
     soft(() => commonsPhoto(lat, lon, hint)),
+    // The facade filing on this lot: FISP covers buildings over six
+    // stories, so a low building simply has no section here.
+    boro != null && block != null && lot != null && boroughName(boro)
+      ? soft(async () => {
+          const ref = { borough: boroughName(boro) as string, block, lot };
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 11000);
+          try {
+            const filings = await fetchFispFilings([ref], {
+              signal: controller.signal, userAgent: USER_AGENT,
+            });
+            const record = filings.get(fispLotKey(ref));
+            return record ? {
+              materials: record.m,
+              wall: record.w ?? null,
+              summary: fispSummary(record),
+              cycle: record.c ?? null,
+              bin: record.bin ?? null,
+            } : null;
+          } finally {
+            clearTimeout(timer);
+          }
+        })
+      : Promise.resolve(null),
+    // The posted energy grade, the standing shed/scaffold and the
+    // landmark designation on this lot — the same BBL joins the tile
+    // pull makes, asked once for the door being opened.
+    bbl
+      ? soft(async () => {
+          const { timer, opts } = lotOpts();
+          try { return (await fetchEnergyGrades([bbl], opts)).get(bbl) ?? null; }
+          finally { clearTimeout(timer); }
+        })
+      : Promise.resolve(null),
+    bbl
+      ? soft(async () => {
+          const { timer, opts } = lotOpts();
+          try { return (await fetchLotWorks([bbl], opts)).get(bbl) ?? null; }
+          finally { clearTimeout(timer); }
+        })
+      : Promise.resolve(null),
+    bbl
+      ? soft(async () => {
+          const { timer, opts } = lotOpts();
+          try { return (await fetchLandmarkSites([bbl], opts)).get(bbl) ?? null; }
+          finally { clearTimeout(timer); }
+        })
+      : Promise.resolve(null),
   ]);
 
   // The HPD building itself. A rowhouse lot has one row; Co-op City's
@@ -474,10 +569,11 @@ async function loadBuildingRecord(x: number, z: number,
   })();
   const dob = (dobRows ?? [])
     .map((r) => {
-      const issued = str(r, "issuance_date");
+      const issued = str(r, "first_permit_date") ?? str(r, "filing_date");
       const parsed = issued ? Date.parse(issued) : NaN;
+      const flagged = DOB_NOW_WORK.find(([col]) => str(r, col) === "YES")?.[1];
       return {
-        work: DOB_WORK[str(r, "work_type") ?? ""] ?? DOB_WORK[str(r, "permit_type") ?? ""] ?? "permitted work",
+        work: flagged ?? (str(r, "job_type") ?? "permitted work").toLowerCase(),
         jobType: str(r, "job_type"),
         issued: Number.isFinite(parsed) ? new Date(parsed).toISOString().slice(0, 10) : issued,
         at: Number.isFinite(parsed) ? parsed : 0,
@@ -496,7 +592,10 @@ async function loadBuildingRecord(x: number, z: number,
   const sources = ["PLUTO (NYC City Planning)"];
   if (hpdRows) sources.push("HPD registrations");
   if (hpdBuilding) sources.push("HPD building class");
-  if (dobRows) sources.push("DOB permits");
+  if (facade) sources.push("DOB facade filing (FISP)");
+  if (energy) sources.push("LL84 energy benchmarking");
+  if (landmarkSite) sources.push("LPC landmark designation");
+  if (dobRows) sources.push("DOB NOW job filings");
   if (acrisDocs) sources.push("ACRIS recorded documents");
   if (photo) sources.push("Wikimedia Commons photograph");
 
@@ -534,6 +633,11 @@ async function loadBuildingRecord(x: number, z: number,
       registrationEnds: hpdRow ? str(hpdRow, "registrationenddate")?.slice(0, 10) ?? null : null,
     } : null,
     hpdBuilding,
+    facade: facade ?? null,
+    energy: energy ?? null,
+    shed: !!works?.shed,
+    scaffold: !!works?.scaffold,
+    landmarkSite: landmarkSite ?? null,
     photo: photo ?? null,
     dob,
     acris,

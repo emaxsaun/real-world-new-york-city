@@ -176,10 +176,12 @@ respawn somewhere else in the city with everything reset.
   and memory-pressure recovery instead of a reload. The iPhone Safari
   and Home Screen versions fill the screen in portrait, with safe-area
   room for the Dynamic Island, home indicator and Guide close button.
+- **Look up at the city** — drag past level at a tower base and the camera sinks toward the pavement while your gaze rises street-to-rooftop, on phone and desktop.
+- **Facades from the city's own filings** — for buildings over six stories, DOB NOW Safety Façade Inspection (FISP / Local Law 11) filings drive the procedural skin: glass curtain, brick, terra cotta, stone, concrete, stucco or metal, era-true colour and mullions, joined by tax lot across all five boroughs, with PLUTO and Wikimedia Commons trait fallback. Posted LL84/LL33 energy grades, permitted sidewalk sheds and scaffolds, and LPC landmark names/dates join the same lot record; lobby plaques show the filed facade and cycle. A citywide audit of NYC's 3,000+ open datasets classified what is visibly used, what is information, and what is deferred — including aggregate payroll titles/salary bands for fictional NPC jobs, never real names.
 - **Desktop WebGPU gloss** — on a PC or Mac you can opt in (City
   Guide → Controls, off by default like mouse capture, remembered per
-  browser) to a richer cinematic grade — bloom, local tone, halation
-  — plus a detail layer: facade relief with jambs, keystones, curtains
+  browser) to a richer cinematic grade — bloom and halation tuned by time of
+  day (softer and glowier after dark, sky kept blue at noon), local tone — plus a detail layer: facade relief with jambs, keystones, curtains
   and AC units, storefront awnings, blade signs and door pulls,
   brownstone surrounds, fire escapes, denser tree crowns with pit
   grates, detailed cars and crowd layers, a first-person bike cockpit
@@ -204,7 +206,7 @@ the data or the systems improve, every neighborhood improves with them.
   work and whatever else the place actually offers. **Pick up:** P.
 - **Vehicles:** W/Up or Shift for gas, S/Down/Space for brake and
   reverse, A/D or Left/Right to steer, F to bail out, R to recover.
-- **Camera:** drag to look, wheel/trackpad or +/− to zoom. On desktop,
+- **Camera:** drag to look — including up, street-to-rooftop at a tower base — wheel/trackpad or +/− to zoom. On desktop,
   optional mouse capture lets a click lock the cursor for look control;
   Esc releases the cursor first, then closes panels or pauses.
 - **Desktop gloss:** City Guide → Controls → WebGPU composite
@@ -239,8 +241,9 @@ server/   Bun HTTP server, action API, OSM tile pipeline, live feeds
 - **Building records on demand.** PLUTO is the spine, joined to HPD, DOB
   and ACRIS public records only when you try a door. Owner and party
   names are deliberately never queried.
-- **Procedural everything else.** Facades are generated from OSM colour,
-  material, year built, and building kind — brick, brownstone, glass,
+- **Procedural everything else.** Facades are generated from FISP filed
+  materials where a building has them, plus OSM colour, material, year
+  built, and building kind — brick, brownstone, glass,
   limestone — with recessed windows, cornices, fire escapes, and rooftop
   water towers. Storefront signs are painted to canvas atlases. No
   photogrammetry tiles, no paid map APIs.
@@ -278,7 +281,7 @@ server/   Bun HTTP server, action API, OSM tile pipeline, live feeds
   gated phases; WebGL remains the baseline renderer and no migration
   is claimed. Crosswalk paint is owned by one tile per zebra so
   stripes do not flicker in either renderer.
-- **Hardening pass.** External code audits were reviewed finding by 
+- **Hardening pass.** External code audits were reviewed finding by
   finding; the real issues were ported into the current code rather than
   applied as a stale patch, then regression-tested citywide.
   That pass covered save-state validation, geometry and

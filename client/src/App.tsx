@@ -2292,6 +2292,7 @@ function GameScreen({
                 {liveQuery.data.nearby.meters && <p>Parking meters within about a mile: {liveQuery.data.nearby.meters.active} active of {liveQuery.data.nearby.meters.count} (DOT)</p>}
                 {!!(liveQuery.data.nearby.cityAtWork || liveQuery.data.nearby.pavement || liveQuery.data.nearby.resurfacing.length || liveQuery.data.nearby.floodNet[0]) && <GuideSub>The city at work</GuideSub>}
                 {liveQuery.data.nearby.cityAtWork && <p>The city at work, fiscal {liveQuery.data.nearby.cityAtWork.fiscalYear}: {liveQuery.data.nearby.cityAtWork.people.toLocaleString()} people on the payroll. Totals are shown by agency only: {liveQuery.data.nearby.cityAtWork.agencies.slice(0, 6).map((a) => `${a.name.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())} ${a.people.toLocaleString()}`).join(" · ")}</p>}
+                {!!liveQuery.data.nearby.cityAtWork?.titles?.length && <p>Who the city employs, by title (aggregate headcount and average base salary, no names): {liveQuery.data.nearby.cityAtWork.titles.slice(0, 6).map((t) => `${t.title.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())} ${t.people.toLocaleString()}${t.avgSalary ? ` · $${t.avgSalary.toLocaleString()}` : ""}`).join(" · ")}</p>}
                 {liveQuery.data.nearby.pavement && <p>Pavement within about a mile: {liveQuery.data.nearby.pavement.average} average rating over {liveQuery.data.nearby.pavement.segments} DOT segments{liveQuery.data.nearby.pavement.worst[0] ? ` · roughest ${liveQuery.data.nearby.pavement.worst[0].street} at ${liveQuery.data.nearby.pavement.worst[0].rating}` : ""}</p>}
                 {liveQuery.data.nearby.resurfacing.slice(0, 3).map((r, i) => <p key={`r${i}`}>· Recent resurfacing citywide {r.date}: {r.street}{r.from ? ` from ${r.from}` : ""}{r.to ? ` to ${r.to}` : ""}{r.shift ? ` · ${r.shift}` : ""}{r.distM ? ` · ${r.distM} m` : ""}</p>)}
                 {liveQuery.data.nearby.floodNet[0] && <p>FloodNet latest street flooding: {liveQuery.data.nearby.floodNet[0].sensor}{liveQuery.data.nearby.floodNet[0].started ? ` · ${liveQuery.data.nearby.floodNet[0].started.slice(0, 16).replace("T", " ")}` : ""}{liveQuery.data.nearby.floodNet[0].maxInches != null ? ` · ${liveQuery.data.nearby.floodNet[0].maxInches} inches deep` : ""}</p>}
@@ -2438,7 +2439,7 @@ function GameScreen({
                 <p className="mt-1.5 text-xs leading-relaxed text-[#c3cbe6]">
                   Enter any residential building to explore its lobby, elevator or stairs,
                   hallways and apartments. Public records shape each building: PLUTO lot data
-                  (address, class, floors, homes and year built), HPD registration, DOB permits
+                  (address, class, floors, homes and year built), HPD registration, DOB NOW filings
                   and ACRIS documents. A 1900 walk-up feels different from a 2018 condominium,
                   and the lobby plaque shows the record behind it. Interiors are created from
                   public data only. They do not use listings or private photos, and they never
@@ -2491,7 +2492,7 @@ function GameScreen({
             <GuideSub>Getting around</GuideSub>
             <ul className="guide-list">
               <li>Left stick or WASD / arrows — walk</li>
-              <li>Drag the city — look around · Q / E turn · scroll, pinch or − / + zooms, and the distance is remembered. That drag camera is the default on a desktop too, and your cursor is always yours for the on-screen controls: mouse capture is off unless you turn it on above. With capture on, click the city and the mouse or trackpad becomes the camera, cursor hidden — Chrome shows its own banner the first time. Esc only frees the cursor — Esc again closes a panel, puts a pill message away, or pauses, one layer at a time; with capture off, Esc closes and pauses exactly the same way, just without the cursor step. Opening a panel, the map or a text field releases capture too; click the city to capture it again. Inside an embedded pane the browser may refuse capture, and on the direct site Chrome may ask for a second after Esc: either way dragging works exactly as before, no dead mouse</li>
+              <li>Drag the city — look around, and drag up past level to look up a building from the pavement, street to rooftop · Q / E turn · scroll, pinch or − / + zooms, and the distance is remembered. That drag camera is the default on a desktop too, and your cursor is always yours for the on-screen controls: mouse capture is off unless you turn it on above. With capture on, click the city and the mouse or trackpad becomes the camera, cursor hidden — Chrome shows its own banner the first time. Esc only frees the cursor — Esc again closes a panel, puts a pill message away, or pauses, one layer at a time; with capture off, Esc closes and pauses exactly the same way, just without the cursor step. Opening a panel, the map or a text field releases capture too; click the city to capture it again. Inside an embedded pane the browser may refuse capture, and on the direct site Chrome may ask for a second after Esc: either way dragging works exactly as before, no dead mouse</li>
               <li>RUN or Shift — run · JUMP or Space — jump. One press, one jump: holding Space will not bunny-hop you down the avenue, so let go and press again. A press just before you land still counts</li>
               <li>R — recovery, and it always answers. On foot it puts you back on the nearest clear street, path or walkway, roof included; in a vehicle, back on the nearest road, stopped and upright; indoors, back at the door; in a station, back on the mezzanine. It names the street it found. It will not pull you out of the river, catch a fall, end a ride or take the wheel from your cab driver — press it there and it says so, and names the way out. On touch, a wedged vehicle offers Reset to road on its own, and stuck feet step clear by themselves</li>
               <li>On a phone or tablet, opening the City Guide, Go, Landmarks, Exact time or the city map pauses the city — traffic, crowds, timers and the game clock hold still behind the panel, and the controls wait with them. The panel stays live, and the time slider and season buttons preview on the street behind it. Close it, or tap the dimmed city, and everything resumes where it left off; Live time catches up to the real New York clock. On a desktop no panel pauses anything — the keyboard and the uncovered controls keep working beside it. PAUSE, above CROUCH or above the steering, and Esc on a keyboard freeze the city outright on any screen, with Resume, the City Guide and Controls on the sheet; P stays pickup</li>
@@ -2583,6 +2584,31 @@ function GameScreen({
                 </a>{" "}
                 (CC0 1.0 Universal), reshaped, clothed and decimated for the game.
               </GuideRow>
+              <GuideRow label="City data">
+                The city's own open data dresses the streets: PLUTO tax lots, FISP facade
+                filings, LL84 energy grades, DOB NOW permits and sidewalk sheds, LPC landmark
+                designations, HPD registrations, ACRIS documents, MTA alerts, Citi Bike docks,
+                DOT construction and events, restaurant grades, rodent inspections, 311 street
+                calls, tree census, tides and weather. The full catalog — 2,427 NYC Open Data
+                datasets — was audited for this game; what stands in the world is the feasible
+                part, and person-level records (payroll names, violations on homes, health and
+                school records) are used only as citywide aggregates or not at all.
+              </GuideRow>
+              <details className="mt-1">
+                <summary className="cursor-pointer text-xs font-extrabold text-[#c3cbe6]">The data audit, source by source</summary>
+                <div className="guide-facts mt-1">
+                  <p className="guide-intro">Standing in the world (joined to the building or street)</p>
+                  <p>OpenStreetMap + Overture Places — footprints, streets, businesses (ODbL / CDLA). PLUTO tax lots by BBL — class, year, floors, historic flag. FISP facade filings (Local Law 11) — filed wall materials over six stories; colour from year and class, since filings record material, not tint. LL84 energy benchmarking — posted A–D grade at the entrance (43,016 buildings in the 2025 disclosure, 24,686 scored). DOB NOW filings — permitted sidewalk sheds and scaffolds standing today (8,956 shed and 4,729 scaffold filings citywide). LPC landmarks — 1,545 individual designations by name and year. HPD registration/class, ACRIS documents, Commons trait evidence and credited photo fronts.</p>
+                  <p className="guide-intro">Live on the street</p>
+                  <p>MTA GTFS routes and service alerts, Citi Bike docks, DOT construction, events and film permits, restaurant grades, rodent inspections, LinkNYC, farmers markets, gardens, restrooms, public spaces, sanitation schedule, weather and air quality, harbor tide, sports.</p>
+                  <p className="guide-intro">Information and aggregates</p>
+                  <p>311 street-life calls, 2015 tree census, dated traffic speeds, collision counts, bike/pedestrian counters, harbor water quality, parking meters, ferry ridership, FloodNet, pavement ratings, resurfacing, Dining Out, vacant storefronts, facilities, schools by enrollment and rooms, and city payroll by agency and job title with average salary — aggregate only, names never read, so the city's workforce shape can dress fictional jobs.</p>
+                  <p className="guide-intro">Catalogued for later slices</p>
+                  <p>Building footprint heights and BINs, elevators, boilers, cooling towers on roofs, monuments and public art, drinking fountains, hydrants, bus shelters, bike routes, LL97 emissions. Each has a join key and a privacy read recorded; none is dressed up as present before it ships.</p>
+                  <p className="guide-intro">Not used, on purpose</p>
+                  <p>Person-level records — payroll names, evictions, bedbugs, violations on individual homes, crime incidents, health, student and social-service records, taxi trips, demographics. Listing photos and interior scans (not open data). Anything stale presented as current: the old DOB permit feed stopped in 2020 and the LL33 letter file froze in 2022; both were caught in this audit and replaced. Chamfered tower corners come from the mapped footprint where OpenStreetMap drew them; canopy lettering is not modeled yet.</p>
+                </div>
+              </details>
               <GuideRow label="Estimates & gameplay">
                 Traffic signals use New York-scale timing because no free live signal feed is
                 available. Vendor carts, street fairs, prices, departure boards and stadium or
@@ -2594,9 +2620,29 @@ function GameScreen({
             <p className="mt-1.5 text-xs leading-relaxed text-[#aab4d4]">
               Photographs from Wikimedia Commons appear on {PHOTO_FACADES.length} theater and landmark
               fronts, fitted to their mapped walls without stretching. St. James keeps its modeled
-              marquee, and posters appear as they did when each photograph was taken. When another
-              building has a verified Commons reference, its recorded material, style and color
-              guide its appearance. The photograph itself is credited and linked below.
+              marquee, and posters appear as they did when each photograph was taken. A building
+              over six stories with a usable facade filing wears the wall that filing recorded:
+              New York's Façade Inspection &amp; Safety Program (FISP, Local Law 11) filings say
+              whether the skin is glass curtain, brick masonry, terra cotta, natural stone,
+              concrete, stucco or metal, joined to the footprint by tax lot — so a filed glass
+              tower is not dressed in brick, and a filed stone prewar not in glass. The filing
+              records the material, not its colour, so the recorded year and class carry the
+              tint: a 1980s glass office wears the light reflective blue curtain wall that era
+              built, thin mullions and all, not a navy slab. Buildings
+              without a usable filing keep the recorded class, year and Commons evidence they
+              had. When a building also has a verified Commons reference, its recorded color
+              guides the tint. The photograph itself is credited and linked below.
+            </p>
+            <GuideSub>The lot record</GuideSub>
+            <p className="mt-1.5 text-xs leading-relaxed text-[#aab4d4]">
+              Every building also carries what its tax lot's public record says, joined by
+              borough, block and lot: the energy grade the law makes it post at the entrance
+              (Local Law 84 benchmarking score, graded A–D under Local Law 33), a permitted
+              sidewalk shed or scaffold standing today (DOB NOW job filings), and its
+              Landmarks Preservation Commission designation when it is an individual landmark.
+              Enter a building and its lobby plaque reads the whole record — PLUTO class and
+              year, FISP facade, energy grade, HPD class, recent DOB NOW filings and ACRIS
+              documents. No owner or applicant names are ever read.
             </p>
             <details className="mt-2">
               <summary className="cursor-pointer text-xs font-extrabold text-[#c3cbe6]">Photograph credits</summary>

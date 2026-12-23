@@ -449,7 +449,14 @@ function drawGlass(
   g.fillStyle = grad;
   g.fillRect(x, y, w, h);
   if (rand() < 0.55) {
-    g.fillStyle = mode === "dusk" ? "rgba(10,14,26,0.5)" : "rgba(38,48,68,0.42)";
+    // A light reflective curtain mirrors sky first and the tower
+    // across the street second; the old flat 0.42 slab on over half
+    // the panes checkerboarded 875 Third back toward navy.
+    const tn = parseInt(tint.slice(1), 16);
+    const tintLum = (0.3 * ((tn >> 16) & 255) + 0.55 * ((tn >> 8) & 255) +
+      0.15 * (tn & 255)) / 255;
+    g.fillStyle = mode === "dusk" ? "rgba(10,14,26,0.5)"
+      : `rgba(38,48,68,${tintLum > 0.45 ? 0.2 : 0.42})`;
     const bw = w * (0.35 + rand() * 0.55);
     const bx = x + rand() * (w - bw * 0.6);
     const top = y + h * rand() * 0.45;
@@ -515,13 +522,27 @@ interface Style extends FacadeDef {
   warm: number;
   ac: number;
   piers?: boolean;
+  /** Curtain mullion weight in canvas px (default 10): the reflective
+   * 1980s curtain walls carry thin dark mullions, not the heavy bands
+   * the first FISP pass drew on every glass tower (875 Third Avenue
+   * read navy with slab bands; the building is light sky-reflective
+   * glass, 2026-12-23). */
+  mullion?: number;
+  /** Spandrel is glass too (all-glass curtain), not a dark panel band. */
+  spandrelGlass?: boolean;
   seed: number;
 }
 
 const STYLES: Style[] = [
-  { id: "glass-dark", bays: 5, floors: 4, bayW: 2.8, floorH: 3.6, base: "#2c3648", masonry: false, wall: "glass", windows: "curtain", frame: "#161c28", glass: "#24314a", winW: 0.94, winH: 0.8, lit: 0.48, warm: 0.45, ac: 0, seed: 1101 },
-  { id: "glass-teal", bays: 6, floors: 4, bayW: 2.2, floorH: 3.4, base: "#274b4e", masonry: false, wall: "glass", windows: "curtain", frame: "#14292c", glass: "#1f4247", winW: 0.94, winH: 0.82, lit: 0.52, warm: 0.35, ac: 0, seed: 2202 },
-  { id: "glass-bronze", bays: 5, floors: 4, bayW: 2.6, floorH: 3.5, base: "#3a302a", masonry: false, wall: "glass", windows: "curtain", frame: "#1e1712", glass: "#33291f", winW: 0.92, winH: 0.78, lit: 0.44, warm: 0.7, ac: 0, seed: 3303 },
+  { id: "glass-dark", bays: 5, floors: 4, bayW: 2.8, floorH: 3.6, base: "#2c3648", masonry: false, wall: "glass", windows: "curtain", frame: "#161c28", glass: "#24314a", winW: 0.94, winH: 0.86, lit: 0.48, warm: 0.45, ac: 0, mullion: 7, seed: 1101 },
+  // The reflective blue curtain wall of the 1980s office stock (875
+  // Third Avenue, 1982, GLASS;METAL curtain wall is the type specimen):
+  // light sky-blue glass, thin dark mullions, glass spandrels, bright
+  // sky reflection. FISP records the material family, not the colour,
+  // so era and class carry the tint citywide — never one address.
+  { id: "glass-light", bays: 6, floors: 4, bayW: 2.4, floorH: 3.6, base: "#93b8d2", masonry: false, wall: "glass", windows: "curtain", frame: "#2c3644", glass: "#82aecb", winW: 0.96, winH: 0.9, lit: 0.46, warm: 0.32, ac: 0, mullion: 4, spandrelGlass: true, seed: 24242 },
+  { id: "glass-teal", bays: 6, floors: 4, bayW: 2.2, floorH: 3.4, base: "#4d8a90", masonry: false, wall: "glass", windows: "curtain", frame: "#1e3438", glass: "#3f7a82", winW: 0.94, winH: 0.88, lit: 0.52, warm: 0.35, ac: 0, mullion: 5, spandrelGlass: true, seed: 2202 },
+  { id: "glass-bronze", bays: 5, floors: 4, bayW: 2.6, floorH: 3.5, base: "#3a302a", masonry: false, wall: "glass", windows: "curtain", frame: "#1e1712", glass: "#33291f", winW: 0.92, winH: 0.82, lit: 0.44, warm: 0.7, ac: 0, mullion: 7, seed: 3303 },
   { id: "limestone", bays: 6, floors: 4, bayW: 2.2, floorH: 3.4, base: "#c2b49c", masonry: true, wall: "stone", windows: "punched", frame: "#3d3830", glass: "#232c3e", winW: 0.46, winH: 0.62, lit: 0.46, warm: 0.65, ac: 0.12, seed: 4404 },
   { id: "deco", bays: 7, floors: 4, bayW: 1.9, floorH: 3.3, base: "#a99a84", masonry: true, wall: "stone", windows: "punched", frame: "#2e2a24", glass: "#1f2739", winW: 0.5, winH: 0.66, lit: 0.5, warm: 0.6, ac: 0.08, piers: true, seed: 5505 },
   { id: "brick-red", bays: 6, floors: 4, bayW: 2.1, floorH: 3.1, base: "#8a4a38", masonry: true, wall: "brick", windows: "punched", frame: "#33261e", glass: "#222a3c", winW: 0.44, winH: 0.6, lit: 0.52, warm: 0.85, ac: 0.3, seed: 6606 },
@@ -530,7 +551,7 @@ const STYLES: Style[] = [
   { id: "concrete", bays: 6, floors: 4, bayW: 2.4, floorH: 3.5, base: "#9a978f", masonry: true, wall: "concrete", windows: "ribbon", frame: "#33322e", glass: "#222d40", winW: 0.96, winH: 0.46, lit: 0.42, warm: 0.4, ac: 0, seed: 9909 },
   { id: "panel", bays: 6, floors: 4, bayW: 2.3, floorH: 3.4, base: "#c9cbc6", masonry: true, wall: "panel", windows: "punched", frame: "#3a3d42", glass: "#263248", winW: 0.62, winH: 0.58, lit: 0.46, warm: 0.45, ac: 0.05, seed: 10101 },
   { id: "hotel", bays: 8, floors: 4, bayW: 1.7, floorH: 3.0, base: "#a08b74", masonry: true, wall: "stone", windows: "punched", frame: "#38302a", glass: "#252d3e", winW: 0.52, winH: 0.58, lit: 0.66, warm: 0.95, ac: 0.5, seed: 11111 },
-  { id: "glass-silver", bays: 6, floors: 4, bayW: 2.4, floorH: 3.6, base: "#46536a", masonry: false, wall: "glass", windows: "curtain", frame: "#232b3a", glass: "#33435e", winW: 0.94, winH: 0.84, lit: 0.5, warm: 0.3, ac: 0, seed: 13131 },
+  { id: "glass-silver", bays: 6, floors: 4, bayW: 2.4, floorH: 3.6, base: "#8296ad", masonry: false, wall: "glass", windows: "curtain", frame: "#2a3444", glass: "#6d84a0", winW: 0.95, winH: 0.88, lit: 0.5, warm: 0.3, ac: 0, mullion: 5, spandrelGlass: true, seed: 13131 },
   { id: "brick-ironspot", bays: 7, floors: 4, bayW: 1.9, floorH: 3.1, base: "#4c3a34", masonry: true, wall: "brick", windows: "punched", frame: "#241b17", glass: "#1f2739", winW: 0.44, winH: 0.62, lit: 0.54, warm: 0.9, ac: 0.34, seed: 14141 },
   { id: "terracotta", bays: 6, floors: 4, bayW: 2.1, floorH: 3.4, base: "#b98d6f", masonry: true, wall: "stone", windows: "punched", frame: "#3d2f24", glass: "#232c3e", winW: 0.5, winH: 0.66, lit: 0.48, warm: 0.7, ac: 0.14, piers: true, seed: 15151 },
   { id: "granite", bays: 6, floors: 4, bayW: 2.5, floorH: 3.7, base: "#6d6a72", masonry: true, wall: "panel", windows: "punched", frame: "#26242c", glass: "#212b42", winW: 0.58, winH: 0.62, lit: 0.44, warm: 0.4, ac: 0, seed: 16161 },
@@ -786,16 +807,25 @@ function facadeCanvases(s: Style, mode: LightMode): [HTMLCanvasElement, HTMLCanv
         const y = fy + 8;
         const wh = floorPx * s.winH;
         drawGlass(g, e, x, y, ww, wh, mode, s.lit, s.warm, rand, s.glass);
-        // Spandrel panel below the vision glass
-        g.fillStyle = shade(s.base, 0.72 + rand() * 0.2);
-        g.fillRect(x, y + wh + 6, ww, floorPx - wh - 14);
+        // Spandrel below the vision glass: a dark panel on the older
+        // curtain walls, glass itself on the reflective stock — the
+        // heavy dark band between floors was half of why 875 Third
+        // read as a navy slab instead of a light glass tower.
+        if (s.spandrelGlass) {
+          drawGlass(g, null, x, y + wh + 4, ww, Math.max(4, floorPx - wh - 10),
+            mode, 0, s.warm, rand, shade(s.glass, 0.82));
+        } else {
+          g.fillStyle = shade(s.base, 0.72 + rand() * 0.2);
+          g.fillRect(x, y + wh + 6, ww, floorPx - wh - 14);
+        }
         g.fillStyle = "rgba(255,255,255,0.1)";
         g.fillRect(x, y + wh + 6, ww, 3);
-        // Mullions
+        // Mullions, at the weight the era built them
+        const mw = s.mullion ?? 10;
         g.fillStyle = s.frame;
-        g.fillRect(bx - 5, fy, 10, floorPx);
-        g.fillRect(bx, fy - 4, bayPx, 8);
-        g.fillRect(x + ww / 2 - 2, y, 4, wh);
+        g.fillRect(bx - mw / 2, fy, mw, floorPx);
+        g.fillRect(bx, fy - mw * 0.4, bayPx, mw * 0.8);
+        g.fillRect(x + ww / 2 - mw * 0.2, y, mw * 0.4, wh);
         if (e) {
           e.fillStyle = "#000";
           e.fillRect(x + ww / 2 - 2, y, 4, wh);

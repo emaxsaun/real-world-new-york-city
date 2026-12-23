@@ -54,6 +54,14 @@ import { getLiveCityData, lookupSanitation } from "./live";
 import { getBuildingRecord } from "./building";
 import { OVERTURE, OVERTURE_RELEASE } from "./overture";
 import { enrichWithCommons, parseWikiTags, type CommonsEvidence, type WikiTags } from "./commons";
+import {
+  fetchFispFilings, fispAddressKey, fispLotKey, parseBbl,
+  type FispLotRef, type FispRecord,
+} from "./fisp";
+import {
+  fetchEnergyGrades, fetchLandmarkSites, fetchLotWorks, normalizeBbl,
+  type EnergyGrade, type LandmarkSite, type LotWorks,
+} from "./lotData";
 import { rideQuote } from "./rides";
 import { dropTileAnswer } from "./tileAnswers";
 
@@ -112,7 +120,7 @@ function regionTiles(): { tx: number; tz: number }[] {
  * margin elevation needs, bridge pylons no longer extruded as office
  * buildings across their own decks, pier/boardwalk ways at grade, and the
  * unnamed footway connectors that land bridge walkways. */
-const TILE_VERSION = 21; // v21 opening_hours arrives whole (a 64-character trait cut French Roast to "22:0" and dropped later rules citywide); v20 aerodrome/apron/industrial/terminal ground areas claim their land (JFK, St. George read as harbor); v19 an open dry ring whose closing chord misses the tile core keeps its ground (a big park relation's mid-park tiles), open water still drops whole; v18 Commons evidence as traits only, no photograph ever mapped onto a facade
+const TILE_VERSION = 24; // v24 re-pull so no degraded v23 tile (a FISP/PLUTO feed that failed mid-pull) keeps dressing 1980s glass from the old tables; v23 lot record joined by BBL: LL84 energy grade (the posted LL33 letter), permitted sidewalk shed/scaffold standing today, LPC individual landmark name; v22 FISP facade filings joined by tax lot (the wall materials the city's inspectors recorded, over six stories); v21 opening_hours arrives whole (a 64-character trait cut French Roast to "22:0" and dropped later rules citywide); v20 aerodrome/apron/industrial/terminal ground areas claim their land (JFK, St. George read as harbor); v19 an open dry ring whose closing chord misses the tile core keeps its ground (a big park relation's mid-park tiles), open water still drops whole; v18 Commons evidence as traits only, no photograph ever mapped onto a facade
 /** Where the player steps in: the Broadway pedestrian plaza. */
 const SPAWN = { lat: 40.7587, lon: -73.98535 };
 const SPAWN_TILE = { tx: 0, tz: 0 };
@@ -289,7 +297,8 @@ const liveCitySchema = z.object({
       stGeorge: z.number().nullable() }).nullable(),
     meters: z.object({ count: z.number(), active: z.number() }).nullable(),
     cityAtWork: z.object({ fiscalYear: z.number(), people: z.number(),
-      agencies: z.array(z.object({ name: z.string(), people: z.number(), regularHours: z.number(), overtimeHours: z.number() })) }).nullable(),
+      agencies: z.array(z.object({ name: z.string(), people: z.number(), regularHours: z.number(), overtimeHours: z.number() })),
+      titles: z.array(z.object({ title: z.string(), people: z.number(), avgSalary: z.number().nullable() })) }).nullable(),
     floodNet: z.array(z.object({ sensor: z.string(), started: z.string().nullable(), maxInches: z.number().nullable(), minutes: z.number().nullable() })),
     pavement: z.object({ segments: z.number(), average: z.number(),
       worst: z.array(z.object({ street: z.string(), rating: z.number(), inspection: z.string().nullable() })) }).nullable(),
@@ -347,6 +356,18 @@ const buildingRecordSchema = z.object({
     dobClass: z.string().nullable(), legalStories: z.number().nullable(),
     legalClassA: z.number().nullable(), legalClassB: z.number().nullable(),
     buildings: z.number(),
+  }).nullable(),
+  facade: z.object({
+    materials: z.string(), wall: z.string().nullable(), summary: z.string(),
+    cycle: z.number().nullable(), bin: z.string().nullable(),
+  }).nullable(),
+  energy: z.object({
+    grade: z.enum(["A", "B", "C", "D"]), score: z.number(), year: z.number(),
+  }).nullable(),
+  shed: z.boolean(),
+  scaffold: z.boolean(),
+  landmarkSite: z.object({
+    name: z.string(), type: z.string().nullable(), designated: z.number().nullable(),
   }).nullable(),
   photo: z.object({
     dataUri: z.string(), title: z.string(), artist: z.string().nullable(),
@@ -590,7 +611,7 @@ export const Actions = {
   }),
 
   getBuilding: defineAction({
-    description: "Returns the NYC open-data public record of the building at a game position: PLUTO lot (address, class, floors, units, year built, areas, frontage, buildings on the lot, with a mega-lot rescue for whole complexes), HPD registration and DOB building class, recent DOB permits, ACRIS recorded documents and a strict-match freely licensed Wikimedia Commons exterior photograph when one exists, with failed sections omitted.",
+    description: "Returns the NYC open-data public record of the building at a game position: PLUTO lot (address, class, floors, units, year built, areas, frontage, buildings on the lot, with a mega-lot rescue for whole complexes), HPD registration and DOB building class, the latest FISP (Local Law 11) facade filing's exterior-wall materials when one exists, the posted LL84/LL33 energy grade, a standing permitted sidewalk shed or scaffold, the LPC individual landmark designation, recent DOB NOW job filings, ACRIS recorded documents and a strict-match freely licensed Wikimedia Commons exterior photograph when one exists, with failed sections omitted.",
     request: z.object({
       x: z.number().min(-40000).max(40000), z: z.number().min(-40000).max(40000),
       /** The mapped OpenStreetMap name/address, so a multi-building lot
@@ -846,6 +867,10 @@ async function saveTile(ctx: Ctx, tx: number, tz: number, snapshot: Snapshot) {
 interface PlutoLot {
   x: number; z: number; cls: string | null; year: number | null;
   floors: number | null; hist: boolean;
+  /** Borough/block/lot from the BBL: the FISP filing's own key. */
+  lotRef: FispLotRef | null;
+  /** Ten-digit BBL: the join key for energy, shed and landmark. */
+  bbl: string | null;
 }
 async function fetchPlutoLots(core: Bounds, signal: AbortSignal, deps: TileFetchDeps = {}): Promise<PlutoLot[]> {
   const b = bboxFor({
@@ -854,7 +879,7 @@ async function fetchPlutoLots(core: Bounds, signal: AbortSignal, deps: TileFetch
   });
   const params = new URLSearchParams({
     "$limit": "6000",
-    "$select": "bldgclass,numfloors,yearbuilt,histdist,landmark,latitude,longitude",
+    "$select": "bbl,bldgclass,numfloors,yearbuilt,histdist,landmark,latitude,longitude",
     "$where": `latitude between ${b.south} and ${b.north} AND longitude between ${b.west} and ${b.east}`,
   });
   // Socrata answers a cold query with a 503 often enough to measure
@@ -883,6 +908,8 @@ async function fetchPlutoLots(core: Bounds, signal: AbortSignal, deps: TileFetch
           year: Number.isFinite(year) && year >= 1600 && year <= 2100 ? Math.round(year) : null,
           floors: Number.isFinite(floors) && floors >= 1 && floors <= 200 ? floors : null,
           hist: !!(row.histdist || row.landmark),
+          lotRef: parseBbl(typeof row.bbl === "string" || typeof row.bbl === "number" ? row.bbl : null),
+          bbl: normalizeBbl(typeof row.bbl === "string" || typeof row.bbl === "number" ? row.bbl : null),
         });
       }
       return lots;
@@ -904,8 +931,9 @@ async function fetchPlutoLots(core: Bounds, signal: AbortSignal, deps: TileFetch
  * material or colour always outranks the lot. */
 function enrichWithPluto(
   buildings: ReturnType<typeof transform>["buildings"], lots: PlutoLot[],
-) {
-  if (!lots.length || !buildings.length) return;
+): Map<number, PlutoLot> {
+  const matched = new Map<number, PlutoLot>();
+  if (!lots.length || !buildings.length) return matched;
   const polys = buildings.map((b) => {
     const pts: [number, number][] = [];
     for (let i = 0; i + 1 < b.pts.length; i += 2) pts.push([b.pts[i] ?? 0, b.pts[i + 1] ?? 0]);
@@ -958,6 +986,7 @@ function enrichWithPluto(
     });
     if (!best) return;
     const lot = (best as { lot: PlutoLot }).lot;
+    matched.set(bi, lot);
     b.cls = lot.cls;
     b.hist = lot.hist;
     if (b.year == null) b.year = lot.year;
@@ -976,6 +1005,120 @@ function enrichWithPluto(
       }
       if ((b.minHeight ?? 0) >= b.height - 0.5) b.minHeight = Math.max(0, b.height - 1);
     }
+  });
+  return matched;
+}
+
+/** The facade filing for every building the program covers.
+ *
+ * FISP (Local Law 11) filings exist only for buildings over six
+ * stories, so only those footprints ask: levels when the lot or the
+ * map records them, height otherwise. The join is the matched PLUTO
+ * lot's borough/block/lot — the filing's own key, BIN carried as
+ * provenance — and, where that misses (a condo lot in PLUTO against
+ * a base-lot filing, or the reverse), the filed address against the
+ * mapped address, only when exactly one filing on the fetched blocks
+ * answers to it. A building no filing answers for keeps no fisp
+ * field at all: the PLUTO/Commons/context layers dress it exactly as
+ * before, and no material is invented for it. Fail-soft like PLUTO
+ * and Commons: a feed that does not answer degrades the tile so it
+ * re-pulls soon, and never holds the street closed. */
+async function enrichWithFisp(
+  buildings: ReturnType<typeof transform>["buildings"],
+  matched: Map<number, PlutoLot>,
+  signal: AbortSignal,
+  deps: TileFetchDeps = {},
+): Promise<void> {
+  const eligible = buildings.map((b, bi) => ({ b, bi })).filter(({ b }) =>
+    (b.levels != null ? b.levels > 6 : b.height > 20));
+  const lots: FispLotRef[] = [];
+  const seen = new Set<string>();
+  for (const { bi } of eligible) {
+    const ref = matched.get(bi)?.lotRef;
+    if (!ref) continue;
+    const key = fispLotKey(ref);
+    if (!seen.has(key)) { seen.add(key); lots.push(ref); }
+  }
+  if (!lots.length) return;
+  const filings = await fetchFispFilings(lots, {
+    signal: withTimeout(signal, 14_000),
+    fetchFn: deps.fetchFn,
+    userAgent: USER_AGENT,
+    retryDelayMs: deps.retryDelayMs,
+  });
+  if (!filings.size) return;
+  // Filed address -> filing, only where one filing answers: the same
+  // address on two fetched blocks (a river tile holding two
+  // boroughs) is ambiguous and speaks for neither.
+  const byAddress = new Map<string, FispRecord | null>();
+  for (const record of filings.values()) {
+    const key = record.houseNo && record.street
+      ? fispAddressKey(`${record.houseNo} ${record.street}`) : null;
+    if (!key) continue;
+    byAddress.set(key, byAddress.has(key) ? null : record);
+  }
+  for (const { b, bi } of eligible) {
+    const ref = matched.get(bi)?.lotRef;
+    let record = ref ? filings.get(fispLotKey(ref)) : undefined;
+    if (!record) {
+      const key = fispAddressKey(b.address);
+      record = (key ? byAddress.get(key) : null) ?? undefined;
+      // The address fallback stays on the building's own block when
+      // the lot is known: a same-address filing across the street
+      // is the neighbour's wall, not this one's.
+      if (record && ref &&
+          (record.borough !== ref.borough || record.block !== ref.block)) {
+        record = undefined;
+      }
+    }
+    if (!record) continue;
+    b.fisp = {
+      m: record.m, w: record.w, o: record.o, c: record.c, bin: record.bin,
+    };
+  }
+}
+
+/** The lot's posted energy grade, standing shed/scaffold and landmark
+ * designation, joined by the matched PLUTO lot's BBL (2026-12-23
+ * citywide data audit). Three bounded Socrata pulls in parallel,
+ * cached in the tile payload; measured live around 875 Third Avenue
+ * a 690 m box held 521 lots with 150 energy records (128 scored),
+ * 45 shed lots, 29 scaffold lots and 20 individual landmarks, each
+ * pull answering in about 2.5 s. A building no record answers for
+ * keeps no field at all — no grade, shed or designation is invented.
+ * Each feed fails on its own; the caller degrades the tile so it
+ * re-pulls soon rather than holding the street closed. */
+async function enrichWithLotData(
+  buildings: ReturnType<typeof transform>["buildings"],
+  matched: Map<number, PlutoLot>,
+  signal: AbortSignal,
+  deps: TileFetchDeps = {},
+): Promise<void> {
+  const bbls = [...new Set(
+    [...matched.values()].map((lot) => lot.bbl).filter((b): b is string => !!b),
+  )];
+  if (!bbls.length) return;
+  const opts = {
+    signal: withTimeout(signal, 14_000),
+    fetchFn: deps.fetchFn,
+    userAgent: USER_AGENT,
+    retryDelayMs: deps.retryDelayMs,
+  };
+  const [energy, works, landmarks] = await Promise.all([
+    fetchEnergyGrades(bbls, opts),
+    fetchLotWorks(bbls, opts),
+    fetchLandmarkSites(bbls, opts),
+  ]);
+  buildings.forEach((b, bi) => {
+    const bbl = matched.get(bi)?.bbl;
+    if (!bbl) return;
+    const grade = energy.get(bbl);
+    if (grade) b.energy = grade;
+    const standing: LotWorks | undefined = works.get(bbl);
+    if (standing?.shed) b.shed = true;
+    if (standing?.scaffold) b.scaffold = true;
+    const site = landmarks.get(bbl);
+    if (site) { b.lpc = site; b.hist = true; }
   });
 }
 
@@ -1033,15 +1176,24 @@ async function fetchTile(tx: number, tz: number, signal: AbortSignal, deps: Tile
     }
   }
   const world = transform(tx, tz, elements);
-  enrichWithPluto(world.buildings, await plutoLots);
+  const matchedLots = enrichWithPluto(world.buildings, await plutoLots);
   // Commons first where a strict image exists, PLUTO as fallback. Bounded
   // and fail-soft inside; a Commons outage never blocks a tile.
   signal.throwIfAborted();
   // Cosmetic traits only, so Commons gets 15 s of the tile's own
   // deadline and the caller's signal through every stage — never an
-  // unbounded tail past a refresh that was told to stop.
-  await enrichWithCommons(world.buildings, core, withTimeout(signal, 15_000), deps.fetchFn)
-    .catch(() => { if (!signal.aborted) degraded = true; return null; });
+  // unbounded tail past a refresh that was told to stop. The FISP
+  // facade filings ride beside it on the same terms: one bounded
+  // Socrata query over the eligible blocks, cached in the tile
+  // payload, a failed feed degrading the tile rather than the street.
+  await Promise.all([
+    enrichWithCommons(world.buildings, core, withTimeout(signal, 15_000), deps.fetchFn)
+      .catch(() => { if (!signal.aborted) degraded = true; return null; }),
+    enrichWithFisp(world.buildings, matchedLots, signal, deps)
+      .catch(() => { if (!signal.aborted) degraded = true; return null; }),
+    enrichWithLotData(world.buildings, matchedLots, signal, deps)
+      .catch(() => { if (!signal.aborted) degraded = true; return null; }),
+  ]);
   signal.throwIfAborted();
   // An empty tile is real geography, not a failure: the region's
   // northwest corner (-3,-2) is Hudson River water with a ferry route
@@ -1873,6 +2025,16 @@ function transform(tx: number, tz: number, rawElements: RawElement[]) {
     cls: string | null;
     /** The lot sits in a historic district or is a designated landmark. */
     hist: boolean;
+    /** Latest FISP facade filing for the lot (over six stories):
+     * filed exterior-wall materials/types, filled after PLUTO. */
+    fisp?: { m: string; w?: string; o?: string; c?: number; bin?: string };
+    /** Posted energy grade from the lot's LL84 benchmarking score. */
+    energy?: EnergyGrade;
+    /** A permitted sidewalk shed / scaffold stands on this lot today. */
+    shed?: boolean;
+    scaffold?: boolean;
+    /** LPC individual landmark designation on this lot. */
+    lpc?: LandmarkSite;
     wiki?: WikiTags;
     commons?: CommonsEvidence;
     pts: number[];

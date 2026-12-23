@@ -176,3 +176,33 @@ export function aerialFitsBudget(
 ): boolean {
   return builtCost + aerialHeldCost + nextTileCost * AERIAL_COST_FRACTION <= budget * 1.2;
 }
+
+/** Massing is an underlay, never a twin (owner, 2026-12-23: after
+ * a teleport, twice, a plain building stood underneath and the
+ * detailed one loaded on top of it). Two overlaps made that
+ * possible: a seam building is drawn detailed by the neighbour
+ * tile's margin copy while its own tile is still massing, and a
+ * fading tile dithered in over its massing's grave. The guard is
+ * geometric, not a streaming change: massing walls sit a step
+ * inside the mapped footprint and its roof a step below the
+ * mapped height, so wherever the detailed building also stands
+ * it fully covers the massing silhouette — no coplanar walls to
+ * z-fight, no plain twin peeking past the facade — while
+ * massing alone reads at the same size it always did. The fade
+ * crossfades against this underlay and removes it on finish
+ * (game.ts installTile/finishTileFade). */
+export const MASSING_UNDERLAY_INSET_M = 0.4;
+export const MASSING_UNDERLAY_DROP_M = 0.2;
+export function massingUnderlayPoint(
+  x: number, z: number, cx: number, cz: number,
+): [number, number] {
+  const dx = cx - x, dz = cz - z;
+  const dist = Math.hypot(dx, dz);
+  if (!Number.isFinite(dist) || dist < 0.01) return [x, z];
+  const step = Math.min(MASSING_UNDERLAY_INSET_M, dist * 0.3);
+  return [x + (dx / dist) * step, z + (dz / dist) * step];
+}
+export function massingUnderlayHeight(height: number): number {
+  return Number.isFinite(height)
+    ? Math.max(0, height - MASSING_UNDERLAY_DROP_M) : 0;
+}

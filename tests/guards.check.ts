@@ -40,7 +40,8 @@ import { chooseDodgeOffset, chooseLaneChangeOffset, dodgeCandidates, dodgeCorrid
 import { AIRPORTS, approachFloor, runwayFrame, safeFloor, safeFloorAt, stepFlight, stickClimb } from "../client/src/flight";
 import { streetFoodOdds } from "../client/src/combat";
 import {
-  aerialFitsBudget, aerialLodWanted, altitudeShadowBudget, flightViewBudget, streamEvictionScore,
+  aerialFitsBudget, aerialLodWanted, altitudeShadowBudget, flightViewBudget, massingUnderlayHeight,
+  massingUnderlayPoint, streamEvictionScore,
   tileYieldsBudget, TRAM_NEAR,
 } from "../client/src/altitudeView";
 import {
@@ -589,6 +590,29 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     !aerialLodWanted({ altitude: 400, desired: false, built: false, cached: true }) &&
     !aerialLodWanted({ altitude: 400, desired: true, built: true, cached: true }) &&
     !aerialLodWanted({ altitude: 400, desired: true, built: false, cached: false }));
+  // Layered-pop hardening (owner, 2026-12-23): massing is an
+  // underlay a step inside the footprint and below the roof, so
+  // a detailed copy (neighbour margin or fading tile) covers it
+  // whole; the fade crossfades against it and removes it on
+  // finish, solid installs still replace it in-frame, and the
+  // massing cull never pulls it mid-dither.
+  {
+    const gameSrc = readFileSync(
+      new URL("../client/src/game.ts", import.meta.url), "utf8");
+    const [ix, iz] = massingUnderlayPoint(0, 0, 10, 0);
+    const [jx, jz] = massingUnderlayPoint(0, 0, 0.5, 0);
+    check("massing underlay: inset, dropped, crossfaded, never layered",
+      Math.abs(ix - 0.4) < 1e-9 && iz === 0 &&
+      jx > 0 && jx < 0.5 && jz === 0 &&
+      massingUnderlayPoint(3, 4, 3, 4).join() === "3,4" &&
+      massingUnderlayHeight(50) === 49.8 &&
+      massingUnderlayHeight(0.1) === 0 &&
+      massingUnderlayHeight(Number.NaN) === 0 &&
+      gameSrc.includes("massingUnderlayPoint(x, z, p.cx, p.cz)") &&
+      gameSrc.includes("const fading = beginTileFade(tile, fadePlan)") &&
+      gameSrc.includes("if (!fading) removeAerialTile(tile.key)") &&
+      gameSrc.includes("if (tileFades.has(key)) continue;"));
+  }
   check("street eviction is still plain distance",
     streamEvictionScore(-200, 480, false) === 480 &&
     tileYieldsBudget(493, 480, true, false) &&
@@ -3419,7 +3443,9 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     pointerLockLook(0, 0.5, -100, 0).camYaw > 0 &&
     pointerLockLook(0, 0.5, 0, 100).camPitch > 0.5 &&
     pointerLockLook(0, 1.1, 0, 5000).camPitch === 1.15 &&
-    pointerLockLook(0, 0.1, 0, -5000).camPitch === 0.04 &&
+    // Mouse up past level keeps going to the look-up floor, no lock.
+    pointerLockLook(0, -1.0, 0, -5000).camPitch === -1.08 &&
+    pointerLockLook(0, 0.21, 0, -200).camPitch < 0 &&
     Math.abs(pointerLockLook(0, 0.5, 100000, 0).camYaw) < 0.5 &&
     pointerLockLook(1, 0.5, Number.NaN, Number.NaN).camYaw === 1);
   check("lock releases for UI, refuses gracefully, and is documented",
@@ -3433,6 +3459,226 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     app.includes("the mouse or trackpad becomes the camera, cursor hidden") &&
     app.includes("Chrome shows its own banner the first time") &&
     app.includes("Esc only frees the cursor"));
+}
+
+{ // Look up at the building (2026-12-23): pitch used to floor at
+  // +0.04 rad, near level, so dragging up locked and a tower could
+  // not be looked up at from its own door. Pitch now runs to a
+  // worm's-eye -1.08; the orbit sinks the camera to a knee-high
+  // ground floor and raises the gaze point instead of burying the
+  // lens, while above level and in the air it is the shipped orbit.
+  const cam = await import("../client/src/cameraStability");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const targetY = 2.5, groundY = 0, dist = 9.5;
+  const level = cam.cameraOrbit(0, dist, targetY, groundY);
+  const shipped = cam.cameraOrbit(0.21, dist, targetY, groundY);
+  const up = cam.cameraOrbit(-0.55, dist, targetY, groundY);
+  const full = cam.cameraOrbit(cam.CAMERA_PITCH_MIN, dist, targetY, groundY);
+  const gazeDeg = (o: { y: number; lookY: number; horizontal: number }) =>
+    Math.atan2(o.lookY - o.y, o.horizontal) * 180 / Math.PI;
+  check("look-up pitch runs street to rooftop without a level lock",
+    cam.CAMERA_PITCH_MIN < -1 && cam.CAMERA_PITCH_MAX === 1.15 &&
+    cam.clampCameraPitch(-9) === cam.CAMERA_PITCH_MIN &&
+    cam.clampCameraPitch(9) === cam.CAMERA_PITCH_MAX &&
+    cam.clampCameraPitch(Number.NaN) === 0.21 &&
+    // Above level the orbit is the shipped one exactly.
+    Math.abs(shipped.y - (targetY + Math.sin(0.21) * dist)) < 1e-9 &&
+    shipped.lookY === targetY && shipped.lift === 0 &&
+    Math.abs(level.y - targetY) < 1e-9 && level.lookY === targetY &&
+    // Dragging up sinks the camera to its ground floor, never under
+    // it, and the gaze tilts up the facade instead.
+    up.y === groundY + cam.CAMERA_GROUND_CLEARANCE && up.lift > 0 &&
+    gazeDeg(up) > 24 && gazeDeg(full) > 48 &&
+    full.y === groundY + cam.CAMERA_GROUND_CLEARANCE &&
+    full.horizontal < dist * 0.55 &&
+    // In the air the floor never binds: free-fly keeps the plain
+    // orbit, gaze on the body, below it looking up included.
+    (() => {
+      const fly = cam.cameraOrbit(-1.08, 15, 100, 0);
+      return fly.lift === 0 && Math.abs(fly.lookY - 100) < 1e-9 &&
+        Math.abs(fly.y - (100 + Math.sin(-1.08) * 15)) < 1e-9;
+    })() &&
+    // No jump where the floor first touches: gaze and height move
+    // continuously through the threshold.
+    (() => {
+      let prev = cam.cameraOrbit(0.05, dist, targetY, groundY);
+      for (let p = 0.04; p >= cam.CAMERA_PITCH_MIN; p -= 0.01) {
+        const o = cam.cameraOrbit(p, dist, targetY, groundY);
+        if (Math.abs(o.y - prev.y) > 0.12 || Math.abs(o.lookY - prev.lookY) > 0.35) return false;
+        prev = o;
+      }
+      return true;
+    })() &&
+    // Drag, pointer-lock, collision and gaze all read the one solve.
+    game.includes("camPitch = clampCameraPitch(camPitch + action.dy * 0.004);") &&
+    !game.includes("Math.max(0.04, Math.min(1.15, camPitch") &&
+    game.includes("const orbit = cameraOrbit(camPitch, dist, target.y, groundY);") &&
+    game.includes("cameraOrbit(pitch, d, target.y, groundY).y") &&
+    game.includes("orbit.lookY + shakeY * 0.4") &&
+    app.includes("drag up past level to look up a building from the pavement"));
+}
+
+{ // FISP facade materials (2026-12-23): the Local Law 11 filing is
+  // the wall an inspector recorded, joined by tax lot. Glass is
+  // never brick and stone is never glass; OTHER alone says nothing
+  // and falls back to PLUTO/Commons/context.
+  const { fispFacadeStyle } = await import("../client/src/facadeMaterials");
+  const { facadeDef } = await import("../client/src/textures");
+  const fisp = await import("../server/src/fisp");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const actions = readFileSync(new URL("../server/src/actions.ts", import.meta.url), "utf8");
+  const style = (m: string, w: string, cls: string, year: number, height: number, kind = "yes") =>
+    fispFacadeStyle({ m, w }, { cls, year, height, kind, r: 0.3 })?.styleId ?? null;
+  check("filed materials dress the wall they describe",
+    // Seagram (375 Park, 1958 office): metal and glass over stone trim.
+    style("METAL; GLASS; NATURAL STONE; MASONRY", "STEEL FRAME", "O4", 1958, 157) === "glass-bronze" &&
+    // 200 West Street: glass and metal curtain wall.
+    style("GLASS; METAL", "CURTAIN WALL", "O4", 2010, 228)?.startsWith("glass-") &&
+    // Chrysler cycle 9: masonry and natural stone, deco-era office.
+    ["deco", "limestone", "brick-buff", "terracotta"].includes(
+      style("MASONRY; NATURAL STONE; SHEET METAL", "OTHER", "O4", 1930, 319) ?? "") &&
+    // Its superseded cycle 7/8 GLASS; OTHER must not glass a prewar tower.
+    style("GLASS; OTHER", "GLASS; OTHER", "O4", 1930, 319) === null &&
+    // The Dakota: stone and terra trim on buff brick.
+    style("NATURAL STONE; TERRA COTTA; MASONRY", "MASONRY LOAD-BEARING WALL; STEEL FRAME", "D4", 1884, 40) === "brick-buff" &&
+    // 432 Park: concrete and nothing else, punched residential panel.
+    style("CONCRETE", "CONCRETE FRAME", "R4", 2015, 425) === "panel" &&
+    // A brick elevator apartment and a terra cotta office stay masonry.
+    ["apartment", "brick-buff", "brick-red"].includes(
+      style("MASONRY", "BRICK MASONRY", "D1", 1962, 36) ?? "") &&
+    style("TERRA COTTA; MASONRY", "TERRA COTTA", "O4", 1913, 79) === "terracotta" &&
+    style("NATURAL STONE; MASONRY", "STONE MARBLE", "D4", 1928, 45) === "limestone" &&
+    style("STUCCO/EIFS", "STUCCO", "D4", 2005, 30) === "panel" &&
+    style("CONCRETE; MASONRY", "CONCRETE FRAME", "O4", 1972, 90) === "concrete" &&
+    ["panel", "apartment", "brick-buff"].includes(
+      style("MASONRY; CONCRETE", "BRICK MASONRY", "D1", 1964, 36) ?? "") &&
+    // OTHER alone, and an empty filing, claim nothing.
+    style("OTHER", "OTHER", "O4", 1960, 60) === null &&
+    fispFacadeStyle({ m: "" }, { cls: "O4", year: 1960, height: 60, kind: "yes", r: 0.3 }) === null &&
+    // Window ratio follows the material: curtain vs punched stone.
+    facadeDef("glass-dark").winW > 0.9 && facadeDef("limestone").winW < 0.55 &&
+    facadeDef("brick-red").wall === "brick" && facadeDef("glass-dark").wall === "glass");
+  check("the filing joins by BBL, latest cycle wins, address is the fallback",
+    JSON.stringify(fisp.parseBbl("1012927502")) ===
+      JSON.stringify({ borough: "Manhattan", block: 1292, lot: 7502 }) &&
+    fisp.parseBbl("not a bbl") === null &&
+    (() => {
+      const byLot = fisp.latestFispByLot([
+        { bin: "1036156", house_no: "405", street_name: "LEXINGTON AVENUE",
+          borough: "Manhattan", block: "1297", lot: "23", cycle: "8",
+          filing_type: "Initial", submitted_on: "2018-02-20T00:00:00.000",
+          exterior_wall_type_s_: "GLASS; OTHER", exterior_wall_material_s_: "GLASS; OTHER" },
+        { bin: "1036156", house_no: "405", street_name: "LEXINGTON AVENUE",
+          borough: "Manhattan", block: "1297", lot: "23", cycle: "9",
+          filing_type: "Auto-Generated" },
+        { bin: "1036156", house_no: "405", street_name: "LEXINGTON AVENUE",
+          borough: "Manhattan", block: "1297", lot: "23", cycle: "9",
+          filing_type: "Initial", submitted_on: "2021-07-02T00:00:00.000",
+          exterior_wall_type_s_: "OTHER",
+          exterior_wall_material_s_: "SHEET METAL; MASONRY; NATURAL STONE" },
+      ]);
+      const record = byLot.get("Manhattan|1297|23");
+      return byLot.size === 1 && record?.c === 9 &&
+        record.m.includes("MASONRY") && !record.m.startsWith("GLASS");
+    })() &&
+    fisp.fispAddressKey("350 Fifth Avenue") === fisp.fispAddressKey("350 5 AVENUE") &&
+    fisp.fispAddressKey("1 West 72nd Street") === fisp.fispAddressKey("1 WEST 72 STREET") &&
+    fisp.fispAddressKey("no number here") === null &&
+    fisp.fispSummary({ m: "GLASS; METAL", w: "CURTAIN WALL", borough: "Manhattan",
+      block: 16, lot: 260, houseNo: "200", street: "WEST STREET", submitted: null })
+      === "glass and metal curtain wall" &&
+    // The tile pull asks only for eligible blocks and ships the filing.
+    actions.includes("enrichWithFisp(world.buildings, matchedLots, signal, deps)") &&
+    actions.includes("const TILE_VERSION = 24") &&
+    game.includes('source: "fisp" as const'));
+}
+
+{ // Citywide data audit (2026-12-23): 875 Third Avenue was better
+  // but not 100% — filed glass, drawn navy. The filing records the
+  // material, era and class carry the colour, citywide. The lot
+  // record joins beside FISP: posted energy grade, standing
+  // shed/scaffold, landmark designation. Payroll stays aggregate.
+  const { fispFacadeStyle } = await import("../client/src/facadeMaterials");
+  const lot = await import("../server/src/lotData");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const actions = readFileSync(new URL("../server/src/actions.ts", import.meta.url), "utf8");
+  const building = readFileSync(new URL("../server/src/building.ts", import.meta.url), "utf8");
+  const nearby = readFileSync(new URL("../server/src/nearby.ts", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const glassAt = (year: number, r: number) =>
+    fispFacadeStyle({ m: "GLASS; METAL", w: "CURTAIN WALL" },
+      { cls: "O4", year, height: 119, kind: "office", r })?.styleId;
+  const seeds = [0.02, 0.18, 0.38, 0.58, 0.78, 0.95];
+  const { facadeDef } = await import("../client/src/textures");
+  const lum = (hex: string) => {
+    const n = parseInt(hex.slice(1), 16);
+    return (0.3 * ((n >> 16) & 255) + 0.55 * ((n >> 8) & 255) +
+      0.15 * (n & 255)) / 255;
+  };
+  check("1980s filed glass is reflective light at every seed",
+    // 875 Third's own filing shape (1982 office curtain wall): the
+    // v23 table still held a seeded dark slot and the tower part
+    // (OSM way 145038501, seed 0.9601, tagged colour=black) landed
+    // in it, so the look-up shot was unchanged. No dark slot now,
+    // the mapped black tag cannot tint the era style, and the
+    // light style itself is actually light.
+    seeds.every((r) => glassAt(1982, r) !== "glass-dark") &&
+    seeds.map((r) => glassAt(1982, r)).filter((s) => s === "glass-light").length >= 4 &&
+    glassAt(1982, 0.9601) === "glass-light" &&
+    seeds.every((r) => glassAt(1958, r) === "glass-bronze") &&
+    seeds.map((r) => glassAt(2015, r)).filter((s) => s === "glass-dark").length <= 1 &&
+    lum(facadeDef("glass-light").base) > 0.55 &&
+    lum(facadeDef("glass-light").base) > lum(facadeDef("glass-dark").base) * 2 &&
+    game.includes("ignoreMappedColour: reflectiveEra") &&
+    game.includes('"glass-light"') &&
+    !game.includes('return "glass-dark"'));
+  check("the posted energy grade follows the LL84 score",
+    lot.energyGrade(93) === "A" && lot.energyGrade(85) === "A" &&
+    lot.energyGrade(84) === "B" && lot.energyGrade(70) === "B" &&
+    lot.energyGrade(69) === "C" && lot.energyGrade(55) === "C" &&
+    lot.energyGrade(54) === "D" && lot.energyGrade(0) === null &&
+    (() => {
+      const byLot = lot.latestEnergyByLot([
+        { nyc_borough_block_and_lot: "1013260001", report_year: "2024", energy_star_score: "92" },
+        { nyc_borough_block_and_lot: "1013260001", report_year: "2025", energy_star_score: "93" },
+        { nyc_borough_block_and_lot: "1013260001", report_year: "2026", energy_star_score: "Not Available" },
+        { nyc_borough_block_and_lot: "1000010001", report_year: "2025", energy_star_score: "Not Available" },
+      ]);
+      const grade = byLot.get("1013260001");
+      return grade?.grade === "A" && grade.score === 93 && grade.year === 2025 &&
+        !byLot.has("1000010001");
+    })());
+  check("shed, scaffold and landmark join by BBL, no names selected",
+    lot.normalizeBbl("1013050001.0") === "1013050001" &&
+    lot.normalizeBbl(1013260001) === "1013260001" &&
+    lot.normalizeBbl("nope") === null &&
+    (() => {
+      const works = lot.worksByLot([
+        { bbl: "1013260001", shed: "YES", scaffold: "NO", first_permit_date: "2025-03-01" },
+        { bbl: "1013260001", shed: "NO", scaffold: "YES", first_permit_date: "2024-06-01" },
+        { bbl: "1000010001", shed: "NO", scaffold: "NO", first_permit_date: "2025-01-01" },
+      ]);
+      const held = works.get("1013260001");
+      return held?.shed === true && held.scaffold === true && held.since === 2024 &&
+        !works.has("1000010001");
+    })() &&
+    (() => {
+      const sites = lot.landmarkByLot([
+        { bbl: "1013050001.0", lpc_name: "Saint Bartholomew's Church",
+          landmarkty: "Individual Landmark", desdate: "1967-03-16T00:00:00.000" },
+      ]);
+      return sites.get("1013050001")?.designated === 1967;
+    })() &&
+    actions.includes("enrichWithLotData(world.buildings, matchedLots, signal, deps)") &&
+    game.includes("permitted sheds, scaffolds and posted energy grades") &&
+    game.includes("Energy grade ${r.energy.grade}") &&
+    // The stale permit feed is gone; DOB NOW is the record now.
+    !building.includes('"ipu4-2q9a"') && building.includes('"w9ak-ipjd"') &&
+    // Payroll: titles and salary bands aggregate, name never selected.
+    nearby.includes("title_description,count(*) as n,avg(base_salary)") &&
+    !nearby.includes("last_name") && !nearby.includes("first_name") &&
+    app.includes("2,427 NYC Open Data"));
 }
 
 { // Interior furniture is solid where it is drawn (2026-12-21): the
@@ -5832,8 +6078,8 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     lookRows.every((r) =>
       r.saturation >= 1.12 && r.saturation <= 1.24 &&
       r.contrast >= 1.01 && r.contrast <= 1.08 &&
-      r.bloom >= 0.17 && r.bloom <= 0.34 &&
-      r.clarity >= 0.18 && r.clarity <= 0.34 &&
+      r.bloom >= 0.24 && r.bloom <= 0.56 &&
+      r.clarity >= 0.08 && r.clarity <= 0.25 &&
       r.vignette >= 0.10 && r.vignette <= 0.19 &&
       r.exposure >= 1.02 && r.exposure <= 1.08 &&
       r.shadowLift >= 0.035 && r.shadowLift <= 0.07 &&
@@ -5849,17 +6095,21 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   // clarity) keep their floors exactly.
   check("webgpu look: brightness payback by atmosphere, quality rows kept",
     (lookRows[0]?.exposure ?? 0) > (lookRows[3]?.exposure ?? 1) &&
-    (lookRows[0]?.exposure ?? 0) >= 1.06 &&
+    (lookRows[0]?.exposure ?? 0) >= 1.045 &&
     (lookRows[3]?.shadowLift ?? 0) > (lookRows[0]?.shadowLift ?? 1) &&
     (lookRows[4]?.shadowLift ?? 0) > (lookRows[3]?.shadowLift ?? 1) &&
     (lookRows[3]?.vignette ?? 0) > (lookRows[0]?.vignette ?? 1) &&
     (lookRows[0]?.vignette ?? 1) <= 0.14 &&
     (lookRows[6]?.vignette ?? 1) < (lookRows[0]?.vignette ?? 0) &&
     (lookRows[6]?.shadowLift ?? 0) > (lookRows[0]?.shadowLift ?? 1) &&
-    (lookRows[0]?.contrast ?? 1) <= 1.05 &&
+    (lookRows[0]?.contrast ?? 1) <= 1.03 &&
     (lookRows[0]?.saturation ?? 0) >= 1.18 &&
-    (lookRows[0]?.bloom ?? 0) >= 0.17 &&
-    (lookRows[0]?.clarity ?? 0) >= 0.32);
+    // W46 A/B (2026-12-23): off (lens) read softer/bloomier
+    // than on — daytime bloom/halation up, clarity eased.
+    (lookRows[0]?.bloom ?? 0) >= 0.26 &&
+    (lookRows[0]?.halation ?? 0) >= 0.06 &&
+    (lookRows[0]?.clarity ?? 1) <= 0.24 &&
+    (lookRows[0]?.clarity ?? 0) >= 0.20);
   check("webgpu look: night/wet bloom harder, fog calms clarity, interior kills sky/sun",
     (lookRows[3]?.bloom ?? 0) > (lookRows[0]?.bloom ?? 0) &&
     (lookRows[4]?.bloom ?? 0) > (lookRows[3]?.bloom ?? 0) &&
@@ -5872,6 +6122,25 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     (lookRows[1]?.sunStrength ?? 0) > 0.25 &&
     ph.webgpuCompositeLookFor({ dayness: Number.NaN, golden: 9, nightness: -3, weather: "wet", interior: false, sunUv: [9, -9], sunStrength: Number.POSITIVE_INFINITY, time: Number.NaN })
       .sunUv[0] === 1.5);
+  // Second W46 A/B (2026-12-23): softness inverted by time of
+  // day — dusk/night on was sharper than off, live day on blew
+  // the sky. Night must bloom/halate well past day while
+  // clarity, local tone and contrast fall away; dusk sits
+  // between; the shader refuses daytime sky/cloud bloom,
+  // widens its rings and softens after dark.
+  check("webgpu look: night softer and bloomier than day, sky refused bloom",
+    (lookRows[3]?.bloom ?? 0) >= (lookRows[0]?.bloom ?? 1) * 1.6 &&
+    (lookRows[3]?.halation ?? 0) >= (lookRows[0]?.halation ?? 1) * 1.7 &&
+    (lookRows[3]?.clarity ?? 1) <= (lookRows[0]?.clarity ?? 0) * 0.65 &&
+    (lookRows[3]?.localTone ?? 1) < (lookRows[0]?.localTone ?? 0) &&
+    (lookRows[3]?.contrast ?? 1) < (lookRows[0]?.contrast ?? 0) &&
+    (lookRows[2]?.bloom ?? 0) > (lookRows[0]?.bloom ?? 1) &&
+    (lookRows[2]?.clarity ?? 1) < (lookRows[0]?.clarity ?? 0) &&
+    (lookRows[0]?.sky ?? 1) <= 0.75 &&
+    compositeSrc.includes("skyLike") &&
+    compositeSrc.includes("params.dayness") &&
+    compositeSrc.includes("softness") &&
+    compositeSrc.includes("params.nightness * 15.0"));
   check("webgpu look wiring: shader grades, game feeds atmosphere, default off",
     compositeSrc.includes("params.clarity") &&
     compositeSrc.includes("params.bloom") &&
@@ -6214,7 +6483,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     check("detail phase6: local tone bounded, mullions/paint seeded, interior gated, wired",
       lookDay.localTone >= 0.08 && lookDay.localTone <= 0.19 &&
       lookFog.localTone < lookDay.localTone &&
-      lookDay.exposure >= 1.06 && lookDay.shadowLift >= 0.035 &&
+      lookDay.exposure >= 1.045 && lookDay.shadowLift >= 0.035 &&
       composite6.includes("params.localTone") &&
       composite6.includes("ringAverage") &&
       composite6.includes("look.localTone") &&
@@ -6289,10 +6558,10 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
       dd.interiorRevealSpacing(16) <= 5 &&
       dd.interiorRevealSpacing(6) === 0 &&
       dd.interiorRevealSpacing(Number.NaN) === 0 &&
-      lookDay7.halation >= 0.012 && lookDay7.halation <= 0.07 &&
+      lookDay7.halation >= 0.06 && lookDay7.halation <= 0.11 &&
       lookNight7.halation > lookDay7.halation &&
       lookFog7.halation < lookDay7.halation &&
-      lookDay7.exposure >= 1.06 && lookDay7.shadowLift >= 0.035 &&
+      lookDay7.exposure >= 1.045 && lookDay7.shadowLift >= 0.035 &&
       composite7.includes("params.halation") &&
       composite7.includes("look.halation") &&
       composite7.includes("bloomAvg") &&

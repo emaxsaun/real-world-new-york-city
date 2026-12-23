@@ -68,22 +68,36 @@ simulated as live.
   FloodNet, pavement ratings and resurfacing, LinkNYC, farmers markets,
   gardens, Dining Out NYC, storefronts, restrooms, privately owned
   public spaces, litter baskets, beaches, facilities, Open Streets,
-  schools and sanitation collection. Every section is isolated and
-  dated; a stale feed says its own date.
+  schools and sanitation collection. City payroll is read only as
+  aggregates — headcount and average annual base salary by job title,
+  no name column ever selected — so fictional NPC jobs can follow the
+  real workforce's proportions. Every section is isolated and dated;
+  a stale feed says its own date.
 - **Building public records** (`server/src/building.ts`) — PLUTO tax lots
   (Dept. of City Planning), HPD multiple-dwelling registrations and DOB
-  building class, DOB permit issuance, and ACRIS recorded documents
-  (dates and amounts only; no party or owner names are ever queried).
-  No MLS, no broker feeds, no listing photos. A freely licensed
-  Wikimedia Commons exterior photograph is shown in a building record
-  only on a strict title match for that building.
+  building class, DOB NOW job filings, and ACRIS recorded documents
+  (dates and amounts only; no party, owner or applicant names are ever
+  queried). The same tax-lot join carries the building's latest FISP
+  (Local Law 11) facade filing — the exterior-wall materials and wall
+  type its inspector recorded (`server/src/fisp.ts`), which dress every
+  filed building over six stories citywide — its posted LL84/LL33
+  energy grade, a permitted sidewalk shed or scaffold standing today
+  (DOB NOW), and its LPC individual-landmark designation when it has
+  one (`server/src/lotData.ts`). No MLS, no broker feeds, no listing
+  photos. A freely licensed Wikimedia Commons exterior photograph is
+  shown in a building record only on a strict title match for that
+  building.
 - **Wikimedia Commons facade cross-reference** (`server/src/commons.ts`) —
   strict matches only (OSM wiki tags, Wikidata, Commons categories and
   geosearch). The reference dresses the building from its recorded
   material, style and colour ahead of PLUTO and is credited and linked
   in About; unaligned street photographs are never mapped onto facades.
   Curated theatre/landmark fronts are the only photographs
-  on walls. Unmatched buildings fall back to PLUTO and context.
+  on walls. Buildings without a usable FISP filing or Commons
+  reference fall back to PLUTO and context; the filing records
+  material, not colour, so recorded year and class carry the tint
+  (a 1980s glass office wears light reflective blue, thin mullions
+  and all).
 - **ESPN public scoreboard** — New York teams' games today and upcoming.
   Unofficial and key-free; remove it from `server/src/live.ts` if you would
   rather not depend on it.
@@ -194,3 +208,138 @@ generated illustration, not a photograph of the city.
 Bun, React, TanStack Query, three.js, Drizzle ORM, Zod, Tailwind CSS and
 TypeScript, under their own licenses. The Archivo typeface is loaded from
 Google Fonts.
+
+## Citywide data-source audit — applied slice (2026-12-23)
+
+Trigger: 875 Third Avenue (1982 office, FISP GLASS;METAL curtain
+wall) was "better but not 100%" — filed glass drawn near-navy with
+heavy bands against the real light reflective blue glass, thin dark
+mullions, bright sky reflection. The example generalized: the filing
+records the material family, not the colour, so era and class must
+carry the tint everywhere, and every other usable source got the
+same audit FISP had missed.
+
+### Catalog scan (live, 2026-12-23)
+
+NYC Open Data catalog re-scanned whole: 2,427 datasets (City
+Government 683, Education 581, Transportation 286, Housing &
+Development 177, Social Services 150, Environment 147, Public
+Safety 121, uncategorized 83, Health 69, Business 69, Recreation
+58), 737 updated since 2026-09. Keyword classification by game use
+(name match, overlaps expected): facades/buildings 253 (112 updated
+2026), NPC jobs/payroll 32 (17), venues/culture 58 (17), transit
+117 (67), street life 238 (154), interiors/housing 325 (54),
+economy 115 (53), environment 143 (61), history 134 (28),
+safety-aggregate 126 (94). The Dec 16 triage stands; this slice
+revisited its catalog-only list the way FISP taught: a source that
+names a visible trait of a real building outranks a feed about the
+neighborhood.
+
+### Applied citywide in this slice (tiles v23)
+
+- **Facade colour from FISP + year + class.** New `glass-light`
+  style (light sky-blue, thin mullions, glass spandrels) and
+  era-weighted glass in every resolver path (FISP, mapped material,
+  PLUTO class, era, architecture, Commons, height fallback):
+  1980–1995 glass is reflective-light heavy, 1996+ mixes
+  teal/light/silver, dark is the minority, pre-1980 stays bronze.
+  Glass-silver/teal lightened, mullion weight and spandrel are
+  per-style. 875-like filings across seeds never land half-navy
+  (guard). PLUTO office lots built 1980–1995: 515 citywide — the
+  reflective cohort, though not every one is glass.
+  - **Follow-up (same day, tiles v24):** the player's look-up shot
+    at 875 Third was unchanged. Diagnosis against live data: PLUTO
+    BBL 1013260001 (O4, 1982, 29 floors) and FISP cycle 10
+    (GLASS; METAL / CURTAIN WALL, BIN 1038517) were joining
+    correctly, but the visible tower is an OSM building part (way
+    145038501) whose seed (0.96) landed in the v23 table's remaining
+    seeded `glass-dark` slot, and its OSM `building:colour=black`
+    tag tinted even light styles toward navy; the `glass-light`
+    texture itself was also mid-blue. Fix, citywide by class:
+    1980–1995 office/hotel filed glass has no dark slot at any seed
+    in any resolver path (FISP, mapped material, PLUTO, era), the
+    era style ignores mapped/Commons colour tags, `glass-light`
+    brightened to sky blue with 4px mullions and a gentler reflected
+    -tower overlay, and tiles bumped to v24 so a degraded v23 tile
+    (feed failed mid-pull) re-pulls instead of serving old tables.
+- **Energy grade plaque (LL84 `5zyy-y8am` + LL33/95 letters).**
+  Latest ENERGY STAR score per BBL (2023+), grade derived A ≥85,
+  B ≥70, C ≥55, D <55 (thresholds verified against DOB's energy
+  grades page, https://www.nyc.gov/site/buildings/property-or-business-owner/energy-grades.page).
+  The LL33 letter dataset `355w-xvp2` froze 2022-03 and conflicts
+  with current scores (875 Third: stale B/74 vs LL84 93/A), so it
+  is not read. 2025 disclosure: 43,016 rows, 24,686 scored.
+  Posted at the street front (shared texture per grade, cap
+  90/tile) and on the lobby plaque with score and year.
+- **Sidewalk shed / scaffold (DOB NOW `w9ak-ipjd`).** Permitted
+  (Permit Entire/Issued), unsigned-off, first permit inside three
+  years = standing. Citywide filings: shed 71,306 all-time /
+  8,956 active-ish; scaffold 42,033 / 4,729 (filings, deduped by
+  lot in the join). Green plywood deck, fascia, posts with
+  colliders, braces; pipe scaffold frame with planks (cap 36/tile).
+  No expiration date exists in the feed, so the plaque says
+  "permitted and standing (DOB NOW filing)".
+- **LPC individual landmarks (`buis-pvji`, 1,545 sites).** Name,
+  type, designation year by BBL on the plaque; sets the historic
+  flag. LPC carries designation, not style/material — facade
+  identity stays FISP + Commons + PLUTO. Historic districts
+  (39,392 designated buildings, `ncre-qhxs`) already ride PLUTO.
+- **DOB permits fixed.** Legacy Permit Issuance `ipu4-2q9a` stopped
+  issuing 2020-06-05 (max expiration 2021-06-29) while the record
+  called its rows recent. Building record now reads DOB NOW job
+  filings (work-type flags in plain words, job type, permit/filing
+  date). No applicant/owner names or license numbers selected.
+- **Payroll titles for NPC jobs (`k397-673e`).** Aggregate only:
+  headcount + average annual base salary per title (per-Annum rows;
+  mixed pay bases would lie), shown in the guide's city-at-work.
+  Teachers lead by a mile (56,041 at ~$110k, FY2025). No name
+  column is ever selected; fictional NPC routines can now follow
+  real proportions in a later slice.
+
+Join mechanics: BBL IN-list chunked at 250, three pulls in
+parallel beside Commons/FISP, 14 s bound, fail-soft with tile
+degrade. Measured live around 875 Third (690 m box, 521 PLUTO
+lots): energy 150 lots (128 scored), shed 45, scaffold 29, LPC 20;
+each pull ~2.5 s. 875 Third itself: energy A/93 (2025), no shed
+(2026 alteration filings shed=NO), glass-light family.
+
+### Classification of the rest (honest deferrals)
+
+- **Visibly used already:** OSM, Overture Places, PLUTO, FISP,
+  Commons/Wikidata traits + curated photo fronts, MTA GTFS +
+  alerts, OSRM, weather/AQI, NOAA tide, Citi Bike GBFS, DOT
+  construction/events/film, rodent inspections, restaurant grades,
+  LinkNYC, farmers markets, GreenThumb, restrooms, POPS, DSNY
+  schedule, schools (counts/rooms only), sports.
+- **Information/plaque/aggregate already:** 311 allowlist, tree
+  census (2015; OSM trees stand), traffic speeds (dated), collision
+  counts, counters, harbor quality, meters, ferry ridership,
+  payroll aggregates, FloodNet, pavement, resurfacing, Dining Out,
+  vacant storefronts, litter baskets, beach samples, facilities,
+  Open Streets, HPD registration/class, ACRIS documents.
+- **Unused but feasible, roadmap slices:** BUILDING footprints
+  `5zhs-2jue` (BIN + roof height + construction year by BBL —
+  height correction, query cost to probe); elevators
+  `juyv-2jek`/`e5aq-a4j2` (join key unverified); boilers
+  `52dp-yji6` by BIN (plaque only, names never selected); cooling
+  towers `y4fw-iqfr`/`x748-37q7` (roof equipment); parks monuments
+  `6rrm-vxj9`, public art `2pg3-gcaa`, drinking fountains
+  `qnv7-p7a2`, hydrants `5bgh-vtsn`, bus shelters `t4f2-8md7`,
+  bike routes `mzxg-pwib`; LL97 emissions (in LL84 fields);
+  NPC job routines from payroll title proportions.
+- **Infeasible / rejected:** person-level records (payroll names,
+  evictions, bedbugs, housing violations on homes, crime
+  incidents, health/student/social-service records, taxi trips,
+  dog licensing roster, ACS demographics), MLS/listing photos,
+  Mapillary (token), Bus Time (key), Broadway schedules (no free
+  API), live signal phases (no feed), Google photorealistic tiles
+  (quality/quota, owner-rejected), stale datasets presented as
+  current (LL33 letters, legacy DOB permits — both caught here).
+- **Honest limits:** FISP material ≠ colour; LL84 score missing
+  for ~43% of benchmarked rows; DOB NOW shed presence is
+  permitted-and-recent, not guaranteed standing; LPC has no
+  style/material; tree census is 2015; signals simulated; transit
+  countdowns estimated; ferry boats simulated on the real route.
+
+Mobile-lean caps and the desktop-only WebGPU opt-in are untouched
+by this slice.

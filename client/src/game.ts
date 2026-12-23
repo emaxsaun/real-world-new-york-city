@@ -75,7 +75,10 @@ type FireEscapeOffer,
 import {
 advanceZoomDistance,
 CAMERA_DEFAULT_DISTANCE,
+CAMERA_GROUND_CLEARANCE,
+cameraOrbit,
 clampCameraDistance,
+clampCameraPitch,
 climbFramingDistance,
 freeFlyCameraDistance,
 newWheelZoomState,
@@ -122,7 +125,7 @@ type PaintRect,
 import { groundCovered, rollWheelSpin, tireOver, tireSquishShape, TWO_WHEELER_WHEEL_RADIUS, type TireKind, type TirePose } from "./wheels";
 import {
 AERIAL_COST_FRACTION, AERIAL_LOD_DROP_ALTITUDE, aerialFitsBudget, aerialLodWanted,
-altitudeShadowBudget, flightViewBudget,
+altitudeShadowBudget, flightViewBudget, massingUnderlayHeight, massingUnderlayPoint,
 streamEvictionScore, tileYieldsBudget, TRAM_NEAR,
 } from "./altitudeView";
 import {
@@ -339,6 +342,7 @@ setCityEnvironment,
 type BrandDef,
 type LightMode,
 } from "./textures";
+import { fispFacadeStyle, type FispFiling } from "./facadeMaterials";
 
 export type { LightMode };
 /** What the player picks; Live resolves to real New York time continuously. */
@@ -366,6 +370,18 @@ export interface Building {
   cls?: string | null;
   /** Historic district or designated landmark lot, per PLUTO. */
   hist?: boolean;
+  /** Latest FISP (Local Law 11) facade filing for this building's
+   * tax lot: the exterior-wall materials and wall types the city's
+   * inspectors recorded, when the building is over six stories and
+   * a filing answered. Drives the procedural facade material. */
+  fisp?: FispFiling;
+  /** Posted LL33 energy grade from the lot's LL84 benchmarking score. */
+  energy?: { grade: "A" | "B" | "C" | "D"; score: number; year: number };
+  /** A permitted sidewalk shed / scaffold stands on this lot today. */
+  shed?: boolean;
+  scaffold?: boolean;
+  /** LPC individual landmark designation on this lot. */
+  lpc?: { name: string; type: string | null; designated: number | null };
   wiki?: { q?: string; c?: string; i?: string };
   commons?: {
     method: string; file: string; title: string; pageUrl: string;
@@ -2738,8 +2754,15 @@ interface BuildingContext {
  * evidence that can be trusted without network work on a phone:
  *
  * 1. a manually verified, strict-match Commons identity;
- * 2. mapped architecture, material, colour, year, levels and roof;
- * 3. only then the existing kind/neighbourhood context.
+ * 2. the building's own FISP facade filing (Local Law 11): the
+ *    exterior-wall materials the city's inspectors recorded for
+ *    every building over six stories, joined by tax lot at tile
+ *    pull — glass curtain, brick masonry, terra cotta, natural
+ *    stone, concrete, stucco, metal (facadeMaterials.ts);
+ * 3. Commons structured traits, then mapped architecture, material,
+ *    colour, year, levels and roof;
+ * 4. only then the PLUTO class/year table and kind/neighbourhood
+ *    context.
  *
  * The strict Commons photograph fetched for a building record remains a
  * photograph with credit; it is never turned into guessed traits. Listing
@@ -2753,7 +2776,11 @@ interface FacadeIdentity {
   corniceColour?: string;
   roofColour?: string;
   bayW?: number;
-  source: "verified-commons" | "commons" | "mapped" | "context";
+  /** The era table, not a mapped colour tag, carries this wall's
+   * tint: 875 Third's tower part is tagged building:colour=black in
+   * OSM, and that tag darkened even the light style toward navy. */
+  ignoreMappedColour?: boolean;
+  source: "verified-commons" | "fisp" | "commons" | "mapped" | "context";
   sourceUrl?: string;
 }
 
@@ -2799,8 +2826,13 @@ function mappedMaterialFacade(b: Building, r: number): string | null {
   const material = (b.material ?? "").toLowerCase().replace(/[\s-]+/g, "_");
   if (!material) return null;
   if (/glass|curtain/.test(material)) {
-    return b.year && b.year < 1980 ? "glass-bronze"
-      : pick(["glass-dark", "glass-teal", "glass-bronze", "glass-silver"], r);
+    if (b.year && b.year < 1980) return "glass-bronze";
+    // The reflective era has no dark slot in any resolver path: a
+    // seeded glass-dark here is how 875 Third stayed navy (its tower
+    // part's seed is 0.96) after the FISP table was reweighted.
+    if (b.year && b.year >= 1980 && b.year < 1996)
+      return pick(["glass-light", "glass-light", "glass-silver", "glass-light", "glass-light"], r);
+    return pick(["glass-light", "glass-teal", "glass-silver", "glass-light", "glass-dark"], r);
   }
   if (/brownstone/.test(material)) return "brownstone";
   if (/terracotta|terra_cotta/.test(material)) return "terracotta";
@@ -2824,10 +2856,12 @@ function eraFacade(b: Building, r: number): string | null {
     ? pick(["deco", "limestone", "deco"], r)
     : pick(["brick-buff", "deco", "brick-red", "hotel", "terracotta"], r);
   if (b.year < 1970) return pick(["panel", "concrete", "glass-bronze", "brick-buff"], r);
-  if (b.year < 1996) return pick(["glass-dark", "glass-bronze", "concrete", "panel", "granite"], r);
+  if (b.year < 1996) return b.kind === "office" && b.year >= 1980
+    ? pick(["glass-light", "glass-light", "glass-silver", "glass-light", "glass-light"], r)
+    : pick(["glass-light", "glass-light", "glass-silver", "concrete", "panel", "granite"], r);
   return b.height <= 18
     ? pick(["panel", "brick-buff", "glass-teal", "concrete"], r)
-    : pick(["glass-teal", "glass-dark", "glass-silver", "glass-teal"], r);
+    : pick(["glass-teal", "glass-light", "glass-silver", "glass-light"], r);
 }
 
 /** The city's own class and year, dressed as the stock that class and
@@ -2872,7 +2906,7 @@ function plutoFacade(
   // through-wall AC, then panel and glass. Never one tan office slab.
   if (head === "D" || head === "R") {
     if (year >= 1996) return b.height > 24
-      ? pick(["glass-teal", "glass-dark", "glass-silver", "panel"], r)
+      ? pick(["glass-teal", "glass-light", "glass-silver", "panel"], r)
       : pick(["panel", "brick-buff", "glass-teal"], r);
     if (year >= 1970) return pick(["panel", "concrete", "brick-buff", "apartment"], r);
     if (year >= 1946) return pick(["brick-buff", "apartment", "brick-red", "panel"], r);
@@ -2880,12 +2914,13 @@ function plutoFacade(
     if (year > 0) return pick(["limestone", "brick-buff", "apartment", "brick-red", "hotel"], r);
     return pick(["apartment", "brick-buff", "limestone"], r);
   }
-  if (head === "H") return year >= 1996 ? pick(["glass-dark", "glass-teal", "panel"], r)
+  if (head === "H") return year >= 1996 ? pick(["glass-light", "glass-teal", "panel"], r)
     : year >= 1946 ? pick(["panel", "hotel", "glass-bronze"], r)
     : pick(["hotel", "deco", "limestone", "brick-buff"], r);
   if (head === "O") {
-    if (year >= 1996) return pick(["glass-teal", "glass-dark", "glass-silver"], r);
-    if (year >= 1970) return pick(["glass-dark", "granite", "glass-bronze", "concrete"], r);
+    if (year >= 1996) return pick(["glass-teal", "glass-light", "glass-silver"], r);
+    if (year >= 1980) return pick(["glass-light", "glass-light", "glass-silver", "glass-light", "glass-light"], r);
+    if (year >= 1970) return pick(["glass-bronze", "granite", "glass-dark", "concrete"], r);
     if (year >= 1946) return pick(["glass-bronze", "panel", "concrete", "glass-dark"], r);
     if (year >= 1920) return pick(["deco", "limestone", "deco", "terracotta"], r);
     if (year > 0) return pick(["limestone", "terracotta", "brick-ironspot", "deco"], r);
@@ -2914,7 +2949,7 @@ function pickFacade(b: Building, ctx: BuildingContext): string {
   if (/art[_ ]?deco|deco/.test(arch)) return "deco";
   if (/gothic|neoclass|classical|beaux|renaissance|romanesque/.test(arch)) return "limestone";
   if (/brownstone/.test(arch)) return "brownstone";
-  if (/modern|international|glass|curtain/.test(arch)) return b.year && b.year < 1980 ? "glass-bronze" : "glass-dark";
+  if (/modern|international|glass|curtain/.test(arch)) return b.year && b.year < 1980 ? "glass-bronze" : "glass-light";
   if (/brutalist|concrete/.test(arch)) return "concrete";
   if (/flatiron|woolworth|metropolitan life|new york public library|metropolitan museum|brooklyn museum|grand central|st\. patrick|cathedral|public library/i.test(b.name ?? "")) return "limestone";
   if (/rockefeller|radio city|chanin|chrysler|empire state/i.test(b.name ?? "")) return "deco";
@@ -2989,8 +3024,8 @@ function pickFacade(b: Building, ctx: BuildingContext): string {
   if (era) return era;
   if (b.kind === "hotel") return r < 0.5 ? "hotel" : "glass-dark";
   if (b.kind === "apartments") return pick(["brick-buff", "brick-red", "hotel", "panel"], r);
-  if (b.height > 115) return pick(["glass-dark", "glass-teal", "deco", "glass-bronze", "glass-silver"], r2);
-  if (b.height > 62) return pick(["glass-dark", "limestone", "deco", "concrete", "glass-bronze", "panel", "granite", "glass-silver"], r2);
+  if (b.height > 115) return pick(["glass-light", "glass-teal", "deco", "glass-bronze", "glass-silver"], r2);
+  if (b.height > 62) return pick(["glass-light", "limestone", "deco", "concrete", "glass-bronze", "panel", "granite", "glass-silver"], r2);
   if (b.height > 32) return pick(["limestone", "brick-buff", "deco", "panel", "hotel", "glass-dark", "concrete", "terracotta", "granite"], r2);
   if (b.height > 16) return pick(["brick-red", "brick-brown", "brick-buff", "limestone", "hotel", "panel", "brick-ironspot", "terracotta"], r2);
   return pick(["brick-brown", "brick-red", "brick-buff", "limestone", "brick-ironspot"], r2);
@@ -2999,17 +3034,23 @@ function pickFacade(b: Building, ctx: BuildingContext): string {
 function facadeIdentity(b: Building, ctx: BuildingContext): FacadeIdentity {
   const key = [b.id, b.name ?? "", b.kind, b.material ?? "", b.colour ?? "",
     b.year ?? "", b.levels ?? "", b.architecture ?? "", b.roofColour ?? "",
-    b.cls ?? "", b.hist ? 1 : 0, b.commons?.file ?? "", b.commons?.material ?? "", b.commons?.style ?? "",
+    b.cls ?? "", b.hist ? 1 : 0, b.fisp?.m ?? "", b.fisp?.w ?? "", b.fisp?.o ?? "",
+    b.commons?.file ?? "", b.commons?.material ?? "", b.commons?.style ?? "",
     ctx.urban ? 1 : 0, ctx.house ? 1 : 0, ctx.commercial ? 1 : 0].join("|");
   const cached = facadeIdentityCache.get(key);
   if (cached) return cached;
   const verified = verifiedFacadeIdentity(b);
   const mapped = !!(b.architecture || b.material || b.colour || b.year != null ||
     b.levels != null || b.roofColour || b.roofShape || b.cls);
-  // Commons first: structured material/style/colour from the
-  // strict-matched Wikidata/Commons record outranks OSM and PLUTO;
-  // PLUTO/context only fill what the record does not state, and the
-  // chosen style carries its window, cornice and base drawing. The
+  // The FISP filing first among records: an inspector stood in
+  // front of this wall and wrote down what it is made of, which
+  // outranks a Wikidata material claim and every era table. A
+  // Commons colour still tints the filed material, and a filing
+  // that records only OTHER falls through to Commons, then PLUTO.
+  // Commons structured material/style/colour in turn outranks OSM
+  // and PLUTO; PLUTO/context only fill what no record states, and
+  // the chosen style carries its window, cornice and base drawing.
+  // The
   // photograph itself is never a texture: pasting unaligned street
   // scenes across footprints put people, cars, signs and the building
   // next door on the facade and flickered against the trim
@@ -3022,10 +3063,27 @@ function facadeIdentity(b: Building, ctx: BuildingContext): FacadeIdentity {
     if (/gothic|neoclass|classical|beaux|renaissance|romanesque|colonial revival|greek revival/.test(arch)) return "limestone";
     if (/italianate|queen anne|federal/.test(arch) && !cm.material) return "brick-brown";
     if (/brutalist/.test(arch)) return "concrete";
-    if (/international|modern/.test(arch) && !cm.material && b.height > 24) return "glass-dark";
+    if (/international|modern/.test(arch) && !cm.material && b.height > 24) return "glass-light";
     return cm.material ? mappedMaterialFacade({ ...b, material: cm.material }, seeded(b.id)) : null;
   })() : null;
-  const identity: FacadeIdentity = verified ?? (cm ? {
+  const fisp = b.fisp ? fispFacadeStyle(b.fisp, {
+    cls: b.cls, year: b.year, height: b.height, kind: b.kind, r: seeded(b.id),
+  }) : null;
+  // A 1980s office curtain wall is light reflective blue by era and
+  // class; neither a mapped colour tag (875 Third's tower part says
+  // black) nor a Commons colour may pull it back to navy.
+  const reflectiveEra = !!fisp && fisp.styleId.startsWith("glass-") &&
+    b.year != null && b.year >= 1980 && b.year < 1996 &&
+    ((b.cls ?? "")[0] === "O" || (b.cls ?? "")[0] === "H" ||
+      b.kind === "office" || b.kind === "hotel");
+  const identity: FacadeIdentity = verified ?? (fisp ? {
+    styleId: fisp.styleId,
+    bayW: fisp.bayW,
+    colour: reflectiveEra ? undefined : cm?.colour,
+    ignoreMappedColour: reflectiveEra,
+    roofColour: b.roofColour ?? undefined,
+    source: "fisp" as const,
+  } : cm ? {
     styleId: commonsStyle ?? pickFacade(b, ctx),
     colour: cm.colour,
     roofColour: b.roofColour ?? undefined,
@@ -3045,9 +3103,9 @@ function facadeIdentity(b: Building, ctx: BuildingContext): FacadeIdentity {
 
 /** Per-building tint: the mapped colour when OSM records one, otherwise a
  * seeded shift in brightness and warmth so no two neighbors match. */
-function buildingTint(b: Building, styleId: string, verifiedColour?: string): THREE.Color {
+function buildingTint(b: Building, styleId: string, verifiedColour?: string, ignoreMappedColour = false): THREE.Color {
   const def = facadeDef(styleId);
-  const colour = verifiedColour ?? b.colour;
+  const colour = verifiedColour ?? (ignoreMappedColour ? undefined : b.colour);
   if (colour) {
     try {
       const target = new THREE.Color(colour);
@@ -4197,7 +4255,8 @@ export interface LiveCityData {
     ferryRidership: { date: string; whitehall: number | null; stGeorge: number | null } | null;
     meters: { count: number; active: number } | null;
     cityAtWork: { fiscalYear: number; people: number;
-      agencies: { name: string; people: number; regularHours: number; overtimeHours: number }[] } | null;
+      agencies: { name: string; people: number; regularHours: number; overtimeHours: number }[];
+      titles?: { title: string; people: number; avgSalary: number | null }[] } | null;
     floodNet: { sensor: string; started: string | null; maxInches: number | null; minutes: number | null }[];
     pavement: { segments: number; average: number; worst: { street: string; rating: number; inspection: string | null }[] } | null;
     resurfacing: { date: string; street: string; from: string | null; to: string | null; work: string | null; shift: string | null; distM: number }[];
@@ -4267,6 +4326,14 @@ export interface BuildingRecord {
     dobClass: string | null; legalStories: number | null;
     legalClassA: number | null; legalClassB: number | null; buildings: number;
   } | null;
+  facade?: {
+    materials: string; wall: string | null; summary: string;
+    cycle: number | null; bin: string | null;
+  } | null;
+  energy?: { grade: "A" | "B" | "C" | "D"; score: number; year: number } | null;
+  shed?: boolean;
+  scaffold?: boolean;
+  landmarkSite?: { name: string; type: string | null; designated: number | null } | null;
   photo: { dataUri: string; title: string; artist: string | null; license: string | null; pageUrl: string } | null;
   dob: { work: string; jobType: string | null; issued: string | null }[];
   acris: { document: string; recorded: string | null; amount: number | null }[];
@@ -9239,7 +9306,7 @@ export function createGame(
         const identity = facadeIdentity(b, buildingContext);
         const styleId = identity.styleId;
         const def = facadeDef(styleId);
-        const tint = buildingTint(b, styleId, identity.colour);
+        const tint = buildingTint(b, styleId, identity.colour, identity.ignoreMappedColour);
         const shopId = pickStorefront(b, kindsByBuilding.get(bi) ?? [], buildingContext);
         const shopTone = 0.9 + seeded(b.id * 19 + 1) * 0.18;
         const shopTint = identity.baseTint
@@ -12563,6 +12630,118 @@ export function createGame(
     }
     yield;
 
+    // --- permitted sheds, scaffolds and posted energy grades ---------------
+    // The lot record the tile joined by BBL (2026-12-23 audit): a DOB
+    // NOW filing with a permitted, unsigned shed/scaffold stands on
+    // the sidewalk where the city says it stands, and the LL33 energy
+    // grade the building must post at its entrance is posted. Capped
+    // per tile; posts are solid exactly where drawn.
+    {
+      const gradeMats = new Map<string, THREE.MeshBasicMaterial>();
+      const gradeMat = (grade: string) => {
+        let mat = gradeMats.get(grade);
+        if (mat) return mat;
+        const c = document.createElement("canvas");
+        c.width = 128; c.height = 160;
+        const g = c.getContext("2d");
+        if (g) {
+          const color = grade === "A" ? "#1d9e57" : grade === "B" ? "#8fbf2f"
+            : grade === "C" ? "#e08a1e" : "#d23b2e";
+          g.fillStyle = "#f4f6f8"; g.fillRect(0, 0, 128, 160);
+          g.fillStyle = color; g.fillRect(0, 0, 128, 34);
+          g.fillStyle = "#ffffff"; g.textAlign = "center";
+          g.font = "800 21px Archivo, system-ui, sans-serif";
+          g.fillText("ENERGY", 64, 24);
+          g.fillStyle = color;
+          g.font = "800 92px Archivo, system-ui, sans-serif";
+          g.fillText(grade, 64, 122);
+          g.fillStyle = "#3a4356";
+          g.font = "700 17px Archivo, system-ui, sans-serif";
+          g.fillText("GRADE", 64, 148);
+        }
+        const tex = new THREE.CanvasTexture(c);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        mat = new THREE.MeshBasicMaterial({ map: tex });
+        gradeMats.set(grade, mat);
+        ownedMats.push(mat);
+        return mat;
+      };
+      let shedsDrawn = 0;
+      let gradesDrawn = 0;
+      for (let bi = 0; bi < data.buildings.length; bi++) {
+        const b = data.buildings[bi] as Building;
+        if (!b.shed && !b.scaffold && !b.energy) continue;
+        const edges = (buildingEdges[bi] ?? []).filter((e) => e.street && e.len >= 6);
+        const edge = [...edges].sort((a, z) => z.len - a.len)[0];
+        if (!edge) continue;
+        const rot = Math.atan2(edge.nx, edge.nz);
+        if (b.energy && gradesDrawn < 90 && b.height >= 12) {
+          gradesDrawn++;
+          const along = -Math.min(edge.len / 2 - 1.2, 7);
+          const px = edge.mx + edge.dx * along + edge.nx * 0.09;
+          const pz = edge.mz + edge.dz * along + edge.nz * 0.09;
+          const sign = new THREE.Mesh(
+            new THREE.PlaneGeometry(0.55, 0.69), gradeMat(b.energy.grade));
+          sign.position.set(px, 1.7, pz);
+          sign.rotation.y = rot;
+          group.add(sign);
+        }
+        if ((!b.shed && !b.scaffold) || shedsDrawn >= 36) continue;
+        shedsDrawn++;
+        const len = Math.min(edge.len - 0.6, 64);
+        const cx = edge.mx;
+        const cz = edge.mz;
+        if (b.shed) {
+          // The green plywood deck every New Yorker walks under:
+          // deck, fascia, posts at the curb line, braces.
+          const deckY = 3.45;
+          const out = 2.3;
+          solid.box(cx + edge.nx * out / 2, deckY, cz + edge.nz * out / 2,
+            len, 0.16, out, C(0x2e4a3a), rot);
+          solid.box(cx + edge.nx * (out - 0.04), deckY - 0.32, cz + edge.nz * (out - 0.04),
+            len, 0.5, 0.08, C(0x24402f), rot);
+          const posts = Math.max(2, Math.floor(len / 3.2));
+          for (let i = 0; i <= posts; i++) {
+            const along = -len / 2 + (len * i) / posts;
+            const px = cx + edge.dx * along + edge.nx * (out - 0.18);
+            const pz = cz + edge.dz * along + edge.nz * (out - 0.18);
+            solid.box(px, deckY / 2, pz, 0.14, deckY, 0.14, C(0x3d4a42), rot);
+            solid.rod([px, deckY - 1.1, pz],
+              [px - edge.nx * 1.1, deckY - 0.1, pz - edge.nz * 1.1], 0.035, C(0x3d4a42));
+            colliders.push({ x: px, z: pz, r: 0.2, y: 0, h: deckY });
+          }
+        }
+        if (b.scaffold) {
+          // Pipe frame against the wall: standards, ledgers, planks,
+          // up to the lower floors the filing's work usually covers.
+          const top = Math.min(b.height - 0.6, 17);
+          if (top > 4) {
+            const out = 1.05;
+            const bays = Math.max(2, Math.floor(len / 2.1));
+            for (let i = 0; i <= bays; i++) {
+              const along = -len / 2 + (len * i) / bays;
+              const px = cx + edge.dx * along + edge.nx * out;
+              const pz = cz + edge.dz * along + edge.nz * out;
+              solid.rod([px, 0, pz], [px, top, pz], 0.045, C(0x8a929c));
+              if (i % 2 === 0) colliders.push({ x: px, z: pz, r: 0.16, y: 0, h: top });
+            }
+            for (let y = 2; y <= top; y += 2) {
+              solid.rod(
+                [cx - edge.dx * len / 2 + edge.nx * out, y, cz - edge.dz * len / 2 + edge.nz * out],
+                [cx + edge.dx * len / 2 + edge.nx * out, y, cz + edge.dz * len / 2 + edge.nz * out],
+                0.04, C(0x7d858f));
+              if (y % 4 === 0) {
+                solid.box(cx + edge.nx * out / 2, y + 0.05, cz + edge.nz * out / 2,
+                  len, 0.07, out, C(0x9a7d55), rot);
+              }
+            }
+          }
+        }
+        if (shedsDrawn % 12 === 0) yield;
+      }
+    }
+    yield;
+
     // --- street furniture, all of it arguable-with ----------------------------
     // Lamps, signals, hydrants, trees, bus shelters, signs and trash cans
     // are instanced per kind, one matrix each, so the physics can topple
@@ -14941,9 +15120,15 @@ export function createGame(
     tileFades.delete(tile.key);
     for (const { mesh, material } of fade.restore) mesh.material = material;
     for (const { clone } of fade.clones) clone.dispose();
+    // The crossfade is done: the massing underlay that showed
+    // through the dither leaves now, in the frame the detail
+    // stands solid (installTile kept it for exactly this).
+    removeAerialTile(tile.key);
   };
-  const beginTileFade = (tile: TileRuntime, fadePlan: ReturnType<typeof tileFadePlan>) => {
-    if (!fadePlan.fade) return;
+  /** True when the dither actually started; a solid install
+   * removes its massing in the install frame as always. */
+  const beginTileFade = (tile: TileRuntime, fadePlan: ReturnType<typeof tileFadePlan>): boolean => {
+    if (!fadePlan.fade) return false;
     // A third arrival finishes the oldest fade instantly rather
     // than stacking clone sets on a phone.
     while (tileFades.size >= fadePlan.maxConcurrent) {
@@ -14982,7 +15167,7 @@ export function createGame(
       // clone cap installs solid, exactly as before Phase G.
       for (const { mesh, material } of restore) mesh.material = material;
       for (const clone of cloneBySource.values()) clone.dispose();
-      return;
+      return false;
     }
     tileFades.set(tile.key, {
       tile, elapsedS: 0, durationS: fadePlan.durationS,
@@ -14993,6 +15178,7 @@ export function createGame(
     });
     tileFadesRun++;
     tileFadeClonesPeak = Math.max(tileFadeClonesPeak, cloneBySource.size);
+    return true;
   };
   const updateTileFades = (dt: number) => {
     for (const fade of [...tileFades.values()]) {
@@ -15067,14 +15253,20 @@ export function createGame(
     tilesVersion++; tilesNearCache.clear();
     tileInstalls++;
     scene.add(tile.group);
-    // Full streets replace aerial massing in the same frame: detail
-    // arrives, the city never blinks out from under it.
-    removeAerialTile(tile.key);
+    // Phase G: the arrival dithers in (phaseG.ts) over its
+    // massing underlay — inset a step inside every footprint
+    // (altitudeView.ts), so the dither crossfades against the
+    // plain city instead of holes, and no plain twin layers
+    // past the detailed facade. finishTileFade removes the
+    // underlay the frame the detail stands solid. A solid
+    // install (near ground, teleport arrival, replacement, or
+    // a fade refused at the clone cap) replaces massing in
+    // this same frame, exactly as before. Measured after, so
+    // held bytes price the shared originals the clones borrow
+    // textures from — the fade itself holds no bytes.
+    const fading = beginTileFade(tile, fadePlan);
+    if (!fading) removeAerialTile(tile.key);
     if (old && old !== tile) unloadTile(old);
-    // Phase G: the arrival dithers in (phaseG.ts). Measured
-    // after, so held bytes price the shared originals the clones
-    // borrow textures from — the fade itself holds no bytes.
-    beginTileFade(tile, fadePlan);
     tileTallestM.set(tile.key,
       tile.polys.reduce((m, q) => Math.max(m, q.height), 0));
     measureHeldBytes();
@@ -15581,13 +15773,21 @@ export function createGame(
     const wallPalette = [0x9a7660, 0xaa866a, 0x8a7668, 0xb0967c, 0x7c6e62, 0x9d8a76];
     const towerPalette = [0x7d8794, 0x8b939c, 0x66727e, 0x99a0a6, 0x7a7268, 0x5c6a76];
     for (const { b, p } of chosen.values()) {
-      const height = /american museum of natural history/i.test(b.name ?? "")
-        ? Math.min(b.height, 26) : b.height;
+      // Underlay geometry (altitudeView.ts): a step inside the
+      // footprint and below the roofline, so a detailed copy of
+      // this building — the neighbour tile's margin, or this
+      // tile fading in over it — covers the massing whole
+      // instead of layering on top of a plain twin.
+      const height = massingUnderlayHeight(
+        /american museum of natural history/i.test(b.name ?? "")
+          ? Math.min(b.height, 26) : b.height);
+      const insetPts = p.pts.map(([x, z]) =>
+        massingUnderlayPoint(x, z, p.cx, p.cz));
       const base = C(pick(height > 55 ? towerPalette : wallPalette, seeded(b.id * 31 + 7)));
       const tone = 0.92 + seeded(b.id * 17 + 3) * 0.16;
       const color = base.multiplyScalar(tone);
-      p.pts.forEach((a, i) => {
-        const c = p.pts[(i + 1) % p.pts.length] ?? a;
+      insetPts.forEach((a, i) => {
+        const c = insetPts[(i + 1) % insetPts.length] ?? a;
         const wallLen = Math.hypot(c[0] - a[0], c[1] - a[1]);
         if (wallLen < 0.4) return;
         // Windows at window size whatever the wall: 2.6 m bays, 3.3 m
@@ -15598,7 +15798,7 @@ export function createGame(
       });
       if (!b.roofSkip) {
         const roofTone = 0.72 + seeded(b.id * 13 + 5) * 0.3;
-        triangulate(roofs, p.pts, height + 0.04,
+        triangulate(roofs, insetPts, height + 0.04,
           new THREE.Color(roofTone, roofTone * 0.97, roofTone * 0.92), 8);
       }
       for (let x = Math.max(core.minX, p.minX); x <= Math.min(core.maxX - 1, p.maxX); x += 10) {
@@ -15687,6 +15887,10 @@ export function createGame(
     // Nearest two only, same combined budget, gone the frame the
     // full tile installs.
     for (const key of [...aerialTiles.keys()]) {
+      // A fading tile keeps its massing underlay until the
+      // crossfade finishes (finishTileFade removes it); the
+      // cull must not pull it mid-dither.
+      if (tileFades.has(key)) continue;
       if (tiles.has(key) || !desiredKeys.has(key) ||
           (!aloft && (desiredDist.get(key) ?? Infinity) > 560))
         removeAerialTile(key);
@@ -29266,6 +29470,14 @@ export function createGame(
           r.buildingFrontFt && r.buildingDepthFt
             ? `${Math.round(r.buildingFrontFt)} by ${Math.round(r.buildingDepthFt)} ft` : null,
         ].filter(Boolean).join(" · "));
+    if (r.facade) lines.push(
+      `Facade ${r.facade.summary}${r.facade.cycle ? ` · FISP cycle ${r.facade.cycle} filing` : " · FISP filing"}`);
+    if (r.energy) lines.push(
+      `Energy grade ${r.energy.grade} · ENERGY STAR ${r.energy.score} · LL84 ${r.energy.year}`);
+    if (r.shed || r.scaffold) lines.push(
+      `${r.shed ? "Sidewalk shed" : "Scaffold"} permitted and standing (DOB NOW filing)`);
+    if (r.landmarkSite) lines.push(
+      `${r.landmarkSite.name} · LPC landmark${r.landmarkSite.designated ? ` since ${r.landmarkSite.designated}` : ""}`);
     const ground = [
       (r.retailAreaSqFt ?? 0) > 0 ? `${Math.round(r.retailAreaSqFt as number).toLocaleString()} sq ft of retail` : null,
       (r.garageAreaSqFt ?? 0) > 0 ? `${Math.round(r.garageAreaSqFt as number).toLocaleString()} sq ft of garage` : null,
@@ -44281,7 +44493,11 @@ export function createGame(
       setCameraDistance(pinchCameraDistance(action.startDistance, action.startSpread, action.spread));
     } else {
       camYaw -= action.dx * 0.0052;
-      camPitch = Math.max(0.04, Math.min(1.15, camPitch + action.dy * 0.004));
+      // Drag up past level and the camera keeps going: down to the
+      // pavement, gaze tilting up the facade to the rooftop
+      // (cameraStability.ts cameraOrbit). The old +0.04 floor was
+      // the lock that kept a tower's own door from looking up.
+      camPitch = clampCameraPitch(camPitch + action.dy * 0.004);
     }
     lookHoldUntil = performance.now() + 2600;
   };
@@ -45564,7 +45780,12 @@ export function createGame(
         const blocked = (d: number, yaw = camYaw, pitch = camPitch) => {
           const cx = pos.x + Math.sin(yaw) * Math.cos(pitch) * d;
           const cz = pos.z + Math.cos(yaw) * Math.cos(pitch) * d;
-          const cy = target.y + Math.sin(pitch) * d;
+          // The solved orbit's own height at this distance, ground
+          // floor included: a look-up camera sits knee-high, so the
+          // wall test must run at knee height, not on the raw orbit
+          // line tunnelling under the sidewalk (which read every
+          // low wall as clear and every deck as a wall).
+          const cy = cameraOrbit(pitch, d, target.y, groundY).y;
           const hit = buildingAt(cx, cz);
           if (hit && cy < hit.height) return true;
           // Decks are geometry too: arriving beside Macombs Dam put the
@@ -45607,8 +45828,13 @@ export function createGame(
           // 0.45 m phone samples used to appear and disappear as the
           // player moved, snapping the camera in and letting it hunt
           // back out. Cylinders have an exact ray intersection; use it.
+          // The ray aims at the solved camera point, not the raw
+          // pitch: floored at knee height for look-up, the raw line
+          // dives under a kiosk the drawn camera would sit inside.
+          const solved = cameraOrbit(pitch, wantDist, target.y, groundY);
+          const rayPitch = Math.atan2(solved.y - target.y, Math.max(0.4, solved.horizontal));
           for (const blocker of blockers) {
-            const hit = rayBlockerDistance(pos.x, pos.z, target.y, yaw, pitch, blocker);
+            const hit = rayBlockerDistance(pos.x, pos.z, target.y, yaw, rayPitch, blocker);
             if (hit != null) clear = Math.min(clear, Math.max(0.4, hit - 0.3));
           }
           return Math.max(0.4, Math.min(wantDist, clear));
@@ -45650,10 +45876,16 @@ export function createGame(
       shake *= Math.exp(-dt * 7);
       const shakeX = reduced ? 0 : Math.sin(elapsed * 79) * shake * 0.22;
       const shakeY = reduced ? 0 : Math.cos(elapsed * 93) * shake * 0.16;
+      // One orbit solve for position and gaze: pitch past level
+      // sinks the camera to its ground floor and raises the gaze
+      // point up the facade instead of burying the lens
+      // (cameraStability.ts). Above level it is the shipped orbit
+      // exactly, so zoom, Q/E and free-fly framing are untouched.
+      const orbit = cameraOrbit(camPitch, dist, target.y, groundY);
       camera.position.set(
-        pos.x + Math.sin(camYaw) * Math.cos(camPitch) * dist + shakeX,
-        Math.max(groundY + 1.1, target.y + Math.sin(camPitch) * dist + shakeY),
-        pos.z + Math.cos(camYaw) * Math.cos(camPitch) * dist,
+        pos.x + Math.sin(camYaw) * orbit.horizontal + shakeX,
+        Math.max(groundY + CAMERA_GROUND_CLEARANCE, orbit.y + shakeY),
+        pos.z + Math.cos(camYaw) * orbit.horizontal,
       );
       if (transitState?.kind === "station" && stationVisual) {
         // The camera stays in the room you are in. Clamping only its
@@ -45819,9 +46051,13 @@ export function createGame(
         // Zooming out never goes under the ground the camera is over
         // (Prospect Park), nor under a deck it has pulled back across.
         const under = surfaceAt(camera.position.x, camera.position.z, groundY);
-        camera.position.y = Math.max(camera.position.y, (under?.y ?? 0) + 0.7, 0.7);
+        camera.position.y = Math.max(camera.position.y,
+          (under?.y ?? 0) + CAMERA_GROUND_CLEARANCE, CAMERA_GROUND_CLEARANCE);
       }
-      camera.lookAt(target.x + shakeX * 0.4, target.y + shakeY * 0.4, target.z);
+      // The gaze point is the target, raised only when the ground
+      // floor lifted a look-up camera off its orbit: that raise is
+      // the head-tilt up the building.
+      camera.lookAt(target.x + shakeX * 0.4, orbit.lookY + shakeY * 0.4, target.z);
       // First-person bike (desktop detail layer): zoomed to the
       // closest on a bicycle, the camera sits at the rider's
       // eyes over the bars — bell, display and hands on the
