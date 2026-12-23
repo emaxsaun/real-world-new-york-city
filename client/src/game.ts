@@ -114,8 +114,9 @@ INTERIOR_FLOOR,
 LANE_PAINT_LIFT,
 interiorFloorDepthBias,
 shopRunnerSpan,
-clearestLevel,
+clipPolygonToRect,
 colorSurfaceLevels,
+plazaPolygonY,
 crosswalkPlaneY,
 paintRectsOverlap,
 pointInPaintRect,
@@ -164,6 +165,13 @@ trafficConeTiltLift,
 type TrafficConeState,
 } from "./streetFurniture";
 import {
+  bikeCrossingGaps, bikeLanePainted, bikeLaneWidthM, bikePaintPieces,
+  bikePaintSurvives,
+  bikeSymbolSpots, fountainLift, fountainTooClose, segment3Caps,
+  segment3Facing, selectSegment3Points,
+  type BikePaintGap, type BikePaintPiece, type FountainSpot,
+} from "./segment3Props";
+import {
 cameraPointerDown,
 cameraPointerEnd,
 cameraPointerMove,
@@ -208,6 +216,10 @@ import {
   groundWeatherTargets, spillForShop, spillVariation,
   streetEnvIntensity, type GroundWeather,
 } from "./surfaceDetail";
+import {
+  STOREFRONT_EMISSIVE_SCALE, WREATH_BULBS_PER_LAMP, lampPoolOpacityFor,
+  spillOpacityFor, windowEmissiveScale,
+} from "./lookPass";
 import { PINE_CARD_SQUASH, PINE_CORE_SQUASH, PINE_TIERS, leafCardCount, leafCardGeometry, pineCoreRadius, seasonalCanopy } from "./foliage";
 import {
   ARCHETYPES, archetypeFor, carGroupMeshes, contactBlobScale, glassPlan,
@@ -226,7 +238,8 @@ import {
 import { advanceFall, fallSpeed, fallingY, flakeSway, groundPatchY, snowCapSpec, snowCapVisible } from "./weatherMotion";
 import {
   WEBGPU_COMPOSITE_OFF,
-  webgpuCompositeEligible, webgpuCompositeLookFor, webgpuRetryDelayMs,
+  webgpuAutoStartHeld, webgpuCompositeEligible, webgpuCompositeLookFor,
+  webgpuRetryDelayMs,
   type WebGpuCompositeState,
 } from "./phaseH";
 import type { WebGpuCompositeHandle } from "./webgpuComposite";
@@ -259,6 +272,17 @@ import { RECOVERY_NO_ROAD, RECOVERY_RADII, recoveryDecision, recoveryLandedMessa
 import { ACTION_SECONDS, SEATED_ACTIONS, serviceStaging, type VisibleAction } from "./visibleActions";
 import { heldVerb, heldVerbPhrase, type HeldVerb } from "./heldVerbs";
 import { venueWork } from "./venueWork";
+import {
+  jobPhaseAt, municipalFamilies, pickMunicipalJob, segment4Caps,
+  shiftLabel, shiftPhaseAt, venueFigureCount, venueWorkPlan,
+  type MunicipalJob, type MunicipalJobFamily, type VenueWorkPlan,
+} from "./segment4Work";
+import {
+  anchorPlan, diningActiveAt, eventCrowd, openStreetActiveAt,
+  performerAudience, permitActiveAt, segment5Caps,
+  type AnchorKind, type SceneMoment,
+} from "./segment5Life";
+import { cameraFeelPlan, interiorWarmthPlan } from "./segment6Look";
 import { pointerLockLook, pointerLockWanted } from "./pointerLock";
 import {
 SOFTEE_QUEUE_MAX, softeeCanServe, softeeNextCustomerDelay, softeeQueueSpot, softeeSale,
@@ -3406,11 +3430,13 @@ function carGeometries(kind: CarArchetype): CarGeos {
     // One dark lug, so even a slow roll is visibly turning.
     wheel.sphere(out, r * 0.34, 0, 0.045, C(0x17181c));
   }
-  if (desktopDetailAllocated) {
+  {
     // Brake disc and caliper behind the spokes, both faces: the
     // detail that makes a close wheel read as machinery instead
     // of a silver disc. It spins with the wheel because it is
     // part of the wheel geometry the pools already draw.
+    // Segment 6 promotes it to every tier: same instanced wheel,
+    // a few dozen triangles, no new draw on a phone.
     for (const out of [-0.115, 0.115]) {
       const disc = new THREE.CylinderGeometry(r * 0.46, r * 0.46, 0.03, 18);
       disc.rotateZ(Math.PI / 2);
@@ -3466,6 +3492,72 @@ function carGeometries(kind: CarArchetype): CarGeos {
     }
     trim.box(x * 0.995, profile.shutY + 0.12, -0.1, 0.015, 0.03, L * 0.72, C(0x2a2d33));
   }
+  if (!desktopDetailAllocated) {
+    // Segment 6 lean brightwork, inside the trim part that
+    // already draws: beltline and skirt chrome, mirror glass,
+    // plate glyphs, grille badge, exhausts, antenna fin,
+    // headrest silhouettes, reflectors and a window top rail.
+    // The desktop layer draws its richer set in its own part;
+    // a phone car now reads detailed at the curb too, for the
+    // price of triangles in a shared geometry — no new mesh,
+    // material or draw call on any tier.
+    const chrome = C(0xd7dde6), darkChrome = C(0x565d68);
+    const beltY = profile.handleY + 0.09;
+    for (const sx of [-1, 1]) {
+      const x = sx * (W / 2 + 0.008);
+      trim.box(x, beltY, -0.1, 0.02, 0.035, L * 0.58, chrome);
+      trim.box(x, 0.3, -0.05, 0.02, 0.05, L * 0.62, chrome);
+      trim.box(x, spec.roofY - 0.09, -0.18, 0.02, 0.03, L * 0.46, chrome);
+      trim.box(sx * (W / 2 + 0.045), profile.mirrorY + 0.01,
+        profile.mirrorZ - 0.06, 0.02, 0.09, 0.17, C(0xaec6d8));
+      trim.box(sx * (W / 2 + 0.055), profile.mirrorY + 0.01,
+        profile.mirrorZ + 0.045, 0.015, 0.028, 0.13, C(0xe08a1e));
+      for (const hz of [0.28, -0.72]) {
+        trim.box(sx * (W / 2 - 0.34), profile.mirrorY + 0.16, hz,
+          0.3, 0.24, 0.12, C(0x2e3138));
+        trim.box(x, profile.handleY, hz, 0.025, 0.03, 0.19, chrome);
+      }
+      const exhaust = new THREE.CylinderGeometry(0.045, 0.05, 0.16, 10);
+      exhaust.rotateX(Math.PI / 2);
+      exhaust.translate(sx * W * 0.32, 0.24, -L / 2 - 0.05);
+      trim.add(exhaust, darkChrome);
+      trim.box(x, profile.handleY - 0.16, L / 2 - 1.05,
+        0.02, 0.045, 0.14, C(0xe08a1e));
+      trim.box(sx * (W / 2 + 0.01), 0.52, L / 2 - 0.22,
+        0.02, 0.05, 0.16, C(0xe08a1e));
+      trim.box(sx * (W / 2 + 0.01), 0.56, -L / 2 + 0.22,
+        0.02, 0.05, 0.16, C(0xc22e2e));
+      for (const dx of [-0.11, 0.11]) {
+        const ring = new THREE.TorusGeometry(0.052, 0.016, 6, 14);
+        ring.translate(sx * (W / 2 - 0.32) + dx, ly, L / 2 + 0.035);
+        trim.add(ring, chrome);
+      }
+    }
+    const badge = new THREE.CylinderGeometry(0.055, 0.055, 0.02, 14);
+    badge.rotateX(Math.PI / 2);
+    badge.translate(0, ly - 0.14, L / 2 + 0.07);
+    trim.add(badge, chrome);
+    trim.box(0, ly - 0.14, L / 2 + 0.06, W * 0.46, 0.025, 0.015, chrome);
+    for (const [py, pz] of [[0.48, L / 2 + 0.09], [ly - 0.12, -L / 2 - 0.07]] as [number, number][]) {
+      for (let i = 0; i < 6; i++) {
+        trim.box(-0.125 + i * 0.05, py, pz, 0.028, 0.09, 0.012, C(0x2c3e5a));
+      }
+      trim.box(0, py + 0.075, pz, 0.3, 0.02, 0.012, C(0x2c3e5a));
+    }
+    trim.box(0, 0.52, L / 2 + 0.085, W * 0.82, 0.045, 0.02, chrome);
+    trim.box(0, 0.56, -L / 2 - 0.085, W * 0.82, 0.045, 0.02, chrome);
+    const fin = new THREE.ConeGeometry(0.055, 0.16, 4);
+    fin.scale(0.45, 1, 1.9);
+    fin.translate(0, spec.roofY + 0.05, kind === "pickup" ? -0.42 : -0.95);
+    trim.add(fin, darkChrome);
+    if (kind !== "pickup") {
+      const roofLen = kind === "sedan" ? 1.5 : kind === "hatchback" ? 2.2
+        : kind === "wagon" ? 2.6 : kind === "crossover" ? 2.2 : 2.4;
+      const roofZ = kind === "sedan" ? -0.2 : kind === "wagon" ? -0.8 : -0.65;
+      trim.box(0, spec.roofY - 0.005, roofZ, W - 0.62, 0.02, roofLen,
+        C(0x14202e));
+    }
+  }
   const trimGeo = trim.geometry();
   // Parked rows never steer or spin: the wheels merge into trim and
   // four instanced meshes per group disappear.
@@ -3511,6 +3603,22 @@ function carGeometries(kind: CarArchetype): CarGeos {
     }
     taxiTrim.rod([x - 0.02, 0.9, 0.55], [x + 0.02, 0.9, 0.55], 0.17, C(0x17181c));
     taxiTrim.box(x, 0.9, -0.65, 0.025, 0.22, 0.72, C(0x17181c));
+    // Door lettering bars and a rate-card block: the livery
+    // reads as printed doors at the curb, every tier.
+    for (let i = 0; i < 4; i++) {
+      taxiTrim.box(x, 1.02 - i * 0.09, 0.18, 0.025, 0.045, 0.62 - i * 0.07, C(0x17181c));
+    }
+    taxiTrim.box(x, 0.78, -1.25, 0.025, 0.3, 0.42, C(0xf5ecd7));
+    taxiTrim.box(x, 0.86, -1.25, 0.028, 0.05, 0.34, C(0x17181c));
+    taxiTrim.box(x, 0.74, -1.25, 0.028, 0.05, 0.28, C(0x17181c));
+  }
+  // Roof-sign glyphs on both faces, so the lit sign reads as a
+  // sign and not a glowing loaf.
+  for (const sz of [-1, 1]) {
+    for (let i = 0; i < 4; i++) {
+      taxiTrim.box(-0.24 + i * 0.16, signY, -0.1 + sz * 0.185,
+        0.09, 0.12, 0.015, C(0x1c1e23));
+    }
   }
   // A crumpled end, centered on its own origin: crushed metal, a
   // twisted bumper hanging by one corner, exposed innards. Vertex
@@ -3792,8 +3900,14 @@ function carMaterials(): CarMaterials {
   glowTex.userData.shared = true;
   const materials: CarMaterials = {
     body, glass: glassMat,
+    // Trim catches the city horizon now (Segment 6): chrome,
+    // mirror glass and plate glyphs in the shared trim geometry
+    // need an env sample to read as brightwork, not grey paint.
+    // One shared material, so the fleet pays it once.
     trim: new THREE.MeshStandardMaterial({
-      map: detailTexture(), vertexColors: true, roughness: 0.9 }),
+      map: detailTexture(), vertexColors: true, roughness: 0.58,
+      metalness: 0.22, envMap: cityEnvironment() ?? undefined,
+      envMapIntensity: 0.72 }),
     lampsMoving: new THREE.MeshBasicMaterial({ vertexColors: true }),
     lampsParked: new THREE.MeshBasicMaterial({ vertexColors: true }),
     sign: new THREE.MeshBasicMaterial({ vertexColors: true }),
@@ -3877,9 +3991,9 @@ interface CarSpot {
 }
 
 const CAR_COLORS = [
-  0x1c1e24, 0x1c1e24, 0xe8e9eb, 0xe8e9eb, 0xb9bdc4, 0x7d838d, 0x4a4f58,
-  0x2c3e5a, 0x5a2326, 0x24382e, 0x6b5a44, 0x8c2f2f, 0x2f4a6b, 0xd4d0c6,
-  0x31556b, 0x74343a, 0x3d4a3a, 0x8a7a5c, 0x59636e, 0xa8adb3, 0x23304a, 0x6e2f35,
+  0x14161c, 0x14161c, 0xf2f3f5, 0xf2f3f5, 0xc9ced6, 0x8a929e, 0x3d434e,
+  0x1d3a6e, 0x7a1f2b, 0x1e4a38, 0x8a6a44, 0xb02a30, 0x1f4a8c, 0xe2dcc8,
+  0x1f5f8b, 0xa63a4a, 0x2e5a3a, 0xa68a5c, 0x4a5566, 0xb8bec6, 0x1d2f5a, 0x8c2b3a,
 ];
 
 interface CarRenderOpts {
@@ -4188,9 +4302,9 @@ function buildCars(spots: CarSpot[], castShadow: boolean, moving = false): {
 function buildPlayer() {
   const character = createSkinnedCharacter(characterAtlasTexture());
   const colors = characterPaletteColors({
-    coat: "#2f6db3", coatDark: "#24507f", shirt: "#d9d5cc", pants: "#46536e",
+    coat: "#1668c9", coatDark: "#0f4c96", shirt: "#d9d5cc", pants: "#46536e",
     skin: "#c98d64", hair: "#3a2c22", shoes: "#d63a4e", accent: "#24507f",
-    bag: "#374151", forearm: "#2f6db3", shin: "#46536e", sole: "#b3aa99",
+    bag: "#374151", forearm: "#1668c9", shin: "#46536e", sole: "#b3aa99",
     dark: "#1d2c3d", lip: "#8a4a42", eyeWhite: "#f2ede6", iris: "#4a3220",
   });
   character.palette.setPalette(colors);
@@ -4220,6 +4334,11 @@ function buildPlayer() {
 /** Real-city feeds fetched by the server action. Null fields mean that
  * feed did not answer; the game keeps its labelled simulation instead of
  * inventing a current value. */
+/** A Segment 5 Parks anchor: polygon centroid and captured size. */
+export interface Segment5Anchor {
+  name: string; detail: string | null;
+  x: number; z: number; widthM: number; depthM: number; distM: number;
+}
 export interface LiveCityData {
   fetchedAt: string;
   weather: {
@@ -4263,14 +4382,27 @@ export interface LiveCityData {
     linkNyc: { count: number; generatedOn: string | null; points: { x: number; z: number; wifi: string | null; status: string | null }[] } | null;
     markets: { name: string; days: string | null; hours: string | null; x: number; z: number; distM: number }[];
     gardens: { count: number; nearest: { name: string; status: string | null; x: number; z: number; distM: number }[] } | null;
-    diningOut: { count: number; roadway: number; sidewalk: number } | null;
+    diningOut: { count: number; roadway: number; sidewalk: number;
+      nearest: { name: string | null; street: string | null; licenseType: string | null; expires: string | null; x: number; z: number; distM: number }[] } | null;
     storefronts: { year: number | null; reported: number; vacant: number } | null;
     restrooms: { name: string; open: string | null; hours: string | null; x: number; z: number; distM: number }[];
     pops: { count: number; nearest: { name: string; type: string | null; hours: string | null; x: number; z: number; distM: number }[] } | null;
     litterBaskets: { count: number } | null;
     beach: { beach: string; date: string; enterococci: number | null; units: string | null }[];
     facilities: { count: number; groups: { name: string; count: number }[]; nearest: { name: string; group: string | null; distM: number }[] } | null;
-    openStreets: { street: string; from: string | null; to: string | null; organizer: string | null; days: string | null }[];
+    openStreets: { current: { street: string; from: string | null; to: string | null; organizer: string | null; days: string | null; review: string | null; starts: string | null; ends: string | null; hours: ([string, string] | null)[]; points: [number, number][]; distM: number }[]; latestEnd: string | null } | null;
+    /** Segment 2/3 NYC Open Data street-life points, stood as capped props. */
+    publicArt: { count: number; nearest: { title: string; type: string | null; year: number | null; place: string | null; x: number; z: number; distM: number }[] } | null;
+    monuments: { count: number; nearest: { name: string; park: string | null; year: number | null; materials: string | null; x: number; z: number; distM: number }[] } | null;
+    drinkingFountains: { count: number; nearest: { park: string | null; position: string | null; x: number; z: number; distM: number }[] } | null;
+    busShelters: { count: number; nearest: { street: string | null; cross: string | null; corner: string | null; busStopId: string | null; routes: string | null; shelters: number | null; shelterInService: boolean | null; bench: boolean | null; leaningBar: boolean | null; x: number; z: number; distM: number }[] } | null;
+    hydrants: { count: number; nearest: { unitId: string | null; x: number; z: number; distM: number }[] } | null;
+    bikeRoutes: { count: number; nearest: { street: string | null; from: string | null; to: string | null; facilityClass: string | null; direction: string | null; lanes: number | null; points: [number, number][]; distM: number }[] } | null;
+    coolingTowers: { count: number; nearest: { bin: string | null; status: string | null; x: number; z: number; widthM: number; depthM: number; distM: number }[] } | null;
+    dogRuns: { count: number; nearest: Segment5Anchor[] } | null;
+    skateparks: { count: number; nearest: Segment5Anchor[] } | null;
+    pools: { count: number; nearest: Segment5Anchor[] } | null;
+    playgrounds: { count: number; nearest: Segment5Anchor[] } | null;
     schools: { code: string; name: string; type: string | null; category: string | null;
       grades: string | null; building: string | null; address: string | null; x: number; z: number;
       enrollment: number | null; capacity: number | null; utilization: number | null;
@@ -4335,6 +4467,14 @@ export interface BuildingRecord {
   scaffold?: boolean;
   landmarkSite?: { name: string; type: string | null; designated: number | null } | null;
   photo: { dataUri: string; title: string; artist: string | null; license: string | null; pageUrl: string } | null;
+  footprint?: { bin: string | null; name: string | null; roofHeightFt: number | null;
+    constructionYear: number | null; baseBbl: string | null; mapplutoBbl: string | null } | null;
+  elevators?: { active: number; escalators: number; lifts: number;
+    latestInspection: string | null } | null;
+  boilers?: { filed: number; pressureType: string | null;
+    latestInspection: string | null } | null;
+  coolingTowers?: { registeredSystems: number; activeEquipment: number;
+    planimetric: number } | null;
   dob: { work: string; jobType: string | null; issued: string | null }[];
   acris: { document: string; recorded: string | null; amount: number | null }[];
   sources: string[];
@@ -5169,6 +5309,38 @@ function propGeometries(desktopGloss: boolean) {
     [[0,6.7,0,2.3],[1.55,5.7,0.55,1.55],[-1.5,5.9,-0.45,1.6],[0.35,7.9,-0.6,1.45],[-0.5,5.3,1.05,1.3],[0.8,8.2,0.7,1.05]];
   const shrubCenters: [number, number, number, number][] =
     [[0,0.62,0,0.82],[0.62,0.5,0.3,0.58],[-0.58,0.54,-0.25,0.6]];
+  // Segment 3 props: public-art plinth, Parks monument and the
+  // Parks drinking fountain, each one shared geometry instanced at
+  // the city's own points. Authored-dense at street level (the
+  // Bike/Christmas lesson) without a per-prop draw: plinth, figure,
+  // basin and bubbler read at walking distance on a phone.
+  const publicArt = new GeoBatch();
+  publicArt.box(0, 0.18, 0, 1.7, 0.36, 1.7, C(0x8d8678)); // plinth foot
+  publicArt.box(0, 0.72, 0, 1.25, 0.72, 1.25, C(0x9a9384)); // plinth
+  publicArt.box(0, 1.14, 0, 1.45, 0.14, 1.45, C(0x7c7668)); // cap
+  publicArt.cyl(0, 1.75, 0, 0.16, 1.1, C(0x3d4a42), 9, 0.11); // bronze figure
+  publicArt.sphere(0, 2.48, 0, 0.17, C(0x46564c), 1.05); // head
+  publicArt.rod([-0.12, 2.05, 0], [-0.62, 1.62, 0.18], 0.055, C(0x3d4a42));
+  publicArt.rod([0.12, 2.05, 0], [0.58, 2.42, -0.12], 0.055, C(0x3d4a42)); // raised arm
+  publicArt.box(0, 0.78, 0.64, 0.72, 0.42, 0.04, C(0x2c3038)); // plaque
+  const monument = new GeoBatch();
+  monument.box(0, 0.25, 0, 2.5, 0.5, 2.5, C(0x7c7668));
+  monument.box(0, 1.15, 0, 1.7, 1.3, 1.7, C(0x8d8678));
+  monument.box(0, 1.92, 0, 1.95, 0.24, 1.95, C(0x6e685c));
+  monument.cyl(0, 2.85, 0, 0.2, 1.65, C(0x35423a), 9, 0.14);
+  monument.sphere(0, 3.92, 0, 0.2, C(0x3f5045), 1.05);
+  monument.rod([-0.16, 3.25, 0], [-0.72, 2.78, 0.1], 0.065, C(0x35423a));
+  monument.rod([0.16, 3.25, 0], [0.66, 3.72, -0.08], 0.065, C(0x35423a));
+  monument.box(0, 1.2, 0.87, 0.95, 0.55, 0.04, C(0x2c3038));
+  const drinkingFountain = new GeoBatch();
+  drinkingFountain.cyl(0, 0.09, 0, 0.42, 0.18, C(0x3d4149), 12); // foot
+  drinkingFountain.cyl(0, 0.52, 0, 0.19, 0.72, C(0x2c463a), 11, 0.24); // pedestal
+  drinkingFountain.cyl(0, 0.94, 0, 0.46, 0.16, C(0x8f959e), 14, 0.4); // basin
+  drinkingFountain.cyl(0, 1.03, 0, 0.36, 0.05, C(0x7dd3fc), 14); // water
+  drinkingFountain.rod([0, 0.98, -0.3], [0, 1.22, -0.3], 0.035, C(0xb9bcc0));
+  drinkingFountain.rod([0, 1.22, -0.3], [0, 1.16, -0.05], 0.03, C(0xb9bcc0)); // bubbler arc
+  drinkingFountain.sphere(0, 1.13, 0.02, 0.055, C(0xd8f2ff), 0.8);
+  drinkingFountain.box(0.3, 0.62, 0.16, 0.16, 0.22, 0.06, C(0xc22e2e)); // push plate
   const geos = {
     lamp: { solid: lamp.geometry(), head: lampHead },
     // All lamps dim in the static/knockable geometry; the lit lamp is a
@@ -5207,6 +5379,9 @@ function propGeometries(desktopGloss: boolean) {
       return batch.geometry();
     })() },
     busStop: { solid: busStop.geometry(), glow: busGlow.geometry() },
+    publicArt: { solid: publicArt.geometry() },
+    monument: { solid: monument.geometry() },
+    drinkingFountain: { solid: drinkingFountain.geometry() },
     trash: { solid: trash.geometry() },
     sign: { solid: sign.geometry(), glow: signGlow.geometry() },
     cone: { solid: trafficConeGeometry() },
@@ -5440,11 +5615,15 @@ export function createGame(
    * the room temperatures can be measured against before. */
   let benchPhaseGOff = false;
   const polish = desktopGloss ? createPolishPass(renderer) : null;
-  // Desktop WebGPU composite (phaseH.ts / webgpuComposite.ts):
-  // opt-in only, desktop-class only, and the city still renders
-  // through WebGL — WebGPU presents the finished frame through
-  // a WGSL grade. Eligibility is decided here, before any
-  // dynamic import, so a lean session never loads the module.
+  // WebGPU composite (phaseH.ts / webgpuComposite.ts):
+  // opt-in only, off by default on every tier, mobile included
+  // since 2026-12-23, and the city still renders through
+  // WebGL — WebGPU presents the finished frame through a WGSL
+  // grade. Eligibility is decided here, before any dynamic
+  // import, so an unasked session never loads the module. A
+  // compact opt-in buys the grade only: desktopGloss above
+  // still gates the lens and detail layer, so lean budgets
+  // are exactly what they were with the toggle off.
   // The control functions live beside renderScene, where say()
   // and the grade overlay exist; this state is declared early
   // so the context-loss listener below can drop the composite.
@@ -5857,15 +6036,18 @@ export function createGame(
   const groundWeatherUniforms = {
     uGroundWet: { value: 0 },
     uGroundSnow: { value: 0 },
+    uGroundGlow: { value: 0 },
   };
   let groundWeather: GroundWeather = { wet: 0, snow: 0 };
   const installGroundWeather = (mat: THREE.MeshStandardMaterial) => {
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uGroundWet = groundWeatherUniforms.uGroundWet;
       shader.uniforms.uGroundSnow = groundWeatherUniforms.uGroundSnow;
+      shader.uniforms.uGroundGlow = groundWeatherUniforms.uGroundGlow;
       shader.fragmentShader = `
         uniform float uGroundWet;
         uniform float uGroundSnow;
+        uniform float uGroundGlow;
       ` + shader.fragmentShader
         .replace("#include <color_fragment>", `#include <color_fragment>
           {
@@ -5877,7 +6059,23 @@ export function createGame(
               gwCrevice = 1.0 - texture2D( aoMap, vAoMapUv ).r;
             #endif
             diffuseColor.rgb *= 1.0 - uGroundWet *
-              ( 0.3 + 0.14 * gwBlotch );
+              ( 0.52 + 0.26 * gwBlotch );
+            // Pooled sign/window warmth on wet pavement (lookPass):
+            // blotchy pools with a streaked core, strongest after
+            // dark, gone when dry. The streak term is warped
+            // incommensurate sines — broken reflections, no grid.
+            float gwStreak = pow( 0.5 + 0.5 * sin( vMapUv.x * 17.0 +
+              sin( vMapUv.y * 2.3 ) * 3.1 ) *
+              sin( vMapUv.y * 5.7 + sin( vMapUv.x * 1.9 ) * 2.2 ), 3.0 );
+            // Segment 6: pooled warmth and broken streaks turned
+            // up until a soaked avenue mirrors its signs; a dry
+            // night street keeps a floor of sign throwback so
+            // the reference read survives a dry evening too.
+            diffuseColor.rgb += ( vec3(0.24, 0.14, 0.052) *
+              gwBlotch * gwBlotch + vec3(0.2, 0.115, 0.045) * gwStreak ) *
+              max( uGroundWet, uGroundGlow * 0.22 ) *
+              ( 0.3 + 0.7 * uGroundGlow ) *
+              (1.0 - uGroundSnow);
             float gwSnowMask = uGroundSnow *
               clamp( 0.52 + 0.34 * gwBlotch + 0.5 * gwCrevice, 0.0, 1.0 );
             diffuseColor.rgb = mix( diffuseColor.rgb,
@@ -5886,10 +6084,10 @@ export function createGame(
           }`)
         .replace("#include <roughnessmap_fragment>",
           `#include <roughnessmap_fragment>
-          roughnessFactor = mix( roughnessFactor, 0.2, uGroundWet * 0.85 );
+          roughnessFactor = mix( roughnessFactor, 0.045, uGroundWet * 0.97 );
           roughnessFactor = mix( roughnessFactor, 0.62, uGroundSnow * 0.65 );`);
     };
-    mat.customProgramCacheKey = () => "rwnyc-ground-weather-v1";
+    mat.customProgramCacheKey = () => "rwnyc-ground-weather-v4";
     return mat;
   };
   // The island ground under everything answers the same weather;
@@ -5912,13 +6110,13 @@ export function createGame(
     street = false,
   ) => {
     const mat = new THREE.MeshStandardMaterial({
-      map, vertexColors: true, roughness: 1, metalness: 0,
+      map, vertexColors: true, roughness: street ? 0.82 : 1, metalness: 0,
       // Desktop scene.environment reaches every standard material;
       // lawns and sand take only a whisper of it, never a sheen.
       // No env sample at all without a detail map: grass, sand
       // and courts must never take a metallic sheen.
       envMapIntensity: detail ? 1 : 0,
-      aoMapIntensity: 0.85,
+      aoMapIntensity: 1.0,
       side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: units,
       ...(street
         ? { envMap: cityEnvironment() ?? undefined, envMapIntensity: streetEnvIntensity(0) }
@@ -5966,13 +6164,14 @@ export function createGame(
       roughness: 1, metalness: 0.85, aoMapIntensity: 0.8,
       envMap: cityEnvironment() ?? undefined, envMapIntensity: 0.35,
     }), "metal", 2, 2),
-    awning: new THREE.MeshStandardMaterial({ map: awningTexture(), vertexColors: true, roughness: 0.9, side: THREE.DoubleSide }),
+    awning: new THREE.MeshStandardMaterial({ map: awningTexture(), vertexColors: true, roughness: 0.78, side: THREE.DoubleSide, envMap: cityEnvironment() ?? undefined, envMapIntensity: 0.32 }),
     // Every vertex-coloured prop shares the grain canvas and now a
     // whisper of concrete relief, so a bench or hydrant catches the
     // sun on its edges instead of reading as a flat primitive.
     solid: withSurfaceDetail(new THREE.MeshStandardMaterial({
-      map: detailTexture(), vertexColors: true, roughness: 0.92, metalness: 0,
-      aoMapIntensity: 0.6,
+      map: detailTexture(), vertexColors: true, roughness: 0.84, metalness: 0.04,
+      aoMapIntensity: 0.6, envMap: cityEnvironment() ?? undefined,
+      envMapIntensity: 0.38,
     }), "concrete", 3, 3, 0.32),
     // Alpha-to-coverage is the foliage anti-aliasing MSAA cannot do:
     // the leaf alpha itself becomes sample coverage, so edges resolve
@@ -5989,14 +6188,15 @@ export function createGame(
     // season can brown it when the leaves turn or go — a winter gap
     // must show shadow, never summer green. Pines keep green cards in
     // every month; only broadleaf is dressed by the season.
-    canopyCore: new THREE.MeshStandardMaterial({ map: detailTexture(), vertexColors: true, roughness: 0.97 }),
+    canopyCore: new THREE.MeshStandardMaterial({ map: detailTexture(), vertexColors: true, roughness: 0.94, envMap: cityEnvironment() ?? undefined, envMapIntensity: 0.3 }),
     pineFoliage: installWindShader(new THREE.MeshStandardMaterial({
       map: foliageTexture(), alphaTest: desktopGloss ? 0.22 : 0.42,
       alphaToCoverage: desktopGloss, side: THREE.DoubleSide,
       vertexColors: true, roughness: 0.95,
     }), 2.8, 8, "phase-e-wind-pine"),
     bark: (() => { const t = barkTexture(); return new THREE.MeshStandardMaterial({
-      map: t, bumpMap: t, bumpScale: 0.32, vertexColors: true, roughness: 0.97,
+      map: t, bumpMap: t, bumpScale: 0.32, vertexColors: true, roughness: 0.94,
+      envMap: cityEnvironment() ?? undefined, envMapIntensity: 0.25,
     }); })(),
     tuft: installWindShader(new THREE.MeshStandardMaterial({
       map: grassTuftTexture(), alphaTest: desktopGloss ? 0.14 : 0.35,
@@ -6017,7 +6217,7 @@ export function createGame(
       color: 0xffe2b0, emissive: 0xffc978, emissiveIntensity: 2.4, roughness: 0.4,
     }),
     lampPool: new THREE.MeshBasicMaterial({
-      map: softCircleTexture(), transparent: true, opacity: 0.42, color: 0x8a6a3e,
+      map: softCircleTexture(), transparent: true, opacity: 0.58, color: 0xc79a58,
       depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
     }),
     // Contact grounding for everything the static shadow map cannot
@@ -6051,9 +6251,13 @@ export function createGame(
     interiorPanel: new THREE.MeshBasicMaterial({ vertexColors: true }),
     interiorPool: new THREE.MeshBasicMaterial({
       map: softCircleTexture(), vertexColors: true, transparent: true,
-      opacity: 0.34, depthWrite: false, blending: THREE.AdditiveBlending,
+      opacity: 0.42, depthWrite: false, blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
-      polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -12,
+      // A gentle pull toward the camera only: the pools sit a
+      // few millimetres over the runner and under the entry
+      // mat, and a hard bias won that fight against the mat at
+      // grazing angles (the runner flicker, 2026-12-23).
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -6,
     }),
   };
   // The detail layer's material half (desktopDetail.ts
@@ -6065,7 +6269,7 @@ export function createGame(
   applyDetailLook = (on: boolean) => {
     const surface = detailSurfacePlan(on);
     skyDome.setDetail(on);
-    const env = streetEnvIntensity(groundWeather.wet) *
+    const env = streetEnvIntensity(groundWeather.wet, phaseEGlow) *
       surface.streetEnvScale;
     shared.sidewalk.envMapIntensity = env;
     shared.asphalt.envMapIntensity = env;
@@ -6118,9 +6322,9 @@ export function createGame(
     if (!mat) {
       const brandTex = brandStorefrontTexture(brand);
       mat = withSurfaceDetail(new THREE.MeshStandardMaterial({
-        map: brandTex, emissive: 0xffffff, emissiveMap: brandTex, emissiveIntensity: 0.34,
-        roughness: 0.46, metalness: 0.1, aoMapIntensity: 0.6,
-        envMap: cityEnvironment() ?? undefined, envMapIntensity: desktopGloss ? 0.52 : 0.38,
+        map: brandTex, emissive: 0xffffff, emissiveMap: brandTex, emissiveIntensity: 0.95,
+        roughness: 0.36, metalness: 0.1, aoMapIntensity: 0.6,
+        envMap: cityEnvironment() ?? undefined, envMapIntensity: desktopGloss ? 0.72 : 0.56,
         vertexColors: true, side: THREE.FrontSide,
       }), "glass", 6, 2, 0.15);
       mat.color.set(mode === "dusk" ? 0xc6cde0 : 0xffffff);
@@ -8129,10 +8333,13 @@ export function createGame(
           minX: Math.min(...pts.map((q) => q[0])), maxX: Math.max(...pts.map((q) => q[0])),
           minZ: Math.min(...pts.map((q) => q[1])), maxZ: Math.max(...pts.map((q) => q[1])),
         };
-        // Areas live in their own low band, 11 mm apart: a park edge can
-        // never rise over a sidewalk, and nested lawns never share a plane.
-        let y = baseY + 0.055;
-        for (let k = 0; k < 6; k++) {
+        // Areas live in their own low band, 11 mm apart, nested
+        // lawns never sharing a plane. Nine rungs and a fallback
+        // clear of all of them: at six rungs a dense park (bbox
+        // overlap is conservative) exhausted the ladder and the
+        // fallback was the top rung's exact plane, shared.
+        let y = baseY + 0.099;
+        for (let k = 0; k < 9; k++) {
           const cand = baseY + k * 0.011;
           if (areaLevels.every((a) => a.maxX < abox.minX || abox.maxX < a.minX ||
               a.maxZ < abox.minZ || abox.maxZ < a.minZ || Math.abs(a.y - cand) >= 0.0105)) { y = cand; break; }
@@ -8191,9 +8398,15 @@ export function createGame(
         }
         areaLevels.push({ ...abox, y, pts, kind: area.kind });
         try {
-          const contour = pts.map(([x, z]) => new THREE.Vector2(x, z));
+          // One owner per square metre: the polygon arrives in
+          // every tile whose margin it touches, and drawing it
+          // whole in each put the same paving down twice at
+          // per-tile levels along the seam (groundPaint.ts).
+          const drawn = clipPolygonToRect(pts, core);
+          if (drawn.length < 3) throw new Error("outside core");
+          const contour = drawn.map(([x, z]) => new THREE.Vector2(x, z));
           for (const tri of THREE.ShapeUtils.triangulateShape(contour, [])) {
-            const [a, b, c] = tri.map((i): [number, number] => pts[i] ?? [0, 0]);
+            const [a, b, c] = tri.map((i): [number, number] => drawn[i] ?? [0, 0]);
             if (!a || !b || !c) continue;
             batch.triangle(
               [a[0], y, a[1]], [b[0], y, b[1]], [c[0], y, c[1]],
@@ -8927,33 +9140,34 @@ export function createGame(
       for (const road of data.roads.filter((r) => r.area)) {
         const pts = pairs(road.pts);
         if (pts.length < 3) continue;
-        // A level clear of every overlapping road surface, park, plaza
-        // and the crosswalk paint — the same guarantee the ways get,
-        // citywide, not a rotating nudge that lands on a ribbon.
+        // The polygon owns a band above every ped ribbon
+        // (groundPaint.ts): sharing the ribbons' ladder meant a
+        // dense park exhausted every rung and the polygon landed
+        // exactly on a path's plane — the flickering tile strip
+        // in Bryant Park. Only area/plaza planes can still be
+        // neighbours (a median mall at 0.284/0.296), so only
+        // those are forbidden rungs.
         const pbox = {
           minX: Math.min(...pts.map((q) => q[0])), maxX: Math.max(...pts.map((q) => q[0])),
           minZ: Math.min(...pts.map((q) => q[1])), maxZ: Math.max(...pts.map((q) => q[1])),
         };
         const forbidden: number[] = [];
-        for (const r of roadLines) {
-          if (Math.max(...r.ys) > 2.2) continue;
-          const pad = r.width / 2 + 6;
-          if (!r.line.some(([x, z]) => x > pbox.minX - pad && x < pbox.maxX + pad && z > pbox.minZ - pad && z < pbox.maxZ + pad)) continue;
-          if (PED_CLASSES.has(r.cls)) forbidden.push(roadLevel.get(r)?.ped ?? 0.195);
-        }
         for (const a of [...areaLevels, ...plazaLevels]) {
           if (!(a.maxX < pbox.minX || pbox.maxX < a.minX || a.maxZ < pbox.minZ || pbox.maxZ < a.minZ)) forbidden.push(a.y);
         }
-        // The clearest level in the band, never a fixed 0.27 that
-        // could be an overlapping path's exact height.
-        const plazaY = clearestLevel(
-          Array.from({ length: 7 }, (_, k) => 0.195 + k * 0.0125), forbidden);
+        const plazaY = plazaPolygonY(forbidden);
         plazaLevels.push({ ...pbox, y: plazaY });
         plazas.push({ pts, y: plazaY });
-        const contour = pts.map(([x, z]) => new THREE.Vector2(x, z));
+        // Drawn clipped to the core that owns it, like the areas:
+        // the same polygon whole in the neighbouring tile at that
+        // tile's chosen level was a second paving plane over this
+        // one along every seam it crossed.
+        const drawn = clipPolygonToRect(pts, core);
+        if (drawn.length < 3) continue;
+        const contour = drawn.map(([x, z]) => new THREE.Vector2(x, z));
         try {
           for (const tri of THREE.ShapeUtils.triangulateShape(contour, [])) {
-            const [a, b, c] = tri.map((i): [number, number] => pts[i] ?? [0, 0]);
+            const [a, b, c] = tri.map((i): [number, number] => drawn[i] ?? [0, 0]);
             if (!a || !b || !c) continue;
             batch.triangle(
               [a[0], plazaY, a[1]], [b[0], plazaY, b[1]], [c[0], plazaY, c[1]],
@@ -11994,7 +12208,7 @@ export function createGame(
         entry.batch.wall(left, right, 4.62 - fasciaH, 4.62, 0, fasciaV, 1, 1, WHITE);
         // The chain's own glow pools on the sidewalk after dark.
         addSpillStrip(left, right, edge.nx, edge.nz,
-          { color: new THREE.Color(brand.glow).getHex(), alpha: 0.3, widthM: 3.4 },
+          { color: new THREE.Color(brand.glow).getHex(), alpha: 0.52, widthM: 5.6 },
           place.id * 31);
         addSpillGlow(center.x + edge.nx * 1.0, 3.4, center.z + edge.nz * 1.0,
           new THREE.Color(brand.accent).getHex());
@@ -12052,7 +12266,7 @@ export function createGame(
           const dx = right[0] - left[0], dz = right[1] - left[1];
           const len = Math.hypot(dx, dz) || 1;
           addSpillStrip(left, right, -dz / len, dx / len,
-            { color: 0xffd9a0, alpha: 0.26, widthM: 3.2 }, i * 137 + chunkStart);
+            { color: 0xffd9a0, alpha: 0.46, widthM: 5.0 }, i * 137 + chunkStart);
         });
         // A shopfront in the street's own light, not a sticker on it:
         // sun and shadow model the fascia, the painted interior keeps a
@@ -12063,12 +12277,12 @@ export function createGame(
           map: atlasTex,
           emissive: 0xffffff,
           emissiveMap: atlasTex,
-          emissiveIntensity: 0.34,
+          emissiveIntensity: 0.58,
           roughness: 0.46,
           metalness: 0.1,
           aoMapIntensity: 0.6,
           envMap: cityEnvironment() ?? undefined,
-          envMapIntensity: 0.38,
+          envMapIntensity: 0.72,
           vertexColors: true,
         }), "glass", 6, 2, 0.15);
         mat.color.set(mode === "dusk" ? 0xc6cde0 : 0xffffff);
@@ -12572,6 +12786,34 @@ export function createGame(
           solid.rod(corner(side, 0.02, 2.02), corner(side, 1.72, 2.36), 0.028, C(0x3d424b));
         }
         solid.box(cx + edge.nx * 0.03, 2.82, cz + edge.nz * 0.03, w, 0.09, 0.1, C(0x3d424b), Math.atan2(edge.nx, edge.nz));
+        if (!detailRelief) {
+          // Segment 6 lean depth, in the tile batches that
+          // already draw: scalloped valance and a lit blade
+          // sign perpendicular to the front, read along the
+          // block. Overhead only — no planter, no collider,
+          // nothing a phone pays a new draw for.
+          const rot = Math.atan2(edge.nx, edge.nz);
+          const scallops = Math.max(4, Math.floor(w / 0.42));
+          for (let i = 0; i < scallops; i++) {
+            const alongS = -w / 2 + w * (i + 0.5) / scallops;
+            solid.sphere(cx + edge.dx * alongS + edge.nx * 1.76, 2.08,
+              cz + edge.dz * alongS + edge.nz * 1.76, 0.21,
+              color.clone().multiplyScalar(0.8), 0.55);
+          }
+          const armX = cx + edge.dx * (w / 2 + 0.15);
+          const armZ = cz + edge.dz * (w / 2 + 0.15);
+          solid.rod([armX, 3.62, armZ],
+            [armX + edge.nx * 1.05, 3.62, armZ + edge.nz * 1.05],
+            0.026, C(0x22242a));
+          solid.rod([armX, 3.05, armZ],
+            [armX + edge.nx * 0.92, 3.6, armZ + edge.nz * 0.92],
+            0.018, C(0x22242a));
+          const signX = armX + edge.nx * 0.78;
+          const signZ = armZ + edge.nz * 0.78;
+          solid.box(signX, 3.08, signZ, 0.07, 0.92, 0.62, C(0x22242a), rot);
+          glowSolid.box(signX, 3.08, signZ, 0.09, 0.78, 0.5,
+            color.clone().lerp(C(0xffe0ae), 0.55), rot);
+        }
         // Detail layer: scalloped valance, support brackets, a
         // blade sign on an iron arm and planters under the
         // canvas — signage with depth, read along the block.
@@ -12868,7 +13110,7 @@ export function createGame(
       }
       if (spots.length) {
         const glowPts = new Float32Array(spots.length * 3);
-        const poolGeo = new THREE.PlaneGeometry(13, 13);
+        const poolGeo = new THREE.PlaneGeometry(11, 19);
         poolGeo.rotateX(-Math.PI / 2);
         lampPools = new THREE.InstancedMesh(poolGeo, shared.lampPool, spots.length);
         lampPools.renderOrder = 1;
@@ -12879,13 +13121,16 @@ export function createGame(
           const hx = s.x + s.dx * 2.45;
           const hz = s.z + s.dz * 2.45;
           glowPts.set([hx, 7.7, hz], i * 3);
-          m.compose(new THREE.Vector3(hx, 0.52, hz), new THREE.Quaternion(), new THREE.Vector3(1, 1, 1));
+          m.compose(new THREE.Vector3(hx, 0.52, hz),
+            new THREE.Quaternion().setFromAxisAngle(
+              new THREE.Vector3(0, 1, 0), Math.atan2(s.dx, s.dz)),
+            new THREE.Vector3(1, 1, 1));
           pools.setMatrixAt(i, m);
         });
         const glowGeo = new THREE.BufferGeometry();
         glowGeo.setAttribute("position", new THREE.BufferAttribute(glowPts, 3));
         lampGlow = new THREE.Points(glowGeo, new THREE.PointsMaterial({
-          map: softCircleTexture(), size: 2.6, transparent: true, opacity: 0.75,
+          map: softCircleTexture(), size: 3.8, transparent: true, opacity: 0.95,
           color: 0xffca7a, depthWrite: false, blending: THREE.AdditiveBlending,
         }));
         lampGlow.visible = mode === "dusk";
@@ -13930,16 +14175,28 @@ export function createGame(
         }
       }
 
-      // Mapped park features at their mapped spots
+      // Mapped park features at their mapped spots. One fountain
+      // however many sources name it (segment3Props.ts): prop
+      // nodes, named places and fountain polygons dedupe against
+      // each other, and each placed basin takes a height step so
+      // touching water discs never share a plane (Bryant Park's
+      // five overlapping fountains, 2026-12-23).
+      const fountainSpots: FountainSpot[] = [];
       const fountain = (x: number, z: number, r = 2.7) => {
-        solid.cyl(x, 0.36, z, r, 0.72, C(0xa9a294), 20);
-        solid.cyl(x, 0.74, z, r-0.32, 0.08, C(0x4d7d8c), 20);
-        solid.cyl(x, 1.25, z, 0.28, 1.7, C(0x97907f), 12);
-        solid.cyl(x, 2.15, z, r*0.42, 0.18, C(0xa9a294), 16);
-        solid.sphere(x, 2.65, z, 0.34, C(0x6d6a5e), 1.15);
+        if (fountainTooClose(fountainSpots, x, z, r)) return;
+        const lift = fountainLift(fountainSpots.length);
+        fountainSpots.push({ x, z, r });
+        solid.cyl(x, 0.36 + lift, z, r, 0.72, C(0xa9a294), 20);
+        // Water sits in the basin, its top clear of the rim and
+        // its underside buried in the basin body — no face of it
+        // is coplanar with the rim it overlaps.
+        solid.cyl(x, 0.745 + lift, z, r-0.32, 0.07, C(0x4d7d8c), 20);
+        solid.cyl(x, 1.25 + lift, z, 0.28, 1.7, C(0x97907f), 12);
+        solid.cyl(x, 2.15 + lift, z, r*0.42, 0.18, C(0xa9a294), 16);
+        solid.sphere(x, 2.65 + lift, z, 0.34, C(0x6d6a5e), 1.15);
         for (let i = 0; i < 8; i++) {
           const a = i/8*Math.PI*2;
-          solid.rod([x,2.55,z],[x+Math.cos(a)*(r-0.55),0.82,z+Math.sin(a)*(r-0.55)],0.022,C(0xcfe6ee));
+          solid.rod([x,2.55 + lift,z],[x+Math.cos(a)*(r-0.55),0.84 + lift,z+Math.sin(a)*(r-0.55)],0.022,C(0xcfe6ee));
         }
         colliders.push({ x, z, r, y: 0, h: 1 });
       };
@@ -14017,7 +14274,12 @@ export function createGame(
         if (p.kind === "fountain" || /fountain/i.test(p.name)) fountain(p.x,p.z,/bethesda/i.test(p.name) ? 5.2 : 2.7);
         else if (["memorial","monument","artwork"].includes(p.kind)) statue(p.x,p.z,seeded(p.id*17));
       }
-      for (const a of parkAreas.filter((q)=>q.kind==="fountain")) fountain(a.cx,a.cz,Math.min(6,Math.max(2,Math.sqrt(a.area)/2)));
+      // The polygon source answers to the tile core like every
+      // other: without it, each tile whose margin touched the
+      // basin built its own copy at the same spot.
+      for (const a of parkAreas.filter((q)=>q.kind==="fountain")) {
+        if (inCore(a.cx, a.cz)) fountain(a.cx,a.cz,Math.min(6,Math.max(2,Math.sqrt(a.area)/2)));
+      }
     }
 
     yield;
@@ -14909,7 +15171,7 @@ export function createGame(
       geo.setAttribute("position", new THREE.Float32BufferAttribute(spillGlowPts, 3));
       geo.setAttribute("color", new THREE.Float32BufferAttribute(spillGlowCols, 3));
       spillGlow = new THREE.Points(geo, new THREE.PointsMaterial({
-        map: softCircleTexture(), size: 3.4, transparent: true, opacity: 0.5,
+        map: softCircleTexture(), size: 5.2, transparent: true, opacity: 0.78,
         vertexColors: true, depthWrite: false, blending: THREE.AdditiveBlending,
       }));
       spillGlow.visible = mode === "dusk";
@@ -15843,7 +16105,11 @@ export function createGame(
       const pts = pairs(area.pts);
       if (pts.length < 3) continue;
       const batch = area.kind === "sand" ? sand : ["parking", "ground", "apron"].includes(area.kind) ? roads : grass;
-      triangulate(batch, pts, area.kind === "parking" ? 0.03 : 0.015, WHITE, 14);
+      // Clipped to the owning core, like the full tile: whole in
+      // every aerial tile was the same plane twice at the seam.
+      const drawn = clipPolygonToRect(pts, core);
+      if (drawn.length >= 3)
+        triangulate(batch, drawn, area.kind === "parking" ? 0.03 : 0.015, WHITE, 14);
       const xs = pts.map((q) => q[0]), zs = pts.map((q) => q[1]);
       for (let x = Math.max(core.minX, Math.min(...xs)); x < Math.min(core.maxX, Math.max(...xs)); x += 20) {
         for (let z = Math.max(core.minZ, Math.min(...zs)); z < Math.min(core.maxZ, Math.max(...zs)); z += 20) {
@@ -16588,6 +16854,11 @@ export function createGame(
      * clock, so Live time has a real morning rush and a quiet night. */
     identity: {
       name: string; role: string; shift: number;
+      /** Segment 4: a fictional municipal job dressed in the city
+       * payroll's aggregate proportions (segment4Work.ts), or null
+       * until the payroll feed answers. Title family and salary
+       * band only — never a real person's record. */
+      job?: MunicipalJob | null;
       /** One presentation behind the name, the pronouns and the model. */
       presentation: Presentation; pronouns: Pronouns;
       home: { label: string; x: number; z: number } | null;
@@ -16637,8 +16908,18 @@ export function createGame(
    * blend makes invisible. */
   const umbrellaPeople = new Set<Ped>();
   const routineDestination = (ped: Ped) => {
-    const h = (sceneHour + ped.identity.shift + 24) % 24;
     const id = ped.identity;
+    // A municipal job runs on its own shift, not the generic
+    // nine-to-five: sanitation is out before dawn, teachers move
+    // with the school day, night tours commute against the crowd.
+    if (id.job) {
+      const phase = jobPhaseAt(id.job, sceneHour);
+      if (phase === "commute-in") return { at: id.transit ?? id.work, pace: 1.22, why: `commuting to the ${id.job.label} shift` };
+      if (phase === "on-shift") return { at: id.work, pace: 1.0, why: `on shift as a ${id.job.label}` };
+      if (phase === "commute-home") return { at: id.transit ?? id.home, pace: 1.14, why: "heading home from shift" };
+      return { at: id.home, pace: 0.88, why: "off shift" };
+    }
+    const h = (sceneHour + ped.identity.shift + 24) % 24;
     if (h < 6 || h >= 23) return { at: id.home, pace: 0.82, why: "home" };
     if (h < 9.5) return { at: id.transit ?? id.work, pace: 1.22, why: "morning commute" };
     if (h < 11.5) return { at: id.work, pace: 1.0, why: "work" };
@@ -16674,7 +16955,10 @@ export function createGame(
       retiree: ["library", "cafe", "park"],
       office: ["bank", "office", "hotel", "coworking_space"],
     };
-    const kinds = workKinds[id.role] ?? [];
+    // A municipal job anchors where that work stands: teachers to
+    // schools, sanitation to depots and post offices, firefighters
+    // to the firehouse (segment4Work.ts workKinds).
+    const kinds = id.job ? [...id.job.workKinds] : workKinds[id.role] ?? [];
     const work = choose(places.filter((x) => kinds.includes(x.place.kind)), seedBase * 3 + 11) ?? choose(places, seedBase * 3 + 11);
     if (work) id.work = { label: work.place.name, x: work.x, z: work.z };
     const lunch = choose(places.filter((x) => ["restaurant", "cafe", "fast_food", "bakery", "deli", "bar"].includes(x.place.kind)), seedBase * 5 + 17);
@@ -17175,6 +17459,63 @@ export function createGame(
     ...Object.values(pedParts),
     ...(pedAccessories ? Object.values(pedAccessories) : []),
   ];
+
+  // --- Segment 4: the city at work, dressed from payroll aggregates -------
+  // About three in ten neighbors carry a fictional municipal job,
+  // picked in the payroll's own title proportions (teachers first),
+  // wearing the uniform the work wears and commuting on its shift.
+  // The rest keep their generic lives. No feed, no dressing: until
+  // cityAtWork answers, nobody is claimed as city staff.
+  let payrollFamilies: MunicipalJobFamily[] = [];
+  let payrollSignature = "";
+  const applyMunicipalUniforms = () => {
+    peds.forEach((ped, i) => {
+      const job = ped.identity.job;
+      if (!job?.uniform) return;
+      const coat = C(job.uniform);
+      pedParts.torso.setColorAt(i, coat);
+      pedParts.detail.setColorAt(i, coat.clone().multiplyScalar(0.58));
+      pedParts.skirt.setColorAt(i, coat.clone().multiplyScalar(0.94));
+      pedParts.armL.setColorAt(i, coat);
+      pedParts.armR.setColorAt(i, coat);
+      if (!ped.bareArms) {
+        pedParts.foreL.setColorAt(i, coat);
+        pedParts.foreR.setColorAt(i, coat);
+      }
+      pedParts.cap.setColorAt(i, C(job.accent));
+      pedParts.scarf.setColorAt(i, C(job.accent));
+      if (pedAccessories) {
+        pedAccessories.hat.setColorAt(i, C(job.accent));
+        pedAccessories.layer.setColorAt(i, coat.clone().multiplyScalar(0.72));
+      }
+      ped.appearance = { ...ped.palette, coat: job.uniform, accent: job.accent };
+      ped.appearanceVersion++;
+    });
+    for (const m of pedPartMeshes) if (m.instanceColor) m.instanceColor.needsUpdate = true;
+  };
+  const dressMunicipalPeds = (
+    titles: readonly { title: string; people: number; avgSalary: number | null }[],
+    fiscalYear: number,
+  ) => {
+    const signature = `${fiscalYear}:${titles.length}:${titles[0]?.title ?? ""}:${titles[0]?.people ?? 0}`;
+    if (!titles.length || signature === payrollSignature) return;
+    payrollSignature = signature;
+    payrollFamilies = municipalFamilies(titles);
+    if (!payrollFamilies.length) return;
+    peds.forEach((ped, i) => {
+      // Deterministic per neighbor: the same person keeps the same
+      // job across feed refreshes and seasons.
+      const roll = seeded(i * 131 + 17);
+      if (roll >= 0.3) { ped.identity.job = null; return; }
+      const job = pickMunicipalJob(payrollFamilies, seeded(i * 197 + 41), seeded(i * 89 + 7));
+      if (!job) return;
+      const changed = ped.identity.job?.family !== job.family;
+      ped.identity.job = job;
+      ped.identity.role = job.role;
+      if (changed) ped.identity.work = null; // re-anchor where the work stands
+    });
+    applyMunicipalUniforms();
+  };
 
   // --- the street crowd: one body, one rendering path ------------------------
   // Phase D layered three renderings over this crowd — instanced far
@@ -22037,6 +22378,27 @@ export function createGame(
       addScore(kind === "kick" ? 45 : 35, "fights");
       emitProgress(); return;
     }
+    const segment5Hit = [...segment5People, ...segment5Audience]
+      .filter((q) => q.downT <= 0 && Math.abs(q.y - groundY) < 3)
+      .map((q) => ({ q, d: Math.hypot(q.x - pos.x, q.z - pos.z),
+        dot: ((q.x - pos.x) * fx + (q.z - pos.z) * fz) / Math.max(0.1, Math.hypot(q.x - pos.x, q.z - pos.z)) }))
+      .filter((x) => x.d < (kind === "kick" ? 2.9 : 2.45) && x.dot > -0.05)
+      .sort((a, b) => a.d - b.d)[0];
+    if (segment5Hit) {
+      audio.punch();
+      const q = segment5Hit.q;
+      const held0 = progress.heldItem ? ITEMS[progress.heldItem] : undefined;
+      q.health -= (kind === "kick" ? 34 : 24) +
+        (held0 && kind === "punch" ? held0.damage * 0.45 : 0);
+      q.dx = fx; q.dz = fz;
+      if (q.health <= 0) { q.downT = 8; startPersonReaction(q.g, "fall", 1.2, 7.65); }
+      else { q.fleeT = 6; startPersonReaction(q.g, "stagger", 1.15); }
+      reportCrime(q.x, q.z, `assaulting ${q.label.toLowerCase()}`, { police: 0.9, crowd: 0.65, some: 0.4, none: 0.08 });
+      say(`You hit ${q.label.toLowerCase()}. Everyone here saw it.`, 3.5);
+      if (held0 && kind === "punch" && held0.edible) consumeHeld();
+      addScore(kind === "kick" ? 45 : 35, "fights");
+      emitProgress(); return;
+    }
     const target = peds.slice(0, pedLimit)
       .filter((p) => (p.downT ?? 0) <= 0 && Math.abs(p.y - groundY) < 3)
       .map((p) => ({ p, d: Math.hypot(p.rx - pos.x, p.rz - pos.z), dot: ((p.rx - pos.x) * fx + (p.rz - pos.z) * fz) / Math.max(0.1, Math.hypot(p.rx - pos.x, p.rz - pos.z)) }))
@@ -22116,6 +22478,29 @@ export function createGame(
         if (person.health <= 0) { person.downT = 8; startPersonReaction(person.g,"fall",1.05,7.65); say(`Down at the ${vendor.label}. The queue scatters.`, 3.5); }
         else { person.fleeT = 6; startPersonReaction(person.g,kind==="kick"?"stagger":"flinch",1); say(`Hit at the ${vendor.label} — they run.`, 3); }
         for (const other of vendor.people ?? []) if (other !== person && other.downT <= 0) other.fleeT = Math.max(other.fleeT, 3);
+        addScore(45, "fights");
+        reportCrime(pos.x, pos.z, "street fighting", { police: 0.9, crowd: 0.6, some: 0.4, none: 0.08 });
+        emitProgress(); return;
+      }
+    }
+    // Venue staff and queues are NPCs too, not door dressing.
+    for (const site of workSites) {
+      if (Math.hypot(site.x - pos.x, site.z - pos.z) > 14) continue;
+      for (const person of site.people) {
+        if (person.downT > 0) continue;
+        const w = workFigureWorld(site, person);
+        const d = Math.hypot(w.x - pos.x, w.z - pos.z);
+        const dot = ((w.x - pos.x) * fx + (w.z - pos.z) * fz) / Math.max(0.1, d);
+        if (d >= (kind === "kick" ? 2.9 : 2.45) || dot <= 0 || !sameLevel(site.group.position.y, groundY, 3)) continue;
+        audio.punch();
+        person.health -= kind === "kick" ? 34 : 24;
+        const awayX = (w.x - pos.x) / Math.max(0.1, d), awayZ = (w.z - pos.z) / Math.max(0.1, d);
+        person.dx = awayX * Math.cos(site.rot) - awayZ * Math.sin(site.rot);
+        person.dz = awayX * Math.sin(site.rot) + awayZ * Math.cos(site.rot);
+        person.walkTo = null;
+        if (person.health <= 0) { person.downT = 8; startPersonReaction(person.g, "fall", 1.05, 7.65); say(`Down at ${site.name}. The ${site.plan.staffRole} is calling it in.`, 3.5); }
+        else { person.fleeT = 6; startPersonReaction(person.g, kind === "kick" ? "stagger" : "flinch", 1); say(`Hit at ${site.name} — the line scatters.`, 3); }
+        for (const other of site.people) if (other !== person && other.downT <= 0) other.fleeT = Math.max(other.fleeT, 3);
         addScore(45, "fights");
         reportCrime(pos.x, pos.z, "street fighting", { police: 0.9, crowd: 0.6, some: 0.4, none: 0.08 });
         emitProgress(); return;
@@ -23613,10 +23998,14 @@ export function createGame(
       const poolR = interiorPoolRadius(h);
       for (const x of ceilingPanelXs(w)) {
         panels.box(x, h - 0.19, 0, 2.4, 0.08, 0.7, panelColor);
+        // Pools ride between the shop runner and the entry mat:
+        // above every rug they warm, below the mat that should
+        // occlude them, and never on a rung of their own to
+        // flicker against (the runner flicker, 2026-12-23).
         pools.add(
           new THREE.PlaneGeometry(poolR * 2, poolR * 2).rotateX(-Math.PI / 2),
           poolColor,
-          new THREE.Matrix4().makeTranslation(x, INTERIOR_FLOOR.runner + 0.004, 0));
+          new THREE.Matrix4().makeTranslation(x, INTERIOR_FLOOR.runner + 0.0025, 0));
       }
       // Cove wash along the back and side ceilings, dimmer than
       // the fixtures it bounces from.
@@ -23624,6 +24013,33 @@ export function createGame(
       panels.box(0, h - 0.32, -d / 2 + 0.24, w - 0.4, 0.07, 0.07, coveColor);
       panels.box(-w / 2 + 0.24, h - 0.32, 0, 0.07, 0.07, d - 0.4, coveColor);
       panels.box(w / 2 - 0.24, h - 0.32, 0, 0.07, 0.07, d - 0.4, coveColor);
+      { // Segment 6 interior depth, inside the merged panel
+        // and pool meshes: pendants over the room with warm
+        // bulbs and their own floor pools, sconce bulbs on the
+        // back wall. Overhead or flush — no collider, no new
+        // draw, phone rooms capped below desktop rooms.
+        const warmth = interiorWarmthPlan(phone || lowPower, w, h);
+        const bulb = C(plan.panelColor).multiplyScalar(plan.panelBrightness * 1.25);
+        for (let i = 0; i < warmth.pendants; i++) {
+          const px = warmth.pendants === 1 ? 0
+            : -w / 2 + w * (i + 0.5) / warmth.pendants;
+          const pz = (i % 2 ? 1 : -1) * Math.min(2.2, d * 0.18);
+          const dropY = Math.max(2.55, h - 1.05);
+          panels.box(px, (h + dropY) / 2, pz, 0.035, h - dropY, 0.035,
+            C(0x2c2620));
+          panels.box(px, dropY + 0.14, pz, 0.62, 0.3, 0.62, C(0x33291f));
+          panels.box(px, dropY - 0.02, pz, 0.34, 0.1, 0.34, bulb);
+          pools.add(
+            new THREE.PlaneGeometry(poolR * 1.5, poolR * 1.5).rotateX(-Math.PI / 2),
+            poolColor.clone().multiplyScalar(warmth.poolScale),
+            new THREE.Matrix4().makeTranslation(px, INTERIOR_FLOOR.runner + 0.0045, pz));
+        }
+        for (let i = 0; i < warmth.wallPanels; i++) {
+          const px = -w / 2 + w * (i + 0.5) / warmth.wallPanels;
+          panels.box(px, Math.min(h - 0.7, 2.9), -d / 2 + 0.3,
+            0.16, 0.22, 0.1, bulb);
+        }
+      }
       g.add(panels.build(shared.interiorPanel, false, false));
       const poolMesh = pools.build(shared.interiorPool, false, false);
       poolMesh.renderOrder = 1;
@@ -23687,6 +24103,54 @@ export function createGame(
       tBox(g, 0, 0.22, -d / 2 + 0.21, w - 0.3, 0.2, 0.06, skirting);
       tBox(g, -w / 2 + 0.21, 0.22, 0, 0.06, 0.2, d - 0.3, skirting);
       tBox(g, w / 2 - 0.21, 0.22, 0, 0.06, 0.2, d - 0.3, skirting);
+      { // Framed panels on the back and side walls and a runner
+        // down the room: flush or flat, merged with the shell
+        // boxes, so depth costs no draw and blocks no path.
+        const warmth = interiorWarmthPlan(phone || lowPower, w, h);
+        const art = [0x7a4a3a, 0x31556b, 0x6e5c3a, 0x3f5a52, 0x5a3a4a, 0x8a6a44];
+        for (let i = 0; i < warmth.wallPanels; i++) {
+          const px = -w / 2 + w * (i + 0.5) / warmth.wallPanels;
+          const pw = Math.min(1.7, w / warmth.wallPanels - 0.7);
+          if (pw < 0.5) break;
+          tBox(g, px, Math.min(h - 1.5, 2.15), -d / 2 + 0.24,
+            pw + 0.12, 1.32, 0.07, 0x2c2620);
+          tBox(g, px, Math.min(h - 1.5, 2.15), -d / 2 + 0.29,
+            pw, 1.2, 0.05, art[i % art.length] as number);
+          tBox(g, px, Math.min(h - 1.5, 2.15) - 0.42, -d / 2 + 0.32,
+            pw * 0.62, 0.09, 0.04, 0xe8dfca);
+        }
+        for (const sx of [-1, 1]) {
+          for (let i = 0; i < Math.min(3, warmth.wallPanels); i++) {
+            const pz = -d / 2 + d * (i + 0.5) / Math.min(3, warmth.wallPanels);
+            tBox(g, sx * (w / 2 - 0.24), Math.min(h - 1.5, 2.15), pz,
+              0.07, 1.32, 1.42, 0x2c2620);
+            tBox(g, sx * (w / 2 - 0.29), Math.min(h - 1.5, 2.15), pz,
+              0.05, 1.2, 1.3, art[(i + (sx > 0 ? 3 : 0)) % art.length] as number);
+          }
+        }
+        // Runner from the door into the room, on its own floor
+        // rung (groundPaint.ts shellRunner): one field with its
+        // borders beside it, never an inner box coplanar with
+        // the outer — that pair flickered in the middle of
+        // every room (2026-12-23). It ends clear of the entry
+        // mat instead of running under it, and the shop runner
+        // (a rung above) still lays over it in shops.
+        {
+          const runnerW = Math.min(3.2, w * 0.34);
+          const doorEnd = Math.min(d * 0.47,
+            d / 2 - (ENTRY_MAT_INSET + ENTRY_MAT_DEPTH / 2) - 0.085);
+          const farEnd = -d * 0.15;
+          const len = Math.max(0.5, doorEnd - farEnd);
+          const mid = (doorEnd + farEnd) / 2;
+          const top = INTERIOR_FLOOR.shellRunner;
+          tBox(g, 0, top - 0.012, mid,
+            Math.max(0.4, runnerW - 0.36), 0.024, len, 0x6e4240);
+          for (const sx of [-1, 1]) {
+            tBox(g, sx * (runnerW / 2 - 0.09), top - 0.012, mid,
+              0.18, 0.024, len, 0x5a3436);
+          }
+        }
+      }
     }
     // The door itself, in the 3.6 m opening under the header.
     const openH = h - headerH;
@@ -27286,6 +27750,367 @@ export function createGame(
       });
   };
 
+  // --- Segment 4: venue doors at work -------------------------------------
+  // Staff, queues, couriers and service workers at real mapped
+  // doors, by the hour (segment4Work.ts venueWorkPlan): ushers and
+  // a line before the evening show, teachers at the school gate,
+  // couriers on the lunch rush, the bell desk all night. Capped
+  // like the carts, rebuilt unseen, kept while watched; a shift
+  // change walks the old staff out and the new staff in rather
+  // than swapping bodies. People are solid, bumpable and
+  // fightable exactly like the cart queues.
+  interface WorkFigure {
+    g: THREE.Group;
+    kind: "staff" | "queue" | "courier" | "service";
+    homeX: number; homeZ: number; face: number; phase: number;
+    health: number; downT: number; fleeT: number; dx: number; dz: number;
+    bumpT: number;
+    walkTo: { x: number; z: number; then: "home" | "back" | "gone" } | null;
+    waitT: number;
+  }
+  interface WorkSite {
+    id: string; name: string; kind: string;
+    x: number; z: number; nx: number; nz: number; rot: number;
+    plan: VenueWorkPlan; detail: string;
+    group: THREE.Group; people: WorkFigure[];
+    queueTimer: number; courierTimer: number; closingT: number;
+  }
+  let workSites: WorkSite[] = [];
+  let worklifeGroup: THREE.Group | null = null;
+  let worklifeCenter = { x: 1e9, z: 1e9 };
+  let worklifePhase = "";
+  const workFigureWorld = (site: WorkSite, figure: WorkFigure) => {
+    const c = Math.cos(site.rot), sn = Math.sin(site.rot);
+    return {
+      x: site.x + figure.g.position.x * c + figure.g.position.z * sn,
+      z: site.z - figure.g.position.x * sn + figure.g.position.z * c,
+    };
+  };
+  const makeWorkFigure = (
+    site: WorkSite, kind: WorkFigure["kind"], lx: number, lz: number, face: number, seed: number,
+  ): WorkFigure => {
+    const plan = site.plan;
+    const staffLike = kind === "staff" || kind === "service";
+    const person = simplePerson(
+      staffLike ? plan.uniform : kind === "courier" ? 0x24382e
+        : passengerColors[seed % passengerColors.length] ?? 0x39424a,
+      [0xe8c39a, 0xc99a78, 0x8a5c40, 0x5f3d2c][seed % 4],
+      {
+        hairStyle: kind === "courier" ? 5 : seed % 6,
+        accent: staffLike ? plan.accent : undefined,
+        backpack: kind === "queue" && seed % 3 === 0,
+        tote: kind === "queue" && seed % 4 === 1,
+      },
+    );
+    person.position.set(lx, 0, lz);
+    person.rotation.y = face;
+    site.group.add(person);
+    if (kind === "courier") {
+      // The insulated delivery bag, held in front like the job.
+      tBox(person, 0, 0.92, 0.34, 0.46, 0.42, 0.3, 0x1d3a2e);
+      tBox(person, 0, 1.16, 0.34, 0.48, 0.07, 0.32, 0xd8dde2);
+    }
+    if (kind === "service") {
+      const broom = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.022, 0.022, 1.35, 6), transitMat(0x8a6a44));
+      broom.position.set(0.34, 0.72, 0.3);
+      broom.rotation.z = 0.42; broom.rotation.x = -0.3;
+      person.add(broom);
+      tBox(person, 0.62, 0.1, 0.48, 0.3, 0.2, 0.12, 0xc8a45c);
+    }
+    const figure: WorkFigure = {
+      g: person, kind, homeX: lx, homeZ: lz, face, phase: seed % 17,
+      health: 100, downT: 0, fleeT: 0, dx: 0, dz: 1, bumpT: 0,
+      walkTo: null, waitT: 0,
+    };
+    site.people.push(figure);
+    return figure;
+  };
+  const queueSpotLocal = (index: number) => ({
+    x: 1.55 + Math.max(0, index - 2) * 0.62,
+    z: 2.05 + Math.min(index, 2) * 0.88 + Math.max(0, index - 2) * 0.3,
+  });
+  const buildWorkSite = (
+    candidate: { id: string; name: string; kind: string; x: number; z: number;
+      nx: number; nz: number; plan: VenueWorkPlan; detail: string },
+    parent: THREE.Group,
+  ): WorkSite | null => {
+    const rot = Math.atan2(candidate.nx, candidate.nz);
+    const group = new THREE.Group();
+    group.position.set(candidate.x, surfaceAt(candidate.x, candidate.z, 0)?.y ?? 0, candidate.z);
+    group.rotation.y = rot;
+    const site: WorkSite = {
+      ...candidate, rot, group, people: [],
+      queueTimer: 7 + seeded(candidate.x + candidate.z) * 8,
+      courierTimer: 5 + seeded(candidate.x * 3) * 9, closingT: 0,
+    };
+    const worldOf = (lx: number, lz: number) => ({
+      x: candidate.x + lx * Math.cos(rot) + lz * Math.sin(rot),
+      z: candidate.z - lx * Math.sin(rot) + lz * Math.cos(rot),
+    });
+    const spotOk = (lx: number, lz: number) => {
+      const w = worldOf(lx, lz);
+      return loadedAt(w.x, w.z) && isDry(w.x, w.z) && !buildingAt(w.x, w.z) &&
+        laneClearRuntime(w.x, w.z, 0.3);
+    };
+    // The staff spot owns the site: no honest standing room at the
+    // door, no staffed door claimed.
+    if (!spotOk(-1.15, 1.05)) return null;
+    parent.add(group);
+    const seed = Math.abs(hashText(candidate.id));
+    for (let i = 0; i < candidate.plan.staffCount; i++)
+      makeWorkFigure(site, "staff", -1.15 + i * 1.05, 1.05, (seeded(seed + i) - 0.5) * 0.5, seed + i * 7);
+    for (let i = 0; i < candidate.plan.queueCount; i++) {
+      const spot = queueSpotLocal(i);
+      if (!spotOk(spot.x, spot.z)) break; // the line ends where the sidewalk does
+      makeWorkFigure(site, "queue", spot.x, spot.z, Math.PI + (seeded(seed + i * 3) - 0.5) * 0.35, seed + 31 + i * 11);
+    }
+    if (candidate.plan.courier && spotOk(-2.15, 2.5))
+      makeWorkFigure(site, "courier", -2.15, 2.5, Math.PI * 0.82, seed + 71);
+    if (candidate.plan.service && spotOk(-2.75, 1.15))
+      makeWorkFigure(site, "service", -2.75, 1.15, 0.5, seed + 97);
+    // Queue stanchions where a line is part of the architecture.
+    if (candidate.plan.queueCount >= 3 &&
+        (candidate.kind === "theatre" || candidate.kind === "hotel" || candidate.kind === "museum")) {
+      for (let i = 0; i < 3; i++) {
+        const spot = queueSpotLocal(i * 2);
+        tBox(group, spot.x - 0.55, 0.45, spot.z, 0.07, 0.9, 0.07, 0x8d939d);
+        tBox(group, spot.x + 0.55, 0.45, spot.z, 0.07, 0.9, 0.07, 0x8d939d);
+        const rope = tBox(group, spot.x, 0.82, spot.z, 1.1, 0.045, 0.045, candidate.plan.accent);
+        rope.rotation.z = 0.06;
+      }
+    }
+    if (candidate.plan.courier) {
+      tBox(group, -2.7, 0.24, 2.9, 0.55, 0.48, 0.55, 0xb8a888);
+      tBox(group, -2.68, 0.68, 2.88, 0.48, 0.4, 0.48, 0xa89478);
+    }
+    return site;
+  };
+  const rebuildWorklife = () => {
+    const firstBuild = !worklifeGroup;
+    const previous = workSites;
+    if (worklifeGroup) {
+      for (const site of previous) worklifeGroup.remove(site.group);
+      disposeGroup(worklifeGroup);
+    }
+    worklifeGroup = new THREE.Group(); scene.add(worklifeGroup);
+    workSites = [];
+    worklifeCenter = { x: pos.x, z: pos.z };
+    worklifePhase = shiftPhaseAt(sceneHour).id;
+    const caps = segment4Caps(phone || lowPower);
+    // Watched doors keep their people exactly as they stand; a
+    // rebuild is streaming bookkeeping, never a costume change.
+    let figures = 0;
+    for (const site of [...previous]
+      .sort((a, b) => Math.hypot(a.x - pos.x, a.z - pos.z) - Math.hypot(b.x - pos.x, b.z - pos.z))) {
+      if (workSites.length >= caps.sites || figures >= caps.figures) break;
+      if ((Math.hypot(site.x - pos.x, site.z - pos.z) > caps.radiusM + 60 &&
+          !npcInView(site.x, site.z, 340)) || !loadedAt(site.x, site.z)) continue;
+      worklifeGroup.add(site.group);
+      workSites.push(site);
+      figures += site.people.length;
+    }
+    interface Candidate { id: string; name: string; kind: string; x: number; z: number;
+      nx: number; nz: number; plan: VenueWorkPlan; detail: string; dist: number }
+    const candidates: Candidate[] = [];
+    for (const tile of tilesNear(pos.x, pos.z, caps.radiusM + 80)) {
+      for (const q of tile.places) {
+        const dist = Math.hypot(q.x - pos.x, q.z - pos.z);
+        if (dist > caps.radiusM || dist < 7) continue;
+        const plan = venueWorkPlan(q.place.kind, sceneHour);
+        if (!plan) continue;
+        const grade = matchedFoodGrade(q.place);
+        candidates.push({
+          id: `work:${q.place.id}`, name: q.place.name, kind: q.place.kind,
+          x: q.x, z: q.z, nx: q.nx, nz: q.nz, plan, dist,
+          detail: grade ? `DOHMH grade ${grade.grade} · inspected ${grade.date}` : "",
+        });
+      }
+    }
+    // DOE schools: enrollment sizes the arrival/dismissal line.
+    for (const school of liveCity?.nearby.schools ?? []) {
+      const dist = Math.hypot(school.x - pos.x, school.z - pos.z);
+      if (dist > caps.radiusM || dist < 7) continue;
+      const base = venueWorkPlan("school", sceneHour);
+      if (!base) continue;
+      let nearest: { x: number; z: number } | null = null;
+      for (const tile of tilesNear(school.x, school.z, 90))
+        for (const sample of tile.pedSamples) {
+          const d = Math.hypot(sample.x - school.x, sample.z - school.z);
+          if (d < 70 && (!nearest || d < Math.hypot(nearest.x - school.x, nearest.z - school.z)))
+            nearest = { x: sample.x, z: sample.z };
+        }
+      if (!nearest) continue;
+      const dx = nearest.x - school.x, dz = nearest.z - school.z;
+      const len = Math.hypot(dx, dz) || 1;
+      const enrollment = school.buildingEnrollment ?? school.enrollment;
+      const plan = { ...base, queueCount: enrollment
+        ? Math.max(2, Math.min(6, Math.round(enrollment / 350))) : base.queueCount };
+      candidates.push({
+        id: `work:school:${school.code}`, name: school.name, kind: "school",
+        x: school.x + dx / len * Math.min(9, len * 0.55),
+        z: school.z + dz / len * Math.min(9, len * 0.55),
+        nx: dx / len, nz: dz / len, plan, dist,
+        detail: enrollment ? `${enrollment.toLocaleString()} students enrolled` : "",
+      });
+    }
+    candidates.sort((a, b) => b.plan.priority - a.plan.priority || a.dist - b.dist);
+    for (const candidate of candidates) {
+      if (workSites.length >= caps.sites || figures >= caps.figures) break;
+      if (workSites.some((s) => s.id === candidate.id ||
+          Math.hypot(s.x - candidate.x, s.z - candidate.z) < 30)) continue;
+      if (figures + venueFigureCount(candidate.plan) > caps.figures + 3) continue;
+      // New staffed doors arrive unseen or far, like the carts.
+      if (!firstBuild && candidate.dist <= 130 &&
+        (npcInView(candidate.x, candidate.z, 340) || sectorRecentlySeen(candidate.x, candidate.z))) continue;
+      if (!loadedAt(candidate.x, candidate.z)) continue;
+      const site = buildWorkSite(candidate, worklifeGroup);
+      if (!site) continue;
+      workSites.push(site);
+      figures += site.people.length;
+    }
+  };
+  /** The shift change, walked: old staff out to the curb, new
+   * staff in from it, the line growing or shrinking at its back.
+   * A door whose work ends for the night empties the same way. */
+  const shiftChangeWorklife = () => {
+    worklifePhase = shiftPhaseAt(sceneHour).id;
+    for (const site of workSites) {
+      const next = venueWorkPlan(site.kind, sceneHour);
+      const seed = Math.abs(hashText(site.id)) + Math.floor(sceneHour);
+      if (!next) {
+        site.closingT = 9;
+        for (const figure of site.people)
+          if (figure.downT <= 0) figure.walkTo = { x: figure.homeX + 2.5, z: 8.5, then: "gone" };
+        continue;
+      }
+      site.plan = next;
+      const staff = site.people.filter((f) => f.kind === "staff" && f.downT <= 0);
+      const leaving = staff[0];
+      if (leaving) leaving.walkTo = { x: -3.4, z: 8.5, then: "gone" };
+      const arriver = makeWorkFigure(site, "staff", -3.4, 8.5, Math.PI, seed + 131);
+      arriver.walkTo = { x: arriver.homeX = -1.15, z: arriver.homeZ = 1.05, then: "home" };
+      const queue = site.people.filter((f) => f.kind === "queue" && f.downT <= 0 && !f.walkTo);
+      for (let i = queue.length; i < next.queueCount; i++) {
+        const spot = queueSpotLocal(i);
+        const joined = makeWorkFigure(site, "queue", spot.x, spot.z + 2.2, Math.PI, seed + 151 + i * 11);
+        joined.homeX = spot.x; joined.homeZ = spot.z;
+        joined.walkTo = { x: spot.x, z: spot.z, then: "home" };
+      }
+      for (let i = next.queueCount; i < queue.length; i++) {
+        const extra = queue[i];
+        if (extra) extra.walkTo = { x: extra.homeX + 3, z: 8.5, then: "gone" };
+      }
+      const courier = site.people.find((f) => f.kind === "courier" && f.downT <= 0);
+      if (next.courier && !courier) {
+        const arrived = makeWorkFigure(site, "courier", -3.2, 8.5, Math.PI, seed + 181);
+        arrived.homeX = -2.15; arrived.homeZ = 2.5;
+        arrived.walkTo = { x: -2.15, z: 2.5, then: "home" };
+      }
+      if (!next.courier && courier) courier.walkTo = { x: -3.2, z: 8.5, then: "gone" };
+    }
+  };
+  const updateWorklife = (dt: number) => {
+    if (shiftPhaseAt(sceneHour).id !== worklifePhase && worklifeGroup) shiftChangeWorklife();
+    for (const site of [...workSites]) {
+      if (site.closingT > 0) {
+        site.closingT -= dt;
+        if (site.closingT <= 0 || !site.people.length) {
+          worklifeGroup?.remove(site.group);
+          disposeGroup(site.group);
+          workSites = workSites.filter((s) => s !== site);
+          continue;
+        }
+      }
+      // The line shuffles: the front person is served, steps to
+      // the door, and rejoins at the back; everyone else steps up.
+      site.queueTimer -= dt;
+      const queue = site.people.filter((f) => f.kind === "queue" && f.downT <= 0 && f.fleeT <= 0 && !f.walkTo);
+      if (site.queueTimer <= 0 && queue.length >= 2 && site.closingT <= 0) {
+        site.queueTimer = 9 + seeded(site.x + gameplayTime) * 8;
+        const front = queue[0] as WorkFigure;
+        front.walkTo = { x: 0.4, z: 0.95, then: "back" };
+        queue.slice(1).forEach((figure, i) => {
+          const spot = queueSpotLocal(i);
+          figure.homeX = spot.x; figure.homeZ = spot.z;
+          figure.walkTo = { x: spot.x, z: spot.z, then: "home" };
+        });
+      }
+      // The courier checks the door, then goes back to waiting.
+      site.courierTimer -= dt;
+      const courier = site.people.find((f) => f.kind === "courier" && f.downT <= 0 && f.fleeT <= 0 && !f.walkTo);
+      if (site.courierTimer <= 0 && courier && site.closingT <= 0) {
+        site.courierTimer = 13 + seeded(site.z + gameplayTime) * 10;
+        courier.walkTo = { x: -0.6, z: 1.0, then: "home" };
+      }
+      for (const figure of [...site.people]) {
+        figure.bumpT = Math.max(0, figure.bumpT - dt);
+        figure.phase += dt * (figure.walkTo || figure.fleeT > 0 ? 8.5 : 1.1);
+        if (figure.downT > 0) {
+          figure.downT -= dt;
+          if (figure.downT <= 0) { figure.health = 45; figure.fleeT = 5; }
+          continue;
+        }
+        if (figure.fleeT > 0) {
+          figure.fleeT -= dt;
+          figure.g.position.x += figure.dx * dt * 3.6;
+          figure.g.position.z += figure.dz * dt * 3.6;
+          figure.g.rotation.y = Math.atan2(figure.dx, figure.dz);
+          animatePersonWalk(figure.g, figure.phase, 1);
+          continue;
+        }
+        if (figure.waitT > 0) {
+          figure.waitT -= dt;
+          animatePersonWalk(figure.g, figure.phase, 0);
+          continue;
+        }
+        if (figure.walkTo) {
+          const dx = figure.walkTo.x - figure.g.position.x;
+          const dz = figure.walkTo.z - figure.g.position.z;
+          const dist = Math.hypot(dx, dz);
+          const step = 1.25 * dt;
+          if (dist <= step) {
+            figure.g.position.x = figure.walkTo.x;
+            figure.g.position.z = figure.walkTo.z;
+            const then = figure.walkTo.then;
+            figure.walkTo = null;
+            if (then === "gone") {
+              site.group.remove(figure.g);
+              disposeGroup(figure.g);
+              site.people = site.people.filter((f) => f !== figure);
+              continue;
+            }
+            if (then === "back") {
+              // Served: rejoin at the back of the line, in the
+              // roster as well as on the sidewalk.
+              site.people = [...site.people.filter((f) => f !== figure), figure];
+              const back = queueSpotLocal(Math.max(0, site.plan.queueCount - 1));
+              figure.homeX = back.x; figure.homeZ = back.z;
+              figure.waitT = 1.6;
+              figure.walkTo = { x: back.x, z: back.z, then: "home" };
+            } else if (figure.kind === "courier" &&
+                Math.hypot(figure.g.position.x - figure.homeX, figure.g.position.z - figure.homeZ) > 0.4) {
+              figure.waitT = 2.2;
+              figure.walkTo = { x: figure.homeX, z: figure.homeZ, then: "home" };
+            }
+            figure.g.rotation.y = figure.face;
+          } else {
+            figure.g.position.x += dx / dist * step;
+            figure.g.position.z += dz / dist * step;
+            figure.g.rotation.y = Math.atan2(dx, dz);
+          }
+          animatePersonWalk(figure.g, figure.phase, 0.72);
+          continue;
+        }
+        // At post: staff sway and gesture, the line shifts its
+        // weight, the service worker sweeps.
+        const sway = Math.sin(figure.phase * 0.7) * (figure.kind === "service" ? 0.3 : 0.08);
+        figure.g.rotation.y = figure.face + sway;
+        animatePersonWalk(figure.g, figure.phase, figure.kind === "service" ? 0.34 : 0.04);
+      }
+    }
+  };
+
   // --- neighborhood identity -------------------------------------------------
   // Chinatown must look like Chinatown before you read a label: lanterns
   // strung over the street, vertical bilingual blade signs at the real
@@ -27469,17 +28294,42 @@ export function createGame(
     dateCache = { min, year: Number(get("year")), month: Number(get("month")), day: Number(get("day")), weekday: get("weekday") };
     return dateCache;
   };
+  /** The scene's own date and hour (Segment 5): a picked date
+   * dresses and populates the city for that date; live permit
+   * feeds describe today only, so isRealDate gates them
+   * (segment5Life.ts permitActiveAt). */
+  const sceneMoment = (): SceneMoment => {
+    const chosen = timeMode === "custom" && customDate ? customDate : null;
+    const real = nyDate();
+    const date = chosen ?? real;
+    return {
+      year: date.year, month: date.month, day: date.day,
+      weekday: chosen ? sceneWeekday(chosen)
+        : ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].indexOf(real.weekday),
+      hour: sceneHour,
+    };
+  };
+  const isRealSceneDate = () => {
+    if (timeMode !== "custom" || !customDate) return true;
+    const real = nyDate();
+    return customDate.year === real.year && customDate.month === real.month &&
+      customDate.day === real.day;
+  };
   let fairCache: { key: string; fair: ReturnType<typeof fairFor> } | null = null;
-  const fairFor = (d: ReturnType<typeof nyDate>) => {
-    const active = d.weekday === "Sat" || d.weekday === "Sun" || d.month === 12;
+  const fairFor = (d: SceneMoment) => {
+    // The game fair (labelled as such on its banner) follows the
+    // scene's own date and hour: weekends and December, daytime
+    // into evening — never a crowd at 3 AM, never December's fair
+    // standing in a picked July.
+    const active = (d.weekday >= 5 || d.month === 12) && d.hour >= 9 && d.hour < 21;
     const pool = KNOWN_PLACES.filter((p) => /harlem|village|chinatown|astoria|jackson|williamsburg|dumbo|red hook|bay ridge|arthur|forest|city island|times|union/i.test(p.name));
     const list = pool.length ? pool : KNOWN_PLACES;
     const place = list[Math.abs(hashText(`${d.year}-${d.month}-${d.day}`)) % list.length] as typeof KNOWN_PLACES[number];
     return { active, name: `${place.name} street fair`, x: place.x, z: place.z, place };
   };
   const fairToday = () => {
-    const d = nyDate();
-    const key = `${d.year}-${d.month}-${d.day}`;
+    const d = sceneMoment();
+    const key = `${d.year}-${d.month}-${d.day}|${d.hour >= 9 && d.hour < 21}`;
     if (fairCache?.key !== key) fairCache = { key, fair: fairFor(d) };
     return fairCache.fair;
   };
@@ -27491,12 +28341,13 @@ export function createGame(
   const updateFair = () => {
     const fair = fairToday();
     if (!fair.active || Math.hypot(fair.x - pos.x, fair.z - pos.z) > 720) {
-      if (fairGroup && Math.hypot(fair.x - pos.x, fair.z - pos.z) > 900) {
+      if (fairGroup && (!fair.active || Math.hypot(fair.x - pos.x, fair.z - pos.z) > 900)) {
         disposeGroup(fairGroup); fairGroup = null; fairBuiltKey = ""; fairVendors = []; fairCenter = null; fairPeople = [];
       }
       return;
     }
-    const key = `${fair.name}:${nyDate().day}`;
+    const moment = sceneMoment();
+    const key = `${fair.name}:${moment.year}-${moment.month}-${moment.day}`;
     if (fairBuiltKey === key && fairGroup) {
       if (fairCenter) for (const car of trafficCars) {
         if (car.route && car.y < 4 && Math.hypot(car.x - fairCenter.x, car.z - fairCenter.z) < 40) assignTraffic(car, pos.x, pos.z, 95, 250);
@@ -27607,9 +28458,25 @@ export function createGame(
   };
   const seasonKey = () => { const q = seasonState(); return `${q.theme}|${q.groundSnow}|${q.falling ?? ""}`; };
   let seasonGroup: THREE.Group | null = null;
-  // Decorations hung on knockable props, re-posed from the prop's own
-  // matrix every frame: bump the lamp and the wreath goes over with it.
-  let seasonAttachments: { prop: Knockable; group: THREE.Group }[] = [];
+  // Holiday wreaths hung on knockable lamps, instanced (lookPass.ts):
+  // four draws however many lamps wear one, re-posed from each prop's
+  // own matrix every frame — bump the lamp and its wreath goes over
+  // with it, never a floating ring where a lamp used to stand.
+  let seasonWreaths: {
+    props: Knockable[];
+    parts: { mesh: THREE.InstancedMesh; locals: THREE.Matrix4[] }[];
+  } | null = null;
+  const poseSeasonWreaths = () => {
+    if (!seasonWreaths) return;
+    for (const part of seasonWreaths.parts) {
+      seasonWreaths.props.forEach((prop, i) => {
+        const base = propMatrix(prop);
+        part.locals.forEach((local, k) => part.mesh.setMatrixAt(
+          i * part.locals.length + k, base.clone().multiply(local)));
+      });
+      part.mesh.instanceMatrix.needsUpdate = true;
+    }
+  };
   // Snow caps, instanced per kind but posed from each prop's own
   // matrix every frame: the cap tips with the basket and sheds past
   // fifty degrees, never a disc floating where the basket stood.
@@ -27633,7 +28500,7 @@ export function createGame(
     seasonCenter = { x: pos.x, z: pos.z }; seasonBuilt = seasonKey();
     const trees: { x: number; z: number; h: number }[] = [];
     const lamps: { x: number; z: number; prop: Knockable }[] = [];
-    seasonAttachments = [];
+    seasonWreaths = null;
     const capped: Knockable[] = [];
     seasonCaps = [];
     for (const tile of tiles.values()) for (const p of tile.knockables) {
@@ -27732,8 +28599,23 @@ export function createGame(
         }
       });
       for (const m of pedPartMeshes) if (m.instanceColor) m.instanceColor.needsUpdate = true;
+      // Uniforms survive the season: a sanitation worker in January
+      // is a sanitation worker in July (segment4Work.ts).
+      applyMunicipalUniforms();
     }
     if (theme === "spring") {
+      // Flower planters at the lamps, instanced like the wreaths
+      // they replace in spring: every season dresses the street,
+      // and holiday dressing never leaks into April
+      // (segment5Life.ts seasonalDressing).
+      addInstanced(new THREE.BoxGeometry(1.15, 0.52, 0.55),
+        lamps.filter((_, i) => i % 2 === 0).map((l) => ({
+          x: l.x + 1.15, y: 0.28, z: l.z + 0.4, s: 1, color: 0x4a4238 })));
+      addInstanced(new THREE.SphereGeometry(0.34, 10, 8),
+        lamps.filter((_, i) => i % 2 === 0).flatMap((l, i) =>
+          [-0.36, 0, 0.36].map((off, k) => ({
+            x: l.x + 1.15 + off, y: 0.66, z: l.z + 0.4, s: 0.85, flat: 0.72,
+            color: [0xe88bb0, 0xf2d13c, 0xc43a6a, 0xf2eee4][(i + k) % 4] as number }))));
       // Blossom lives in the leaf painting; the ground gets the petals.
       addPatches(trees.flatMap((t, i) => [0, 1].map((k) => ({
         x: t.x + (seeded(i * 3 + k) - 0.5) * 4, z: t.z + (seeded(i * 5 + k) - 0.5) * 4,
@@ -27789,35 +28671,63 @@ export function createGame(
         }
         poseSeasonCaps();
       }
-      if (theme === "holiday") {
-        // Each wreath is a child of its lamp's transform, lights and bow
-        // included — never a floating ring where a lamp used to stand.
-        const wreathGeo = new THREE.TorusGeometry(0.52, 0.14, 8, 18);
-        const wreathMat = new THREE.MeshStandardMaterial({ color: 0x245a34, roughness: 0.95 });
-        const bulbGeo = new THREE.SphereGeometry(0.045, 8, 6);
-        lamps.forEach((l, i) => {
-          const g = new THREE.Group();
-          g.matrixAutoUpdate = false;
-          const ring = new THREE.Mesh(wreathGeo, wreathMat);
-          ring.position.set(0, 4.7, 0.17); g.add(ring);
-          // Strapped to the pole, not floating beside it.
-          const strap = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.5, 0.2),
-            new THREE.MeshStandardMaterial({ color: 0x2f3338, roughness: 0.7 }));
-          strap.position.set(0, 5.05, 0.06); g.add(strap);
-          const bow = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.3, 4),
-            new THREE.MeshStandardMaterial({ color: 0xb01e2e, roughness: 0.8 }));
-          bow.position.set(0, 4.12, 0.3); bow.rotation.x = Math.PI; g.add(bow);
-          [0xff4050, 0xf2b705, 0x30c46a, 0x3a8cff, 0xffffff].forEach((c, k) => {
-            for (let j = 0; j < 2; j++) {
-              const a = (k * 2 + j) / 10 * Math.PI * 2 + i;
-              const bulb = new THREE.Mesh(bulbGeo, new THREE.MeshBasicMaterial({ color: c }));
-              bulb.position.set(Math.cos(a) * 0.52, 4.7 + Math.sin(a) * 0.52, 0.38); g.add(bulb);
-            }
-          });
-          g.matrix.copy(propMatrix(l.prop));
-          seasonGroup?.add(g);
-          seasonAttachments.push({ prop: l.prop, group: g });
+      if (theme === "holiday" && lamps.length) {
+        // Instanced wreaths (lookPass.ts wreathDrawCalls): ring,
+        // strap, bow and bulbs are four draws for every lamp in
+        // range, where a group per lamp cost ~13 small draws each
+        // in the busiest weeks of the year. Bulb colours ride the
+        // instance colours; locals are the old group offsets.
+        const localAt = (x: number, y: number, z: number, rotX = 0) =>
+          new THREE.Matrix4().compose(new THREE.Vector3(x, y, z),
+            new THREE.Quaternion().setFromAxisAngle(
+              new THREE.Vector3(1, 0, 0), rotX),
+            new THREE.Vector3(1, 1, 1));
+        const bulbPalette = [0xff4050, 0xf2b705, 0x30c46a, 0x3a8cff, 0xffffff];
+        const bulbLocals: THREE.Matrix4[] = [];
+        for (let k = 0; k < WREATH_BULBS_PER_LAMP; k++) {
+          const a = k / WREATH_BULBS_PER_LAMP * Math.PI * 2;
+          bulbLocals.push(localAt(Math.cos(a) * 0.52,
+            4.7 + Math.sin(a) * 0.52, 0.38));
+        }
+        const part = (
+          geo: THREE.BufferGeometry, mat: THREE.Material,
+          locals: THREE.Matrix4[],
+        ) => {
+          const mesh = new THREE.InstancedMesh(
+            geo, mat, lamps.length * locals.length);
+          mesh.frustumCulled = false;
+          mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+          seasonGroup?.add(mesh);
+          return { mesh, locals };
+        };
+        const bulbs = part(
+          new THREE.SphereGeometry(0.045, 8, 6),
+          new THREE.MeshBasicMaterial({ color: 0xffffff }), bulbLocals);
+        lamps.forEach((_, i) => {
+          for (let k = 0; k < WREATH_BULBS_PER_LAMP; k++) {
+            bulbs.mesh.setColorAt(i * WREATH_BULBS_PER_LAMP + k,
+              new THREE.Color(bulbPalette[(k + i) % bulbPalette.length]));
+          }
         });
+        if (bulbs.mesh.instanceColor) bulbs.mesh.instanceColor.needsUpdate = true;
+        seasonWreaths = {
+          props: lamps.map((l) => l.prop),
+          parts: [
+            part(new THREE.TorusGeometry(0.52, 0.14, 8, 18),
+              new THREE.MeshStandardMaterial({ color: 0x245a34, roughness: 0.95 }),
+              [localAt(0, 4.7, 0.17)]),
+            part(new THREE.BoxGeometry(0.09, 0.5, 0.2),
+              new THREE.MeshStandardMaterial({ color: 0x2f3338, roughness: 0.7 }),
+              [localAt(0, 5.05, 0.06)]),
+            part(new THREE.ConeGeometry(0.16, 0.3, 4),
+              new THREE.MeshStandardMaterial({ color: 0xb01e2e, roughness: 0.8 }),
+              [localAt(0, 4.12, 0.3, Math.PI)]),
+            bulbs,
+          ],
+        };
+        poseSeasonWreaths();
+      }
+      if (theme === "holiday") {
         const pts: number[] = []; const colors: number[] = [];
         const palette = [0xff4050, 0xf2b705, 0x30c46a, 0x3a8cff, 0xffffff];
         trees.forEach((t, i) => {
@@ -28587,13 +29497,17 @@ export function createGame(
     return tokens.join(" ");
   };
   const rebuildEvents = () => {
-    const key = liveCity?.fetchedAt ?? "";
+    // The scene moment is part of the key: scrubbing the hour
+    // across a permit's start or end stands or clears its block,
+    // and a picked date never inherits today's permits
+    // (segment5Life.ts permitActiveAt).
+    const moment = sceneMoment();
+    const key = `${liveCity?.fetchedAt ?? ""}|${moment.year}-${moment.month}-${moment.day}|${Math.floor(moment.hour * 2)}|${isRealSceneDate()}`;
     if (key === eventKey && Math.hypot(pos.x - eventCenter.x, pos.z - eventCenter.z) < 130) return;
     eventKey = key; eventCenter = { x: pos.x, z: pos.z };
     if (eventGroup) { disposeGroup(eventGroup); eventGroup = null; }
     streetClosures = []; eventColliders = []; eventCones = []; eventPeople = [];
     if (!liveCity?.events.length) return;
-    const now = nyClock().now;
     const segments: Segment[] = [];
     for (const tile of tilesNear(pos.x, pos.z, 420)) segments.push(...tile.segments);
     const named = segments.filter((sg) => sg.name && Math.max(sg.ay, sg.by) < 3.2 && !PED_CLASSES.has(sg.cls) &&
@@ -28610,7 +29524,7 @@ export function createGame(
     const cap = phone || lowPower ? 2 : 3;
     for (const event of liveCity.events) {
       if (placed >= cap) break;
-      if (event.starts.slice(0, 19) > now || event.ends.slice(0, 19) < now) continue;
+      if (!permitActiveAt(event.starts, event.ends, moment, isRealSceneDate())) continue;
       const closureText = event.closure ?? "";
       const full = /full street|street closure|roadway closure|closed to traffic/i.test(closureText) &&
         !/partial|curb|lane only/i.test(closureText);
@@ -28659,7 +29573,8 @@ export function createGame(
             group.add(bar); eventColliders.push({x:bx,z:bz,r:0.55});
           }
         }
-        const people = phone || lowPower ? 7 : 14;
+        const crowd = eventCrowd(event.name, event.type, true);
+        const people = Math.min(phone || lowPower ? 10 : 18, crowd);
         for (let i = 0; i < people; i++) {
           const along = (seeded(i * 31 + best.x) - 0.5) * Math.min(44, len * 0.7);
           const off = (seeded(i * 47 + best.z) - 0.5) * (seg.width - 2.5);
@@ -28670,6 +29585,33 @@ export function createGame(
           group.add(person);
           eventPeople.push({ g: person, x: person.position.x, z: person.position.z, y,
             health: 90, downT: 0, fleeT: 0, dx: 0, dz: 0, phase: i * 1.37 + placed, hitT: 0 });
+        }
+        // A street fair or festival dresses its block with vendor
+        // tents along both curbs; a parade route stays clear for
+        // the parade. Tents are solid where they stand.
+        if (/street fair|festival|block party/i.test(`${event.type} ${event.name}`)) {
+          const tentColors = [0xc43a32, 0x2b6cb0, 0xf2b705, 0x2f855a, 0xe4e0d4];
+          const tents = phone || lowPower ? 6 : 10;
+          for (let i = 0; i < tents; i++) {
+            const along = -Math.min(24, len * 0.36) + i * (Math.min(48, len * 0.72) / Math.max(1, tents - 1));
+            const side = i % 2 ? 1 : -1;
+            const tx = best.x + dx * along + nx * side * (seg.width / 2 - 1.7);
+            const tz = best.z + dz * along + nz * side * (seg.width / 2 - 1.7);
+            const tent = new THREE.Group();
+            tent.position.set(tx, y, tz);
+            tent.rotation.y = Math.atan2(dx, dz) + (side < 0 ? Math.PI / 2 : -Math.PI / 2);
+            group.add(tent);
+            tBox(tent, 0, 0.75, 0, 3.2, 1.1, 1.15, 0xe4e0d4);
+            const roof = new THREE.Mesh(new THREE.ConeGeometry(2.4, 1.1, 4),
+              new THREE.MeshStandardMaterial({ color: tentColors[i % tentColors.length] ?? 0xffffff, roughness: 0.88 }));
+            roof.position.y = 2.95; roof.rotation.y = Math.PI / 4; roof.scale.z = 0.62; tent.add(roof);
+            for (const px of [-1.55, 1.55]) for (const pz of [-0.7, 0.7])
+              tBox(tent, px, 1.3, pz, 0.08, 2.6, 0.08, 0x39424a);
+            for (let k = 0; k < 6; k++)
+              tBox(tent, -1.25 + k * 0.5, 1.45, 0.32, 0.36, 0.3, 0.42,
+                tentColors[(i + k) % tentColors.length] as number);
+            eventColliders.push({ x: tx, z: tz, r: 1.5 });
+          }
         }
         // Bunting over the closed block, because New York does that.
         for (const along of [-12, 0, 12]) {
@@ -28719,6 +29661,549 @@ export function createGame(
         return entry;
       });
     if (placed) { eventGroup = group; scene.add(group); }
+  };
+
+  // --- Segment 5: events, seasonal anchors, street life ------------------
+  // Parks anchors (dog runs, skateparks, pools, playgrounds) stand
+  // at their recorded polygons and fill by the scene's date and
+  // hour; Dining Out tables stand under live licenses; film shoots
+  // and Open Streets stand only inside their real permit windows
+  // (segment5Life.ts). Capped for phones, solid where drawn, and
+  // the people are people: bumpable, fightable, vehicle-hittable
+  // like the fair and event crowds.
+  interface Segment5Person {
+    g: THREE.Group; x: number; z: number; y: number;
+    health: number; downT: number; fleeT: number; dx: number; dz: number;
+    phase: number; hitT: number;
+    motion: "stand" | "skate" | "swim" | "sit" | "audience";
+    homeX: number; homeZ: number; radius: number; label: string;
+  }
+  interface Segment5Site {
+    id: string; name: string; kind: string;
+    x: number; z: number; detail: string;
+  }
+  let segment5Group: THREE.Group | null = null;
+  let segment5Key = "";
+  let segment5Center = { x: 1e9, z: 1e9 };
+  let segment5People: Segment5Person[] = [];
+  let segment5Audience: Segment5Person[] = [];
+  let segment5Sites: Segment5Site[] = [];
+  let segment5Solids: { x: number; z: number; rot: number; hw: number; hd: number; top: number; y: number }[] = [];
+  let segment5Dogs: { g: THREE.Group; tail: THREE.Group; legs: THREE.Group[];
+    x: number; z: number; y: number; homeX: number; homeZ: number;
+    radius: number; phase: number }[] = [];
+  let segment5Swings: { g: THREE.Group; phase: number }[] = [];
+  const segment5Solid = (x: number, z: number, rot: number, hw: number, hd: number, top: number, y: number) => {
+    segment5Solids.push({ x, z, rot, hw, hd, top, y });
+  };
+  const rebuildSegment5 = () => {
+    const moment = sceneMoment();
+    const real = isRealSceneDate();
+    const key = `${liveCity?.fetchedAt ?? "none"}|${moment.year}-${moment.month}-${moment.day}` +
+      `|${Math.floor(moment.hour * 2)}|${real}|${eventKey}`;
+    if (key === segment5Key &&
+        Math.hypot(pos.x - segment5Center.x, pos.z - segment5Center.z) < 130) return;
+    segment5Key = key;
+    segment5Center = { x: pos.x, z: pos.z };
+    if (segment5Group) { disposeGroup(segment5Group); segment5Group = null; }
+    segment5People = []; segment5Sites = []; segment5Solids = [];
+    segment5Dogs = []; segment5Swings = [];
+    const near = liveCity?.nearby;
+    if (!near) return;
+    const caps = segment5Caps(phone || lowPower);
+    const group = new THREE.Group();
+    segment5Group = group;
+    scene.add(group);
+    let figures = 0;
+    const addPerson = (
+      x: number, z: number, y: number, motion: Segment5Person["motion"],
+      label: string, seed: number, scale = 1, radius = 0,
+    ): Segment5Person | null => {
+      if (figures >= caps.figures) return null;
+      figures++;
+      const person = simplePerson(
+        passengerColors[Math.abs(seed) % passengerColors.length] ?? 0x39424a,
+        [0xe8c39a, 0xc99a78, 0x8a5c40, 0x5f3d2c][Math.abs(seed) % 4],
+        { hairStyle: Math.abs(seed) % 6, backpack: seed % 5 === 0 });
+      person.position.set(x, y, z);
+      person.rotation.y = seeded(seed) * Math.PI * 2;
+      if (scale !== 1) person.scale.setScalar(scale);
+      group.add(person);
+      const entry: Segment5Person = {
+        g: person, x, z, y, health: 90, downT: 0, fleeT: 0, dx: 0, dz: 1,
+        phase: Math.abs(seed) % 17, hitT: 0, motion,
+        homeX: x, homeZ: z, radius, label,
+      };
+      segment5People.push(entry);
+      return entry;
+    };
+    const addSign = (x: number, z: number, y: number, rot: number,
+        lines: string[], bg = "#1d3a28") => {
+      const sign = textSign(lines.map((l) => l.slice(0, 52)), 4.2, 1.05, bg, "#ffffff");
+      sign.position.set(x, y + 2.0, z);
+      sign.rotation.y = rot;
+      group.add(sign);
+      tBox(group, x, y + 0.85, z, 0.09, 1.8, 0.09, 0x39424a);
+      segment5Solid(x, z, rot, 0.35, 0.12, 2.4, y);
+    };
+    // -- Parks anchors ------------------------------------------------------
+    const anchorFeeds: { kind: AnchorKind; sites: Segment5Anchor[] }[] = [
+      { kind: "dog-run", sites: near.dogRuns?.nearest ?? [] },
+      { kind: "skatepark", sites: near.skateparks?.nearest ?? [] },
+      { kind: "pool", sites: near.pools?.nearest ?? [] },
+      { kind: "playground", sites: near.playgrounds?.nearest ?? [] },
+    ];
+    const anchors = anchorFeeds
+      .flatMap(({ kind, sites }) => sites.map((site) => ({ kind, site })))
+      .filter(({ site }) => Math.hypot(site.x - pos.x, site.z - pos.z) <= caps.radiusM)
+      .sort((a, b) => Math.hypot(a.site.x - pos.x, a.site.z - pos.z) -
+        Math.hypot(b.site.x - pos.x, b.site.z - pos.z));
+    let anchorCount = 0;
+    for (const { kind, site } of anchors) {
+      if (anchorCount >= caps.anchors) break;
+      if (segment5Sites.some((s) => Math.hypot(s.x - site.x, s.z - site.z) < 26)) continue;
+      const plan = anchorPlan(kind, site.detail, moment);
+      const seed = Math.abs(hashText(`${kind}:${site.name}`));
+      const rot = seeded(seed) * Math.PI;
+      const w = Math.min(30, Math.max(9, site.widthM));
+      const d = Math.min(22, Math.max(8, site.depthM));
+      const indoorPool = kind === "pool" && /indoor/i.test(site.detail ?? "");
+      const anchorPoint = indoorPool || buildingAt(site.x, site.z)
+        ? streetPoint(site.x, site.z) : { x: site.x, z: site.z };
+      const y = surfaceAt(anchorPoint.x, anchorPoint.z, 0)?.y ?? 0;
+      if (!isDry(anchorPoint.x, anchorPoint.z)) continue;
+      anchorCount++;
+      segment5Sites.push({
+        id: `seg5:${kind}:${site.name}`, name: site.name, kind,
+        x: anchorPoint.x, z: anchorPoint.z,
+        detail: `${plan.label}${site.detail ? ` · ${site.detail}` : ""}`,
+      });
+      const local = (lx: number, lz: number) => ({
+        x: anchorPoint.x + lx * Math.cos(rot) + lz * Math.sin(rot),
+        z: anchorPoint.z - lx * Math.sin(rot) + lz * Math.cos(rot),
+      });
+      const siteGroup = new THREE.Group();
+      siteGroup.position.set(anchorPoint.x, y, anchorPoint.z);
+      siteGroup.rotation.y = rot;
+      group.add(siteGroup);
+      if (kind === "dog-run") {
+        // Fence with a gate gap, bench and water bowl: the run the
+        // Parks inventory records, owners and dogs by the hour.
+        const hw = w / 2, hd = d / 2;
+        for (let x = -hw; x <= hw; x += 2.4) for (const zz of [-hd, hd]) {
+          if (zz === hd && Math.abs(x) < 1.4) continue; // the gate
+          tBox(siteGroup, x, 0.6, zz, 0.07, 1.2, 0.07, 0x39424a);
+        }
+        for (let zz = -hd; zz <= hd; zz += 2.4) for (const xx of [-hw, hw])
+          tBox(siteGroup, xx, 0.6, zz, 0.07, 1.2, 0.07, 0x39424a);
+        for (const zz of [-hd, hd]) {
+          tBox(siteGroup, 0, 1.18, zz, w, 0.05, 0.05, 0x555a61);
+          tBox(siteGroup, 0, 0.62, zz, w, 0.04, 0.04, 0x6a727c);
+        }
+        for (const xx of [-hw, hw]) {
+          tBox(siteGroup, xx, 1.18, 0, 0.05, 0.05, d, 0x555a61);
+          tBox(siteGroup, xx, 0.62, 0, 0.04, 0.04, d, 0x6a727c);
+        }
+        tBox(siteGroup, -hw + 2.2, 0.45, -hd + 1.1, 2.6, 0.09, 0.55, 0x6a4a2c);
+        tBox(siteGroup, hw - 2.0, 0.14, hd - 1.4, 0.62, 0.28, 0.62, 0x2b6cb0);
+        segment5Solid(anchorPoint.x, anchorPoint.z - 0, rot, hw, 0.12, 1.25, y);
+        addSign(anchorPoint.x + Math.sin(rot) * (hd + 1.2),
+          anchorPoint.z + Math.cos(rot) * (hd + 1.2), y, rot,
+          [site.name, plan.people ? "Owners and dogs · Parks dog run" : "Parks dog run"]);
+        for (let i = 0; i < plan.people; i++) {
+          const p = local((seeded(seed + i * 3) - 0.5) * (w - 5),
+            (seeded(seed + i * 7) - 0.5) * (d - 4));
+          addPerson(p.x, p.z, y, "stand", "Dog owner", seed + i * 11);
+        }
+        for (let i = 0; i < plan.dogs; i++) {
+          const built = buildDog(seed + i * 37);
+          const p = local((seeded(seed + i * 13) - 0.5) * (w - 6),
+            (seeded(seed + i * 17) - 0.5) * (d - 5));
+          built.g.position.set(p.x, y, p.z);
+          group.add(built.g);
+          segment5Dogs.push({ g: built.g, tail: built.tail, legs: built.legs,
+            x: p.x, z: p.z, y, homeX: p.x, homeZ: p.z,
+            radius: Math.min(6, w / 3), phase: i * 1.9 });
+        }
+      } else if (kind === "skatepark") {
+        tBox(siteGroup, 0, 0.06, 0, w, 0.12, d, 0x8d9299);
+        for (const side of [-1, 1]) {
+          const ramp = tBox(siteGroup, side * (w / 2 - 2.4), 0.75, 0, 4.6, 0.18, d * 0.62, 0x9aa0a8);
+          ramp.rotation.z = side * -0.42;
+          tBox(siteGroup, side * (w / 2 - 0.5), 1.55, 0, 0.9, 0.14, d * 0.62, 0x7c828a);
+          const rp = local(side * (w / 2 - 1.6), 0);
+          segment5Solid(rp.x, rp.z, rot, 2.2, d * 0.31, 1.7, y);
+        }
+        const rail = tBox(siteGroup, 0, 0.42, d * 0.22, w * 0.4, 0.07, 0.07, 0xc7ccd3);
+        void rail;
+        for (const lx of [-w * 0.18, w * 0.18])
+          tBox(siteGroup, lx, 0.2, d * 0.22, 0.07, 0.4, 0.07, 0x555a61);
+        addSign(anchorPoint.x + Math.sin(rot) * (d / 2 + 1.2),
+          anchorPoint.z + Math.cos(rot) * (d / 2 + 1.2), y, rot,
+          [site.name, plan.people ? "Skaters · NYC Parks" : "NYC Parks skatepark"]);
+        for (let i = 0; i < plan.people; i++) {
+          const skater = addPerson(anchorPoint.x, anchorPoint.z, y + 0.12,
+            "skate", "Skater", seed + i * 19, 1, Math.min(9, w / 2 - 3));
+          if (skater) {
+            skater.phase = i * (Math.PI * 2 / Math.max(1, plan.people));
+            tBox(skater.g, 0, 0.05, 0, 0.22, 0.05, 0.82, [0xc43a32, 0x2b6cb0, 0xf2b705][i % 3] as number);
+          }
+        }
+      } else if (kind === "pool") {
+        if (indoorPool) {
+          addSign(anchorPoint.x, anchorPoint.z, y, rot,
+            [site.name, plan.people ? "Indoor pool · lap swimmers" : "Indoor pool"]);
+          for (let i = 0; i < plan.people; i++) {
+            const p = local(-2.4 + i * 1.3, 2.6);
+            addPerson(p.x, p.z, y, "stand", "Swimmer", seed + i * 23);
+          }
+        } else {
+          const pw = Math.min(26, w), pd = Math.min(16, d);
+          tBox(siteGroup, 0, 0.18, 0, pw + 2.4, 0.36, pd + 2.4, 0xd8d2c2); // deck
+          if (plan.inSeason) {
+            const water = new THREE.Mesh(new THREE.PlaneGeometry(pw, pd),
+              new THREE.MeshStandardMaterial({ color: 0x2e7fb8, roughness: 0.18,
+                metalness: 0.05, emissive: 0x0d3550 }));
+            water.rotation.x = -Math.PI / 2;
+            water.position.y = 0.34;
+            siteGroup.add(water);
+            for (let i = 1; i < 5; i++)
+              tBox(siteGroup, -pw / 2 + i * pw / 5, 0.36, 0, 0.14, 0.02, pd, 0xe8f2f8);
+            // Lifeguard chair and shade umbrellas on the deck.
+            tBox(siteGroup, 0, 1.5, -pd / 2 - 0.7, 0.7, 0.12, 0.7, 0xe8e2d2);
+            for (const lx of [-0.3, 0.3]) tBox(siteGroup, lx, 0.75, -pd / 2 - 0.7, 0.08, 1.5, 0.08, 0x8d939d);
+            tBox(siteGroup, 0, 2.25, -pd / 2 - 0.7, 1.5, 0.08, 1.1, 0xc43a32);
+            for (const lx of [-pw / 3, pw / 3]) {
+              const shade = new THREE.Mesh(new THREE.ConeGeometry(1.5, 0.5, 10),
+                new THREE.MeshStandardMaterial({ color: 0xf2eee4, roughness: 0.85 }));
+              shade.position.set(lx, 2.5, pd / 2 + 0.7);
+              siteGroup.add(shade);
+              tBox(siteGroup, lx, 1.25, pd / 2 + 0.7, 0.05, 2.5, 0.05, 0x555a61);
+            }
+            segment5Solid(anchorPoint.x, anchorPoint.z, rot, pw / 2 + 1.2, pd / 2 + 1.2, 0.4, y);
+            for (let i = 0; i < plan.people; i++) {
+              const p = local((seeded(seed + i * 29) - 0.5) * (pw - 4),
+                (seeded(seed + i * 31) - 0.5) * (pd - 3));
+              addPerson(p.x, p.z, y - 0.92, "swim", "Swimmer", seed + i * 41, 1, 2.2);
+            }
+          } else {
+            // Drained for the season: pale basin, cover stripes,
+            // no water and no crowd claimed in December.
+            tBox(siteGroup, 0, 0.3, 0, pw, 0.1, pd, 0xb9c4c9);
+            for (let i = 0; i < 6; i++)
+              tBox(siteGroup, -pw / 2 + (i + 0.5) * pw / 6, 0.37, 0, pw / 7, 0.04, pd * 0.94,
+                i % 2 ? 0x31556b : 0x3d6a8a);
+            segment5Solid(anchorPoint.x, anchorPoint.z, rot, pw / 2 + 1.2, pd / 2 + 1.2, 0.45, y);
+          }
+          addSign(anchorPoint.x + Math.sin(rot) * (pd / 2 + 2.2),
+            anchorPoint.z + Math.cos(rot) * (pd / 2 + 2.2), y, rot,
+            [site.name, plan.inSeason
+              ? (plan.people ? "Outdoor pool · swimmers" : "Outdoor pool")
+              : "Outdoor pool · closed for the season"], "#17456e");
+        }
+      } else {
+        // Playground: swing frame with moving swings, slide,
+        // climber and families by day; equipment stands at night.
+        for (const lx of [-3.4, 3.4]) {
+          const leg = tBox(siteGroup, lx, 1.35, 0, 0.1, 2.9, 0.1, 0x2b6cb0);
+          leg.rotation.z = lx < 0 ? 0.24 : -0.24;
+        }
+        tBox(siteGroup, 0, 2.72, 0, 7.4, 0.1, 0.1, 0x2b6cb0);
+        for (let i = 0; i < 3; i++) {
+          const swing = new THREE.Group();
+          swing.position.set(-2.2 + i * 2.2, 2.72, 0);
+          siteGroup.add(swing);
+          for (const lx of [-0.26, 0.26]) tBox(swing, lx, -0.95, 0, 0.035, 1.9, 0.035, 0x8d939d);
+          tBox(swing, 0, -1.92, 0, 0.62, 0.07, 0.34, 0x20242c);
+          segment5Swings.push({ g: swing, phase: i * 1.4 + seeded(seed) * 3 });
+        }
+        const slide = tBox(siteGroup, w / 4, 0.95, d / 5, 0.72, 0.12, 3.6, 0xf2b705);
+        slide.rotation.x = 0.52;
+        tBox(siteGroup, w / 4, 1.55, d / 5 - 1.9, 1.5, 0.12, 1.5, 0xc43a32);
+        for (const lx of [-0.65, 0.65]) for (const lz of [-0.65, 0.65])
+          tBox(siteGroup, w / 4 + lx, 0.75, d / 5 - 1.9 + lz, 0.09, 1.5, 0.09, 0x555a61);
+        const slidePoint = local(w / 4, d / 5 - 0.6);
+        segment5Solid(slidePoint.x, slidePoint.z, rot, 0.9, 1.9, 1.7, y);
+        for (let i = 0; i < 6; i++) {
+          const a = i / 6 * Math.PI * 2;
+          const bar = tBox(siteGroup, -w / 4 + Math.cos(a) * 1.5, 0.85,
+            d / 5 + Math.sin(a) * 1.5, 0.06, 1.7, 0.06, 0x2f855a);
+          bar.rotation.z = Math.cos(a) * 0.5;
+          bar.rotation.x = -Math.sin(a) * 0.5;
+        }
+        addSign(anchorPoint.x + Math.sin(rot) * (d / 2 + 1.2),
+          anchorPoint.z + Math.cos(rot) * (d / 2 + 1.2), y, rot,
+          [site.name, plan.people ? "Families · NYC Parks playground" : "NYC Parks playground"]);
+        for (let i = 0; i < plan.people; i++) {
+          const p = local((seeded(seed + i * 43) - 0.5) * (w - 5),
+            (seeded(seed + i * 47) - 0.5) * (d - 4) + 1);
+          const kid = i % 2 === 1;
+          addPerson(p.x, p.z, y, "stand", kid ? "Kid" : "Parent",
+            seed + i * 53, kid ? 0.62 : 1);
+        }
+      }
+    }
+    // -- Dining Out tables ----------------------------------------------------
+    let diningCount = 0;
+    for (const spot of near.diningOut?.nearest ?? []) {
+      if (diningCount >= caps.dining) break;
+      if (Math.hypot(spot.x - pos.x, spot.z - pos.z) > caps.radiusM) continue;
+      if (!diningActiveAt(spot.licenseType, spot.expires, moment)) continue;
+      if (segment5Sites.some((s) => s.kind === "dining" &&
+          Math.hypot(s.x - spot.x, s.z - spot.z) < 18)) continue;
+      const front = streetPoint(spot.x, spot.z);
+      if (!isDry(front.x, front.z) || buildingAt(front.x, front.z)) continue;
+      const road = nearestRoadGlobal(front.x, front.z);
+      const seg = road.seg;
+      const rot = seg ? Math.atan2(seg.bx - seg.ax, seg.bz - seg.az) : seeded(spot.x) * 3;
+      const y = surfaceAt(front.x, front.z, 0)?.y ?? 0;
+      diningCount++;
+      segment5Sites.push({
+        id: `seg5:dining:${spot.name ?? spot.street ?? diningCount}`,
+        name: spot.name ?? "Dining Out setup", kind: "dining",
+        x: front.x, z: front.z,
+        detail: `${spot.licenseType ?? "Licensed"} Dining Out setup${spot.expires ? ` · license to ${spot.expires}` : ""}`,
+      });
+      const tables = phone || lowPower ? 3 : 4;
+      for (let i = 0; i < tables; i++) {
+        const along = (i - (tables - 1) / 2) * 2.6;
+        const tx = front.x + Math.sin(rot) * along;
+        const tz = front.z + Math.cos(rot) * along;
+        if (buildingAt(tx, tz)) continue;
+        const table = new THREE.Group();
+        table.position.set(tx, y, tz);
+        table.rotation.y = rot;
+        group.add(table);
+        const top = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.06, 14),
+          new THREE.MeshStandardMaterial({ color: 0xe8e2d2, roughness: 0.6 }));
+        top.position.y = 0.74;
+        table.add(top);
+        tBox(table, 0, 0.37, 0, 0.07, 0.74, 0.07, 0x39424a);
+        if (i % 2 === 0) {
+          const shade = new THREE.Mesh(new THREE.ConeGeometry(1.25, 0.42, 10),
+            new THREE.MeshStandardMaterial({ color: [0xc43a32, 0x2f855a, 0xe4e0d4][i % 3] as number, roughness: 0.85 }));
+          shade.position.y = 2.35;
+          table.add(shade);
+          tBox(table, 0, 1.55, 0, 0.045, 1.7, 0.045, 0x555a61);
+        }
+        for (const side of [-1, 1]) {
+          tBox(table, side * 0.95, 0.46, 0, 0.44, 0.06, 0.44, 0x6a4a2c);
+          tBox(table, side * 1.14, 0.72, 0, 0.06, 0.55, 0.44, 0x6a4a2c);
+        }
+        segment5Solid(tx, tz, rot, 1.15, 0.65, 0.85, y);
+        if (i < 2) {
+          const diner = addPerson(tx + Math.cos(rot) * 0.95, tz - Math.sin(rot) * 0.95,
+            y - 0.42, "sit", "Diner", Math.abs(hashText(spot.name ?? "")) + i * 61);
+          if (diner) diner.g.rotation.y = rot - Math.PI / 2;
+        }
+      }
+    }
+    // -- Film shoots and Open Streets, only inside their windows -------------
+    const matchStreet = (location: string) => {
+      const segments: Segment[] = [];
+      for (const tile of tilesNear(pos.x, pos.z, 420)) segments.push(...tile.segments);
+      const named = segments.filter((sg) => sg.name && Math.max(sg.ay, sg.by) < 3.2 &&
+        !PED_CLASSES.has(sg.cls) &&
+        Math.hypot((sg.ax + sg.bx) / 2 - pos.x, (sg.az + sg.bz) / 2 - pos.z) < 540);
+      const byName = new Map<string, Segment[]>();
+      for (const sg of named) {
+        const k = streetKey(sg.name as string);
+        const list = byName.get(k) ?? []; list.push(sg); byName.set(k, list);
+      }
+      const parts = [...location.toUpperCase().matchAll(/([A-Z0-9 .'-]+?)\s+BETWEEN\s+([A-Z0-9 .'-]+?)\s+AND\s+([A-Z0-9 .'-]+?)(?:,|$)/g)];
+      let best: { seg: Segment; x: number; z: number; score: number } | null = null;
+      for (const part of parts.slice(0, 16)) {
+        const road = byName.get(streetKey((part[1] ?? "").split(":").at(-1) ?? ""));
+        if (!road?.length) continue;
+        const crossA = byName.get(streetKey(part[2] ?? "")) ?? [];
+        const crossB = byName.get(streetKey(part[3] ?? "")) ?? [];
+        const nearCross = (x: number, z: number, list: Segment[]) => list.length
+          ? Math.min(...list.map((c) => closestOnSegment(x, z, c.ax, c.az, c.bx, c.bz).dist)) : 220;
+        for (const seg of road) {
+          const x = (seg.ax + seg.bx) / 2, z = (seg.az + seg.bz) / 2;
+          if (Math.hypot(x - pos.x, z - pos.z) > 420) continue;
+          const score = nearCross(x, z, crossA) + nearCross(x, z, crossB);
+          if (score < 460 && (!best || score < best.score)) best = { seg, x, z, score };
+        }
+      }
+      return best;
+    };
+    let filmCount = 0;
+    for (const shoot of liveCity?.filmShoots ?? []) {
+      if (filmCount >= caps.filmShoots) break;
+      if (!permitActiveAt(shoot.starts, shoot.ends, moment, real)) continue;
+      const best = matchStreet(shoot.location);
+      if (!best) continue;
+      filmCount++;
+      const seg = best.seg;
+      const len = Math.hypot(seg.bx - seg.ax, seg.bz - seg.az) || 1;
+      const dx = (seg.bx - seg.ax) / len, dz = (seg.bz - seg.az) / len;
+      const nx = dz, nz = -dx;
+      const y = surfaceAt(best.x, best.z, 0, true)?.y ?? 0.1;
+      segment5Sites.push({
+        id: `seg5:film:${shoot.location}`, name: "Film shoot", kind: "film",
+        x: best.x, z: best.z,
+        detail: `${shoot.category} permit · parking held on this block`,
+      });
+      // Held parking: cones along the curb, camera and lights on
+      // the sidewalk, crew at work. The street itself stays open
+      // unless a closure permit says otherwise.
+      for (let along = -Math.min(24, len / 2.4); along <= Math.min(24, len / 2.4); along += 6) {
+        const cx = best.x + dx * along + nx * (seg.width / 2 - 1.0);
+        const cz = best.z + dz * along + nz * (seg.width / 2 - 1.0);
+        const cone = makeTrafficCone();
+        cone.position.set(cx, y, cz);
+        group.add(cone);
+      }
+      const camX = best.x + nx * (seg.width / 2 + 1.8);
+      const camZ = best.z + nz * (seg.width / 2 + 1.8);
+      const camGroup = new THREE.Group();
+      camGroup.position.set(camX, y, camZ);
+      camGroup.rotation.y = Math.atan2(-nx, -nz);
+      group.add(camGroup);
+      tBox(camGroup, 0, 1.55, 0, 0.72, 0.42, 0.95, 0x20242c);
+      tBox(camGroup, 0, 1.55, 0.62, 0.3, 0.3, 0.34, 0x39424a);
+      for (const lx of [-0.4, 0, 0.4]) {
+        const leg = tBox(camGroup, lx, 0.65, lx === 0 ? -0.3 : 0.25, 0.06, 1.35, 0.06, 0x555a61);
+        leg.rotation.z = lx * 0.7;
+      }
+      const lampHead = tBox(camGroup, 2.4, 2.5, 0.4, 0.85, 0.6, 0.18, 0xf2e8c8);
+      void lampHead;
+      tBox(camGroup, 2.4, 1.2, 0.4, 0.07, 2.4, 0.07, 0x39424a);
+      segment5Solid(camX, camZ, camGroup.rotation.y, 0.8, 0.8, 1.8, y);
+      addSign(best.x + nx * (seg.width / 2 + 1.6) + dx * 6,
+        best.z + nz * (seg.width / 2 + 1.6) + dz * 6, y, Math.atan2(nx, nz),
+        ["Film permit", `${shoot.category} · parking held · NYC permit`], "#101820");
+      for (let i = 0; i < 4; i++) {
+        const px = best.x + dx * (i - 1.5) * 3.2 + nx * (seg.width / 2 + 1.4);
+        const pz = best.z + dz * (i - 1.5) * 3.2 + nz * (seg.width / 2 + 1.4);
+        addPerson(px, pz, y, "stand", "Film crew", 700 + i * 67);
+      }
+    }
+    let openCount = 0;
+    for (const open of near.openStreets?.current ?? []) {
+      if (openCount >= caps.openStreets) break;
+      if (!openStreetActiveAt(open, moment, real)) continue;
+      const points = open.points;
+      const mid = points[Math.floor(points.length / 2)];
+      if (!mid || Math.hypot(mid[0] - pos.x, mid[1] - pos.z) > caps.radiusM + 160) continue;
+      openCount++;
+      const a = points[0] as [number, number];
+      const b = points[points.length - 1] as [number, number];
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      const dx = (b[0] - a[0]) / len, dz = (b[1] - a[1]) / len;
+      const nx = dz, nz = -dx;
+      const y = surfaceAt(mid[0], mid[1], 0, true)?.y ?? 0.1;
+      segment5Sites.push({
+        id: `seg5:open:${open.street}`, name: `${open.street} Open Street`,
+        kind: "open-street", x: mid[0], z: mid[1],
+        detail: `Car-free now${open.days ? ` · ${open.days}` : ""}${open.organizer ? ` · ${open.organizer}` : ""}`,
+      });
+      // Barricades at both ends and the block given to people:
+      // tables, chairs and neighbors where cars usually are.
+      for (const end of [a, b]) {
+        streetClosures.push({ x: end[0], z: end[1], name: `${open.street} Open Street`,
+          full: true, nx, nz, width: 11 });
+        for (let off = -5; off <= 5; off += 2.3) {
+          if (Math.abs(off) < 1.4) continue;
+          const bx = end[0] + nx * off, bz = end[1] + nz * off;
+          const bar = new THREE.Group();
+          bar.position.set(bx, y, bz);
+          bar.rotation.y = Math.atan2(dx, dz);
+          group.add(bar);
+          tBox(bar, 0, 0.95, 0, 2.2, 0.14, 0.08, 0xd8dde4);
+          tBox(bar, 0, 0.55, 0, 2.2, 0.1, 0.06, 0xb9c0c8);
+          tBox(bar, 0, 1.12, 0.02, 1.1, 0.22, 0.05, 0x2f855a);
+          segment5Solid(bx, bz, bar.rotation.y, 1.1, 0.3, 1.2, y);
+        }
+      }
+      addSign(mid[0] + nx * 6.2, mid[1] + nz * 6.2, y, Math.atan2(nx, nz),
+        [`${open.street} Open Street`, "Car-free · DOT approved hours"], "#1d3a28");
+      const tables = phone || lowPower ? 4 : 6;
+      for (let i = 0; i < tables; i++) {
+        const t = (i + 0.5) / tables;
+        const tx = a[0] + (b[0] - a[0]) * t + nx * (i % 2 ? 2.6 : -2.6);
+        const tz = a[1] + (b[1] - a[1]) * t + nz * (i % 2 ? 2.6 : -2.6);
+        tBox(group, tx, 0.72, tz, 1.7, 0.08, 0.9, 0xe8e2d2);
+        for (const side of [-1, 1])
+          tBox(group, tx + nx * side * 0.85, 0.45, tz + nz * side * 0.85, 0.42, 0.06, 0.42, 0x6a4a2c);
+        segment5Solid(tx, tz, Math.atan2(dx, dz), 0.9, 0.6, 0.85, y);
+        if (i < 3) addPerson(tx + nx * 1.5, tz + nz * 1.5, y, "stand",
+          "Neighbor", 900 + i * 71);
+      }
+      for (let i = 0; i < (phone || lowPower ? 6 : 10); i++) {
+        const t = seeded(1000 + i * 73);
+        const px = a[0] + (b[0] - a[0]) * t + nx * (seeded(i * 79) - 0.5) * 7;
+        const pz = a[1] + (b[1] - a[1]) * t + nz * (seeded(i * 79) - 0.5) * 7;
+        addPerson(px, pz, y, "stand", "Neighbor", 1100 + i * 83);
+      }
+    }
+    if (!group.children.length) {
+      disposeGroup(group);
+      segment5Group = null;
+    }
+  };
+  const updateSegment5 = (dt: number) => {
+    if (segment5Group) {
+      segment5Group.visible = !interiorState && transitState?.kind !== "station";
+    }
+    for (const swing of segment5Swings)
+      swing.g.rotation.x = Math.sin(gameplayTime * 1.55 + swing.phase) * 0.42;
+    for (const dog of segment5Dogs) {
+      dog.phase += dt * 2.6;
+      const tx = dog.homeX + Math.sin(dog.phase * 0.37) * dog.radius;
+      const tz = dog.homeZ + Math.cos(dog.phase * 0.29) * dog.radius * 0.7;
+      const dx = tx - dog.x, dz = tz - dog.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.2) {
+        dog.x += dx / dist * Math.min(dist, dt * 1.7);
+        dog.z += dz / dist * Math.min(dist, dt * 1.7);
+        dog.g.rotation.y = Math.atan2(dx, dz);
+      }
+      dog.g.position.set(dog.x, dog.y + Math.abs(Math.sin(dog.phase * 3)) * 0.03, dog.z);
+      dog.tail.rotation.y = Math.sin(gameplayTime * 9 + dog.phase) * 0.55;
+      dog.legs.forEach((leg, i) => {
+        leg.rotation.x = Math.sin(dog.phase * 3 + (i % 2) * Math.PI) * 0.5;
+      });
+    }
+    for (const q of [...segment5People, ...segment5Audience]) {
+      q.hitT = Math.max(0, q.hitT - dt);
+      q.phase += dt * (q.fleeT > 0 ? 11 : q.motion === "skate" ? 1.6 : 1.2);
+      if (q.downT > 0) {
+        q.downT -= dt;
+        if (q.downT <= 0) { q.health = 55; q.fleeT = 5; }
+        continue;
+      }
+      if (q.fleeT > 0) {
+        q.fleeT -= dt;
+        q.x += q.dx * dt * 4.4; q.z += q.dz * dt * 4.4;
+        q.y = surfaceAt(q.x, q.z, q.y)?.y ?? q.y;
+        q.g.position.set(q.x, q.y + Math.abs(Math.sin(q.phase)) * 0.05, q.z);
+        q.g.rotation.y = Math.atan2(q.dx, q.dz);
+        animatePersonWalk(q.g, q.phase, 1);
+        continue;
+      }
+      if (q.motion === "skate") {
+        const a = q.phase;
+        q.x = q.homeX + Math.sin(a) * q.radius;
+        q.z = q.homeZ + Math.cos(a) * q.radius * 0.55;
+        q.g.position.set(q.x, q.y, q.z);
+        q.g.rotation.y = Math.atan2(Math.cos(a), -Math.sin(a) * 0.55);
+        animatePersonWalk(q.g, q.phase * 2, 0.35);
+      } else if (q.motion === "swim") {
+        q.x = q.homeX + Math.sin(q.phase * 0.4) * q.radius;
+        q.z = q.homeZ + Math.cos(q.phase * 0.33) * q.radius * 0.7;
+        q.g.position.set(q.x, q.y + Math.sin(gameplayTime * 2 + q.phase) * 0.07, q.z);
+        q.g.rotation.y = Math.atan2(Math.cos(q.phase * 0.4), -Math.sin(q.phase * 0.33));
+        animatePersonWalk(q.g, q.phase * 1.6, 0.5);
+      } else if (q.motion === "sit") {
+        animatePersonWalk(q.g, q.phase, 0);
+        for (const n of ["legL", "legR"]) { const o = limbOf(q.g, n); if (o) o.rotation.x = -1.45; }
+        for (const n of ["kneeL", "kneeR"]) { const o = limbOf(q.g, n); if (o) o.rotation.x = 1.5; }
+      } else {
+        animatePersonWalk(q.g, q.phase, q.motion === "audience" ? 0.12 : 0.06);
+      }
+    }
   };
 
   // -- small stakes ------------------------------------------------------------
@@ -29474,6 +30959,21 @@ export function createGame(
       `Facade ${r.facade.summary}${r.facade.cycle ? ` · FISP cycle ${r.facade.cycle} filing` : " · FISP filing"}`);
     if (r.energy) lines.push(
       `Energy grade ${r.energy.grade} · ENERGY STAR ${r.energy.score} · LL84 ${r.energy.year}`);
+    if (r.footprint) lines.push([
+      r.footprint.bin ? `BIN ${r.footprint.bin}` : null,
+      r.footprint.roofHeightFt ? `roof ${Math.round(r.footprint.roofHeightFt)} ft` : null,
+      r.footprint.constructionYear ? `footprint year ${r.footprint.constructionYear}` : null,
+    ].filter(Boolean).join(" · "));
+    if (r.elevators && (r.elevators.active || r.elevators.escalators || r.elevators.lifts)) lines.push([
+      r.elevators.active ? `${r.elevators.active} active elevator${r.elevators.active === 1 ? "" : "s"}` : null,
+      r.elevators.escalators ? `${r.elevators.escalators} escalator${r.elevators.escalators === 1 ? "" : "s"}` : null,
+      r.elevators.lifts ? `${r.elevators.lifts} lift${r.elevators.lifts === 1 ? "" : "s"}` : null,
+      r.elevators.latestInspection ? `inspected ${r.elevators.latestInspection}` : null,
+    ].filter(Boolean).join(" · "));
+    if (r.boilers?.filed) lines.push(
+      `${r.boilers.filed} filed boiler${r.boilers.filed === 1 ? "" : "s"}${r.boilers.pressureType ? ` · ${r.boilers.pressureType.toLowerCase()}` : ""}${r.boilers.latestInspection ? ` · inspected ${r.boilers.latestInspection}` : ""}`);
+    if (r.coolingTowers && (r.coolingTowers.registeredSystems || r.coolingTowers.planimetric)) lines.push(
+      `Cooling towers on the roof · ${r.coolingTowers.registeredSystems} registered system${r.coolingTowers.registeredSystems === 1 ? "" : "s"}${r.coolingTowers.activeEquipment ? ` · ${r.coolingTowers.activeEquipment} active equipment` : ""}`);
     if (r.shed || r.scaffold) lines.push(
       `${r.shed ? "Sidewalk shed" : "Scaffold"} permitted and standing (DOB NOW filing)`);
     if (r.landmarkSite) lines.push(
@@ -29569,7 +31069,8 @@ export function createGame(
       exitX: found.x + found.nx * 2.6, exitZ: found.z + found.nz * 2.6,
       record, photo, thin, osm, era, typology, floors, units,
       perFloor: Math.max(1, Math.min(10, units ? Math.round(units / Math.max(1, floors)) : era === "brownstone" || era === "house" ? 1 : 4)),
-      elevator: era === "prewar-elevator" || era === "new" || floors >= 7 || (record?.buildingClass ?? "").startsWith("D"),
+      elevator: (record?.elevators?.active ?? 0) > 0 ||
+        era === "prewar-elevator" || era === "new" || floors >= 7 || (record?.buildingClass ?? "").startsWith("D"),
       // Residential area over the lot's own homes: honest arithmetic
       // even on a complex lot, where both totals describe the complex.
       unitSqFt: record?.residentialAreaSqFt && (record.unitsResidential ?? 0) > 0
@@ -29749,7 +31250,7 @@ export function createGame(
     const obstacles: InteriorState["obstacles"] = [];
     // The record, on the wall where a directory would be.
     const plaque = textSign([home.name === home.address ? home.address : `${home.name} · ${home.address}`,
-      ...homeRecordLines(home).slice(0, 4),
+      ...homeRecordLines(home).slice(0, 6),
       home.record?.found ? `Public record · ${home.record.sources.join(" · ")}` : "OpenStreetMap footprint · no lot answered"],
       Math.min(7.5, w - 1.6), 2.6, "#171c24", "#e8e2d2");
     plaque.position.set(-w / 2 + 0.36, 2.15, 0.5); plaque.rotation.y = Math.PI / 2; g.add(plaque);
@@ -29777,7 +31278,9 @@ export function createGame(
     }
     // Elevator bank or the stair, at the back where it belongs.
     if (home.elevator) {
-      const cabs = home.floors > 18 ? 3 : home.floors > 8 ? 2 : 1;
+      const recorded = home.record?.elevators?.active ?? 0;
+      const cabs = recorded > 0 ? Math.min(4, recorded)
+        : home.floors > 18 ? 3 : home.floors > 8 ? 2 : 1;
       for (let i = 0; i < cabs; i++) {
         const x = (i - (cabs - 1) / 2) * 2.6;
         tBox(g, x, 1.35, -d / 2 + 0.28, 1.7, 2.7, 0.18, st.trim);
@@ -30766,6 +32269,26 @@ export function createGame(
       if (held?.edible && progress.heldItem !== "frozen-bagel" && progress.heldItem !== "remedy")
         actions.push({ id: `neighbor:${neighbor.n.id}:food`, label: `Offer the ${held.label}` });
     }
+    const workSite = workSites.map((s) => ({ s, d: Math.hypot(s.x - pos.x, s.z - pos.z) }))
+      .filter((x) => x.d < 7 && x.s.closingT <= 0).sort((a, b) => a.d - b.d)[0];
+    if (workSite) {
+      const queueNow = workSite.s.people.filter((f) => f.kind === "queue" && f.downT <= 0).length;
+      if (!title) {
+        title = workSite.s.name;
+        detail = `${workSite.s.plan.staffRole} on the ${shiftPhaseAt(sceneHour).label}` +
+          `${queueNow ? ` · ${queueNow} ${workSite.s.plan.queueLabel}` : ""}` +
+          `${workSite.s.people.some((f) => f.kind === "courier") ? " · courier waiting" : ""}` +
+          `${workSite.s.detail ? ` · ${workSite.s.detail}` : ""}`;
+      }
+      actions.push({ id: `worklife:${workSite.s.id}`, label: `Ask the ${workSite.s.plan.staffRole} about the shift` });
+    }
+    const segment5Site = segment5Sites
+      .map((site) => ({ site, d: Math.hypot(site.x - pos.x, site.z - pos.z) }))
+      .filter((x) => x.d < 16).sort((a, b) => a.d - b.d)[0];
+    if (segment5Site && !title) {
+      title = segment5Site.site.name;
+      detail = segment5Site.site.detail;
+    }
     if (seatState?.kind === "bench") {
       title = "Bench"; detail = "Sitting · move or stand up whenever";
       actions.unshift({ id: "stand-seat", label: "Stand up" });
@@ -30845,6 +32368,47 @@ export function createGame(
       if (openHydrant && Math.hypot(openHydrant.x - pos.x, openHydrant.z - pos.z) < 5) {
         if (!title) { title = "Open hydrant"; detail = "Summer, the block's air conditioning"; }
         actions.push({ id: "hydrant-run", label: "Run through it" });
+      }
+      // Segment 3 props name themselves up close: the artwork and
+      // monument the city records, the fountain you can drink
+      // from, the shelter with its real routes.
+      {
+        const nearFeed = liveCity?.nearby;
+        const fountain = (nearFeed?.drinkingFountains?.nearest ?? [])
+          .map((q) => ({ q, dist: Math.hypot(q.x - pos.x, q.z - pos.z) }))
+          .filter((w) => w.dist < 4.5).sort((a, b) => a.dist - b.dist)[0];
+        if (fountain) {
+          if (!title || fountain.dist < 2.8) {
+            title = "Drinking fountain";
+            detail = `Parks inventory${fountain.q.park ? ` · ${fountain.q.park}` : ""}${fountain.q.position ? ` · ${fountain.q.position}` : ""}`;
+          }
+          actions.push({ id: "fountain-drink", label: "Drink · free, cold, city water" });
+        }
+        const artwork = (nearFeed?.publicArt?.nearest ?? [])
+          .map((q) => ({ q, dist: Math.hypot(q.x - pos.x, q.z - pos.z) }))
+          .filter((w) => w.dist < 7).sort((a, b) => a.dist - b.dist)[0];
+        if (artwork && (!title || artwork.dist < 3.4)) {
+          title = `“${artwork.q.title}”`;
+          detail = [artwork.q.type, artwork.q.year ? String(artwork.q.year) : null,
+            artwork.q.place, "public art, city inventory"].filter(Boolean).join(" · ");
+        }
+        const monument = (nearFeed?.monuments?.nearest ?? [])
+          .map((q) => ({ q, dist: Math.hypot(q.x - pos.x, q.z - pos.z) }))
+          .filter((w) => w.dist < 8).sort((a, b) => a.dist - b.dist)[0];
+        if (monument && (!title || monument.dist < 3.8)) {
+          title = monument.q.name;
+          detail = [monument.q.park, monument.q.year ? `dedicated ${monument.q.year}` : null,
+            monument.q.materials, "Parks monument"].filter(Boolean).join(" · ");
+        }
+        const shelter = (nearFeed?.busShelters?.nearest ?? [])
+          .map((q) => ({ q, dist: Math.hypot(q.x - pos.x, q.z - pos.z) }))
+          .filter((w) => w.dist < 6).sort((a, b) => a.dist - b.dist)[0];
+        if (shelter && (!title || shelter.dist < 3.2)) {
+          title = [shelter.q.street, shelter.q.cross].filter(Boolean).join(" & ") || "Bus stop shelter";
+          detail = [shelter.q.routes ? `routes ${shelter.q.routes}` : "bus stop shelter",
+            shelter.q.bench ? "bench" : null, shelter.q.leaningBar ? "leaning bar" : null,
+            shelter.q.corner ? `${shelter.q.corner} corner` : null].filter(Boolean).join(" · ");
+        }
       }
       const cat = bodegaCats.map((c) => ({ c, dist: Math.hypot(c.x - pos.x, c.z - pos.z) }))
         .filter((q) => q.dist < 4.2 && q.c.fleeT <= 0).sort((a, b) => a.dist - b.dist)[0];
@@ -31731,6 +33295,14 @@ export function createGame(
       say(`Bagged and binned, somebody else's dog and all. +60 points · goodwill ${progress.stats.goodwill}. The block is briefly a better place.`, 5);
       emitProgress(); return true;
     }
+    if (id === "fountain-drink") {
+      progress.health = Math.min(100, progress.health + 4);
+      swimEnergy = Math.min(100, swimEnergy + 12);
+      addScore(25, "fountainDrinks");
+      audio.splash();
+      say(`Cold city water, straight from the Parks fountain. Health ${Math.round(progress.health)}, energy back.`, 4);
+      emitProgress(); return true;
+    }
     if (id === "shoe-shine" || id === "stoop-buy" || id === "hydrant-run") {
       if (id === "hydrant-run") {
         setCleanliness(100);
@@ -31902,6 +33474,24 @@ export function createGame(
         progress.cash -= amount; audio.cash();
         thank(`-$${amount}. “Thank you. Take care out there.” · $${progress.cash} left.`, amount === 20 ? 95 : 38, amount === 20 ? 14 : 6);
       }
+      return true;
+    }
+    if (id.startsWith("worklife:")) {
+      const site = workSites.find((s) => s.id === id.slice(9));
+      if (!site || Math.hypot(site.x - pos.x, site.z - pos.z) > 9) return true;
+      const staff = site.people.find((f) => f.kind === "staff" && f.downT <= 0);
+      if (staff) startPersonReaction(staff.g, "thanks");
+      const phase = shiftPhaseAt(sceneHour);
+      const family = site.plan.municipalFamily
+        ? payrollFamilies.find((f) => f.family === site.plan.municipalFamily) : undefined;
+      const queueNow = site.people.filter((f) => f.kind === "queue" && f.downT <= 0).length;
+      say(family
+        ? `“${phase.label[0]?.toUpperCase()}${phase.label.slice(1)} at ${site.name}. City payroll counts ${family.people.toLocaleString()} ${family.label}s — average base in the ${family.band}, ${shiftLabel(family)}. We're fictional; the proportions are real.”${queueNow ? ` ${queueNow} ${site.plan.queueLabel}.` : ""}`
+        : `“${phase.label[0]?.toUpperCase()}${phase.label.slice(1)} at ${site.name} — ${site.plan.staffRole} on the door${queueNow ? `, ${queueNow} ${site.plan.queueLabel}` : ""}. Next shift change walks in around ${phase.nextAt % 12 === 0 ? 12 : phase.nextAt % 12} ${phase.nextAt >= 12 ? "PM" : "AM"}.”`,
+        6);
+      rememberMe(`place:${site.id}`, site.name, "shopkeeper", 1, "Asked about the shift", true);
+      addScore(15, "shifts");
+      emitProgress();
       return true;
     }
     if (id.startsWith("work-vendor:")) {
@@ -32230,10 +33820,35 @@ export function createGame(
         if ((q.bumpT ?? 0) <= 0 && speedNow > 0.5) { q.bumpT = 1.6; startPersonReaction(q.g, "flinch", 0.5); }
       }
     }
+    // Staff and queues are solid, and a shoulder through the line
+    // is noticed, not absorbed — same as the cart queue.
+    if (atGrade && !driving && pos.y < 1.1) for (const site of workSites) {
+      if (Math.hypot(site.x - pos.x, site.z - pos.z) > 12) continue;
+      for (const figure of site.people) {
+        if (figure.downT > 0) continue;
+        const w = workFigureWorld(site, figure);
+        if (figure.bumpT <= 0 && speedNow > 0.5 && Math.hypot(w.x - pos.x, w.z - pos.z) < 0.78) {
+          figure.bumpT = 1.6; startPersonReaction(figure.g, "flinch", speedNow > 3.2 ? 0.8 : 0.5);
+        }
+        pushCircle(w.x, w.z, 0.34);
+      }
+    }
     refreshDockSolids();
     if (atGrade) for (const d of dockSolids) if (Math.hypot(d.x - pos.x, d.z - pos.z) < 14) pushRect(d.x, d.z, d.rot, d.hw, d.hd);
     // LinkNYC kiosks, market tables and sign posts: drawn solid, solid.
     if (atGrade) for (const d of liveSolids) if (Math.hypot(d.x - pos.x, d.z - pos.z) < 8) pushRect(d.x, d.z, d.rot, d.hw, d.hd);
+    // Segment 5 furniture and people: drawn solid, solid, with
+    // the real top a jump clears.
+    for (const d of segment5Solids) {
+      if (Math.abs(d.y - groundY) > 3.5 || pos.y >= d.top - 0.12 ||
+          Math.hypot(d.x - pos.x, d.z - pos.z) > d.hw + d.hd + 3) continue;
+      pushRect(d.x, d.z, d.rot, d.hw, d.hd);
+    }
+    if (atGrade && !driving && pos.y < 1.1) for (const q of [...segment5People, ...segment5Audience]) {
+      if (q.downT > 0 || q.motion === "swim" || Math.abs(q.y - groundY) >= 3 ||
+          Math.hypot(q.x - pos.x, q.z - pos.z) >= 3) continue;
+      pushCircle(q.x, q.z, 0.34);
+    }
     // Produce-crate pairs, with their real top: a jump clears
     // the fruit, walking goes around.
     if (atGrade) for (const d of neighborhoodSolids) {
@@ -32744,6 +34359,8 @@ export function createGame(
     if (!seasonGroup || seasonBuilt !== seasonKey() || Math.hypot(pos.x - seasonCenter.x, pos.z - seasonCenter.z) > 95) rebuildSeason();
     if (!neighborGroup || Math.hypot(pos.x - neighborCenter.x, pos.z - neighborCenter.z) > (phone ? 122 : 85)) rebuildNeighbors();
     updateNeighbors(dt);
+    if (!worklifeGroup || Math.hypot(pos.x - worklifeCenter.x, pos.z - worklifeCenter.z) > (phone ? 112 : 78)) rebuildWorklife();
+    updateWorklife(dt);
     refreshDockSolids();
     rebuildNeighborhood();
     updateFair();
@@ -32786,7 +34403,8 @@ export function createGame(
     updatePassport(dt);
     updateCityMemory(dt);
     greetInterior();
-    if (!enclosed) { updateStadiumBoards(); rebuildEvents(); }
+    if (!enclosed) { updateStadiumBoards(); rebuildEvents(); rebuildSegment5(); }
+    updateSegment5(dt);
     updateShutters(); updatePhoneReactions(dt);
     updatePlaceSound(dt);
     // Phase B ground weather: streets soak, dry, settle snow and
@@ -32806,7 +34424,7 @@ export function createGame(
         groundWeather = next;
         groundWeatherUniforms.uGroundWet.value = next.wet;
         groundWeatherUniforms.uGroundSnow.value = next.snow;
-        const env = streetEnvIntensity(next.wet) *
+        const env = streetEnvIntensity(next.wet, phaseEGlow) *
           detailSurfacePlan(desktopDetailVisible).streetEnvScale;
         shared.sidewalk.envMapIntensity = env;
         shared.asphalt.envMapIntensity = env;
@@ -36131,7 +37749,7 @@ export function createGame(
   };
   const rebuildStreetLife=()=>{
     while(streetLifeGroup.children.length) { const c=streetLifeGroup.children[0] as THREE.Group; streetLifeGroup.remove(c); disposeGroup(c); }
-    animals=[];streetPerformers=[];streetLifeSolids=[];
+    animals=[];streetPerformers=[];streetLifeSolids=[];segment5Audience=[];
     const day=sceneHour>6&&sceneHour<20.5;
     const tilesHere=tilesNear(pos.x,pos.z,300);
     const trees=tilesHere.flatMap(t=>t.knockables.filter(q=>q.kind==="tree"&&q.state==="up")).filter(q=>Math.hypot(q.x-pos.x,q.z-pos.z)<240);
@@ -36267,6 +37885,35 @@ export function createGame(
       for(let k=0;k<6;k++) tBox(props,-.28+k*.11,.17,1.0+(k%2)*.1,.14,.012,.065,k%3?0x7a9a6a:0xc7ccd3);
       streetSolid(a.x,a.z,g.rotation.y,y,0,1.05,.43,.23,.14); // low, but not a hologram
       streetLifeGroup.add(g);streetPerformers.push({g,x:a.x,z:a.z,homeX:a.x,homeZ:a.z,label:labels[i%4] as string,seed:i*71+Math.round(a.x),health:100,downT:0,hostileT:0,fleeT:0,phase:i*1.7,hitT:0});
+      // A semicircle audience by the hour (segment5Life.ts
+      // performerAudience): lunch and weekend crowds, a couple of
+      // listeners on a weekday morning. They face the music, sway,
+      // and are people like everyone else here.
+      {
+        const moment = sceneMoment();
+        const audience = performerAudience(sceneHour, moment.weekday >= 5);
+        const facing = g.rotation.y;
+        for (let k = 0; k < audience; k++) {
+          const spread = (k - (audience - 1) / 2) * 0.42;
+          const dist = 3.1 + (k % 2) * 0.7;
+          const ax = a.x + Math.sin(facing + spread) * dist;
+          const az = a.z + Math.cos(facing + spread) * dist;
+          if (buildingAt(ax, az) || !isDry(ax, az)) continue;
+          const ay = validSurface(ax, az, 0)?.y ?? y;
+          const listener = simplePerson(
+            passengerColors[(k * 3 + i) % passengerColors.length] ?? 0x39424a,
+            [0xe8c39a, 0xc99a78, 0x8a5c40, 0x5f3d2c][k % 4],
+            { hairStyle: k % 6, backpack: k % 3 === 0 });
+          listener.position.set(ax, ay, az);
+          listener.rotation.y = Math.atan2(a.x - ax, a.z - az);
+          streetLifeGroup.add(listener);
+          segment5Audience.push({
+            g: listener, x: ax, z: az, y: ay, health: 90, downT: 0, fleeT: 0,
+            dx: 0, dz: 1, phase: k * 1.3 + i, hitT: 0, motion: "audience",
+            homeX: ax, homeZ: az, radius: 0, label: "Listener",
+          });
+        }
+      }
     });
     buildRealNy(tilesHere, plazaPts);
   };
@@ -36382,6 +38029,367 @@ export function createGame(
       for (const x of [-2.8, 2.8]) tBox(g, x, 1.75, 2.2, 0.1, 3.5, 0.1, 0x39424a);
       for (let i = 0; i < 6; i++) liveSolids.push({ x: m.x - 12.5 + i * 5, z: m.z, rot: 0, hw: 1.9, hd: 0.8 });
       livePropGroup.add(g);
+    }
+    // Segment 3: the city's own street furniture standing at its
+    // recorded points — public art, Parks monuments, drinking
+    // fountains, bus shelters (joined to Bus Stop Assets), FDNY
+    // hydrants, planimetric cooling towers on roofs and DOT bike
+    // lanes painted on the asphalt. One instanced draw per prop
+    // kind, one merged draw each for towers and lane paint, caps
+    // by device (segment3Props.ts). Tile props already standing
+    // (mapped hydrants/shelters/statues) win their spot; the real
+    // point beside them is not doubled.
+    {
+      const caps = segment3Caps(phone || lowPower);
+      const existingByKind = (kinds: string[]) =>
+        [...tiles.values()].flatMap((t) => [
+          ...t.knockables.filter((q) => kinds.includes(q.kind) && q.state === "up")
+            .map((q) => ({ x: q.x, z: q.z })),
+          ...t.places.filter((q) => kinds.includes(q.place.kind)).map((q) => ({ x: q.x, z: q.z })),
+        ]);
+      const standInstanced = (
+        points: { x: number; z: number; rot: number; scale?: number }[],
+        geo: THREE.BufferGeometry,
+        solid: { hw: number; hd: number } | null,
+      ) => {
+        if (!points.length) return;
+        const mesh = new THREE.InstancedMesh(geo, shared.solid, points.length);
+        mesh.castShadow = true; mesh.receiveShadow = true;
+        const m4 = new THREE.Matrix4();
+        points.forEach((q, i) => {
+          const y = validSurface(q.x, q.z, 0)?.y ?? 0;
+          m4.compose(new THREE.Vector3(q.x, y, q.z),
+            new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), q.rot),
+            new THREE.Vector3(q.scale ?? 1, q.scale ?? 1, q.scale ?? 1));
+          mesh.setMatrixAt(i, m4);
+          if (solid) liveSolids.push({ x: q.x, z: q.z, rot: q.rot, hw: solid.hw, hd: solid.hd });
+        });
+        mesh.instanceMatrix.needsUpdate = true;
+        livePropGroup.add(mesh);
+      };
+      const clearOfBuildings = <T extends { x: number; z: number }>(points: T[]) =>
+        points.filter((q) => !buildingAt(q.x, q.z));
+      standInstanced(
+        clearOfBuildings(selectSegment3Points(near.publicArt?.nearest ?? [], pos,
+          caps.publicArt, caps.radiusM, existingByKind(["artwork", "memorial", "monument"]), 6, 14))
+          .map((q) => ({ ...q, rot: segment3Facing(q.x, q.z, 3) })),
+        propGeos.publicArt.solid, { hw: 0.9, hd: 0.9 });
+      standInstanced(
+        clearOfBuildings(selectSegment3Points(near.monuments?.nearest ?? [], pos,
+          caps.monuments, caps.radiusM, existingByKind(["artwork", "memorial", "monument"]), 8, 16))
+          .map((q) => ({ ...q, rot: segment3Facing(q.x, q.z, 7) })),
+        propGeos.monument.solid, { hw: 1.3, hd: 1.3 });
+      standInstanced(
+        clearOfBuildings(selectSegment3Points(near.drinkingFountains?.nearest ?? [], pos,
+          caps.drinkingFountains, caps.radiusM, existingByKind(["drinking_water", "fountain"]), 5, 10))
+          .map((q) => ({ ...q, rot: segment3Facing(q.x, q.z, 11) })),
+        propGeos.drinkingFountain.solid, { hw: 0.48, hd: 0.48 });
+      standInstanced(
+        clearOfBuildings(selectSegment3Points(near.hydrants?.nearest ?? [], pos,
+          caps.hydrants, caps.radiusM, existingByKind(["hydrant"]), 9, 18))
+          .map((q) => ({ ...q, rot: segment3Facing(q.x, q.z, 13) })),
+        propGeos.hydrant.solid, { hw: 0.3, hd: 0.3 });
+      // Shelters align to their street; the glow part carries the
+      // ad panel and route sign the tile shelters already wear.
+      const shelters = clearOfBuildings(selectSegment3Points(
+        (near.busShelters?.nearest ?? []).filter((q) => q.shelterInService !== false),
+        pos, caps.busShelters, caps.radiusM, existingByKind(["bus_stop"]), 20, 20))
+        .map((q) => {
+          const road = nearestRoadGlobal(q.x, q.z);
+          const seg = road.seg;
+          const rot = seg ? Math.atan2(seg.bx - seg.ax, seg.bz - seg.az)
+            : segment3Facing(q.x, q.z, 17);
+          return { ...q, rot };
+        });
+      if (shelters.length) {
+        for (const [geo, mat] of [
+          [propGeos.busStop.solid, shared.solid],
+          [propGeos.busStop.glow, shared.glow],
+        ] as [THREE.BufferGeometry, THREE.Material][]) {
+          const mesh = new THREE.InstancedMesh(geo, mat, shelters.length);
+          mesh.castShadow = mat === shared.solid; mesh.receiveShadow = true;
+          const m4 = new THREE.Matrix4();
+          shelters.forEach((q, i) => {
+            const y = validSurface(q.x, q.z, 0)?.y ?? 0;
+            m4.compose(new THREE.Vector3(q.x, y, q.z),
+              new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), q.rot),
+              new THREE.Vector3(1, 1, 1));
+            mesh.setMatrixAt(i, m4);
+          });
+          mesh.instanceMatrix.needsUpdate = true;
+          livePropGroup.add(mesh);
+        }
+        for (const q of shelters) {
+          liveSolids.push({ x: q.x, z: q.z, rot: q.rot, hw: 0.95, hd: 2.5 });
+          // Bench / leaning bar the asset record adds to the stop.
+          if (q.bench || q.leaningBar) {
+            const g = new THREE.Group();
+            const y = validSurface(q.x, q.z, 0)?.y ?? 0;
+            g.position.set(q.x, y, q.z); g.rotation.y = q.rot;
+            if (q.bench) {
+              tBox(g, 1.35, 0.48, 0, 0.45, 0.09, 2.4, 0x3d4149);
+              for (const bz of [-1, 1]) tBox(g, 1.35, 0.22, bz, 0.4, 0.44, 0.08, 0x24262b);
+            }
+            if (q.leaningBar) {
+              tBox(g, 1.35, 0.82, 0, 0.09, 0.09, 2.4, 0x8f959e);
+              for (const bz of [-1.1, 1.1]) tBox(g, 1.35, 0.41, bz, 0.07, 0.82, 0.07, 0x555a61);
+            }
+            livePropGroup.add(g);
+          }
+        }
+      }
+      // Cooling towers on the roofs the planimetric capture drew
+      // them on, sized by the captured polygon. No mapped building
+      // under the centroid, no tower in the air.
+      {
+        const batch = new GeoBatch();
+        const towers = selectSegment3Points(near.coolingTowers?.nearest ?? [], pos,
+          caps.coolingTowers, caps.radiusM + 180, [], 3, 0);
+        for (const q of towers) {
+          const roof = buildingAt(q.x, q.z);
+          if (!roof || roof.height < 7) continue;
+          const w = Math.min(7, Math.max(2, q.widthM));
+          const d = Math.min(7, Math.max(2, q.depthM));
+          const rot = segment3Facing(q.x, q.z, 19) > Math.PI ? Math.PI / 2 : 0;
+          batch.box(q.x, roof.height + 1.05, q.z, w, 2.1, d, C(0x9aa0a8), rot);
+          batch.box(q.x, roof.height + 2.2, q.z, w * 0.92, 0.22, d * 0.92, C(0x6e757e), rot);
+          batch.cyl(q.x, roof.height + 2.45, q.z, Math.min(w, d) * 0.3, 0.35, C(0x3d4149), 12);
+          for (const f of [-0.28, 0, 0.28]) {
+            batch.box(q.x, roof.height + 1.05 + f * 2, q.z + d / 2 + 0.03,
+              w * 0.86, 0.12, 0.06, C(0x555a61), rot);
+          }
+        }
+        if (!batch.empty) livePropGroup.add(batch.build(shared.solid, true, true));
+      }
+      // DOT bike lanes as worn street paint, not a green carpet:
+      // only Class I/II facilities paint at all (III is a signed
+      // shared route, L a link). The 1.55–1.9 m solid band still
+      // read as a wide pale strip down 7th Avenue (2026-12-23,
+      // after the first narrowing), so the paint is now drastic:
+      // pale teal paint like the real lanes, translucent so the
+      // asphalt shows through and blends, worn pieces missing,
+      // survivors shortened, thin white edges, yellow centre
+      // dashes and a hatched buffer
+      // read, broken at crosswalks/crossing streets/driveways,
+      // sparse dim symbols. This paint is built fresh from the
+      // live nearby feed each rebuild — it is not in the cached
+      // tile payload, so no tile-version bump can stale it.
+      // One merged draw; cap spent nearest (segment3Props.ts).
+      {
+        const reach = caps.radiusM + 220;
+        const roadsNear = [...tiles.values()].flatMap((t) => t.segments)
+          .filter((s) => s.ay < 2.5 && s.by < 2.5 &&
+            Math.hypot((s.ax + s.bx) / 2 - pos.x, (s.az + s.bz) / 2 - pos.z) < reach + 160);
+        const crossingGaps: BikePaintGap[] = [...tiles.values()]
+          .flatMap((t) => t.data.props ?? [])
+          .filter((q) => q.kind === "crossing" &&
+            Math.hypot(q.x - pos.x, q.z - pos.z) < reach + 40)
+          .map((q) => ({ x: q.x, z: q.z, radiusM: 3.6 }));
+        interface Candidate {
+          piece: BikePaintPiece; half: number; ay: number; by: number;
+          dist: number; route: number; order: number;
+        }
+        const candidates: Candidate[] = [];
+        (near.bikeRoutes?.nearest ?? []).forEach((route, routeIdx) => {
+          if (!bikeLanePainted(route.facilityClass)) return;
+          const half = bikeLaneWidthM(route.facilityClass) / 2;
+          const xs = route.points.map((p) => p[0]);
+          const zs = route.points.map((p) => p[1]);
+          const gaps = [
+            ...crossingGaps.filter((g) =>
+              g.x > Math.min(...xs) - 8 && g.x < Math.max(...xs) + 8 &&
+              g.z > Math.min(...zs) - 8 && g.z < Math.max(...zs) + 8),
+            ...bikeCrossingGaps(route.points, roadsNear),
+          ];
+          bikePaintPieces(route.points, gaps).forEach((piece, order) => {
+            // Worn-out pieces paint nothing: asphalt shows.
+            if (!bikePaintSurvives(piece.wear)) return;
+            const dist = Math.hypot(piece.mx - pos.x, piece.mz - pos.z);
+            if (dist > reach || buildingAt(piece.mx, piece.mz)) return;
+            const aSurf = validSurface(piece.ax, piece.az, 0);
+            const bSurf = validSurface(piece.bx, piece.bz, 0);
+            if (!aSurf || !bSurf || Math.abs(aSurf.y - bSurf.y) > 1.2) return;
+            candidates.push({
+              piece, half, ay: aSurf.y, by: bSurf.y,
+              dist, route: routeIdx, order,
+            });
+          });
+        });
+        // Nearest first, and DOT lines that overlap the same lane
+        // (split rows, two-way records) never stack into a wider
+        // stripe than the street wears.
+        candidates.sort((a, b) => a.dist - b.dist || a.route - b.route || a.order - b.order);
+        const accepted: Candidate[] = [];
+        const acceptedCells = new Map<string, Candidate[]>();
+        for (const cand of candidates) {
+          if (accepted.length >= caps.bikeRouteSegments) break;
+          const cx = Math.floor(cand.piece.mx / 3), cz = Math.floor(cand.piece.mz / 3);
+          let doubled = false;
+          for (let gx = cx - 1; gx <= cx + 1 && !doubled; gx++) {
+            for (let gz = cz - 1; gz <= cz + 1 && !doubled; gz++) {
+              for (const other of acceptedCells.get(`${gx},${gz}`) ?? []) {
+                if (Math.hypot(other.piece.mx - cand.piece.mx,
+                      other.piece.mz - cand.piece.mz) < 2.6 &&
+                    Math.abs(other.piece.dx * cand.piece.dx +
+                      other.piece.dz * cand.piece.dz) > 0.85) {
+                  doubled = true; break;
+                }
+              }
+            }
+          }
+          if (doubled) continue;
+          accepted.push(cand);
+          const key = `${cx},${cz}`;
+          acceptedCells.set(key, [...(acceptedCells.get(key) ?? []), cand]);
+        }
+        const positions: number[] = [];
+        const colors: number[] = [];
+        const quad = (
+          corners: [number, number, number][], color: THREE.Color,
+        ) => {
+          const [p, q, r, s] = corners as [
+            [number, number, number], [number, number, number],
+            [number, number, number], [number, number, number]];
+          positions.push(...p, ...q, ...r, ...p, ...r, ...s);
+          for (let v = 0; v < 6; v++) colors.push(color.r, color.g, color.b);
+        };
+        // Real NYC protected lanes (owner's reference photos,
+        // 2026-12-23): pale teal-green paint, thin white edge
+        // lines, yellow centre dashes, a hatched buffer against
+        // the parked cars. The subtlety is in the wear and the
+        // translucency — asphalt texture through the paint,
+        // pieces missing, markings dim — not in hiding the lane.
+        const freshPaint = C(0x4a7a68);
+        const wornPaint = C(0x5d7268);
+        const edgePaint = C(0xb8bcb4);
+        const dashPaint = C(0xc7a83c);
+        const symbolPaint = C(0xd8d5c4);
+        for (const { piece, half, ay, by, order } of accepted) {
+          const nx = -piece.dz, nz = piece.dx;
+          const green = freshPaint.clone().lerp(wornPaint,
+            0.3 + piece.wear * 0.6);
+          // Survivors are remnants: narrowed by their wear and
+          // shortened at both ends, so even an unbroken run of
+          // pieces never joins into a solid strip.
+          const w = half * (1 - piece.wear * 0.35);
+          const inset = 0.3 + piece.wear * 0.7;
+          const ax = piece.ax + piece.dx * inset;
+          const az = piece.az + piece.dz * inset;
+          const bx = piece.bx - piece.dx * inset;
+          const bz = piece.bz - piece.dz * inset;
+          quad([
+            [ax - nx * w, ay + 0.015, az - nz * w],
+            [ax + nx * w, ay + 0.015, az + nz * w],
+            [bx + nx * w, by + 0.015, bz + nz * w],
+            [bx - nx * w, by + 0.015, bz - nz * w],
+          ], green);
+          // Thin white edge lines, dimmed by the same wear.
+          const edge = edgePaint.clone().lerp(wornPaint, piece.wear * 0.6);
+          for (const side of [-1, 1]) {
+            const inner = side * w, outer = side * (w + 0.07);
+            quad([
+              [ax + nx * inner, ay + 0.018, az + nz * inner],
+              [ax + nx * outer, ay + 0.018, az + nz * outer],
+              [bx + nx * outer, by + 0.018, bz + nz * outer],
+              [bx + nx * inner, by + 0.018, bz + nz * inner],
+            ], edge);
+          }
+          // Yellow centre dash every few pieces, as striped.
+          if (order % 3 === 0) {
+            const dash = dashPaint.clone().lerp(wornPaint, piece.wear * 0.5);
+            const cx0 = piece.mx - piece.dx * 0.6, cz0 = piece.mz - piece.dz * 0.6;
+            const cx1 = piece.mx + piece.dx * 0.6, cz1 = piece.mz + piece.dz * 0.6;
+            const y = (ay + by) / 2 + 0.02;
+            quad([
+              [cx0 - nx * 0.06, y, cz0 - nz * 0.06],
+              [cx0 + nx * 0.06, y, cz0 + nz * 0.06],
+              [cx1 + nx * 0.06, y, cz1 + nz * 0.06],
+              [cx1 - nx * 0.06, y, cz1 - nz * 0.06],
+            ], dash);
+          }
+          // Hatched buffer: one diagonal white tick per piece in
+          // the strip outside the traffic-side edge line.
+          {
+            const y = (ay + by) / 2 + 0.017;
+            const pt = (along: number, side: number): [number, number, number] => [
+              piece.mx + piece.dx * along + nx * side, y,
+              piece.mz + piece.dz * along + nz * side];
+            quad([
+              pt(-1.5, w + 0.12), pt(-1.38, w + 0.12),
+              pt(0.1, w + 0.62), pt(-0.02, w + 0.62),
+            ], edge);
+          }
+        }
+        // Sparse bicycle-and-arrow symbols on unbroken paint.
+        const byRoute = new Map<number, Candidate[]>();
+        for (const cand of accepted) {
+          byRoute.set(cand.route, [...(byRoute.get(cand.route) ?? []), cand]);
+        }
+        let symbols = 0;
+        for (const routePieces of byRoute.values()) {
+          if (symbols >= 44) break;
+          const ordered = [...routePieces].sort((a, b) => a.order - b.order);
+          for (const spot of bikeSymbolSpots(ordered.map((c) => c.piece))) {
+            if (symbols >= 44) break;
+            const surf = validSurface(spot.x, spot.z, 0);
+            if (!surf) continue;
+            const y = surf.y + 0.021;
+            const nx = -spot.dz, nz = spot.dx;
+            const pt = (along: number, side: number): [number, number, number] => [
+              spot.x + spot.dx * along + nx * side, y,
+              spot.z + spot.dz * along + nz * side];
+            const stroke = (
+              a: [number, number], b: [number, number], width: number,
+            ) => {
+              const dx = b[0] - a[0], dz = b[1] - a[1];
+              const len = Math.hypot(dx, dz) || 1;
+              const px = -dz / len * width / 2, pz = dx / len * width / 2;
+              quad([
+                pt(a[0] - px, a[1] - pz), pt(a[0] + px, a[1] + pz),
+                pt(b[0] + px, b[1] + pz), pt(b[0] - px, b[1] - pz),
+              ], symbolPaint);
+            };
+            // Two wheel rings, frame, seat and bars: the pictogram
+            // DOT stencils in the lane, flattened to the asphalt.
+            for (const wheel of [-0.58, 0.58]) {
+              for (let k = 0; k < 8; k++) {
+                const a0 = k / 8 * Math.PI * 2, a1 = (k + 1) / 8 * Math.PI * 2;
+                stroke(
+                  [wheel + Math.cos(a0) * 0.3, Math.sin(a0) * 0.3],
+                  [wheel + Math.cos(a1) * 0.3, Math.sin(a1) * 0.3], 0.07);
+              }
+            }
+            stroke([-0.58, 0], [-0.08, 0.34], 0.07);
+            stroke([-0.08, 0.34], [0.42, 0.3], 0.07);
+            stroke([0.42, 0.3], [0.58, 0], 0.07);
+            stroke([-0.08, 0.34], [0.02, 0], 0.07);
+            stroke([0.02, 0], [0.42, 0.3], 0.07);
+            stroke([-0.2, 0.42], [0.04, 0.42], 0.08);
+            stroke([0.34, 0.44], [0.52, 0.44], 0.08);
+            // Direction arrow ahead of the bicycle.
+            stroke([1.05, 0], [1.75, 0], 0.13);
+            stroke([1.75, 0], [1.42, 0.3], 0.13);
+            stroke([1.75, 0], [1.42, -0.3], 0.13);
+            symbols++;
+          }
+        }
+        if (positions.length) {
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+          geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+          geo.computeVertexNormals();
+          const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+            vertexColors: true, roughness: 0.95, metalness: 0,
+            // Translucent: the asphalt shows through the paint,
+            // so the lane can never read as a solid carpet.
+            transparent: true, opacity: 0.5, depthWrite: false,
+            polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+          }));
+          mesh.receiveShadow = true;
+          mesh.renderOrder = 1;
+          livePropGroup.add(mesh);
+        }
+      }
     }
     const signed = [
       ...(near.gardens?.nearest ?? []).map((q) => ({ ...q, label: "GreenThumb garden", bg: "#1d3a28" })),
@@ -37511,6 +39519,7 @@ export function createGame(
         // LinkNYC kiosks, market tables, sign posts and event signs were
         // solid to feet but ghostly to bumpers — a kiosk through the roof.
         ...liveSolids,
+        ...segment5Solids.filter((q) => Math.abs(q.y - car.y) < 3.5),
         // Produce-crate pairs: drawn always, solid to bumpers
         // as they are to feet.
         ...neighborhoodSolids,
@@ -37762,7 +39771,7 @@ export function createGame(
         prop.apply(propMatrix(prop));
       }
     }
-    for (const a of seasonAttachments) a.group.matrix.copy(propMatrix(a.prop));
+    poseSeasonWreaths();
     if (seasonCaps.length) poseSeasonCaps();
     let conesMoved = false;
     for (const c of constructionCones) {
@@ -38665,6 +40674,17 @@ export function createGame(
       else { q.fleeT = 6; startPersonReaction(q.g, "stagger", 1.15); }
       consequence(c.x, c.z, 1.3, "driving into a closed street's crowd");
       say(driverless ? "Your driverless car went through the barricades into the crowd. Everyone saw that." : "You drove through the barricades into the crowd. Everyone saw that.", 3.5);
+    }
+    for (const q of [...segment5People, ...segment5Audience]) {
+      if (q.downT > 0 || q.hitT > 0 || Math.abs(q.y - car.y) >= 3) continue;
+      const c = contact(q.x, q.z); if (!c) continue;
+      q.hitT = 1.4; q.health -= amount; q.dx = prev.vx / speed; q.dz = prev.vz / speed;
+      const clear = thrown(q.x, q.z, c); q.x = clear.x; q.z = clear.z;
+      q.g.position.set(q.x, q.y, q.z);
+      if (q.health <= 0) { q.downT = 8; startPersonReaction(q.g, "fall", 1.2, 7.65); }
+      else { q.fleeT = 6; startPersonReaction(q.g, "stagger", 1.15); }
+      consequence(c.x, c.z, 1.15, `hitting ${q.label.toLowerCase()} with a vehicle`);
+      say(`You hit ${q.label.toLowerCase()} with your ${vehicle}. The block saw it.`, 3.5);
     }
     for (const q of iceCreamTruck?.customers ?? []) {
       if (q.downT > 0 || q.hitT > 0 || Math.abs(q.y - car.y) >= 3) continue;
@@ -41391,7 +43411,7 @@ export function createGame(
     if (car.y < 4) {
       for (const v of allVendors())
         rect(v.x, v.z, v.rot, v.kind === "newsstand" ? 1.85 : 1.62, v.kind === "newsstand" ? 1.05 : 0.78);
-      for (const q of [...liveSolids, ...dockSolids]) rect(q.x, q.z, q.rot, q.hw, q.hd);
+      for (const q of [...liveSolids, ...dockSolids, ...segment5Solids]) rect(q.x, q.z, q.rot, q.hw, q.hd);
       for (const q of streetLifeSolids) if (q.vehicle) rect(q.x, q.z, q.rot, q.hw, q.hd);
     }
     const samples: DodgeSample[] = [];
@@ -44571,16 +46591,28 @@ export function createGame(
     refreshEntranceLight();
     // Pooled spill follows the same glow curve as the windows that
     // throw it; one shared opacity for every tile's decals.
-    shared.spillDecal.opacity = lampsOn ? Math.max(0.18, windowGlow) : 0;
+    shared.spillDecal.opacity = lampsOn
+      ? spillOpacityFor(windowGlow, groundWeather.wet) : 0;
+    groundWeatherUniforms.uGroundGlow.value = windowGlow;
+    // Night sheen follows the same glow curve as the windows, so
+    // dusk deepens the street reflection even on a dry evening.
+    {
+      const env = streetEnvIntensity(groundWeather.wet, windowGlow) *
+        detailSurfacePlan(desktopDetailVisible).streetEnvScale;
+      shared.sidewalk.envMapIntensity = env;
+      shared.asphalt.envMapIntensity = env;
+      shared.plaza.envMapIntensity = env * 0.85;
+    }
     for (const tile of tiles.values()) {
       for (const { id, mesh } of tile.facadeMeshes) {
         mesh.material = facadeMaterial(id, next);
         (mesh.material as THREE.MeshStandardMaterial).emissiveIntensity =
-          (facadeDef(id).wall === "glass" ? 1.02 : 0.88) * windowGlow;
+          windowEmissiveScale(facadeDef(id).wall === "glass") * windowGlow;
       }
       for (const { id, mesh } of tile.shopMeshes) {
         mesh.material = storefrontMaterial(id, next);
-        (mesh.material as THREE.MeshStandardMaterial).emissiveIntensity = 0.95 * Math.max(0.25, windowGlow);
+        (mesh.material as THREE.MeshStandardMaterial).emissiveIntensity =
+          STOREFRONT_EMISSIVE_SCALE * Math.max(0.55, windowGlow);
       }
       if (tile.lampGlow) tile.lampGlow.visible = lampsOn;
       if (tile.lampPools) tile.lampPools.visible = lampsOn;
@@ -44589,7 +46621,7 @@ export function createGame(
       for (const mat of tile.screenMats) mat.color.set(lampsOn ? 0xffffff : 0xc3c9d4);
       for (const mat of tile.photoMats) mat.color.set(lampsOn ? 0xc6cde0 : 0xffffff);
     }
-    for (const mat of brandMats.values()) mat.color.set(lampsOn ? 0xc6cde0 : 0xffffff);
+    for (const mat of brandMats.values()) mat.color.set(0xffffff);
   };
   /** Live: the real sun over the player's real coordinates, real New York
    * clock, windows and streetlights coming on as the light actually goes.
@@ -44638,12 +46670,12 @@ export function createGame(
     // current sky (scene.environment, low intensity); the hemisphere
     // gives a little back so the street does not wash out. Compact
     // tiers keep the tuned hemisphere exactly.
-    hemi.intensity = (1.27 + dayness * 0.17) * (desktopGloss ? 0.9 : 1);
+    hemi.intensity = (1.16 + dayness * 0.12) * (desktopGloss ? 0.9 : 1);
     // Shadows that model the street instead of tinting it. The hemisphere
     // floor the canyon fix earned stays untouched — a shadowed block is
     // still sky-lit and readable — but the sun now actually occludes, so
     // cornices, canopies and the far side of the avenue have form.
-    shadowIntensityBase = 0.58 + dayness * 0.14;
+    shadowIntensityBase = 0.66 + dayness * 0.18;
     sun.shadow.intensity = detailShadowIntensity(
       shadowIntensityBase, desktopDetailVisible);
     if (elevation > -2) {
@@ -44651,7 +46683,7 @@ export function createGame(
       // Azimuth from north clockwise; game x is east, z is south.
       sunDirection.set(Math.sin(azimuth) * Math.cos(el) * 420, Math.sin(el) * 420 + 30, -Math.cos(azimuth) * Math.cos(el) * 420);
       sun.color.copy(lerp(0xff7a3c, 0xfff1d8, THREE.MathUtils.clamp(elevation / 18, 0, 1)).lerp(new THREE.Color(0xffa04e),golden*0.45));
-      sun.intensity = Math.max(0.38 + THREE.MathUtils.clamp(elevation / 24, 0, 1) * 2.78, elevation < 7 ? 1.42 - Math.max(0, elevation) * 0.05 : 0);
+      sun.intensity = Math.max(0.38 + THREE.MathUtils.clamp(elevation / 24, 0, 1) * 3.2, elevation < 7 ? 1.42 - Math.max(0, elevation) * 0.05 : 0);
     } else {
       sunDirection.set(180, 300, -140); // moonlight, so night still has form
       sun.color.set(0x8fa5d8);
@@ -44660,8 +46692,8 @@ export function createGame(
     fill.intensity = 0.18 + dayness * 0.06 + (1 - dayness) * 0.24;
     groundMat.color.copy(lerp(0xa8aeb8, 0xb4b9c2, dayness));
     riverMat.color.copy(lerp(0x33455e, 0x8fb0c4, dayness));
-    shared.lampHeads.emissiveIntensity = 0.1 + glow * 2.3;
-    shared.lampPool.opacity = 0.42 + glow * 0.28;
+    shared.lampHeads.emissiveIntensity = 0.15 + glow * 3.8;
+    shared.lampPool.opacity = lampPoolOpacityFor(glow, groundWeather.wet);
     phaseEGlow = glow;
     phaseEUniforms.glow.value = glow;
     setCarLampGlow(glow, benchPhaseEOff ? 0 : 1);
@@ -44723,17 +46755,17 @@ export function createGame(
       sun.color.set(0xffb98a); sun.intensity = 1.78;
       fill.intensity = 0.27;
       groundMat.color.set(0x9aa0ab); riverMat.color.set(0x5d748c);
-      shared.lampHeads.emissiveIntensity = 2.4;
-      shared.lampPool.opacity = 0.72;
+      shared.lampHeads.emissiveIntensity = 3.9;
+      shared.lampPool.opacity = lampPoolOpacityFor(1, groundWeather.wet);
       phaseEGlow = 1;
       phaseEUniforms.glow.value = 1;
       setCarLampGlow(1, benchPhaseEOff ? 0 : 1);
     } else {
       hemi.color.set(0xd4e6f7); hemi.groundColor.set(0x8f8a7c);
-      hemi.intensity = 1.36 * (desktopGloss ? 0.9 : 1);
-      shadowIntensityBase = 0.72;
+      hemi.intensity = 1.24 * (desktopGloss ? 0.9 : 1);
+      shadowIntensityBase = 0.84;
       sun.shadow.intensity = detailShadowIntensity(0.72, desktopDetailVisible);
-      sun.color.set(0xfff1d8); sun.intensity = 3.3;
+      sun.color.set(0xfff1d8); sun.intensity = 3.65;
       fill.intensity = 0.19;
       groundMat.color.set(0xb4b9c2); riverMat.color.set(0x8fb0c4);
       shared.lampHeads.emissiveIntensity = 0.12;
@@ -44940,7 +46972,7 @@ export function createGame(
       webgpuState.active = false;
       webgpuState.status = "fallback";
       webgpuState.reason =
-        `WebGPU composite is desktop PC/Mac only — ${webgpuState.eligibilityReason}.`;
+        `WebGPU composite refused here — ${webgpuState.eligibilityReason}.`;
       return false;
     }
     if (webgpuHandle || webgpuState.status === "starting") return true;
@@ -44984,9 +47016,24 @@ export function createGame(
       });
     return true;
   };
-  // ?webgpu=1 session opt-in. On a lean device this records the
-  // refusal in the snapshot and allocates nothing.
-  if (options.webgpu) setWebGpuComposite(true);
+  // Saved / ?webgpu=1 opt-in, restored at load. On a compact
+  // device whose last session died or stamped memory pressure
+  // the auto-start is held for this one session
+  // (webgpuAutoStartHeld): the preference stays on, plain
+  // WebGL shows, and the player's own toggle tries on demand
+  // — a composite that helped kill the tab must not
+  // reload-loop every visit before the toggle can be reached.
+  if (options.webgpu) {
+    if (webgpuAutoStartHeld({ phone, diedLastSession, pressureStamped })) {
+      webgpuState.requested = true;
+      webgpuState.status = "fallback";
+      webgpuState.reason =
+        "WebGPU held this session after memory pressure — toggle it in the City Guide to try again.";
+      webgpuState.lastFallbackReason = webgpuState.reason;
+    } else {
+      setWebGpuComposite(true);
+    }
+  }
 
   /** Reused sun-projection scratch for the WebGPU grade; only
    * touched while the composite presents (desktop opt-in). */
@@ -45718,7 +47765,20 @@ export function createGame(
         : driving?.bus ? vehicleCameraDistance("bus", zoomDist)
         : driving?.vehicleType ? vehicleCameraDistance("two-wheeler", zoomDist)
         : driving ? vehicleCameraDistance("car", zoomDist) : zoomDist;
-      let wantDist = baseWantDist * (1 - duck * 0.07); // a step closer, low
+      // Segment 6 camera feel (segment6Look.ts): closer to the
+      // street on foot, a bounded FOV kick and gaze lead as
+      // speed builds. Enclosed frames, flight, climb and the
+      // down-state keep their solved distances exactly, reduced
+      // motion keeps everything, and drag direction is never
+      // touched — this frames the player's own orbit.
+      const feel = cameraFeelPlan({
+        speed: speedNow, driving: !!driving,
+        enclosed: !!(interiorState || transitState || flightState ||
+          parachuteState || freeFlyState || climbState || downState ||
+          cycloneRide || wheelRide),
+        reduced,
+      });
+      let wantDist = baseWantDist * feel.distanceScale * (1 - duck * 0.07); // a step closer, low
       if (downState) {
         // Slow push-in and orbit on the body, never a snap to a new city.
         camYaw += dt * 0.22; camPitch += (0.34 - camPitch) * Math.min(1, dt * 2);
@@ -46057,7 +48117,10 @@ export function createGame(
       // The gaze point is the target, raised only when the ground
       // floor lifted a look-up camera off its orbit: that raise is
       // the head-tilt up the building.
-      camera.lookAt(target.x + shakeX * 0.4, orbit.lookY + shakeY * 0.4, target.z);
+      camera.lookAt(
+        target.x + Math.sin(facing) * feel.lookAheadM + shakeX * 0.4,
+        orbit.lookY + shakeY * 0.4,
+        target.z + Math.cos(facing) * feel.lookAheadM);
       // First-person bike (desktop detail layer): zoomed to the
       // closest on a bicycle, the camera sits at the rider's
       // eyes over the bars — bell, display and hands on the
@@ -46117,13 +48180,24 @@ export function createGame(
           }
         }
       }
-      if (!reduced && impairmentLevel() > 0.05) {
-        const buzz = impairmentLevel();
-        camera.rotateZ(Math.sin(elapsed * 1.25) * 0.055 * buzz);
-        camera.rotateX(Math.sin(elapsed * 0.9 + 1.3) * 0.02 * buzz);
+      {
+        // One FOV solve: base by aspect, the Segment 6 speed
+        // kick eased in and out, impairment wobble on top when
+        // it applies. Eased, never snapped, so speed reads as
+        // the street opening up instead of a lens pop.
         const baseFov = camera.aspect < 0.8 ? 68 : 58;
-        const wantFov = baseFov + Math.sin(elapsed * 0.8) * 3.2 * buzz + impairment.weed * 2;
-        if (Math.abs(camera.fov - wantFov) > 0.05) { camera.fov = wantFov; camera.updateProjectionMatrix(); }
+        let wantFov = baseFov + feel.fovAdd;
+        if (!reduced && impairmentLevel() > 0.05) {
+          const buzz = impairmentLevel();
+          camera.rotateZ(Math.sin(elapsed * 1.25) * 0.055 * buzz);
+          camera.rotateX(Math.sin(elapsed * 0.9 + 1.3) * 0.02 * buzz);
+          wantFov += Math.sin(elapsed * 0.8) * 3.2 * buzz + impairment.weed * 2;
+        }
+        const easedFov = camera.fov + (wantFov - camera.fov) *
+          Math.min(1, dt * 3.2);
+        if (Math.abs(camera.fov - easedFov) > 0.02) {
+          camera.fov = easedFov; camera.updateProjectionMatrix();
+        }
       }
       if (Math.hypot(camera.position.x - pos.x, camera.position.z - pos.z) > 0.35) {
         viewYaw = Math.atan2(camera.position.x - pos.x, camera.position.z - pos.z);
@@ -46441,6 +48515,11 @@ export function createGame(
       // the bench resolution experiment jumps to the ceiling for
       // the measured A/B instead.
       if (started && earnedEligible && !earnedRevoked &&
+          // A presenting compact composite already pays a
+          // full-frame copy; earned pixels wait until it is
+          // off, so the opt-in never raises the memory bill
+          // it was budgeted under.
+          !(phone && webgpuState.active) &&
           pixelRatioCeiling - pixelRatioStart >= EARN_MIN_GAIN &&
           pixelRatio < pixelRatioCeiling - 0.001 &&
           frameEma < 17.4 && !uiHold && teleportInFlight === 0 &&
@@ -46978,6 +49057,10 @@ export function createGame(
     setMode,
     setLiveCity: (data) => {
       liveCity = data;
+      // Segment 4: payroll title proportions dress fictional
+      // municipal neighbors (aggregate only, segment4Work.ts).
+      if (data.nearby.cityAtWork?.titles?.length)
+        dressMunicipalPeds(data.nearby.cityAtWork.titles, data.nearby.cityAtWork.fiscalYear);
       // The tide is real, its scale cannot be. The city's whole ground
       // system lives in half a metre (island -0.22, land cells -0.12,
       // areas -0.04, sidewalks 0.024, asphalt 0.12), so applying NOAA
@@ -47254,6 +49337,11 @@ export function createGame(
           .filter((c) => Math.hypot(c.x - pos.x, c.z - pos.z) < 500),
         landmarkDoors: LANDMARK_INTERIORS.map((d) => ({ id: d.id, x: d.x, z: d.z, nx: d.nx, nz: d.nz, snapped: d.snapped })),
         npcLives: peds.slice(0, 8).map((ped) => ({ ...ped.identity, routine: routineDestination(ped).why })),
+        worklife: workSites.map((s) => ({ id: s.id, name: s.name, kind: s.kind, x: s.x, z: s.z,
+          staffRole: s.plan.staffRole, people: s.people.length,
+          queue: s.people.filter((f) => f.kind === "queue").length,
+          courier: s.people.some((f) => f.kind === "courier") })),
+        payroll: payrollFamilies.map((f) => ({ family: f.family, people: f.people, band: f.band })),
         tram: tramCabins.map((c) => ({ x: c.position.x, y: c.position.y, z: c.position.z })),
         buses: buses.map((b) => ({ dist: b.dist, speed: b.speed, atStop: b.atStop, nextStop: b.nextStop })),
         dry: isDry(pos.x, pos.z),

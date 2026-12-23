@@ -11,6 +11,10 @@ import {
   SURFACE_SPECS, detailMapSize, detailTextureBytes,
   normalMapData, ormMapData, type SurfaceKind,
 } from "./surfaceDetail";
+import { storefrontDepthPlan } from "./segment6Look";
+import {
+  STOREFRONT_EMISSIVE_SCALE, windowEmissiveScale,
+} from "./lookPass";
 
 export type LightMode = "dusk" | "day";
 
@@ -29,6 +33,42 @@ function shade(hex: string, f: number): string {
   const g = Math.min(255, Math.round(((n >> 8) & 255) * f));
   const b = Math.min(255, Math.round((n & 255) * f));
   return `rgb(${r},${g},${b})`;
+}
+
+/**
+ * Painted bloom: the soft halo a lit window spills onto its own
+ * wall, drawn into the emissive canvas that already exists.
+ *
+ * Why painted: the softness the owner liked at first load was
+ * transient — a compact device starts at pixel ratio 1.0 and
+ * earns sharper steps as frames prove themselves (leanGrade.ts),
+ * so the upscale blur that read as bloom sharpened away as the
+ * city settled. A halo in texture space does not care what the
+ * pixel ratio does: the glow is stable from first frame to
+ * earned ceiling, on WebGL, with no full-screen pass a phone
+ * budget refuses. It is deliberately modest — the loaded frame
+ * and the WebGPU grade's sharp richness are also liked
+ * (2026-12-23), so this keeps a breath of spill around lit
+ * glass and leaves every edge, sign and sash exactly as sharp
+ * as it was. Concentric expanded rects, not shadowBlur: the
+ * same halo at phone and desktop canvas scales.
+ */
+function paintEmissiveBloom(
+  e: CanvasRenderingContext2D, hex: string,
+  x: number, y: number, w: number, h: number,
+): void {
+  const n = parseInt(hex.slice(1), 16);
+  if (!Number.isFinite(n)) return;
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  const reach = Math.max(6, Math.min(24, Math.min(w, h) * 0.2));
+  const steps: readonly (readonly [number, number])[] = [
+    [1, 0.035], [0.72, 0.05], [0.48, 0.07], [0.28, 0.09], [0.13, 0.11],
+  ];
+  for (const [fraction, alpha] of steps) {
+    const pad = reach * fraction;
+    e.fillStyle = `rgba(${r},${g},${b},${alpha})`;
+    e.fillRect(x - pad, y - pad, w + pad * 2, h + pad * 2);
+  }
 }
 
 /** The phone budget, decided once. An iPhone reload under memory pressure
@@ -368,7 +408,7 @@ export function surfaceDetailStats(): { pairs: number; bytes: number } {
 // Windows: the detail you actually stand in front of
 // ---------------------------------------------------------------------------
 
-const LIT_WARM = ["#ffd9a0", "#ffca7a", "#fff1cf", "#ffb86b", "#ffe3b3"];
+const LIT_WARM = ["#ffd9a0", "#ffc06a", "#fff1cf", "#ffb86b", "#ffe3b3", "#ffbe78"];
 const LIT_COOL = ["#cfe6ff", "#e8f3ff", "#b9d6f2", "#dbe9f5"];
 
 /** One pane of glass: a lit interior with blinds and furniture silhouettes,
@@ -428,7 +468,10 @@ function drawGlass(
       }
     }
     if (e) {
-      e.fillStyle = shade(color, 0.92);
+      // Halo first, core over it: the spill survives the pixel
+      // ratio earning its way sharp (paintEmissiveBloom).
+      paintEmissiveBloom(e, color, x, y, w, h);
+      e.fillStyle = color;
       e.fillRect(x, y, w, h);
     }
     return;
@@ -540,20 +583,20 @@ const STYLES: Style[] = [
   // light sky-blue glass, thin dark mullions, glass spandrels, bright
   // sky reflection. FISP records the material family, not the colour,
   // so era and class carry the tint citywide — never one address.
-  { id: "glass-light", bays: 6, floors: 4, bayW: 2.4, floorH: 3.6, base: "#93b8d2", masonry: false, wall: "glass", windows: "curtain", frame: "#2c3644", glass: "#82aecb", winW: 0.96, winH: 0.9, lit: 0.46, warm: 0.32, ac: 0, mullion: 4, spandrelGlass: true, seed: 24242 },
-  { id: "glass-teal", bays: 6, floors: 4, bayW: 2.2, floorH: 3.4, base: "#4d8a90", masonry: false, wall: "glass", windows: "curtain", frame: "#1e3438", glass: "#3f7a82", winW: 0.94, winH: 0.88, lit: 0.52, warm: 0.35, ac: 0, mullion: 5, spandrelGlass: true, seed: 2202 },
+  { id: "glass-light", bays: 6, floors: 4, bayW: 2.4, floorH: 3.6, base: "#7fb2d9", masonry: false, wall: "glass", windows: "curtain", frame: "#2c3644", glass: "#82aecb", winW: 0.96, winH: 0.9, lit: 0.46, warm: 0.32, ac: 0, mullion: 4, spandrelGlass: true, seed: 24242 },
+  { id: "glass-teal", bays: 6, floors: 4, bayW: 2.2, floorH: 3.4, base: "#2e8a96", masonry: false, wall: "glass", windows: "curtain", frame: "#1e3438", glass: "#3f7a82", winW: 0.94, winH: 0.88, lit: 0.52, warm: 0.35, ac: 0, mullion: 5, spandrelGlass: true, seed: 2202 },
   { id: "glass-bronze", bays: 5, floors: 4, bayW: 2.6, floorH: 3.5, base: "#3a302a", masonry: false, wall: "glass", windows: "curtain", frame: "#1e1712", glass: "#33291f", winW: 0.92, winH: 0.82, lit: 0.44, warm: 0.7, ac: 0, mullion: 7, seed: 3303 },
-  { id: "limestone", bays: 6, floors: 4, bayW: 2.2, floorH: 3.4, base: "#c2b49c", masonry: true, wall: "stone", windows: "punched", frame: "#3d3830", glass: "#232c3e", winW: 0.46, winH: 0.62, lit: 0.46, warm: 0.65, ac: 0.12, seed: 4404 },
+  { id: "limestone", bays: 6, floors: 4, bayW: 2.2, floorH: 3.4, base: "#cda888", masonry: true, wall: "stone", windows: "punched", frame: "#3d3830", glass: "#232c3e", winW: 0.46, winH: 0.62, lit: 0.46, warm: 0.65, ac: 0.12, seed: 4404 },
   { id: "deco", bays: 7, floors: 4, bayW: 1.9, floorH: 3.3, base: "#a99a84", masonry: true, wall: "stone", windows: "punched", frame: "#2e2a24", glass: "#1f2739", winW: 0.5, winH: 0.66, lit: 0.5, warm: 0.6, ac: 0.08, piers: true, seed: 5505 },
-  { id: "brick-red", bays: 6, floors: 4, bayW: 2.1, floorH: 3.1, base: "#8a4a38", masonry: true, wall: "brick", windows: "punched", frame: "#33261e", glass: "#222a3c", winW: 0.44, winH: 0.6, lit: 0.52, warm: 0.85, ac: 0.3, seed: 6606 },
+  { id: "brick-red", bays: 6, floors: 4, bayW: 2.1, floorH: 3.1, base: "#9e4a30", masonry: true, wall: "brick", windows: "punched", frame: "#33261e", glass: "#222a3c", winW: 0.44, winH: 0.6, lit: 0.52, warm: 0.85, ac: 0.3, seed: 6606 },
   { id: "brick-brown", bays: 7, floors: 4, bayW: 1.8, floorH: 3.0, base: "#63463a", masonry: true, wall: "brick", windows: "punched", frame: "#2a1f19", glass: "#202839", winW: 0.46, winH: 0.6, lit: 0.56, warm: 0.9, ac: 0.38, seed: 7707 },
-  { id: "brick-buff", bays: 6, floors: 4, bayW: 2.3, floorH: 3.3, base: "#b08a5e", masonry: true, wall: "brick", windows: "punched", frame: "#3a2f22", glass: "#242e40", winW: 0.46, winH: 0.62, lit: 0.5, warm: 0.75, ac: 0.22, seed: 8808 },
+  { id: "brick-buff", bays: 6, floors: 4, bayW: 2.3, floorH: 3.3, base: "#c08a4e", masonry: true, wall: "brick", windows: "punched", frame: "#3a2f22", glass: "#242e40", winW: 0.46, winH: 0.62, lit: 0.5, warm: 0.75, ac: 0.22, seed: 8808 },
   { id: "concrete", bays: 6, floors: 4, bayW: 2.4, floorH: 3.5, base: "#9a978f", masonry: true, wall: "concrete", windows: "ribbon", frame: "#33322e", glass: "#222d40", winW: 0.96, winH: 0.46, lit: 0.42, warm: 0.4, ac: 0, seed: 9909 },
   { id: "panel", bays: 6, floors: 4, bayW: 2.3, floorH: 3.4, base: "#c9cbc6", masonry: true, wall: "panel", windows: "punched", frame: "#3a3d42", glass: "#263248", winW: 0.62, winH: 0.58, lit: 0.46, warm: 0.45, ac: 0.05, seed: 10101 },
   { id: "hotel", bays: 8, floors: 4, bayW: 1.7, floorH: 3.0, base: "#a08b74", masonry: true, wall: "stone", windows: "punched", frame: "#38302a", glass: "#252d3e", winW: 0.52, winH: 0.58, lit: 0.66, warm: 0.95, ac: 0.5, seed: 11111 },
   { id: "glass-silver", bays: 6, floors: 4, bayW: 2.4, floorH: 3.6, base: "#8296ad", masonry: false, wall: "glass", windows: "curtain", frame: "#2a3444", glass: "#6d84a0", winW: 0.95, winH: 0.88, lit: 0.5, warm: 0.3, ac: 0, mullion: 5, spandrelGlass: true, seed: 13131 },
   { id: "brick-ironspot", bays: 7, floors: 4, bayW: 1.9, floorH: 3.1, base: "#4c3a34", masonry: true, wall: "brick", windows: "punched", frame: "#241b17", glass: "#1f2739", winW: 0.44, winH: 0.62, lit: 0.54, warm: 0.9, ac: 0.34, seed: 14141 },
-  { id: "terracotta", bays: 6, floors: 4, bayW: 2.1, floorH: 3.4, base: "#b98d6f", masonry: true, wall: "stone", windows: "punched", frame: "#3d2f24", glass: "#232c3e", winW: 0.5, winH: 0.66, lit: 0.48, warm: 0.7, ac: 0.14, piers: true, seed: 15151 },
+  { id: "terracotta", bays: 6, floors: 4, bayW: 2.1, floorH: 3.4, base: "#c98a5e", masonry: true, wall: "stone", windows: "punched", frame: "#3d2f24", glass: "#232c3e", winW: 0.5, winH: 0.66, lit: 0.48, warm: 0.7, ac: 0.14, piers: true, seed: 15151 },
   { id: "granite", bays: 6, floors: 4, bayW: 2.5, floorH: 3.7, base: "#6d6a72", masonry: true, wall: "panel", windows: "punched", frame: "#26242c", glass: "#212b42", winW: 0.58, winH: 0.62, lit: 0.44, warm: 0.4, ac: 0, seed: 16161 },
   { id: "theatre", bays: 6, floors: 3, bayW: 2.2, floorH: 4.0, base: "#7c4a3a", masonry: true, wall: "brick", windows: "sparse", frame: "#2e211b", glass: "#202839", winW: 0.34, winH: 0.4, lit: 0.3, warm: 0.9, ac: 0.1, seed: 12121 },
   // The outer boroughs: brownstones, rowhouses, siding, brick apartment
@@ -877,7 +920,7 @@ export function applyFacadeDetailLook(on: boolean): void {
   }
   for (const [key, mat] of shopCache) {
     const mode = key.split(":")[1];
-    mat.envMapIntensity = (mode === "dusk" ? 0.4 : 0.28) * (on ? 2.25 : 1);
+    mat.envMapIntensity = (mode === "dusk" ? 0.52 : 0.28) * (on ? 2.25 : 1);
     mat.roughness = on ? 0.34 : 0.55;
   }
 }
@@ -907,14 +950,14 @@ export function facadeMaterial(id: string, mode: LightMode): THREE.MeshStandardM
     ...(s.wall === "glass"
       ? {
           envMap: cityEnvironment() ?? undefined,
-          envMapIntensity: (mode === "dusk" ? 0.65 : 0.5) *
+          envMapIntensity: (mode === "dusk" ? 1.2 : 0.9) *
             (facadeDetailLook ? 1.9 : 1),
         }
       : {}),
     vertexColors: true,
-    roughness: facadeDetailLook ? 0.84 : 1,
+    roughness: facadeDetailLook ? 0.76 : 0.88,
     metalness: s.wall === "glass" ? 0.04 : s.wall === "panel" ? 0.16 : 0,
-    aoMapIntensity: s.wall === "glass" ? 0.35 : s.wall === "brick" ? 0.62 : 0.6,
+    aoMapIntensity: s.wall === "glass" ? 0.5 : s.wall === "brick" ? 0.85 : 0.82,
     side: THREE.DoubleSide,
     shadowSide: THREE.BackSide,
     ...(emissive
@@ -923,7 +966,7 @@ export function facadeMaterial(id: string, mode: LightMode): THREE.MeshStandardM
           emissiveMap: toTexture(emissive),
           // Curtain glass throws its lit floors harder than punched
           // masonry windows; per-pane variation is painted in.
-          emissiveIntensity: s.wall === "glass" ? 1.02 : 0.88,
+          emissiveIntensity: windowEmissiveScale(s.wall === "glass"),
         }
       : {}),
   }), detail[0], detail[1], detail[2]);
@@ -1209,6 +1252,9 @@ function storefrontCanvases(s: ShopDef, mode: LightMode): [HTMLCanvasElement, HT
     g.fillStyle = grad;
     g.fillRect(gx, gy, gw, gh);
     if (e) {
+      // The ground floor spills a little onto its piers too,
+      // same painted bloom as the windows above it.
+      paintEmissiveBloom(e, s.glow, gx, gy, gw, gh);
       e.fillStyle = shade(s.glow, 0.5);
       e.fillRect(gx, gy, gw, gh);
     }
@@ -1281,6 +1327,73 @@ function storefrontCanvases(s: ShopDef, mode: LightMode): [HTMLCanvasElement, HT
         }
       }
     }
+    { // Segment 6 depth, painted in the same canvas: pendants
+      // with warm pools, staff/customer silhouettes at three
+      // depths, a menu board, an awning shadow under the fascia
+      // and a diagonal reflection streak — the ground floor
+      // reads as a lit room behind glass, not a glowing slab.
+      const depth = storefrontDepthPlan();
+      g.fillStyle = "rgba(10,8,6,0.42)";
+      g.fillRect(gx, gy, gw, 16); // awning/fascia shadow
+      for (let l = 0; l < 3; l++) {
+        const lx = gx + gw * (0.2 + l * 0.3);
+        g.strokeStyle = "rgba(24,18,12,0.85)"; g.lineWidth = 3;
+        g.beginPath(); g.moveTo(lx, gy); g.lineTo(lx, gy + 34); g.stroke();
+        g.fillStyle = "#2c2118";
+        g.beginPath();
+        g.moveTo(lx - 17, gy + 52); g.lineTo(lx + 17, gy + 52);
+        g.lineTo(lx + 7, gy + 32); g.lineTo(lx - 7, gy + 32);
+        g.closePath(); g.fill();
+        const pool = g.createRadialGradient(lx, gy + 58, 2, lx, gy + 58, 46);
+        pool.addColorStop(0, dusk ? "rgba(255,214,150,0.55)" : "rgba(255,240,210,0.28)");
+        pool.addColorStop(1, "rgba(255,214,150,0)");
+        g.fillStyle = pool;
+        g.beginPath(); g.arc(lx, gy + 58, 46, 0, Math.PI * 2); g.fill();
+        if (e) {
+          e.fillStyle = "#ffe0ae";
+          e.beginPath(); e.arc(lx, gy + 54, 6, 0, Math.PI * 2); e.fill();
+        }
+      }
+      // People: a counter figure, a seated pair, a passer-by
+      // close to the glass — dark against the warm room.
+      const figure = (fx: number, fy: number, fh: number, tone: string) => {
+        g.fillStyle = tone;
+        g.beginPath(); g.arc(fx, fy, fh * 0.11, 0, Math.PI * 2); g.fill();
+        g.beginPath();
+        g.moveTo(fx - fh * 0.16, fy + fh);
+        g.quadraticCurveTo(fx - fh * 0.2, fy + fh * 0.3, fx - fh * 0.07, fy + fh * 0.16);
+        g.lineTo(fx + fh * 0.07, fy + fh * 0.16);
+        g.quadraticCurveTo(fx + fh * 0.2, fy + fh * 0.3, fx + fh * 0.16, fy + fh);
+        g.closePath(); g.fill();
+      };
+      const sil = `rgba(26,18,12,${depth.silhouette})`;
+      figure(gx + gw * 0.3, gy + gh * 0.42, gh * 0.42, sil);
+      figure(gx + gw * 0.52, gy + gh * 0.55, gh * 0.3, "rgba(26,18,12,0.72)");
+      figure(gx + gw * 0.64, gy + gh * 0.57, gh * 0.28, "rgba(26,18,12,0.66)");
+      // Menu board with ruled lines beside the door bay.
+      g.fillStyle = "rgba(245,240,228,0.94)";
+      g.fillRect(gx + gw * 0.06, gy + gh * 0.3, gw * 0.13, gh * 0.4);
+      g.fillStyle = "rgba(60,55,48,0.85)";
+      for (let line = 0; line < 7; line++) {
+        g.fillRect(gx + gw * 0.075, gy + gh * (0.35 + line * 0.045),
+          gw * (0.1 - (line % 3) * 0.018), 3);
+      }
+      // Reflection streak: the avenue in the pane.
+      g.fillStyle = `rgba(205,228,255,${depth.glassStreak})`;
+      g.beginPath();
+      g.moveTo(gx + gw * 0.08, gy + gh);
+      g.lineTo(gx + gw * 0.42, gy);
+      g.lineTo(gx + gw * 0.6, gy);
+      g.lineTo(gx + gw * 0.26, gy + gh);
+      g.closePath(); g.fill();
+      g.fillStyle = `rgba(205,228,255,${depth.glassStreak * 0.55})`;
+      g.beginPath();
+      g.moveTo(gx + gw * 0.68, gy + gh);
+      g.lineTo(gx + gw * 0.9, gy);
+      g.lineTo(gx + gw * 0.97, gy);
+      g.lineTo(gx + gw * 0.75, gy + gh);
+      g.closePath(); g.fill();
+    }
     // Mullions and the door
     g.fillStyle = s.id === "lobby" ? "#8a713f" : "#191b1f";
     for (let m = 0; m <= 4; m++) g.fillRect(gx + (gw / 4) * m - 3, gy, 6, gh);
@@ -1318,16 +1431,17 @@ export function storefrontMaterial(id: string, mode: LightMode): THREE.MeshStand
   const mat = withSurfaceDetail(new THREE.MeshStandardMaterial({
     map: shopTex,
     envMap: cityEnvironment() ?? undefined,
-    envMapIntensity: (mode === "dusk" ? 0.4 : 0.28) *
-      (facadeDetailLook ? 2 : 1),
+    envMapIntensity: (mode === "dusk"
+      ? storefrontDepthPlan().envDusk : storefrontDepthPlan().envDay) *
+      (facadeDetailLook ? 1.7 : 1),
     vertexColors: true,
-    roughness: facadeDetailLook ? 0.38 : 0.55,
+    roughness: facadeDetailLook ? 0.26 : storefrontDepthPlan().roughness,
     metalness: 0.04,
     aoMapIntensity: 0.7,
     side: THREE.DoubleSide,
     shadowSide: THREE.BackSide,
     ...(emissive
-      ? { emissive: new THREE.Color(0xffffff), emissiveMap: toTexture(emissive), emissiveIntensity: 0.95 }
+      ? { emissive: new THREE.Color(0xffffff), emissiveMap: toTexture(emissive), emissiveIntensity: STOREFRONT_EMISSIVE_SCALE }
       : {}),
   }), "glass", 6, 2, 0.18);
   shopCache.set(key, mat);
@@ -1341,7 +1455,7 @@ export function storefrontMaterial(id: string, mode: LightMode): THREE.MeshStand
 export function asphaltTexture(): THREE.CanvasTexture {
   const [c, g] = hiCanvas(512, 512);
   const rand = rng(4242);
-  g.fillStyle = "#494d56";
+  g.fillStyle = "#353a44";
   g.fillRect(0, 0, 512, 512);
   for (let i = 0; i < 40; i++) {
     g.fillStyle = `rgba(${rand() < 0.5 ? "34,36,42" : "104,108,118"},${0.06 + rand() * 0.1})`;
@@ -1459,12 +1573,12 @@ export function asphaltTexture(): THREE.CanvasTexture {
 export function sidewalkTexture(): THREE.CanvasTexture {
   const [c, g] = hiCanvas(512, 512);
   const rand = rng(5151);
-  g.fillStyle = "#999ca1";
+  g.fillStyle = "#7e828a";
   g.fillRect(0, 0, 512, 512);
   const slab = 512 / 4;
   for (let i = 0; i < 4; i++) {
     for (let j = 0; j < 4; j++) {
-      g.fillStyle = shade("#999ca1", 0.93 + rand() * 0.13);
+      g.fillStyle = shade("#9aa0a8", 0.84 + rand() * 0.3);
       g.fillRect(i * slab + 2, j * slab + 2, slab - 4, slab - 4);
     }
   }
@@ -1491,7 +1605,7 @@ export function sidewalkTexture(): THREE.CanvasTexture {
       }
     }
   }
-  speckle(g, rand, 512, 512, 16000, 0.11, 0.9);
+  speckle(g, rand, 512, 512, 24000, 0.17, 0.9);
   g.fillStyle = "rgba(38,39,43,0.72)";
   for (let i = 0; i <= 4; i++) {
     g.fillRect(i * slab - 1.5, 0, 3, 512);
@@ -1540,12 +1654,12 @@ export function sidewalkTexture(): THREE.CanvasTexture {
 export function plazaTexture(): THREE.CanvasTexture {
   const [c, g] = hiCanvas(512, 512);
   const rand = rng(6161);
-  g.fillStyle = "#5d4a46";
+  g.fillStyle = "#45322e";
   g.fillRect(0, 0, 512, 512);
   const paver = 512 / 8;
   for (let i = 0; i < 8; i++) {
     for (let j = 0; j < 8; j++) {
-      g.fillStyle = shade((i + j) % 2 ? "#7d5f56" : "#6e544e", 0.92 + rand() * 0.16);
+      g.fillStyle = shade((i + j) % 2 ? "#96695a" : "#7d554b", 0.82 + rand() * 0.34);
       g.fillRect(i * paver + 2, j * paver + 2, paver - 4, paver - 4);
       g.fillStyle = "rgba(255,238,220,0.16)";
       g.fillRect(i * paver + 2, j * paver + 2, paver - 4, 2.5);
@@ -1555,7 +1669,7 @@ export function plazaTexture(): THREE.CanvasTexture {
       g.fillRect(i * paver + paver - 5, j * paver + 2, 3, paver - 4);
     }
   }
-  speckle(g, rand, 512, 512, 5000, 0.25, 1.8);
+  speckle(g, rand, 512, 512, 11000, 0.32, 1.8);
   return toTexture(c);
 }
 
@@ -3116,7 +3230,20 @@ export function* storefrontAtlas(
           g.fillRect(px + 4, gy + gh * 0.36 + line * gh * 0.055, w * 0.3 - 8 - rand() * 10, 2);
         }
       }
-      g.fillStyle = "rgba(210,228,255,0.12)";
+      // Segment 6: a figure close to the glass and a stronger
+      // avenue streak, in the same atlas cell.
+      if (b !== 1 && rand() < 0.75) {
+        g.fillStyle = "rgba(26,18,12,0.78)";
+        const fx = x + w * (0.3 + rand() * 0.4);
+        g.beginPath(); g.arc(fx, gy + gh * 0.52, 5, 0, Math.PI * 2); g.fill();
+        g.beginPath();
+        g.moveTo(fx - 8, gy + gh);
+        g.quadraticCurveTo(fx - 9, gy + gh * 0.62, fx - 3, gy + gh * 0.58);
+        g.lineTo(fx + 3, gy + gh * 0.58);
+        g.quadraticCurveTo(fx + 9, gy + gh * 0.62, fx + 8, gy + gh);
+        g.closePath(); g.fill();
+      }
+      g.fillStyle = "rgba(210,228,255,0.2)";
       g.beginPath();
       g.moveTo(x + w * 0.12, gy + gh);
       g.lineTo(x + w * 0.5, gy);

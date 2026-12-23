@@ -128,7 +128,7 @@ export function BenchPanel(props: {
     } catch { return null; }
   });
   const [webgpuBusy, setWebgpuBusy] = useState(false);
-  /** Desktop WebGPU composite switch + A/B rows (phaseH.ts).
+  /** WebGPU composite switch + A/B rows (phaseH.ts).
    * Rows persist beside the bookmark results so Download JSON
    * carries the off/on evidence together. */
   const [webgpuOn, setWebgpuOn] = useState<boolean | null>(null);
@@ -976,7 +976,7 @@ export function BenchPanel(props: {
           </button>
           <button
             type="button" className={buttonClass} disabled={webgpuBusy || busy != null}
-            aria-label="Toggle desktop WebGPU composite"
+            aria-label="Toggle WebGPU composite"
             onClick={() => void toggleWebGpu()}
           >
             WebGPU composite: {webgpuOn === null ? "?" : webgpuOn ? "on" : "off"}
@@ -1060,7 +1060,7 @@ export function BenchPanel(props: {
         )}
         <details className="mt-2">
           <summary aria-label="Visual plan summary" className="cursor-pointer text-[11px] font-bold text-[#ffd166]">
-            Visual plan (desktop WebGPU composite, awaiting owner gate)
+            Visual plan (WebGPU composite)
           </summary>
           <pre className="mt-1 whitespace-pre-wrap rounded-lg bg-white/6 p-2 text-[10.5px] leading-snug text-[#c3cbe6]">
             {VISUAL_PLAN_SUMMARY}

@@ -1741,12 +1741,12 @@ const PALETTE_GLSL = /* glsl */ `
   }
   float characterRoughness(float slot) {
     if (slot > 13.5) return 0.16;                 // eyes: wet gloss
-    if (slot > 4.5 && slot < 5.5) return 0.5;     // hair
-    if (slot > 3.5 && slot < 4.5) return 0.56;    // skin
+    if (slot > 4.5 && slot < 5.5) return 0.36;    // hair
+    if (slot > 3.5 && slot < 4.5) return 0.5;     // skin
     if (slot > 12.5 && slot < 13.5) return 0.42;  // lips
     if (slot > 5.5 && slot < 6.5) return 0.42;    // shoes
     if (slot > 10.5 && slot < 11.5) return 0.58;  // sole
-    return 0.9;                                   // cloth
+    return 0.84;                                  // cloth
   }
 `;
 
@@ -1764,12 +1764,19 @@ const CHARACTER_FRAGMENT_APPLY = /* glsl */ `
   {
     vec3 characterView = normalize(vViewPosition);
     float characterFresnel = pow(1.0 - abs(dot(normal, characterView)), 3.0);
+    // Segment 6: faces and hair carry a stronger warm wrap,
+    // and coats catch a cool street rim, so a person reads by
+    // silhouette, coat colour and hair across the avenue —
+    // the reference crowd read — for a few ALU, no new pass.
     if (vCharacterSlot > 3.5 && vCharacterSlot < 4.5) {
-      outgoingLight += vCharacterPalette * vec3(0.32, 0.13, 0.07)
-        * characterFresnel * 0.55;
+      outgoingLight += vCharacterPalette * vec3(0.4, 0.17, 0.09)
+        * characterFresnel * 0.8;
     } else if (vCharacterSlot > 4.5 && vCharacterSlot < 5.5) {
-      outgoingLight += (vCharacterPalette * 0.6 + vec3(0.1))
-        * characterFresnel * 0.35;
+      outgoingLight += (vCharacterPalette * 0.7 + vec3(0.14, 0.12, 0.1))
+        * characterFresnel * 0.75;
+    } else if (vCharacterSlot < 2.5) {
+      outgoingLight += (vCharacterPalette * 0.55 + vec3(0.05, 0.07, 0.11))
+        * characterFresnel * 0.42;
     }
   }
 `;
@@ -1826,7 +1833,7 @@ export function createCharacterMaterial(atlas: THREE.Texture): CharacterMaterial
         ${CHARACTER_FRAGMENT_APPLY}
         #include <opaque_fragment>`);
   };
-  material.customProgramCacheKey = () => "character-palette-v2";
+  material.customProgramCacheKey = () => "character-palette-v3";
   const api: CharacterMaterial = {
     material,
     setPalette(colors) {
@@ -2243,6 +2250,6 @@ export function createVatMaterial(
         ${CHARACTER_FRAGMENT_APPLY}
         #include <opaque_fragment>`);
   };
-  material.customProgramCacheKey = () => "character-vat-v2";
+  material.customProgramCacheKey = () => "character-vat-v3";
   return material;
 }

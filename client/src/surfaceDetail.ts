@@ -10,6 +10,8 @@
 // stay lean — one small shared map set for the whole city, no dynamic
 // lights, no full-screen pass, decals merged per tile under hard caps.
 
+import { streetSheenIntensity } from "./lookPass";
+
 export type SurfaceKind =
   | "brick" | "stone" | "concrete" | "asphalt" | "metal" | "glass";
 
@@ -48,9 +50,9 @@ export const SURFACE_SPECS: Record<SurfaceKind, SurfaceSpec> = {
   // its a little bit too [subdued]"). Relief and sheen back up
   // roughly a quarter from subdued, well short of pronounced.
   // Grass, sand and courts never wear any of this (game.ts).
-  stone:    { normalStrength: 1.45, normalScale: 0.52, roughness: 0.9, metalness: 0, aoDepth: 0.26 },
-  concrete: { normalStrength: 1.35, normalScale: 0.52, roughness: 0.92, metalness: 0, aoDepth: 0.24 },
-  asphalt:  { normalStrength: 1.6, normalScale: 0.58, roughness: 0.92, metalness: 0, aoDepth: 0.22 },
+  stone:    { normalStrength: 1.45, normalScale: 0.56, roughness: 0.9, metalness: 0, aoDepth: 0.26 },
+  concrete: { normalStrength: 1.35, normalScale: 0.56, roughness: 0.92, metalness: 0, aoDepth: 0.24 },
+  asphalt:  { normalStrength: 1.6, normalScale: 0.62, roughness: 0.92, metalness: 0, aoDepth: 0.22 },
   metal:    { normalStrength: 1.35, normalScale: 0.55, roughness: 0.5, metalness: 0.92, aoDepth: 0.3 },
   glass:    { normalStrength: 0.55, normalScale: 0.4, roughness: 0.22, metalness: 1, aoDepth: 0.05 },
 };
@@ -407,16 +409,16 @@ export interface SpillSpec {
 }
 
 const SPILL_BY_SHOP: Record<string, SpillSpec> = {
-  "theatre-base": { color: 0xffc978, alpha: 0.42, widthM: 5.2, washAlpha: 0.2 },
-  restaurant: { color: 0xffbe78, alpha: 0.36, widthM: 3.6, washAlpha: 0.16 },
-  retail: { color: 0xd8e4f2, alpha: 0.32, widthM: 3.4, washAlpha: 0.14 },
-  deli: { color: 0xe2eeda, alpha: 0.34, widthM: 3.2, washAlpha: 0.14 },
-  lobby: { color: 0xffd9a0, alpha: 0.3, widthM: 3.8, washAlpha: 0.15 },
-  "apartment-base": { color: 0xffd9a0, alpha: 0.16, widthM: 2.6, washAlpha: 0.07 },
-  stoop: { color: 0xffd9a0, alpha: 0.13, widthM: 2.2, washAlpha: 0.05 },
-  "house-base": { color: 0xffe0ae, alpha: 0.11, widthM: 2.0, washAlpha: 0.04 },
-  "industrial-base": { color: 0xb9c9d8, alpha: 0.1, widthM: 2.4, washAlpha: 0.04 },
-  plain: { color: 0xffd9a0, alpha: 0.07, widthM: 2.4, washAlpha: 0.03 },
+  "theatre-base": { color: 0xffc978, alpha: 0.72, widthM: 8.4, washAlpha: 0.34 },
+  restaurant: { color: 0xffbe78, alpha: 0.64, widthM: 6.2, washAlpha: 0.28 },
+  retail: { color: 0xd8e4f2, alpha: 0.56, widthM: 5.8, washAlpha: 0.24 },
+  deli: { color: 0xe2eeda, alpha: 0.54, widthM: 5.4, washAlpha: 0.24 },
+  lobby: { color: 0xffd9a0, alpha: 0.56, widthM: 6.4, washAlpha: 0.26 },
+  "apartment-base": { color: 0xffd9a0, alpha: 0.3, widthM: 4.6, washAlpha: 0.13 },
+  stoop: { color: 0xffd9a0, alpha: 0.24, widthM: 3.8, washAlpha: 0.1 },
+  "house-base": { color: 0xffe0ae, alpha: 0.2, widthM: 3.4, washAlpha: 0.08 },
+  "industrial-base": { color: 0xb9c9d8, alpha: 0.18, widthM: 4.0, washAlpha: 0.08 },
+  plain: { color: 0xffd9a0, alpha: 0.16, widthM: 4.2, washAlpha: 0.07 },
 };
 
 /** Spill for a storefront kind; unknown kinds get the plain pool. */
@@ -426,7 +428,7 @@ export function spillForShop(shopId: string): SpillSpec {
 
 /** Lit upper windows over a quiet base: a wide, faint warm pool. */
 export const WINDOW_SPILL: SpillSpec = {
-  color: 0xffca8a, alpha: 0.09, widthM: 5.6, washAlpha: 0,
+  color: 0xffca8a, alpha: 0.2, widthM: 8.6, washAlpha: 0,
 };
 
 /** Per-tile decal ceilings. A dense tile stops adding pools rather
@@ -498,8 +500,10 @@ export function advanceGroundWeather(
   };
 }
 
-/** Street env reflection by wetness: dry asphalt barely mirrors,
- * soaked asphalt throws the sky and the signs back. */
-export function streetEnvIntensity(wet: number): number {
-  return 0.05 + clamp01(wet) * 0.6;
+/** Street env reflection by wetness and night (lookPass.ts owns
+ * the curve; this name stays for the callers that already read
+ * it). Dry asphalt barely mirrors, a dry night street throws a
+ * little sign back, soaked asphalt at night is the mirror. */
+export function streetEnvIntensity(wet: number, night = 0): number {
+  return streetSheenIntensity(wet, night);
 }

@@ -44,7 +44,7 @@ export interface LeanGradeInput {
 }
 
 export interface LeanGrade {
-  /** Edge darkening alpha, 0..0.18. The centre stays clear. */
+  /** Edge darkening alpha, 0..0.25. The centre stays clear. */
   vignette: number;
   /** Warm wash alpha at the top of frame (golden hour, daylight). */
   warm: number;
@@ -63,15 +63,18 @@ export function leanGradeFor(input: LeanGradeInput): LeanGrade {
   const nightness = clamp(input.nightness, 0, 1);
   const wet = input.weather === "wet" || input.weather === "fog";
   const vignette = clamp(
-    0.115 + golden * 0.035 + nightness * 0.045 - (wet ? 0.015 : 0),
-    0.08, 0.18,
+    0.155 + golden * 0.05 + nightness * 0.07 - (wet ? 0.02 : 0),
+    0.1, 0.25,
   );
-  const warm = clamp(golden * 0.055 + dayness * 0.012 - (wet ? 0.02 : 0), 0, 0.065);
-  const cool = clamp(nightness * 0.04 + (wet ? 0.022 : 0), 0, 0.06);
+  // Night carries a breath of window warmth from the top of frame
+  // (segment 1 look); wet weather still cools it back to zero.
+  const warm = clamp(golden * 0.085 + dayness * 0.032 +
+    nightness * 0.052 - (wet ? 0.06 : 0), 0, 0.1);
+  const cool = clamp(nightness * 0.078 + (wet ? 0.042 : 0), 0, 0.115);
   return { vignette, warm, cool };
 }
 
-const alpha = (v: number) => clamp(v, 0, 0.18).toFixed(3);
+const alpha = (v: number) => clamp(v, 0, 0.25).toFixed(3);
 
 /** The one compositor layer: a radial vignette clear through the
  * middle of the frame, over a vertical warm-to-cool wash. No blend

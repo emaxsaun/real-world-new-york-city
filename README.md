@@ -370,3 +370,9 @@ under their respective Creative Commons licenses — full credits in
 from Quaternius Universal Base Characters (CC0). Chain storefronts are drawn locally
 from brand colours and wordmarks; trademarks belong to their owners.
 This is a non-commercial fan-made city.
+## Segments 1–6: open data, jobs, events, look/feel
+
+- NYC Open Data (data.cityofnewyork.us) swept citywide: public art, monuments, drinking fountains, bus shelters, hydrants, bike lanes, cooling towers, BIN elevators/boilers.
+- NPC municipal jobs from aggregate payroll proportions/bands (no names), venue staff/queues by hour.
+- Permit events/film, dog runs, skateparks, pools, playgrounds, Dining Out, seasonal dressing reversible.
+- Look/feel push inside/out, painted bloom, mobile WebGPU opt-in default off.

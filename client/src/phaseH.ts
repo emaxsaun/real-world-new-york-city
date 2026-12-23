@@ -1,6 +1,6 @@
 // Phase H of the second polish pass: the WebGPU spike, the pure
 // half. WebGL stays the baseline and renders the city; the only
-// WebGPU rendering is the desktop-only opt-in final composite at
+// WebGPU rendering is the opt-in final composite at
 // the bottom of this file (webgpuComposite.ts), which presents
 // the finished WebGL frame through a visible WGSL cinematic
 // grade and falls back to plain WebGL on any failure. No
@@ -40,10 +40,9 @@
  * spike. Anything else — including ?webgpu=0 — is the ordinary
  * game, exactly as benchEnabledFromUrl treats ?bench. The flag
  * also opens the bench panel (App.tsx), because the panel is
- * where the spike reports; on a desktop-class device it also
- * opts the session into the WebGPU composite below. On a phone
- * or tablet it changes nothing but the panel: the composite is
- * never allocated there (webgpuCompositeEligible). */
+ * where the spike reports; it also opts the session into the
+ * WebGPU composite below, phone and tablet included since
+ * 2026-12-23 (webgpuCompositeEligible). */
 export function webgpuSpikeEnabledFromUrl(search: string, hash: string): boolean {
   try {
     const params = new URLSearchParams(search);
@@ -306,11 +305,16 @@ export function webGpuSpikeLines(
   return lines;
 }
 
-// --- the desktop WebGPU composite (owner-approved spike slice) --------------
+// --- the WebGPU composite (owner-approved spike slice) ----------------------
 //
 // Owner decision (2026-12-22, after the Bike NYC borrow audit):
 // borrow the technique, never assets/code/art; WebGPU only on a
-// PC/Mac-class device, WebGL fallback on mobile. The smallest
+// PC/Mac-class device, WebGL fallback on mobile. Owner decision
+// (2026-12-23) extends the opt-in to mobile, still defaulted
+// off: the composite grade only, lean scene budgets untouched,
+// desktop detail layer and lens still desktop-only, and a
+// memory-pressure hold so a saved opt-in cannot reload-loop a
+// compact tab (webgpuAutoStartHeld). The smallest
 // real rendering path that honors every earlier gate is a final
 // composite, not a renderer migration:
 //
@@ -319,7 +323,7 @@ export function webGpuSpikeLines(
 //     crowd/hands/heads, interiors, Phase F ceilings, all of it
 //     byte-for-byte the v0.8 frame. The four GLSL blockers above
 //     are exactly why the scene itself does not move.
-//   - On a desktop-class device that opted in (?webgpu=1, the
+//   - On a device that opted in (?webgpu=1, the
 //     City Guide toggle, or the bench switch), each finished
 //     WebGL frame is copied into a WebGPU texture and presented
 //     through a WGSL cinematic grade on a canvas stacked over
@@ -337,10 +341,10 @@ export function webGpuSpikeLines(
 //     only an explicit toggle, bench switch or ?webgpu=1 asks
 //     for it. That is real WebGPU rendering of the real frame,
 //     measurable against WebGL at the same bookmark.
-//   - Phones, tablets, budget Android, coarse-pointer and
-//     software-GPU devices never allocate it: eligibility is
-//     decided before any dynamic import, so the composite code
-//     is not even downloaded into a lean session's execution.
+//   - Nobody allocates it unasked: eligibility and the opt-in
+//     are decided before any dynamic import, so an ordinary
+//     session — lean or desktop — never loads the composite
+//     code, and a software GPU never allocates it at all.
 //   - Any failure — no API, no adapter, software fallback
 //     adapter, device loss, copy/validation error, sustained
 //     slow frames (the governor) — hides the WebGPU canvas and
@@ -360,11 +364,13 @@ export function webGpuSpikeLines(
 /** The City Guide toggle's saved value ("on"/"off"), per
  * browser like the mouse-capture preference: no saved value
  * means off on first visit, a saved "on" restores the opt-in
- * on reload (desktop only — lean tiers still refuse and
- * allocate nothing), and only the player's own toggle writes
- * it. A fallback never erases the opt-in; the next load tries
- * again. The ?webgpu=1 flag opts one session in without
- * writing this. */
+ * on reload, and only the player's own toggle writes it. A
+ * fallback never erases the opt-in; the next load tries again
+ * — except a compact session that follows a memory-pressure
+ * death, which holds the auto-start for that one session so a
+ * composite that helped kill the tab cannot reload-loop the
+ * player (game.ts; the toggle still tries on demand). The
+ * ?webgpu=1 flag opts one session in without writing this. */
 export const WEBGPU_COMPOSITE_STORAGE_KEY = "rwnyc-webgpu-composite";
 
 export interface WebGpuCompositeDevice {
@@ -382,23 +388,44 @@ export interface WebGpuCompositeEligibility {
   reason: string;
 }
 
-/** Who may even ask for the composite: a desktop with a real GPU
- * and a fine pointer — the same tier that gets the lens
- * (polishPass.ts polishEligible), for the same reason. Every
- * lean tier resolves to WebGL before WebGPU is mentioned. */
+/** Who may even ask for the composite. Owner decision
+ * (2026-12-23): mobile may opt in too, still defaulted off.
+ * What a phone/tablet opts into is the composite grade only —
+ * the scene keeps every lean budget (tiles, textures, crowd,
+ * pixel-ratio ceiling), the desktop detail layer and lens stay
+ * desktop-only and unallocated, and the frame texture is
+ * bounded by the compact backing-store ceiling the mobile
+ * gate was passed with. A software GPU still refuses before
+ * any import: there the copy is pure cost and the adapter
+ * check would refuse it anyway. Eligibility is not
+ * availability — no adapter, a software fallback adapter or
+ * device loss still falls back to plain WebGL, opt-in intact. */
 export function webgpuCompositeEligible(
   device: WebGpuCompositeDevice,
 ): WebGpuCompositeEligibility {
-  if (device.phone) {
-    return { eligible: false, reason: "phone/tablet/budget tier stays on WebGL — WebGPU is never allocated here" };
-  }
   if (device.lowPower) {
-    return { eligible: false, reason: "software GPU stays on WebGL — a WebGPU composite would only add a copy" };
+    return { eligible: false, reason: "software GPU stays on WebGL — WebGPU is never allocated here" };
   }
-  if (device.coarse) {
-    return { eligible: false, reason: "coarse-pointer device stays on WebGL — the composite is desktop PC/Mac only" };
+  if (device.phone || device.coarse) {
+    return { eligible: true, reason: "phone/tablet may opt into the WebGPU composite grade — lean scene budgets stay, detail layer and lens stay desktop-only" };
   }
   return { eligible: true, reason: "desktop-class device: WebGPU composite may be opted into" };
+}
+
+/** Whether a saved opt-in may auto-start this session. On a
+ * compact device whose last session died or stamped memory
+ * pressure, auto-start is held for one session: if the
+ * composite's copy helped kill the tab, restoring it blindly
+ * on every load is a reload loop with no way to reach the
+ * toggle. The preference is untouched and the player's own
+ * toggle tries immediately; a clean session restores as
+ * before. Desktop auto-start is unchanged. */
+export function webgpuAutoStartHeld(input: {
+  phone: boolean;
+  diedLastSession: boolean;
+  pressureStamped: boolean;
+}): boolean {
+  return input.phone && (input.diedLastSession || input.pressureStamped);
 }
 
 /** The live atmosphere the WGSL grade answers to, as plain
@@ -573,23 +600,23 @@ export function webgpuCompositeLookFor(
         fog * 0.004,
       0.035, 0.072),
     saturation: clampLook(
-      1.18 + golden * 0.05 + nightness * 0.01 - wet * 0.04 - fog * 0.02 -
+      1.27 + golden * 0.05 + nightness * 0.02 - wet * 0.03 - fog * 0.02 -
         interior * 0.03,
-      1.12, 1.24),
+      1.18, 1.34),
     // Contrast now falls at night instead of rising: against
     // lit-window edges it was half the dusk hardness.
     contrast: clampLook(
-      1.026 - nightness * 0.014 + golden * 0.004 - fog * 0.026 -
+      1.03 - nightness * 0.018 + golden * 0.004 - fog * 0.026 -
         wet * 0.006,
-      1.01, 1.04),
+      1.01, 1.06),
     // Bloom is a night effect first: day keeps enough for
     // signs and glints (the shader keeps it off the sky),
     // dusk and night climb well past it so windows and signs
     // actually glow.
     bloom: clampLook(
-      0.26 + nightness * 0.20 + golden * 0.07 + wet * 0.05 +
+      0.3 + nightness * 0.28 + golden * 0.07 + wet * 0.07 +
         interior * 0.03 - fog * 0.01,
-      0.24, 0.56),
+      0.26, 0.68),
     // Clarity is a day effect: full against sunlit detail,
     // nearly half at night, where the same unsharp against
     // hard window edges read as sharpness, not detail.

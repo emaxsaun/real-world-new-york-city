@@ -144,7 +144,15 @@ export const INTERIOR_FEET_Y = 0.135;
 export const INTERIOR_SOLE_Y = 0.107;
 export const INTERIOR_FLOOR = {
   slab: 0.074, shell: 0.084, finish: 0.094, carpet: 0.104,
-  inlay: 0.114, runner: 0.124, mat: 0.13,
+  inlay: 0.114,
+  // The shell's own runner (segment 6) gets a rung of its own,
+  // halfway between the venue inlay under it and the shop runner
+  // over it. It used to be two boxes both topping out at exactly
+  // `runner` — outer and inner coplanar over the whole middle of
+  // every room, flickering as the camera moved (Marriott lobby,
+  // 2026-12-23) — and it ran under the entry mat besides.
+  shellRunner: 0.119,
+  runner: 0.124, mat: 0.13,
 } as const;
 /** The depth-bias ladder that goes with the height ladder.
  *
@@ -181,7 +189,8 @@ export const INTERIOR_FLOOR = {
 export function interiorFloorDepthBias(y: number): number | null {
   const rungs = [
     INTERIOR_FLOOR.slab, INTERIOR_FLOOR.shell, INTERIOR_FLOOR.finish,
-    INTERIOR_FLOOR.carpet, INTERIOR_FLOOR.inlay, INTERIOR_FLOOR.runner,
+    INTERIOR_FLOOR.carpet, INTERIOR_FLOOR.inlay,
+    INTERIOR_FLOOR.shellRunner, INTERIOR_FLOOR.runner,
     INTERIOR_FLOOR.mat,
   ];
   const rung = rungs.findIndex((top) => Math.abs(top - y) < 0.004);
@@ -252,6 +261,81 @@ export function colorSurfaceLevels(neighbours: number[][], count: number): numbe
     for (const j of neighbours[pick] ?? []) saturation[j]?.add(chosen);
   }
   return level;
+}
+
+/** Plaza polygons own a band above every ped ribbon (0.195–0.270):
+ * they used to share the ribbons' ladder, and in a dense park every
+ * rung was spoken for by some path, so the polygon landed exactly
+ * on a ribbon's plane and the strip where they overlapped flickered
+ * (Bryant Park at dusk, 2026-12-23). The polygon is the paving;
+ * paths under it are simply covered, deterministically. */
+export const PLAZA_POLYGON_BASE_Y = 0.285;
+export const PLAZA_POLYGON_LEVEL_STEP = 0.0125;
+export const PLAZA_POLYGON_LEVELS = 8;
+
+/** A plaza polygon's height: the first rung of its own band clear
+ * of the area/plaza planes it overlaps (a median mall at 0.284 or
+ * 0.296 is the neighbour that matters now, not a path ribbon). */
+export function plazaPolygonY(forbidden: number[]): number {
+  return clearestLevel(
+    Array.from({ length: PLAZA_POLYGON_LEVELS },
+      (_, k) => PLAZA_POLYGON_BASE_Y + k * PLAZA_POLYGON_LEVEL_STEP),
+    forbidden,
+  );
+}
+
+/**
+ * A ground polygon clipped to the tile core that owns it
+ * (Sutherland–Hodgman against the core rectangle). Areas and plaza
+ * polygons arrive in every tile whose margin they touch and used
+ * to draw whole in each, at a level each tile chose for itself:
+ * the same paving twice, millimetres apart, arguing over depth
+ * along the seam. Clipped to the core, each square metre of park
+ * or plaza paving has exactly one owner, like the ribbons and
+ * zebras already had. Logic keeps the full polygon; only the
+ * drawing is clipped.
+ */
+export function clipPolygonToRect(
+  pts: readonly (readonly [number, number])[],
+  rect: { minX: number; maxX: number; minZ: number; maxZ: number },
+): [number, number][] {
+  let poly: [number, number][] = pts.map(([x, z]) => [x, z]);
+  const edges: { inside: (p: [number, number]) => boolean;
+    cross: (a: [number, number], b: [number, number]) => [number, number] }[] = [
+    { inside: ([x]) => x >= rect.minX,
+      cross: (a, b) => [rect.minX,
+        a[1] + (b[1] - a[1]) * (rect.minX - a[0]) / ((b[0] - a[0]) || 1)] },
+    { inside: ([x]) => x <= rect.maxX,
+      cross: (a, b) => [rect.maxX,
+        a[1] + (b[1] - a[1]) * (rect.maxX - a[0]) / ((b[0] - a[0]) || 1)] },
+    { inside: ([, z]) => z >= rect.minZ,
+      cross: (a, b) => [a[0] + (b[0] - a[0]) * (rect.minZ - a[1]) / ((b[1] - a[1]) || 1),
+        rect.minZ] },
+    { inside: ([, z]) => z <= rect.maxZ,
+      cross: (a, b) => [a[0] + (b[0] - a[0]) * (rect.maxZ - a[1]) / ((b[1] - a[1]) || 1),
+        rect.maxZ] },
+  ];
+  for (const edge of edges) {
+    if (!poly.length) break;
+    const next: [number, number][] = [];
+    for (let i = 0; i < poly.length; i++) {
+      const cur = poly[i] as [number, number];
+      const prev = poly[(i + poly.length - 1) % poly.length] as [number, number];
+      if (edge.inside(cur)) {
+        if (!edge.inside(prev)) next.push(edge.cross(prev, cur));
+        next.push(cur);
+      } else if (edge.inside(prev)) {
+        next.push(edge.cross(prev, cur));
+      }
+    }
+    poly = next;
+  }
+  // Consecutive duplicates from a vertex landing on the seam make
+  // the triangulator refuse the whole polygon; drop them.
+  return poly.filter((p, i) => {
+    const prev = poly[(i + poly.length - 1) % poly.length] as [number, number];
+    return Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 0.001;
+  });
 }
 
 /** The candidate height furthest from everything it must not share a

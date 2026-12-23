@@ -457,7 +457,11 @@ export async function getLiveCityData(
       ferryRidership: null, meters: null, cityAtWork: null, floodNet: [], pavement: null,
       resurfacing: [], linkNyc: null, markets: [], gardens: null, diningOut: null,
       storefronts: null, restrooms: [], pops: null, litterBaskets: null, beach: [],
-      facilities: null, openStreets: [], schools: [], sanitation: null },
+      facilities: null, openStreets: null, publicArt: null, monuments: null,
+      drinkingFountains: null, busShelters: null, hydrants: null,
+      bikeRoutes: null, coolingTowers: null,
+      dogRuns: null, skateparks: null, pools: null, playgrounds: null,
+      schools: [], sanitation: null },
     holiday: computedHoliday(today),
     season: computedSeason(today),
   };

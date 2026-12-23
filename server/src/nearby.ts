@@ -1,13 +1,16 @@
 // The rest of the city's open feeds that can honestly stand in a game,
-// audited live 2026-12-16 (see DATA-SOURCES.md for what was rejected and
-// why). Every section is isolated and dated: a feed that does not answer
-// is absent, a stale feed says its own date, and nothing is simulated
-// in a feed's clothes. Rats are the Health Department's own inspection
-// record behind the NYC Rat Map; 311 is an allowlist of street-life
-// complaint types, never people in distress; collisions are counts,
-// never a spectacle.
+// audited live 2026-12-16 and re-swept whole in Segment 2
+// (2026-12-23, see nycOpenData.ts for the NYC Open Data / opendata
+// catalog registry at data.cityofnewyork.us and DATA-SOURCES.md for what
+// was rejected and why). Every section is isolated and dated: a feed
+// that does not answer is absent, a stale feed says its own date, and
+// nothing is simulated in a feed's clothes. Rats are the Health
+// Department's own inspection record behind the NYC Rat Map; 311 is
+// an allowlist of street-life complaint types, never people in
+// distress; collisions are counts, never a spectacle.
 
 import { USER_AGENT } from "./guards";
+import { nycOpenDataResourceUrl } from "./nycOpenData";
 
 const ORIGIN = { lat: 40.758, lon: -73.9855 };
 const METERS_PER_LAT = 111_320;
@@ -54,13 +57,86 @@ const gameXY = (lat: number, lon: number) => ({
   x: Math.round((lon - ORIGIN.lon) * METERS_PER_LON * 10) / 10,
   z: Math.round(-(lat - ORIGIN.lat) * METERS_PER_LAT * 10) / 10,
 });
+/** A GeoJSON point column (shape / the_geom / location1) as game XY,
+ * or null when the row carries no usable point. Socrata answers
+ * these as {type:"Point",coordinates:[lon,lat]}. */
+const geoPointXY = (row: Row, key: string): { x: number; z: number } | null => {
+  const geom = row[key] as { coordinates?: unknown } | null | undefined;
+  const coords = geom?.coordinates;
+  if (!Array.isArray(coords) || coords.length < 2) return null;
+  const lon = Number(coords[0]), lat = Number(coords[1]);
+  return Number.isFinite(lat) && Number.isFinite(lon) ? gameXY(lat, lon) : null;
+};
+/** Every [lon,lat] pair in a GeoJSON geometry, flattened. Line and
+ * polygon feeds (bike routes, cooling towers) arrive as nested
+ * arrays whose depth depends on Multi* wrapping; the pairs are the
+ * only leaves that matter here. */
+const geoPairs = (value: unknown, out: [number, number][] = []): [number, number][] => {
+  if (!Array.isArray(value)) return out;
+  if (value.length >= 2 && value.every((v) => typeof v === "number")) {
+    out.push([value[0] as number, value[1] as number]);
+    return out;
+  }
+  for (const child of value) geoPairs(child, out);
+  return out;
+};
+/** A GeoJSON line/multiline as game-XY polylines, simplified to
+ * points at least ~12 m apart so a painted lane never ships a
+ * thousand vertices for one block. */
+const geoLinesXY = (row: Row, key: string): [number, number][][] => {
+  const geom = row[key] as { type?: unknown; coordinates?: unknown } | null | undefined;
+  const rawLines: unknown[] = geom?.type === "MultiLineString" && Array.isArray(geom.coordinates)
+    ? geom.coordinates
+    : geom?.type === "LineString" ? [geom.coordinates] : [];
+  return rawLines.flatMap((raw) => {
+    const pts = geoPairs(raw).map(([lon, lat]) => {
+      const p = gameXY(lat, lon);
+      return [p.x, p.z] as [number, number];
+    });
+    const kept: [number, number][] = [];
+    for (const p of pts) {
+      const last = kept[kept.length - 1];
+      if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) >= 12) kept.push(p);
+    }
+    const tail = pts[pts.length - 1];
+    if (tail && kept[kept.length - 1] !== tail &&
+        Math.hypot(tail[0] - (kept[kept.length - 1]?.[0] ?? tail[0]),
+          tail[1] - (kept[kept.length - 1]?.[1] ?? tail[1])) >= 4) kept.push(tail);
+    return kept.length >= 2 ? [kept] : [];
+  });
+};
+/** A GeoJSON polygon's centroid and footprint size in game metres,
+ * for planimetric roof equipment: where it stands and how big the
+ * capture drew it, nothing invented. */
+const geoPolygonXY = (row: Row, key: string):
+  { x: number; z: number; widthM: number; depthM: number } | null => {
+  const geom = row[key] as { coordinates?: unknown } | null | undefined;
+  const pts = geoPairs(geom?.coordinates).map(([lon, lat]) => gameXY(lat, lon));
+  if (pts.length < 3) return null;
+  const xs = pts.map((p) => p.x), zs = pts.map((p) => p.z);
+  const minX = Math.min(...xs), maxX = Math.max(...xs);
+  const minZ = Math.min(...zs), maxZ = Math.max(...zs);
+  return {
+    x: Math.round(((minX + maxX) / 2) * 10) / 10,
+    z: Math.round(((minZ + maxZ) / 2) * 10) / 10,
+    widthM: Math.round(Math.max(1, maxX - minX) * 10) / 10,
+    depthM: Math.round(Math.max(1, maxZ - minZ) * 10) / 10,
+  };
+};
+/** Text that treats Socrata's literal "NULL" strings as absent
+ * (the public-art inventory pads missing fields that way). */
+const cleanText = (row: Row, key: string): string | null => {
+  const value = text(row, key)?.trim();
+  return value && value !== "NULL" ? value : null;
+};
 
+/** One NYC Open Data (opendata, data.cityofnewyork.us) Socrata pull. */
 async function socrata(id: string, params: Record<string, string>): Promise<Row[]> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10_000);
   try {
     const response = await fetch(
-      `https://data.cityofnewyork.us/resource/${id}.json?${new URLSearchParams(params)}`,
+      `${nycOpenDataResourceUrl(id)}?${new URLSearchParams(params)}`,
       { signal: controller.signal, headers: { accept: "application/json", "user-agent": USER_AGENT } },
     );
     if (!response.ok) throw new Error(`${response.status} ${id}`);
@@ -351,11 +427,18 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
     // and average annual base salary per title, aggregate only, so
     // fictional NPC jobs can follow the real city's proportions —
     // teachers first by a mile — without any person's record.
-    const titleRows = await soft(() => socrata("k397-673e", {
+    // Segment 4 dresses fictional municipal neighbors in these
+    // proportions (client/src/segment4Work.ts): the top 24 titles
+    // carry teachers through traffic agents. A slow or empty year
+    // falls back one fiscal year rather than leaving the crowd
+    // undressed; names are never selected either way.
+    const titlesFor = (y: number) => soft(() => socrata("k397-673e", {
       "$select": "title_description,count(*) as n,avg(base_salary) as avg_salary",
-      "$where": `fiscal_year=${fiscalYear} AND title_description IS NOT NULL AND pay_basis='per Annum'`,
-      "$group": "title_description", "$order": "n DESC", "$limit": "14",
+      "$where": `fiscal_year=${y} AND title_description IS NOT NULL AND pay_basis='per Annum'`,
+      "$group": "title_description", "$order": "n DESC", "$limit": "24",
     }));
+    let titleRows = await titlesFor(fiscalYear);
+    if (!titleRows?.length) titleRows = await titlesFor(fiscalYear - 1);
     const titles = (titleRows ?? []).flatMap((r) => {
       const title = text(r, "title_description");
       const avg = num(r, "avg_salary");
@@ -462,15 +545,30 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
     return { count: gardens.length, nearest: gardens.slice(0, 4) };
   });
 
+  // Dining Out NYC (fpeh-f7ci): only issued, unexpired licenses
+  // stand tables (Segment 5). The point is the licensed business;
+  // the client sets the tables at its frontage, roadway setups
+  // only in their April-November season.
   const diningPromise = soft(async () => {
     const rows = await socrata("fpeh-f7ci", {
-      "$limit": "2000", "$where": box(900),
-      "$select": "assumed_name_s,license_type,license_status,latitude,longitude",
+      "$limit": "2000",
+      "$where": `${box(900)} AND license_status='Issued' AND license_expiration_date >= '${today}T00:00:00'`,
+      "$select": "assumed_name_s,street,license_type,license_status,license_expiration_date,latitude,longitude",
     });
+    const points = rows.flatMap((r) => {
+      const la = num(r, "latitude"), lo = num(r, "longitude");
+      if (la == null || lo == null) return [];
+      const p = gameXY(la, lo);
+      return [{ name: cleanText(r, "assumed_name_s"), street: cleanText(r, "street"),
+        licenseType: cleanText(r, "license_type"),
+        expires: (text(r, "license_expiration_date") ?? "").slice(0, 10) || null,
+        ...p, distM: Math.round(Math.hypot(p.x - x, p.z - z)) }];
+    }).sort((a, b) => a.distM - b.distM);
     return {
       count: rows.length,
       roadway: rows.filter((r) => /roadway/i.test(text(r, "license_type") ?? "")).length,
       sidewalk: rows.filter((r) => /sidewalk/i.test(text(r, "license_type") ?? "")).length,
+      nearest: points.slice(0, 24),
     };
   });
 
@@ -560,23 +658,278 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
     };
   });
 
+  // Open Streets (uiay-nctu): only approvals whose season includes
+  // today are current (Segment 5). Probed live 2026-12-23, the
+  // dataset's last approved season ended 2025-07-31, so the honest
+  // answer today is none current, with that end date named —
+  // expired approvals never pose as a car-free block. When a new
+  // season is approved, geometry, days and hours ride along so
+  // the block stands car-free exactly when DOT said it would.
   const openStreetsPromise = soft(async () => {
-    const rows = await socrata("uiay-nctu", {
-      "$limit": "600",
-      "$where": `${circle("the_geom", 1600)}`,
-      "$select": "appronstre,apprfromst,apprtostre,orgname,reviewstat,apprdayswe",
-    });
+    const dayFields = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    const [rows, maxRows] = await Promise.all([
+      socrata("uiay-nctu", {
+        "$limit": "600",
+        "$where": `${circle("the_geom", 1600)} AND apprstartd <= '${today}T00:00:00' AND apprenddat >= '${today}T00:00:00'`,
+        "$select": ["appronstre,apprfromst,apprtostre,orgname,reviewstat,apprdayswe",
+          "apprstartd,apprenddat,the_geom",
+          ...dayFields.flatMap((d) => [`appr${d}ope`, `appr${d}clo`])].join(","),
+      }),
+      socrata("uiay-nctu", { "$limit": "1", "$select": "max(apprenddat) as latest_end" }),
+    ]);
     const seenStreets = new Set<string>();
-    return rows.filter((r) => {
+    const current = rows.filter((r) => {
       const k = `${text(r, "appronstre")}|${text(r, "apprfromst")}|${text(r, "apprtostre")}`;
       return !seenStreets.has(k) && seenStreets.add(k);
-    }).slice(0, 6).map((r) => ({
-      street: text(r, "appronstre") ?? "Open Street",
-      from: text(r, "apprfromst"), to: text(r, "apprtostre"),
-      organizer: text(r, "orgname"), days: text(r, "apprdayswe"),
-    }));
+    }).flatMap((r) => {
+      const lines = geoLinesXY(r, "the_geom");
+      const points = lines[0] ?? [];
+      if (points.length < 2) return [];
+      const mid = points[Math.floor(points.length / 2)] ?? [x, z];
+      return [{
+        street: text(r, "appronstre") ?? "Open Street",
+        from: text(r, "apprfromst"), to: text(r, "apprtostre"),
+        organizer: text(r, "orgname"), days: text(r, "apprdayswe"),
+        review: text(r, "reviewstat"),
+        starts: (text(r, "apprstartd") ?? "").slice(0, 10) || null,
+        ends: (text(r, "apprenddat") ?? "").slice(0, 10) || null,
+        hours: dayFields.map((d) => {
+          const open = text(r, `appr${d}ope`), close = text(r, `appr${d}clo`);
+          return open && close ? [open, close] as [string, string] : null;
+        }),
+        points,
+        distM: Math.round(Math.hypot(mid[0] - x, mid[1] - z)),
+      }];
+    }).sort((a, b) => a.distM - b.distM).slice(0, 8);
+    return {
+      current,
+      latestEnd: (text(maxRows[0] ?? {}, "latest_end") ?? "").slice(0, 10) || null,
+    };
   });
 
+  // Segment 2 street-life points from NYC Open Data
+  // (data.cityofnewyork.us), stood as props in Segment 3: named art,
+  // monuments, drinking fountains, bus shelters and hydrants near
+  // the player, plus DOT bike routes and planimetric cooling
+  // towers. Counts are the query window's; points are nearest-first
+  // with real distances, capped client-side by device (segment3Props).
+  const publicArtPromise = soft(async () => {
+    // Latitude/longitude are text columns here; the cast is required
+    // (an uncast comparison is a Socrata 400, measured live).
+    const reach = 1600 + CELL_COVERAGE.axis;
+    const rows = await socrata("2pg3-gcaa", {
+      "$limit": "400",
+      "$where": `latitude::number between ${lat - reach / METERS_PER_LAT} and ${lat + reach / METERS_PER_LAT} AND longitude::number between ${lon - reach / METERS_PER_LON} and ${lon + reach / METERS_PER_LON}`,
+      "$select": "title,artwork_type1,date_dedicated,date_created,location_name,latitude,longitude",
+    });
+    const works = rows.flatMap((r) => {
+      const la = num(r, "latitude"), lo = num(r, "longitude");
+      const title = cleanText(r, "title");
+      if (la == null || lo == null || !title) return [];
+      const p = gameXY(la, lo);
+      const year = Number(cleanText(r, "date_dedicated") ?? cleanText(r, "date_created"));
+      return [{ title, type: cleanText(r, "artwork_type1"),
+        year: Number.isFinite(year) && year > 0 ? year : null,
+        place: cleanText(r, "location_name"), ...p,
+        distM: Math.round(Math.hypot(p.x - x, p.z - z)) }];
+    }).filter((w) => w.distM <= 1609).sort((a, b) => a.distM - b.distM);
+    return { count: works.length, nearest: works.slice(0, 24) };
+  });
+
+  const monumentsPromise = soft(async () => {
+    const rows = await socrata("6rrm-vxj9", {
+      "$limit": "400",
+      "$where": `${circle("shape", 1600)} AND extant='Y'`,
+      "$select": "name,parkname,dedicated,materials,shape",
+    });
+    const sites = rows.flatMap((r) => {
+      const p = geoPointXY(r, "shape");
+      const name = cleanText(r, "name");
+      if (!p || !name) return [];
+      const dedicated = cleanText(r, "dedicated");
+      const year = dedicated ? Number(dedicated.slice(0, 4)) : NaN;
+      return [{ name, park: cleanText(r, "parkname"),
+        year: Number.isFinite(year) && year > 0 ? year : null,
+        materials: cleanText(r, "materials"), ...p,
+        distM: Math.round(Math.hypot(p.x - x, p.z - z)) }];
+    }).filter((w) => w.distM <= 1609).sort((a, b) => a.distM - b.distM);
+    return { count: sites.length, nearest: sites.slice(0, 24) };
+  });
+
+  const fountainsPromise = soft(async () => {
+    const rows = await socrata("qnv7-p7a2", {
+      "$limit": "600",
+      "$where": circle("the_geom", 1600),
+      "$select": "propertyna,position,featuresta,the_geom",
+    });
+    const points = rows.flatMap((r) => {
+      if (/inactive|removed/i.test(text(r, "featuresta") ?? "")) return [];
+      const p = geoPointXY(r, "the_geom");
+      if (!p) return [];
+      return [{ park: cleanText(r, "propertyna"), position: cleanText(r, "position"), ...p,
+        distM: Math.round(Math.hypot(p.x - x, p.z - z)) }];
+    }).filter((w) => w.distM <= 1609).sort((a, b) => a.distM - b.distM);
+    return { count: points.length, nearest: points.slice(0, 40) };
+  });
+
+  const sheltersPromise = soft(async () => {
+    const rows = await socrata("t4f2-8md7", {
+      "$limit": "600",
+      "$where": circle("location1", 1600),
+      "$select": "shelter_id,busstopid,on_street,cross_stre,corner,location1",
+    });
+    const points = rows.flatMap((r) => {
+      const p = geoPointXY(r, "location1");
+      if (!p) return [];
+      return [{ street: cleanText(r, "on_street"), cross: cleanText(r, "cross_stre"),
+        corner: cleanText(r, "corner"), busStopId: cleanText(r, "busstopid"), ...p,
+        distM: Math.round(Math.hypot(p.x - x, p.z - z)) }];
+    }).filter((w) => w.distM <= 1609).sort((a, b) => a.distM - b.distM);
+    const nearest = points.slice(0, 32);
+    // Bus Stop Assets (gkb8-hn5i) has no coordinates of its own; it
+    // joins on the shelter's busstopid, which is also the MTA GTFS
+    // stop id. Routes, bench and leaning-bar flags ride along so a
+    // shelter is the stop the city records, not a generic box.
+    // Bench/leaning-only stops carry no point in either feed, so
+    // they are not placed from a guess.
+    const ids = [...new Set(nearest.map((q) => q.busStopId).filter(Boolean) as string[])].slice(0, 32);
+    const assets = ids.length ? await soft(() => socrata("gkb8-hn5i", {
+      "$limit": "64",
+      "$where": `bus_stop_id IN (${ids.map((id) => `'${id.replace(/'/g, "")}'`).join(",")})`,
+      "$select": "bus_stop_id,routes,num_of_shelters,shelter_in_service,bench,leaning_bar",
+    })) : null;
+    const byStop = new Map((assets ?? []).map((r) => [cleanText(r, "bus_stop_id"), r]));
+    return { count: points.length, nearest: nearest.map((q) => {
+      const asset = q.busStopId ? byStop.get(q.busStopId) : undefined;
+      return { ...q,
+        routes: asset ? cleanText(asset, "routes") : null,
+        shelters: asset ? num(asset, "num_of_shelters") : null,
+        shelterInService: asset ? asset.shelter_in_service === true : null,
+        bench: asset ? asset.bench === true : null,
+        leaningBar: asset ? asset.leaning_bar === true : null };
+    }) };
+  });
+
+  const hydrantsPromise = soft(async () => {
+    const [countRows, pointRows] = await Promise.all([
+      socrata("5bgh-vtsn", {
+        "$select": "count(*) as n",
+        "$where": `within_circle(the_geom,${lat},${lon},805)`,
+      }),
+      // The points themselves, nearest-first after the pull: the
+      // count window is half a mile, the props stand within the
+      // client's capped radius. A dense cell returns more rows
+      // than any phone stands; the cap is spent nearest.
+      socrata("5bgh-vtsn", {
+        "$limit": "2500",
+        "$where": `within_circle(the_geom,${lat},${lon},${900 + CELL_COVERAGE.corner})`,
+        "$select": "unitid,latitude,longitude",
+      }),
+    ]);
+    const count = num(countRows[0] ?? {}, "n");
+    if (count == null) return null;
+    const nearest = pointRows.flatMap((r) => {
+      const la = num(r, "latitude"), lo = num(r, "longitude");
+      if (la == null || lo == null) return [];
+      const p = gameXY(la, lo);
+      return [{ unitId: cleanText(r, "unitid"), ...p,
+        distM: Math.round(Math.hypot(p.x - x, p.z - z)) }];
+    }).filter((w) => w.distM <= 900).sort((a, b) => a.distM - b.distM).slice(0, 140);
+    return { count, nearest };
+  });
+
+  // DOT bike routes (mzxg-pwib): current facility lines near the
+  // player, painted where DOT built them. Facility class carries
+  // protected vs painted vs shared; retired segments never paint.
+  const bikeRoutesPromise = soft(async () => {
+    const rows = await socrata("mzxg-pwib", {
+      "$limit": "500",
+      "$where": `${circle("the_geom", 900)} AND status='Current'`,
+      "$select": "street,fromstreet,tostreet,facilitycl,allclasses,bikedir,lanecount,the_geom",
+    });
+    const routes = rows.flatMap((r) => geoLinesXY(r, "the_geom").map((points) => {
+      const mid = points[Math.floor(points.length / 2)] ?? [x, z];
+      return {
+        street: cleanText(r, "street"), from: cleanText(r, "fromstreet"),
+        to: cleanText(r, "tostreet"), facilityClass: cleanText(r, "facilitycl"),
+        direction: cleanText(r, "bikedir"), lanes: num(r, "lanecount"),
+        points, distM: Math.round(Math.hypot(mid[0] - x, mid[1] - z)),
+      };
+    })).filter((w) => w.distM <= 1100).sort((a, b) => a.distM - b.distM).slice(0, 90);
+    return { count: routes.length, nearest: routes };
+  });
+
+  // Planimetric cooling towers (x748-37q7): roof equipment polygons
+  // with their BIN, centroid and captured size. The client stands
+  // each on the mapped building under its centroid; a polygon with
+  // no building under it is not floated over the street.
+  const coolingTowersPromise = soft(async () => {
+    const rows = await socrata("x748-37q7", {
+      "$limit": "500",
+      "$where": circle("the_geom", 900),
+      "$select": "bin,status,the_geom",
+    });
+    const towers = rows.flatMap((r) => {
+      const p = geoPolygonXY(r, "the_geom");
+      if (!p) return [];
+      return [{ bin: cleanText(r, "bin"), status: cleanText(r, "status"), ...p,
+        distM: Math.round(Math.hypot(p.x - x, p.z - z)) }];
+    }).filter((w) => w.distM <= 1100).sort((a, b) => a.distM - b.distM);
+    return { count: towers.length, nearest: towers.slice(0, 56) };
+  });
+
+  // Segment 5 Parks anchors: dog runs (hxx3-bwgv, 95 active),
+  // skateparks (8knb-zsb6, 44), pools (y5rm-wagw, 91) and
+  // playgrounds with dedicated children's areas (j55h-3upk,
+  // 1,013) — polygon inventories probed live 2026-12-23. The
+  // centroid and captured size stand the place; the client fills
+  // it by the scene's date and hour (segment5Life.ts anchorPlan),
+  // so an outdoor pool in December is a drained basin, not a
+  // summer crowd in the snow.
+  const anchorFeed = (
+    id: string, geom: string, select: string,
+    read: (r: Row) => { name: string; detail: string | null } | null,
+  ) => soft(async () => {
+    const rows = await socrata(id, {
+      "$limit": "400",
+      "$where": circle(geom, 1600),
+      "$select": select,
+    });
+    const sites = rows.flatMap((r) => {
+      const p = geoPolygonXY(r, geom);
+      const named = read(r);
+      if (!p || !named) return [];
+      return [{ ...named, ...p,
+        distM: Math.round(Math.hypot(p.x - x, p.z - z)) }];
+    }).filter((w) => w.distM <= 1609).sort((a, b) => a.distM - b.distM);
+    return { count: sites.length, nearest: sites.slice(0, 16) };
+  });
+  const dogRunsPromise = anchorFeed("hxx3-bwgv", "the_geom",
+    "name,dog_area_type,surface,featurestatus,the_geom", (r) => {
+      if (/inactive|closed|removed/i.test(text(r, "featurestatus") ?? "")) return null;
+      const name = cleanText(r, "name");
+      return name ? { name, detail: cleanText(r, "surface") } : null;
+    });
+  const skateparksPromise = anchorFeed("8knb-zsb6", "the_geom",
+    "name,features_1,features_2,the_geom", (r) => {
+      const name = cleanText(r, "name");
+      const features = [cleanText(r, "features_1"), cleanText(r, "features_2")]
+        .filter(Boolean).join(" · ");
+      return name ? { name, detail: features || null } : null;
+    });
+  const poolsPromise = anchorFeed("y5rm-wagw", "polygon",
+    "name,location,pooltype,polygon", (r) => {
+      const name = cleanText(r, "name");
+      if (!name) return null;
+      const where = cleanText(r, "location");
+      const type = cleanText(r, "pooltype");
+      return { name, detail: [where, type].filter(Boolean).join(" · ") || null };
+    });
+  const playgroundsPromise = anchorFeed("j55h-3upk", "shape",
+    "publicname,publiclocation,shape", (r) => {
+      const name = cleanText(r, "publicname");
+      return name ? { name, detail: cleanText(r, "publiclocation") } : null;
+    });
 
   // Public schools from the DOE's own records: where each school is and
   // what kind it is (2019-20 locations, the newest point file), current
@@ -674,18 +1027,24 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
 
   const [rats, calls311, foodGrades, trees, trafficSpeeds, collisions, counter, harbor, ferryRidership, meters,
     cityAtWork, floodNet, pavement, resurfacing, linkNyc, markets, gardens, diningOut, storefronts,
-    restrooms, pops, litterBaskets, beach, facilities, openStreets, schools, sanitation] =
+    restrooms, pops, litterBaskets, beach, facilities, openStreets, publicArt, monuments,
+    drinkingFountains, busShelters, hydrants, bikeRoutes, coolingTowers, schools, sanitation,
+    dogRuns, skateparks, pools, playgrounds] =
     await Promise.all([ratsPromise, callsPromise, foodPromise, treesPromise, speedsPromise,
       crashesPromise, countsPromise, harborPromise, ferryPromise, metersPromise,
       cityAtWorkPromise, floodPromise, pavementPromise, resurfacingPromise, linkPromise,
       marketsPromise, gardensPromise, diningPromise, storefrontsPromise, restroomsPromise,
-      popsPromise, basketsPromise, beachPromise, facilitiesPromise, openStreetsPromise, schoolsPromise, sanitationPromise]);
-  void today;
+      popsPromise, basketsPromise, beachPromise, facilitiesPromise, openStreetsPromise,
+      publicArtPromise, monumentsPromise, fountainsPromise, sheltersPromise, hydrantsPromise,
+      bikeRoutesPromise, coolingTowersPromise, schoolsPromise, sanitationPromise,
+      dogRunsPromise, skateparksPromise, poolsPromise, playgroundsPromise]);
   return { rats, calls311, foodGrades: foodGrades ?? [], trees, trafficSpeeds, collisions,
     counter, harbor, ferryRidership, meters, cityAtWork, floodNet: floodNet ?? [], pavement,
     resurfacing: resurfacing ?? [], linkNyc, markets: markets ?? [], gardens, diningOut,
     storefronts, restrooms: restrooms ?? [], pops, litterBaskets, beach: beach ?? [],
-    facilities, openStreets: openStreets ?? [], schools: schools ?? [], sanitation };
+    facilities, openStreets, publicArt, monuments, drinkingFountains,
+    busShelters, hydrants, bikeRoutes, coolingTowers, schools: schools ?? [], sanitation,
+    dogRuns, skateparks, pools, playgrounds };
 }
 
 /** DSNY collection frequencies for the polygon at this point

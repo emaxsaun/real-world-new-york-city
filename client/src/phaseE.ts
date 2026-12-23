@@ -85,10 +85,10 @@ export function paintPlan(compact: boolean): PaintPlan {
   // and lower base roughness so flanks and roof carry a sky streak
   // instead of reading as flat coloured slabs at noon.
   return compact
-    ? { clearcoat: 0.7, clearcoatRoughness: 0.1, roughness: 0.3,
-        metalness: 0.12, envMapIntensity: 1.05 }
-    : { clearcoat: 1, clearcoatRoughness: 0.05, roughness: 0.33,
-        metalness: 0.1, envMapIntensity: 1.2 };
+    ? { clearcoat: 0.95, clearcoatRoughness: 0.045, roughness: 0.17,
+        metalness: 0.14, envMapIntensity: 1.62 }
+    : { clearcoat: 1, clearcoatRoughness: 0.035, roughness: 0.2,
+        metalness: 0.12, envMapIntensity: 1.72 };
 }
 
 /** Glass stays opaque (the painted cabin is behind it) and gains the
@@ -96,10 +96,10 @@ export function paintPlan(compact: boolean): PaintPlan {
  * pass, no transparency sorting. */
 export function glassPlan(compact: boolean): PaintPlan {
   return compact
-    ? { clearcoat: 0.85, clearcoatRoughness: 0.04, roughness: 0.08,
-        metalness: 0.1, envMapIntensity: 1.55 }
-    : { clearcoat: 1, clearcoatRoughness: 0.03, roughness: 0.05,
-        metalness: 0.1, envMapIntensity: 1.75 };
+    ? { clearcoat: 0.96, clearcoatRoughness: 0.02, roughness: 0.04,
+        metalness: 0.12, envMapIntensity: 2.28 }
+    : { clearcoat: 1, clearcoatRoughness: 0.02, roughness: 0.035,
+        metalness: 0.12, envMapIntensity: 2.42 };
 }
 
 export interface LampGlow {
@@ -115,8 +115,8 @@ export interface LampGlow {
  * night. Monotonic in glow, bounded at both ends. */
 export function lampGlow(glow: number, moving: boolean): LampGlow {
   const g = finite01(glow);
-  if (!moving) return { lens: 0.62 + g * 0.18, halo: 0 };
-  return { lens: 0.9 + g * 1.5, halo: g * 0.5 };
+  if (!moving) return { lens: 0.72 + g * 0.24, halo: 0 };
+  return { lens: 1.05 + g * 2.7, halo: g * 0.88 };
 }
 
 export interface WaterPlan {

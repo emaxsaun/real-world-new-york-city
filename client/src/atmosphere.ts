@@ -125,10 +125,10 @@ const PALETTE: readonly PaletteStop[] = [
     ground: 0x3d3833, sun: 0xffa04e, glow: 0xffb066, cloudLit: 0xf2b183, cloudShade: 0x5d5a72 },
   { elevation: 7, zenith: 0x2f639f, upper: 0x6f96bd, horizon: 0xd9bd96, fog: 0xb3a58f,
     ground: 0x4a463e, sun: 0xffc07a, glow: 0xffd08a, cloudLit: 0xffe0bd, cloudShade: 0x7d8698 },
-  { elevation: 15, zenith: 0x2b6cb0, upper: 0x6fa3cf, horizon: 0xc9d6df, fog: 0xb8c5d1,
-    ground: 0x55534b, sun: 0xffe8bd, glow: 0xfff0c0, cloudLit: 0xffffff, cloudShade: 0x9db0c4 },
-  { elevation: 35, zenith: 0x1f5fa8, upper: 0x5f97c8, horizon: 0xc7d8e4, fog: 0xbcc9d6,
-    ground: 0x5c594f, sun: 0xfff1d8, glow: 0xfff6d8, cloudLit: 0xffffff, cloudShade: 0xa8bdd0 },
+  { elevation: 15, zenith: 0x1c5cae, upper: 0x4d8cc4, horizon: 0xa8c4da, fog: 0x9db4c8,
+    ground: 0x55534b, sun: 0xffe8bd, glow: 0xfff0c0, cloudLit: 0xffffff, cloudShade: 0x7d96b2 },
+  { elevation: 35, zenith: 0x1555a4, upper: 0x3f84c2, horizon: 0x9fc0da, fog: 0x93aec6,
+    ground: 0x5c594f, sun: 0xfff1d8, glow: 0xfff6d8, cloudLit: 0xffffff, cloudShade: 0x86a2bc },
 ];
 
 function paletteAt(elevation: number): PaletteStop {
@@ -224,8 +224,8 @@ export function atmosphereState(input: AtmosphereInput): AtmosphereState {
     : weather === "cloudy" ? 0.18 : 1;
   const cloudCoverage = weather === "fog" ? 0.97 : weather === "wet" ? 0.9
     : weather === "cloudy" ? 0.78
-    : 0.22 + dayness * 0.14 + golden * 0.04;
-  const cloudOpacity = weather === "clear" ? 0.68 + dayness * 0.16 : 0.94;
+    : 0.15 + dayness * 0.1 + golden * 0.04;
+  const cloudOpacity = weather === "clear" ? 0.52 + dayness * 0.14 : 0.94;
   const starOpacity = smoothstep(-1, -8, elevationDeg) *
     (weather === "clear" ? 1 : weather === "cloudy" ? 0.15 : 0);
 
@@ -260,7 +260,7 @@ export function atmosphereState(input: AtmosphereInput): AtmosphereState {
     sunDiscStrength: sunVisible * weatherSun,
     sunGlowStrength: (0.08 + golden * 0.92 + dayness * 0.35) * sunVisible *
       (weather === "clear" ? 1 : weatherSun + 0.12),
-    hazeStrength: weather === "fog" ? 0.9 : weather === "clear" ? 0.42 : 0.66,
+    hazeStrength: weather === "fog" ? 0.9 : weather === "clear" ? 0.24 : 0.6,
     fogNear, fogFar,
     exposure: exposureFor(elevationDeg, weather),
     environmentIntensity: weather === "clear"

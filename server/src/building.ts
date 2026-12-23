@@ -20,6 +20,14 @@
 // Landmark Sites (buis-pvji) the designation, and the same DOB NOW
 // filings flag a standing sidewalk shed or scaffold. ACRIS Real
 // Property Legals (8h5j-fqxa)
+// Segment 3 adds the building datasets from the catalog sweep:
+// BUILDING footprints (5zhs-2jue, BIN + roof height + construction
+// year), DOB NOW elevator safety compliance (e5aq-a4j2, active
+// devices by BIN), DOB NOW safety boilers (52dp-yji6, filed boilers
+// by BIN — applicant/owner names and license numbers are never
+// selected), and cooling towers (y4fw-iqfr registrations +
+// x748-37q7 planimetric polygons, by BIN/BBL). ACRIS Real
+// Property Legals (8h5j-fqxa)
 // joined to Master (bnx9-e6tj) carries the recorded documents — deeds,
 // mortgages — with dates and amounts, and no party names are ever
 // queried (PLUTO's owner name is not selected either). Where Wikimedia
@@ -317,6 +325,28 @@ export interface BuildingRecord {
   /** LPC individual landmark designation on the lot. */
   landmarkSite: LandmarkSite | null;
   photo: BuildingPhoto | null;
+  /** BUILDING footprint (DoITT) at this point: BIN, roof height in
+   * feet as recorded, construction year. The BIN joins elevators,
+   * boilers and cooling towers below. */
+  footprint: {
+    bin: string | null; name: string | null; roofHeightFt: number | null;
+    constructionYear: number | null; baseBbl: string | null; mapplutoBbl: string | null;
+  } | null;
+  /** Active elevator/escalator/lift devices on the BIN (DOB NOW
+   * safety compliance), latest periodic inspection among them. */
+  elevators: {
+    active: number; escalators: number; lifts: number; latestInspection: string | null;
+  } | null;
+  /** Filed boilers on the BIN (distinct boiler ids), pressure type
+   * and latest inspection on file. Names/licenses never selected. */
+  boilers: {
+    filed: number; pressureType: string | null; latestInspection: string | null;
+  } | null;
+  /** Cooling towers: registered systems/active equipment plus
+   * planimetric roof polygons on the BIN. */
+  coolingTowers: {
+    registeredSystems: number; activeEquipment: number; planimetric: number;
+  } | null;
   dob: { work: string; jobType: string | null; issued: string | null }[];
   acris: { document: string; recorded: string | null; amount: number | null }[];
   sources: string[];
@@ -380,6 +410,7 @@ async function loadBuildingRecord(x: number, z: number,
     buildingDepthFt: null, basementCode: null, complexLot: false,
     lotDistanceM: null, hpd: null, hpdBuilding: null, facade: null,
     energy: null, shed: false, scaffold: false, landmarkSite: null, photo: null,
+    footprint: null, elevators: null, boilers: null, coolingTowers: null,
     dob: [], acris: [], sources: [],
   };
   const lat = ORIGIN.lat - z / METERS_PER_LAT;
@@ -395,6 +426,28 @@ async function loadBuildingRecord(x: number, z: number,
     const dist = Math.hypot(lx - x, lz - z);
     const homes = (num(row, "unitsres") ?? 0) > 0;
     return { row, dist, score: dist - (homes ? 14 : 0) };
+  });
+  // BUILDING footprint at the mapped centre, in parallel with
+  // PLUTO: intersects() is exact where the centre stands inside
+  // the footprint (verified live: Marriott Marquis, Grand Central,
+  // Empire State). A courtyard centre answers nothing here and the
+  // BIN sections below simply stay absent — never a neighbour's.
+  const footprintPromise = soft(async () => {
+    const rows = await socrata("5zhs-2jue", {
+      "$limit": "3",
+      "$where": `intersects(the_geom,'POINT (${lon} ${lat})')`,
+      "$select": "name,bin,base_bbl,mappluto_bbl,height_roof,construction_year",
+    });
+    const r = rows[0];
+    if (!r) return null;
+    const cleanBin = (v: string | null) => v && v !== "0" ? v.replace(/\.0$/, "") : null;
+    const year = num(r, "construction_year");
+    return {
+      bin: cleanBin(str(r, "bin")), name: str(r, "name"),
+      roofHeightFt: (num(r, "height_roof") ?? 0) > 0 ? num(r, "height_roof") : null,
+      constructionYear: year && year > 1600 ? Math.round(year) : null,
+      baseBbl: str(r, "base_bbl"), mapplutoBbl: str(r, "mappluto_bbl"),
+    };
   });
   const lots = await soft(() => socrata("64uk-42ks", {
     "$limit": "200", "$where": box(95), "$select": PLUTO_FIELDS,
@@ -422,8 +475,12 @@ async function loadBuildingRecord(x: number, z: number,
   if (!best) {
     // Thin data still gets its door in the client; a strict-match
     // photograph is the one section that does not need a tax lot.
-    const photo = await soft(() => commonsPhoto(lat, lon, hint));
-    return { ...empty, photo: photo ?? null, sources: photo ? ["Wikimedia Commons photograph"] : [] };
+    const [photo, footprint] = await Promise.all([
+      soft(() => commonsPhoto(lat, lon, hint)), footprintPromise,
+    ]);
+    return { ...empty, photo: photo ?? null, footprint: footprint ?? null,
+      sources: [...(footprint ? ["BUILDING footprints (DoITT)"] : []),
+        ...(photo ? ["Wikimedia Commons photograph"] : [])] };
   }
   const row = best.row;
   const boro = num(row, "borocode");
@@ -441,7 +498,7 @@ async function loadBuildingRecord(x: number, z: number,
     return { controller, timer, opts: { signal: controller.signal, userAgent: USER_AGENT } };
   };
   const [hpdRows, hpdBuildingRows, dobRows, acrisDocs, photo, facade,
-    energy, works, landmarkSite] = await Promise.all([
+    energy, works, landmarkSite, footprint] = await Promise.all([
     boro != null && block != null && lot != null
       ? soft(() => socrata("tesw-yqqr", {
           "$limit": "2",
@@ -533,7 +590,78 @@ async function loadBuildingRecord(x: number, z: number,
           finally { clearTimeout(timer); }
         })
       : Promise.resolve(null),
+    footprintPromise,
   ]);
+
+  // BIN-joined building systems (Segment 3): elevators, boilers
+  // and cooling towers for the footprint's own BIN. Cooling
+  // registrations sometimes record the BIN with a trailing ".0"
+  // (measured live at Grand Central), so both spellings join.
+  // Applicant/owner names and license numbers are never selected.
+  const bin = footprint?.bin ?? facade?.bin ?? null;
+  const binList = bin ? `'${bin}','${bin}.0'` : null;
+  const [elevatorRows, boilerRows, coolingRegRows, coolingPolyRows] = bin && binList
+    ? await Promise.all([
+        soft(() => socrata("e5aq-a4j2", {
+          "$limit": "400", "$where": `bin IN (${binList})`,
+          "$select": "device_number,device_type,device_status,equipment_type,periodic_latest_inspection",
+        })),
+        soft(() => socrata("52dp-yji6", {
+          "$limit": "400", "$where": `bin_number IN (${binList})`,
+          "$select": "boiler_id,pressure_type,inspection_type,inspection_date,report_status",
+        })),
+        soft(() => socrata("y4fw-iqfr", {
+          "$limit": "100", "$where": `bin IN (${binList})`,
+          "$select": "system_id,activeequipment,date_registered",
+        })),
+        soft(() => socrata("x748-37q7", {
+          "$limit": "100", "$where": `bin IN (${binList})`,
+          "$select": "bin,status",
+        })),
+      ])
+    : [null, null, null, null];
+  const elevators = elevatorRows ? (() => {
+    const active = elevatorRows.filter((r) => /active/i.test(str(r, "device_status") ?? ""));
+    const devices = new Map<string, Row>();
+    for (const r of active) {
+      const id = str(r, "device_number") ?? `${str(r, "device_type")}-${devices.size}`;
+      if (!devices.has(id)) devices.set(id, r);
+    }
+    const rows = [...devices.values()];
+    const inspections = rows.map((r) => str(r, "periodic_latest_inspection")?.slice(0, 10))
+      .filter(Boolean).sort() as string[];
+    return {
+      active: rows.filter((r) => /elevator/i.test(str(r, "device_type") ?? "") &&
+        !/lift/i.test(str(r, "device_type") ?? "")).length,
+      escalators: rows.filter((r) => /escalator/i.test(str(r, "device_type") ?? "")).length,
+      lifts: rows.filter((r) => /lift/i.test(str(r, "device_type") ?? "")).length,
+      latestInspection: inspections[inspections.length - 1] ?? null,
+    };
+  })() : null;
+  const boilers = boilerRows ? (() => {
+    const byId = new Map<string, Row>();
+    for (const r of boilerRows) {
+      const id = str(r, "boiler_id");
+      if (id && !byId.has(id)) byId.set(id, r);
+    }
+    const dates = boilerRows.map((r) => {
+      const raw = str(r, "inspection_date");
+      const parsed = raw ? Date.parse(raw) : NaN;
+      return Number.isFinite(parsed) ? new Date(parsed).toISOString().slice(0, 10) : null;
+    }).filter(Boolean).sort() as string[];
+    const pressure = [...byId.values()].map((r) => str(r, "pressure_type")).find(Boolean) ?? null;
+    return {
+      filed: byId.size, pressureType: pressure,
+      latestInspection: dates[dates.length - 1] ?? null,
+    };
+  })() : null;
+  const coolingTowers = coolingRegRows || coolingPolyRows ? {
+    registeredSystems: new Set((coolingRegRows ?? [])
+      .map((r) => str(r, "system_id")).filter(Boolean)).size,
+    activeEquipment: (coolingRegRows ?? [])
+      .reduce((sum, r) => sum + (num(r, "activeequipment") ?? 0), 0),
+    planimetric: (coolingPolyRows ?? []).length,
+  } : null;
 
   // The HPD building itself. A rowhouse lot has one row; Co-op City's
   // has hundreds, so the mapped house number picks its own building
@@ -597,6 +725,10 @@ async function loadBuildingRecord(x: number, z: number,
   if (landmarkSite) sources.push("LPC landmark designation");
   if (dobRows) sources.push("DOB NOW job filings");
   if (acrisDocs) sources.push("ACRIS recorded documents");
+  if (footprint) sources.push("BUILDING footprints (DoITT)");
+  if (elevators) sources.push("DOB NOW elevator compliance");
+  if (boilers) sources.push("DOB NOW boiler filings");
+  if (coolingTowers) sources.push("Cooling tower registrations");
   if (photo) sources.push("Wikimedia Commons photograph");
 
   const value: BuildingRecord = {
@@ -639,6 +771,8 @@ async function loadBuildingRecord(x: number, z: number,
     scaffold: !!works?.scaffold,
     landmarkSite: landmarkSite ?? null,
     photo: photo ?? null,
+    footprint: footprint ?? null,
+    elevators, boilers, coolingTowers,
     dob,
     acris,
     sources,

@@ -103,6 +103,10 @@ import {
   createCharacterMaterial, createCharacterSkeleton, createVatMaterial,
   disposeCharacterGeometries, packOctahedralNormal, setCharacterVariant,
 } from "../client/src/characterModel";
+import {
+  STOREFRONT_EMISSIVE_SCALE, lampPoolOpacityFor, spillOpacityFor,
+  streetSheenIntensity, windowEmissiveScale, wreathDrawCalls,
+} from "../client/src/lookPass";
 import * as THREE from "three";
 
 let checks = 0;
@@ -2386,6 +2390,26 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
       gp.clearestLevel([0.27, 0.275], [0.27, 0.28]) === 0.275 &&
       gp.clearestLevel([0.27], []) === 0.27 &&
       gp.CROSSWALK_SEPARATION >= 0.011);
+    // Bryant Park dusk strip (2026-12-23): plaza polygons share no
+    // ladder with ped ribbons, and ground polygons clip to the
+    // owning tile core so no seam draws the same paving twice.
+    const clipped = gp.clipPolygonToRect(
+      [[-50, -50], [150, -50], [150, 150], [-50, 150]],
+      { minX: 0, maxX: 100, minZ: 0, maxZ: 100 });
+    const gameSrc = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+    check("plaza paving owns its band and its tile core, never a ribbon's plane",
+      gp.PLAZA_POLYGON_BASE_Y >= 0.27 + 0.011 &&
+      gp.plazaPolygonY([]) === gp.PLAZA_POLYGON_BASE_Y &&
+      Math.abs(gp.plazaPolygonY([0.284, 0.296]) - 0.284) >= 0.011 &&
+      Math.abs(gp.plazaPolygonY([0.284, 0.296]) - 0.296) >= 0.011 &&
+      clipped.length === 4 &&
+      clipped.every(([x, z]) => x >= 0 && x <= 100 && z >= 0 && z <= 100) &&
+      gp.clipPolygonToRect([[200, 200], [300, 200], [300, 300]],
+        { minX: 0, maxX: 100, minZ: 0, maxZ: 100 }).length === 0 &&
+      gameSrc.includes("plazaPolygonY(forbidden)") &&
+      gameSrc.includes("clipPolygonToRect(pts, core)") &&
+      gameSrc.split("tri.map((i): [number, number] => drawn[i]").length === 3 &&
+      !gameSrc.includes("0.195 + k * 0.0125), forbidden"));
   }
   check("a Citi Bike dock only rebuilds when the bikes you see would change",
     st.displayedDockBikes(12) === 9 && st.displayedDockBikes(-2) === 0 &&
@@ -3681,6 +3705,49 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     app.includes("2,427 NYC Open Data"));
 }
 
+{ // Segment 2 NYC Open Data sweep (2026-12-23): the catalog is named
+  // in the open so a repo search for opendata finds it, the registry
+  // carries join keys/coverage/privacy for Segments 3-6, and the five
+  // street-life point feeds are wired nearest-first. Payroll stays
+  // aggregate; stale Parks events stay rejected.
+  const registry = await import("../server/src/nycOpenData");
+  const nearby = readFileSync(new URL("../server/src/nearby.ts", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const ids = registry.NYC_OPEN_DATA_DATASETS.map((d) => d.id);
+  check("NYC Open Data is named, swept and roadmapped",
+    registry.NYC_OPEN_DATA_CATALOG_URL === "https://data.cityofnewyork.us" &&
+    registry.nycOpenDataResourceUrl("2pg3-gcaa") ===
+      "https://data.cityofnewyork.us/resource/2pg3-gcaa.json" &&
+    registry.NYC_OPEN_DATA_CATALOG.assets === 3046 &&
+    registry.NYC_OPEN_DATA_CATALOG.datasets === 2427 &&
+    new Set(ids).size === ids.length &&
+    ids.every((id) => /^[a-z0-9]{4}-[a-z0-9]{4}$/.test(id)) &&
+    registry.NYC_OPEN_DATA_DATASETS.every((d) =>
+      d.joinKey.length > 0 && d.coverage.length > 0 && d.privacy.length > 0) &&
+    // Every alive-feeling category has live rows and a roadmap.
+    ["buildings", "street-furniture", "npc-jobs", "venues", "events",
+      "environment", "minute-data"].every((category) =>
+      registry.nycOpenDataLive().some((d) => d.category === category)) &&
+    // Segment 5 shipped; the remaining roadmap is Segment 6.
+    registry.nycOpenDataRoadmap().every((d) => d.segment === 6) &&
+    // Stale Parks events are rejected, never live.
+    registry.NYC_OPEN_DATA_DATASETS.find((d) => d.id === "fudw-fgrp")?.status === "rejected" &&
+    // Payroll is aggregate-only in the registry and the query.
+    registry.NYC_OPEN_DATA_DATASETS.find((d) => d.id === "k397-673e")?.privacy
+      .includes("no name column") === true &&
+    !nearby.includes("last_name") && !nearby.includes("first_name") &&
+    // The five Segment 2 feeds are wired and guide-named.
+    ["2pg3-gcaa", "6rrm-vxj9", "qnv7-p7a2", "t4f2-8md7", "5bgh-vtsn"]
+      .every((id) => nearby.includes(`"${id}"`)) &&
+    nearby.includes("latitude::number between") &&
+    nearby.includes("nycOpenDataResourceUrl") &&
+    app.includes("https://data.cityofnewyork.us") &&
+    app.includes("3,046 NYC Open Data") &&
+    app.includes("nearby.publicArt") && app.includes("nearby.monuments") &&
+    app.includes("nearby.drinkingFountains") && app.includes("nearby.busShelters") &&
+    app.includes("nearby.hydrants"));
+}
+
 { // Interior furniture is solid where it is drawn (2026-12-21): the
   // church altar had no collider, six metre pews had a 1.5 m circle,
   // the congregation stood in the altar and the fallback chair was
@@ -4578,7 +4645,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     SURFACE_KINDS.length > 0 &&
     ["theatre-base", "retail", "lobby", "plain"].every((id) => {
       const s = spillForShop(id);
-      return s.alpha > 0 && s.alpha <= 0.45 && s.widthM >= 2 && s.widthM <= 6 &&
+      return s.alpha > 0 && s.alpha <= 0.75 && s.widthM >= 2 && s.widthM <= 9 &&
         s.washAlpha >= 0 && s.washAlpha < s.alpha;
     }));
   check("local light: spill variation is deterministic and bounded",
@@ -4606,7 +4673,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     advanceGroundWeather({ wet: Number.NaN, snow: 2 }, { wet: 1, snow: 0 }, Number.NaN).wet >= 0 &&
     advanceGroundWeather({ wet: 0.4, snow: 0.4 }, { wet: 1, snow: 1 }, 0).wet === 0.4);
   check("ground weather: street reflection rises with wetness only",
-    streetEnvIntensity(0) < 0.1 && streetEnvIntensity(1) > 0.55 &&
+    streetEnvIntensity(0) > 0.12 && streetEnvIntensity(0) < 0.25 && streetEnvIntensity(1) > 0.8 &&
     streetEnvIntensity(Number.NaN) === streetEnvIntensity(0));
   const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
   const textures = readFileSync(new URL("../client/src/textures.ts", import.meta.url), "utf8");
@@ -4632,10 +4699,10 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   check("phase B: one wet/snow uniform pair drives the ground",
     game.includes("uGroundWet") && game.includes("uGroundSnow") &&
     game.includes("advanceGroundWeather(groundWeather, target, dt)") &&
-    game.includes("streetEnvIntensity(next.wet)"));
+    game.includes("streetEnvIntensity(next.wet, phaseEGlow)"));
   check("phase B: glass reflects harder at dusk and emits per family",
-    textures.includes('envMapIntensity: (mode === "dusk" ? 0.65 : 0.5)') &&
-    game.includes('facadeDef(id).wall === "glass" ? 1.02 : 0.88'));
+    textures.includes('envMapIntensity: (mode === "dusk" ? 1.2 : 0.9)') &&
+    game.includes('windowEmissiveScale(facadeDef(id).wall === "glass")'));
   check("phase B: bench reports the surface budget",
     game.includes("detailTextureMB: surfaceDetailStats().bytes") &&
     game.includes("groundWet: groundWeather.wet"));
@@ -4659,8 +4726,8 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     [day, dusk, night, rainyNight,
       leanGradeFor({ dayness: Number.NaN, golden: 9, nightness: -3, weather: "fog" })]
       .every((g) => [g.vignette, g.warm, g.cool].every(Number.isFinite) &&
-        g.vignette >= 0.08 && g.vignette <= 0.18 &&
-        g.warm >= 0 && g.warm <= 0.065 && g.cool >= 0 && g.cool <= 0.06));
+        g.vignette >= 0.1 && g.vignette <= 0.25 &&
+        g.warm >= 0 && g.warm <= 0.1 && g.cool >= 0 && g.cool <= 0.115));
   const background = leanGradeBackground(dusk);
   check("lean grade: one gradient layer, clear centre, no blend mode",
     background.includes("radial-gradient") && background.includes("linear-gradient") &&
@@ -6029,16 +6096,19 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     !spikeSrc.includes('import("three') &&
     !panel.includes('from "./webgpuSpike"') &&
     game.includes('crowdPath: "single-instanced-sculpt-parts"'));
-  // Desktop composite slice (owner-approved 2026-12-22): real
-  // WebGPU presentation of the finished WebGL frame, desktop
-  // opt-in only, lean tiers never allocate it.
-  check("webgpu composite eligibility: only desktop-class may ask",
+  // Composite slice (owner-approved 2026-12-22, mobile opt-in
+  // 2026-12-23): real WebGPU presentation of the finished
+  // WebGL frame, off by default on every tier.
+  check("webgpu composite eligibility: mobile may opt in, software never",
     ph.webgpuCompositeEligible({ phone: false, coarse: false, lowPower: false }).eligible &&
-    !ph.webgpuCompositeEligible({ phone: true, coarse: false, lowPower: false }).eligible &&
-    !ph.webgpuCompositeEligible({ phone: false, coarse: true, lowPower: false }).eligible &&
+    ph.webgpuCompositeEligible({ phone: true, coarse: false, lowPower: false }).eligible &&
+    ph.webgpuCompositeEligible({ phone: false, coarse: true, lowPower: false }).eligible &&
     !ph.webgpuCompositeEligible({ phone: false, coarse: false, lowPower: true }).eligible &&
+    !ph.webgpuCompositeEligible({ phone: true, coarse: true, lowPower: true }).eligible &&
     ph.webgpuCompositeEligible({ phone: true, coarse: true, lowPower: true })
-      .reason.includes("never allocated"));
+      .reason.includes("never allocated") &&
+    ph.webgpuCompositeEligible({ phone: true, coarse: true, lowPower: false })
+      .reason.includes("lean scene budgets stay"));
   check("webgpu composite gaps are named, lines report state honestly",
     ph.WEBGPU_COMPOSITE_GAPS.length >= 4 &&
     ph.WEBGPU_COMPOSITE_GAPS.some((g) => g.includes("lens")) &&
@@ -6076,9 +6146,9 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   ];
   check("webgpu look: every atmosphere is visibly past the old whisper, bounded",
     lookRows.every((r) =>
-      r.saturation >= 1.12 && r.saturation <= 1.24 &&
+      r.saturation >= 1.18 && r.saturation <= 1.34 &&
       r.contrast >= 1.01 && r.contrast <= 1.08 &&
-      r.bloom >= 0.24 && r.bloom <= 0.56 &&
+      r.bloom >= 0.26 && r.bloom <= 0.68 &&
       r.clarity >= 0.08 && r.clarity <= 0.25 &&
       r.vignette >= 0.10 && r.vignette <= 0.19 &&
       r.exposure >= 1.02 && r.exposure <= 1.08 &&
@@ -6154,7 +6224,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     game.includes("currentAtmosphere.sunDirection") &&
     game.includes("webgpuState.look = look.label") &&
     app.includes('localStorage.getItem(WEBGPU_COMPOSITE_STORAGE_KEY) === "on"') &&
-    app.includes("off by default like mouse capture") &&
+    app.includes("Off by default like mouse capture") &&
     panel.includes("look ${wg.look") &&
     ph.webgpuCompositeLines({
       ...ph.WEBGPU_COMPOSITE_OFF, requested: true, eligible: true,
@@ -6351,7 +6421,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     panel.includes("detailExperiment") &&
     app.includes("detail layer") &&
     app.includes("first-person over the bars") &&
-    app.includes("off by default like mouse capture"));
+    app.includes("Off by default like mouse capture"));
   // Third gloss phase, owner screenshot: the bundle he clipped
   // through is solid while drawn, sized to its drawn top, and
   // its collision leaves with the layer. Produce crates too.
@@ -6635,6 +6705,451 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     app.includes('localStorage.getItem("rwnyc-mouse-capture") === "on"') &&
     app.includes('localStorage.setItem("rwnyc-mouse-capture", on ? "on" : "off")') &&
     game.includes('localStorage.getItem("rwnyc-mouse-capture") === "on"'));
+}
+
+// --- Segment 1 look pass (2026-12-23): general city, phone-safe --------
+// Curves over existing materials/decals only: no new pass, light or
+// draw; wreaths instanced down to four draws. Camera direction is
+// untouched by this segment (intuitive drag, never reversed).
+{
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  check("look: street sheen rises with wetness and night, bounded, NaN-safe",
+    streetSheenIntensity(0, 0) > 0.12 && streetSheenIntensity(0, 0) < 0.25 &&
+    streetSheenIntensity(0, 1) > streetSheenIntensity(0, 0) &&
+    streetSheenIntensity(1, 1) > streetSheenIntensity(1, 0) &&
+    streetSheenIntensity(1, 1) > 1.8 && streetSheenIntensity(1, 1) <= 2.1 &&
+    streetSheenIntensity(0, 1) > 0.4 && streetSheenIntensity(1, 0) > 0.8 &&
+    streetSheenIntensity(Number.NaN, Number.NaN) === streetSheenIntensity(0, 0) &&
+    streetEnvIntensity(1, 1) === streetSheenIntensity(1, 1));
+  check("look: spill and lamp pools deepen wet, vanish unlit, stay bounded",
+    spillOpacityFor(0, 1) === 0 &&
+    spillOpacityFor(1, 1) > spillOpacityFor(1, 0) &&
+    spillOpacityFor(1, 1) <= 1 && spillOpacityFor(Number.NaN, 1) === 0 &&
+    lampPoolOpacityFor(1, 1) > lampPoolOpacityFor(1, 0) &&
+    lampPoolOpacityFor(1, 1) <= 0.98 && lampPoolOpacityFor(1, 1) > 0.9 &&
+    spillOpacityFor(1, 0) >= 0.9);
+  check("look: warm windows and storefronts sit above the old scales",
+    windowEmissiveScale(true) >= 1.9 && windowEmissiveScale(false) >= 1.6 &&
+    STOREFRONT_EMISSIVE_SCALE >= 1.8 &&
+    windowEmissiveScale(true) > windowEmissiveScale(false) &&
+    STOREFRONT_EMISSIVE_SCALE > windowEmissiveScale(false));
+  check("look: wreaths are four instanced draws at any lamp count",
+    wreathDrawCalls(0) === 0 && wreathDrawCalls(1) === 4 &&
+    wreathDrawCalls(75) === 4 && wreathDrawCalls(Number.NaN) === 0 &&
+    game.includes("poseSeasonWreaths()") &&
+    !game.includes("seasonAttachments"));
+  check("look: no new dynamic light or reflection target for the slice",
+    !game.includes("new THREE.PointLight") &&
+    !game.includes("new THREE.SpotLight") &&
+    game.includes("spillOpacityFor(windowGlow, groundWeather.wet)") &&
+    game.includes("lampPoolOpacityFor(glow, groundWeather.wet)"));
+  check("look: dry day reads too — sky, spill reach, ground glow wired",
+    (() => {
+      const day = atmosphereState({ elevationDeg: 22, azimuthRad: 3.6,
+        weather: "clear", loadRadius: 540 });
+      return day.cloudCoverage < 0.3 && day.hazeStrength < 0.3 &&
+        (day.zenith & 255) > ((day.zenith >> 16) & 255) * 2 &&
+        spillForShop("theatre-base").alpha >= 0.65 &&
+        spillForShop("restaurant").widthM >= 6 &&
+        game.includes("groundWeatherUniforms.uGroundGlow.value = windowGlow") &&
+        game.includes("uGroundGlow") &&
+        game.includes("Math.max(0.55, windowGlow)");
+    })());
+}
+
+// --- Segment 3 buildings + street furniture (2026-12-23) --------------
+// Real points stand as capped instanced props; BIN record joins
+// footprint/elevators/boilers/cooling. Phone caps below desktop,
+// dedupe against tile props, no person fields selected.
+{
+  const registry = await import("../server/src/nycOpenData");
+  const props = await import("../client/src/segment3Props");
+  const nearby = readFileSync(new URL("../server/src/nearby.ts", import.meta.url), "utf8");
+  const building = readFileSync(new URL("../server/src/building.ts", import.meta.url), "utf8");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const phone = props.segment3Caps(true), desk = props.segment3Caps(false);
+  const pts = Array.from({ length: 30 }, (_, i) => ({ x: i * 10, z: 0 }));
+  const picked = props.selectSegment3Points(pts, { x: 0, z: 0 }, 5, 520, [{ x: 0, z: 0 }], 6, 14);
+  check("segment3: phone caps sit below desktop, selection nearest/capped/deduped",
+    phone.hydrants < desk.hydrants && phone.busShelters < desk.busShelters &&
+    phone.radiusM < desk.radiusM && picked.length === 5 &&
+    picked.every((q) => Math.hypot(q.x, q.z) >= 14) &&
+    picked[0]!.x === 20 &&
+    props.segment3Facing(10, 20, 3) === props.segment3Facing(10, 20, 3) &&
+    props.bikeLaneWidthM("I") > props.bikeLaneWidthM("III") &&
+    props.bikeFacilityLabel("I").includes("protected"));
+  check("segment3: registry datasets live, elevator join corrected",
+    ["5zhs-2jue", "e5aq-a4j2", "52dp-yji6", "x748-37q7", "y4fw-iqfr",
+      "mzxg-pwib", "gkb8-hn5i"].every((id) =>
+      registry.NYC_OPEN_DATA_DATASETS.find((d) => d.id === id)?.status === "live") &&
+    registry.NYC_OPEN_DATA_DATASETS.find((d) => d.id === "juyv-2jek")?.status === "rejected" &&
+    !registry.nycOpenDataRoadmap().some((d) => d.segment === 3));
+  check("segment3: feeds wired, building names never selected",
+    ["gkb8-hn5i", "mzxg-pwib", "x748-37q7"].every((id) => nearby.includes(`"${id}"`)) &&
+    nearby.includes("bus_stop_id IN") && nearby.includes("geoLinesXY") &&
+    ["5zhs-2jue", "e5aq-a4j2", "52dp-yji6", "y4fw-iqfr", "x748-37q7"]
+      .every((id) => building.includes(`"${id}"`)) &&
+    !building.includes("applicant_first_name") && !building.includes("owner_business_name") &&
+    !building.includes("license_number") &&
+    building.includes("intersects(the_geom"));
+  // 7th Avenue green carpet (2026-12-23): only Class I/II paint,
+  // real width, broken at crossings/driveways, sparse symbols.
+  {
+    const lane: [number, number][] = [[0, 0], [200, 0]];
+    const gaps = props.bikeCrossingGaps(lane, [
+      { ax: 100, az: -30, bx: 100, bz: 30, width: 14, cls: "secondary" },
+      { ax: 150, az: -8, bx: 150, bz: 8, width: 5, cls: "service" },
+      { ax: 0, az: 3, bx: 200, bz: 3, width: 18, cls: "primary" },
+      { ax: 60, az: -10, bx: 60, bz: 10, width: 3, cls: "footway" },
+    ]);
+    const pieces = props.bikePaintPieces(lane, [
+      ...gaps, { x: 40, z: 0, radiusM: 3.6 }]);
+    const symbols = props.bikeSymbolSpots(pieces);
+    check("segment3: bike paint only Class I/II, worn pieces broken at crossings",
+      props.bikeLanePainted("I") && props.bikeLanePainted("II") &&
+      !props.bikeLanePainted("III") && !props.bikeLanePainted("L") &&
+      !props.bikeLanePainted(null) && !props.bikeLanePainted("x") &&
+      // Painted band ~1 m in world units, narrower than the lane:
+      // the full-width solid band read as a pale carpet on 7th
+      // Avenue even after the first narrowing (2026-12-23).
+      props.bikeLaneWidthM("I") >= 1.3 && props.bikeLaneWidthM("I") <= 1.6 &&
+      props.bikeLaneWidthM("II") >= 1.1 && props.bikeLaneWidthM("II") < props.bikeLaneWidthM("I") &&
+      props.bikePaintSurvives(0) && props.bikePaintSurvives(0.5) &&
+      !props.bikePaintSurvives(0.8) && !props.bikePaintSurvives(1) &&
+      props.bikeLaneWidthM("III") === 0 && props.bikeLaneWidthM("L") === 0 &&
+      gaps.length === 2 &&
+      pieces.length > 10 &&
+      pieces.every((q) => Math.abs(q.mx - 100) > 8 && Math.abs(q.mx - 150) > 3 &&
+        Math.abs(q.mx - 40) > 3 && q.wear >= 0 && q.wear <= 1) &&
+      props.bikeLaneWear(10, 20) === props.bikeLaneWear(10, 20) &&
+      symbols.length >= 1 && symbols.length <= 4 &&
+      game.includes("bikeLanePainted(route.facilityClass)") &&
+      game.includes("bikeCrossingGaps(route.points, roadsNear)") &&
+      game.includes("bikeSymbolSpots(ordered.map") &&
+      game.includes("bikePaintSurvives(piece.wear)") &&
+      game.includes("opacity: 0.5, depthWrite: false") &&
+      game.includes("0x4a7a68") && game.includes("0xc7a83c") &&
+      !game.includes("0x2e7d4f") && !game.includes("0x9db8a4") &&
+      !game.includes("0x40684c") && !game.includes("0x5c6a5c"));
+  }
+  check("segment3: props stand instanced, fountain drinkable, guide honest",
+    game.includes("segment3Caps(phone || lowPower)") &&
+    game.includes("propGeos.publicArt.solid") && game.includes("propGeos.monument.solid") &&
+    game.includes("propGeos.drinkingFountain.solid") && game.includes('"fountain-drink"') &&
+    game.includes("bikeLaneWidthM(route.facilityClass)") &&
+    game.includes("home.record?.elevators?.active") &&
+    app.includes("nearby.bikeRoutes") && app.includes("nearby.coolingTowers") &&
+    !app.includes("props stand at those points in the next slice"));
+}
+
+// --- Segment 4 NPC jobs/routines/payroll/venues (2026-12-23) ------------
+{
+  const registry = await import("../server/src/nycOpenData");
+  const work = await import("../client/src/segment4Work");
+  const nearby = readFileSync(new URL("../server/src/nearby.ts", import.meta.url), "utf8");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  // FY2025 top titles probed live 2026-12-23 (aggregate only).
+  const titles = [
+    { title: "TEACHER", people: 56017, avgSalary: 110330 },
+    { title: "TEACHER SPECIAL EDUCATION", people: 30058, avgSalary: 102432 },
+    { title: "ANNUAL ED PARA", people: 28452, avgSalary: 43511 },
+    { title: "POLICE OFFICER", people: 24153, avgSalary: 85299 },
+    { title: "FIREFIGHTER", people: 9187, avgSalary: 94424 },
+    { title: "SANITATION WORKER", people: 7263, avgSalary: 78336 },
+    { title: "SCHOOL SAFETY AGENT", people: 4017, avgSalary: 52273 },
+    { title: "TRAFFIC ENFORCEMENT AGENT", people: 2508, avgSalary: 50966 },
+  ];
+  const families = work.municipalFamilies(titles);
+  const teacher = families.find((f) => f.family === "teacher");
+  check("segment4: payroll families aggregate in real proportions, bands not salaries",
+    families[0]?.family === "teacher" &&
+    teacher?.people === 56017 + 30058 &&
+    teacher?.band === "$100k–$125k band" &&
+    families.find((f) => f.family === "school-support")?.band === "under $50k band" &&
+    families.find((f) => f.family === "sanitation")?.uniform != null &&
+    teacher?.uniform === null &&
+    work.salaryBand(null) === "salary band not published" &&
+    work.municipalFamilies([]).length === 0 &&
+    work.pickMunicipalJob([], 0.5) === null &&
+    work.pickMunicipalJob(families, 0.01)?.family === "teacher" &&
+    work.municipalFamilyForTitle("SCHOOL SAFETY AGENT") === "school-safety" &&
+    work.municipalFamilyForTitle("SCHOOL SECRETARY") === "clerical");
+  const sanitation = work.pickMunicipalJob(
+    families.filter((f) => f.family === "sanitation"), 0.5);
+  const nightTour = work.pickMunicipalJob(
+    families.filter((f) => f.family === "police"), 0.5, 0.9);
+  check("segment4: shifts commute on their own hours, night tours wrap",
+    !!sanitation && work.jobPhaseAt(sanitation, 5.5) === "commute-in" &&
+    work.jobPhaseAt(sanitation, 9) === "on-shift" &&
+    work.jobPhaseAt(sanitation, 14.5) === "commute-home" &&
+    work.jobPhaseAt(sanitation, 20) === "off" &&
+    !!nightTour && nightTour.shiftStart === 23 &&
+    work.jobPhaseAt(nightTour, 2) === "on-shift" &&
+    work.jobPhaseAt(nightTour, 22.5) === "commute-in" &&
+    work.shiftPhaseAt(8).id === "morning" &&
+    work.shiftPhaseAt(19).id === "evening" &&
+    work.shiftPhaseAt(2).id === "night");
+  check("segment4: venue doors staffed by the hour, closed doors empty",
+    work.venueWorkPlan("theatre", 19)?.queueCount === 5 &&
+    work.venueWorkPlan("theatre", 3) === null &&
+    work.venueWorkPlan("cafe", 8)?.courier === true &&
+    work.venueWorkPlan("cafe", 23) === null &&
+    work.venueWorkPlan("school", 8)?.municipalFamily === "teacher" &&
+    work.venueWorkPlan("school", 15)?.queueCount === 5 &&
+    work.venueWorkPlan("school", 23) === null &&
+    work.venueWorkPlan("hotel", 2)?.staffRole === "night bell desk" &&
+    work.venueWorkPlan("place_of_worship", 10) === null &&
+    work.venueWorkPlan("atm", 10) === null &&
+    work.venueWorkPlan("restaurant", 19)?.courier === true);
+  const phone = work.segment4Caps(true), desk = work.segment4Caps(false);
+  check("segment4: phone caps below desktop, figures counted honestly",
+    phone.sites < desk.sites && phone.figures < desk.figures &&
+    phone.radiusM < desk.radiusM &&
+    work.venueFigureCount(work.venueWorkPlan("theatre", 19)!) === 7);
+  check("segment4: registry live, Queens Library honestly rejected",
+    ["k397-673e", "43nn-pn8j", "gkd7-3vk7"].every((id) =>
+      registry.NYC_OPEN_DATA_DATASETS.find((d) => d.id === id)?.status === "live" &&
+      registry.NYC_OPEN_DATA_DATASETS.find((d) => d.id === id)?.segment === 4) &&
+    registry.NYC_OPEN_DATA_DATASETS.find((d) => d.id === "kh3d-xhq7")?.status === "rejected" &&
+    !registry.nycOpenDataRoadmap().some((d) => d.segment === 4));
+  check("segment4: payroll aggregate-only wired, worklife solid and talkable",
+    nearby.includes('"$limit": "24"') &&
+    !nearby.includes("first_name") && !nearby.includes("last_name") &&
+    game.includes("dressMunicipalPeds(data.nearby.cityAtWork.titles") &&
+    game.includes("segment4Caps(phone || lowPower)") &&
+    game.includes("shiftChangeWorklife") &&
+    game.includes("worklife:${workSite.s.id}") &&
+    game.includes("payrollFamilies.find") &&
+    app.includes("fictional city job in those proportions") &&
+    !app.includes("NPC jobs, routines and venues from payroll proportions next"));
+}
+
+// --- Segment 5 events/seasonal/street life (2026-12-23) -------------------
+{
+  const registry = await import("../server/src/nycOpenData");
+  const life = await import("../client/src/segment5Life");
+  const dates = await import("../client/src/sceneDate");
+  const nearby = readFileSync(new URL("../server/src/nearby.ts", import.meta.url), "utf8");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const dec = { year: 2026, month: 12, day: 23, weekday: 2, hour: 15 };
+  const jul = { year: 2026, month: 7, day: 18, weekday: 5, hour: 14 };
+  check("segment5: permits stand only in window on the real date",
+    life.permitActiveAt("2026-12-23T09:00:00", "2026-12-23T17:00:00", dec, true) &&
+    !life.permitActiveAt("2026-12-23T09:00:00", "2026-12-23T17:00:00", { ...dec, hour: 23 }, true) &&
+    !life.permitActiveAt("2026-12-23T09:00:00", "2026-12-23T17:00:00", dec, false) &&
+    !life.permitActiveAt("2026-09-23T11:00:00", "2026-10-06T23:59:00", dec, true));
+  const openRecord = {
+    days: "sat,sun",
+    hours: [null, null, null, null, null, ["10:00", "16:00"], ["10:00", "16:00"]] as ([string, string] | null)[],
+    starts: "2025-04-05", ends: "2025-07-31",
+  };
+  check("segment5: Open Streets only inside approved season, day and hours",
+    life.openStreetActiveAt(openRecord,
+      { year: 2025, month: 7, day: 26, weekday: 5, hour: 12 }, true) &&
+    !life.openStreetActiveAt(openRecord, dec, true) &&
+    !life.openStreetActiveAt(openRecord,
+      { year: 2025, month: 7, day: 26, weekday: 5, hour: 18 }, true) &&
+    !life.openStreetActiveAt(openRecord,
+      { year: 2025, month: 7, day: 28, weekday: 0, hour: 12 }, true) &&
+    nearby.includes("apprenddat >= '${today}T00:00:00'") &&
+    nearby.includes("latest_end"));
+  check("segment5: Dining Out under live license, roadway seasonal",
+    life.diningActiveAt("Sidewalk", "2030-05-29", dec) &&
+    !life.diningActiveAt("Roadway", "2030-05-29", dec) &&
+    life.diningActiveAt("Roadway", "2030-05-29", jul) &&
+    !life.diningActiveAt("Sidewalk", "2026-01-01", dec) &&
+    !life.diningActiveAt("Sidewalk", "2030-05-29", { ...dec, hour: 3 }) &&
+    nearby.includes("license_status='Issued'") &&
+    nearby.includes("license_expiration_date >= '${today}T00:00:00'"));
+  check("segment5: anchors fill by date and hour, pools seasonal",
+    life.anchorPlan("pool", "Outdoor · Intermediate", jul).people > 0 &&
+    life.anchorPlan("pool", "Outdoor · Intermediate", dec).inSeason === false &&
+    life.anchorPlan("pool", "Outdoor · Intermediate", dec).people === 0 &&
+    life.anchorPlan("pool", "Indoor · Intermediate", dec).people > 0 &&
+    life.anchorPlan("playground", null, jul).people >
+      life.anchorPlan("playground", null, { ...jul, weekday: 2, hour: 10 }).people &&
+    life.anchorPlan("playground", null, { ...jul, hour: 3 }).people === 0 &&
+    life.anchorPlan("dog-run", null, { ...dec, hour: 8 }).dogs > 0 &&
+    life.anchorPlan("dog-run", null, { ...dec, hour: 3 }).people === 0 &&
+    life.anchorPlan("skatepark", null, jul).people > 0 &&
+    life.outdoorPoolInSeason({ month: 12, day: 25 }) === false &&
+    life.outdoorPoolInSeason({ month: 8, day: 1 }) === true);
+  check("segment5: seasonal dressing reversible, no Christmas lock-in",
+    dates.seasonForDate({ month: 12, day: 25 }) === "holiday" &&
+    dates.seasonForDate({ month: 1, day: 20 }) === "winter" &&
+    dates.seasonForDate({ month: 7, day: 4 }) === "summer" &&
+    life.seasonalDressing("holiday").includes("wreaths") &&
+    !life.seasonalDressing("spring").includes("wreaths") &&
+    !life.seasonalDressing("summer").includes("tree-lights") &&
+    life.seasonalDressing("spring").includes("flower-planters") &&
+    game.includes('theme === "holiday" && lamps.length') &&
+    game.includes("Flower planters at the lamps"));
+  check("segment5: audiences and event crowds sized by the record",
+    life.performerAudience(12.5, false) === 4 &&
+    life.performerAudience(12, true) === 5 &&
+    life.performerAudience(3, true) === 0 &&
+    life.eventCrowd("Fifth Avenue Parade", "Parade", true) >
+      life.eventCrowd("Holiday Installation", "Plaza Event", false) &&
+    life.eventCrowd("Load-in", "Street Event", false) === 0);
+  const phone = life.segment5Caps(true), desk = life.segment5Caps(false);
+  check("segment5: phone caps below desktop",
+    phone.anchors < desk.anchors && phone.figures < desk.figures &&
+    phone.dining < desk.dining && phone.radiusM < desk.radiusM);
+  check("segment5: registry anchors live, stale windows named",
+    ["hxx3-bwgv", "8knb-zsb6", "y5rm-wagw", "j55h-3upk"].every((id) =>
+      registry.NYC_OPEN_DATA_DATASETS.find((d) => d.id === id)?.status === "live" &&
+      registry.NYC_OPEN_DATA_DATASETS.find((d) => d.id === id)?.segment === 5) &&
+    (registry.NYC_OPEN_DATA_DATASETS.find((d) => d.id === "uiay-nctu")?.coverage ?? "")
+      .includes("2025-07-31") &&
+    (registry.NYC_OPEN_DATA_DATASETS.find((d) => d.id === "tg4x-b46p")?.coverage ?? "")
+      .includes("2026-10-06") &&
+    registry.NYC_OPEN_DATA_DATASETS.find((d) => d.id === "fudw-fgrp")?.status === "rejected");
+  check("segment5: anchors, dining, film and open streets stand in world",
+    game.includes("segment5Caps(phone || lowPower)") &&
+    game.includes("anchorPlan(kind, site.detail, moment)") &&
+    game.includes("diningActiveAt(spot.licenseType, spot.expires, moment)") &&
+    game.includes("permitActiveAt(shoot.starts, shoot.ends, moment, real)") &&
+    game.includes("openStreetActiveAt(open, moment, real)") &&
+    game.includes("performerAudience(sceneHour, moment.weekday >= 5)") &&
+    game.includes("segment5Solids") &&
+    nearby.includes('anchorFeed("hxx3-bwgv"') &&
+    nearby.includes('anchorFeed("j55h-3upk"') &&
+    app.includes("Expired approvals do not close streets here") &&
+    app.includes("outdoor pools drained out of season") &&
+    !app.includes("Next, events and seasonal street life"));
+}
+
+// --- Segment 6 minute data / panel / verdict / look+feel (2026-12-23) ----
+{
+  const registry = await import("../server/src/nycOpenData");
+  const seg6 = await import("../client/src/segment6Look");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const textures = readFileSync(new URL("../client/src/textures.ts", import.meta.url), "utf8");
+  const nearby = readFileSync(new URL("../server/src/nearby.ts", import.meta.url), "utf8");
+  const wetNight = seg6.streetReflectionPlan(1, 1);
+  const dryDay = seg6.streetReflectionPlan(0, 0);
+  check("segment6: wet street mirrors, dry noon stays a street",
+    wetNight.envIntensity > 1.8 && wetNight.envIntensity <= 2.1 &&
+    dryDay.envIntensity < 0.3 &&
+    seg6.streetReflectionPlan(0, 1).envIntensity > dryDay.envIntensity &&
+    wetNight.roughnessFloor <= 0.05 &&
+    wetNight.poolStrength > seg6.streetReflectionPlan(1, 0).poolStrength &&
+    seg6.streetReflectionPlan(Number.NaN, Number.NaN).envIntensity === dryDay.envIntensity &&
+    game.includes("rwnyc-ground-weather-v4"));
+  const shop = seg6.storefrontDepthPlan();
+  check("segment6: storefront depth painted in existing canvases",
+    shop.emissiveScale >= 1.8 && shop.envDusk > shop.envDay &&
+    shop.silhouette > 0.8 && shop.glassStreak > 0.15 &&
+    textures.includes("Segment 6 depth, painted in the same canvas") &&
+    textures.includes("storefrontDepthPlan().envDusk") &&
+    game.includes("Segment 6 lean depth, in the tile batches"));
+  check("segment6: lean car detail inside existing instanced parts",
+    game.includes("Segment 6 lean brightwork, inside the trim part") &&
+    game.includes("Segment 6 promotes it to every tier") &&
+    game.includes("Door lettering bars and a rate-card block") &&
+    game.includes("envMapIntensity: 0.72"));
+  const phoneRoom = seg6.interiorWarmthPlan(true, 20, 5);
+  const deskRoom = seg6.interiorWarmthPlan(false, 20, 5);
+  check("segment6: interior warmth capped, flush or overhead",
+    phoneRoom.pendants > 0 && phoneRoom.pendants < deskRoom.pendants &&
+    phoneRoom.wallPanels < deskRoom.wallPanels &&
+    seg6.interiorWarmthPlan(true, 16, 2.9).pendants === 0 &&
+    game.includes("interiorWarmthPlan(phone || lowPower, w, h)") &&
+    game.includes("Framed panels on the back and side walls"));
+  const sprint = seg6.cameraFeelPlan({ speed: 9, driving: false, enclosed: false, reduced: false });
+  const drive = seg6.cameraFeelPlan({ speed: 24, driving: true, enclosed: false, reduced: false });
+  const still = seg6.cameraFeelPlan({ speed: 0, driving: false, enclosed: false, reduced: false });
+  check("segment6: camera feel bounded, enclosed and reduced untouched",
+    sprint.fovAdd > 0 && sprint.fovAdd <= 3.5 && sprint.lookAheadM > 0 &&
+    drive.fovAdd > sprint.fovAdd && drive.fovAdd <= 6 &&
+    still.fovAdd === 0 && still.distanceScale < 1 &&
+    seg6.cameraFeelPlan({ speed: 24, driving: true, enclosed: true, reduced: false }).fovAdd === 0 &&
+    seg6.cameraFeelPlan({ speed: 24, driving: true, enclosed: false, reduced: true }).distanceScale === 1 &&
+    game.includes("cameraFeelPlan({") && game.includes("feel.lookAheadM"));
+  const now = Date.parse("2026-12-23T21:40:00Z");
+  check("segment6: minute data ages honestly, stale named stale",
+    seg6.minuteDataFreshness("2026-12-23T21:35:00Z", now, 15).label === "5 min ago" &&
+    seg6.minuteDataFreshness("2026-12-23T21:35:00Z", now, 15).stale === false &&
+    seg6.minuteDataFreshness("2026-12-23T18:40:00Z", now, 15).stale === true &&
+    seg6.minuteDataFreshness(null, now, 15).label === null &&
+    seg6.minuteDataFreshness("not a date", now, 15).label === null &&
+    app.includes("freshNote(liveQuery.data.nearby.trafficSpeeds.asOf, 15)") &&
+    app.includes("not a live occupancy feed") &&
+    app.includes("street types only") &&
+    !app.includes("Catalogued for later slices"));
+  check("segment6: registry minute data live at segment 6, allowlist kept",
+    ["erm2-nwe9", "i4gi-tjb9", "693u-uax6", "6eng-46dm", "6up2-gnw8", "ct66-47at", "aq7i-eu5q"].every((id) =>
+      registry.NYC_OPEN_DATA_DATASETS.find((d) => d.id === id)?.status === "live" &&
+      registry.NYC_OPEN_DATA_DATASETS.find((d) => d.id === id)?.segment === 6) &&
+    nearby.includes("STREET_311.has") &&
+    !nearby.includes("first_name") && !nearby.includes("last_name"));
+  const verdict = seg6.hostingVerdict({
+    persistentDisk: true, longTilePulls: true, externalDbRewrite: false,
+  });
+  check("segment6: hosting verdict keeps the real game all-in-one",
+    verdict.game === "render-all-in-one" &&
+    verdict.mirror.includes("static mirror") &&
+    verdict.reasons.some((r) => r.includes("app.db")) &&
+    seg6.hostingVerdict({ persistentDisk: false, longTilePulls: false, externalDbRewrite: true }).game === "vercel");
+  check("segment6: honest gap ranges, no parity claim",
+    seg6.LOOK_GAP_ESTIMATE.length >= 6 &&
+    seg6.LOOK_GAP_ESTIMATE.every((g) => g.low >= 25 && g.high <= 80 && g.low < g.high && g.limiter.length > 10));
+}
+
+// --- Soft bloom / rug + fountain flicker / mobile WebGPU (2026-12-23) -----
+{
+  const gp = await import("../client/src/groundPaint");
+  const seg3 = await import("../client/src/segment3Props");
+  const ph = await import("../client/src/phaseH");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const textures = readFileSync(new URL("../client/src/textures.ts", import.meta.url), "utf8");
+  const f = gp.INTERIOR_FLOOR;
+  check("shell runner: own rung, no coplanar pair, clear of the mat",
+    f.shellRunner > f.inlay && f.shellRunner < f.runner &&
+    f.shellRunner - f.inlay >= 0.004 && f.runner - f.shellRunner >= 0.004 &&
+    (gp.interiorFloorDepthBias(f.inlay) ?? 99) >
+      (gp.interiorFloorDepthBias(f.shellRunner) ?? 99) &&
+    (gp.interiorFloorDepthBias(f.shellRunner) ?? 99) >
+      (gp.interiorFloorDepthBias(f.runner) ?? 99) &&
+    game.includes("INTERIOR_FLOOR.shellRunner") &&
+    game.includes("never an inner box coplanar") &&
+    !game.includes("INTERIOR_FLOOR.runner - 0.012, d * 0.16") &&
+    game.includes("INTERIOR_FLOOR.runner + 0.0025") &&
+    game.includes("INTERIOR_FLOOR.runner + 0.0045"));
+  const placed = [{ x: 0, z: 0, r: 2.7 }];
+  check("fountains: one basin however many sources name it",
+    seg3.fountainTooClose(placed, 1.5, 0, 2.7) &&
+    seg3.fountainTooClose(placed, 0, 0, 5.2) &&
+    !seg3.fountainTooClose(placed, 12, 0, 2.7) &&
+    seg3.fountainTooClose(placed, Number.NaN, 0, 2.7) &&
+    seg3.fountainLift(0) === 0 &&
+    seg3.fountainLift(1) - seg3.fountainLift(0) >= 0.01 &&
+    seg3.fountainLift(5) === 0 &&
+    game.includes("fountainTooClose(fountainSpots, x, z, r)") &&
+    game.includes("fountainLift(fountainSpots.length)") &&
+    game.includes("if (inCore(a.cx, a.cz)) fountain(a.cx,a.cz"));
+  check("painted bloom: stable WebGL spill, WebGPU grade untouched",
+    textures.includes("paintEmissiveBloom(e, color, x, y, w, h)") &&
+    textures.includes("paintEmissiveBloom(e, s.glow, gx, gy, gw, gh)") &&
+    textures.includes("the glow is stable from first frame to") &&
+    // The earned-resolution climb that made load softness
+    // transient stays: sharpness is earned, bloom is painted.
+    game.includes("nextEarnedPixelRatio(pixelRatio, pixelRatioCeiling)"));
+  check("mobile webgpu: opt-in held after pressure, lean budgets stay",
+    ph.webgpuAutoStartHeld({ phone: true, diedLastSession: true, pressureStamped: false }) &&
+    ph.webgpuAutoStartHeld({ phone: true, diedLastSession: false, pressureStamped: true }) &&
+    !ph.webgpuAutoStartHeld({ phone: true, diedLastSession: false, pressureStamped: false }) &&
+    !ph.webgpuAutoStartHeld({ phone: false, diedLastSession: true, pressureStamped: true }) &&
+    game.includes("webgpuAutoStartHeld({ phone, diedLastSession, pressureStamped })") &&
+    game.includes("!(phone && webgpuState.active)") &&
+    game.includes("desktopGloss ? createPolishPass(renderer) : null") &&
+    app.includes("on a phone or tablet it is the grade only") &&
+    app.includes("Off by default like mouse capture, on desktop and mobile alike"));
 }
 
 clearInterval(keepAlive);

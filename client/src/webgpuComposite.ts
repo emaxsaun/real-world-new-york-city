@@ -1,10 +1,11 @@
-// Desktop WebGPU composite: the live half of the Phase H spike
-// slice (phaseH.ts holds the pure eligibility/A-B logic and the
+// WebGPU composite: the live half of the Phase H spike slice
+// (phaseH.ts holds the pure eligibility/A-B logic and the
 // named gaps). Loaded only by dynamic import after
 // webgpuCompositeEligible() has said yes and the player opted
-// in, so a phone, tablet, budget or software-GPU session never
-// downloads, parses or runs any of this — and never allocates a
-// WebGPU adapter, device, texture or canvas.
+// in — mobile included since 2026-12-23, still defaulted off —
+// so an unasked or software-GPU session never downloads,
+// parses or runs any of this, and never allocates a WebGPU
+// adapter, device, texture or canvas.
 //
 // What it does, exactly: the city renders through the shipped
 // WebGL path as always. Each finished frame, this module copies

@@ -126,14 +126,14 @@ export interface DetailPaintPlan {
 export function detailPaintPlan(): DetailPaintPlan {
   return {
     clearcoat: 1, clearcoatRoughness: 0.018,
-    roughness: 0.16, envMapIntensity: 2.05,
+    roughness: 0.13, envMapIntensity: 2.35,
   };
 }
 
 export function detailGlassPlan(): DetailPaintPlan {
   return {
     clearcoat: 1, clearcoatRoughness: 0.01,
-    roughness: 0.025, envMapIntensity: 2.5,
+    roughness: 0.02, envMapIntensity: 2.5,
   };
 }
 
@@ -498,8 +498,8 @@ export interface DetailSurfacePlan {
 export function detailSurfacePlan(on: boolean): DetailSurfacePlan {
   return on
     ? {
-        streetEnvScale: 2.5, sidewalkRoughness: 0.74,
-        asphaltRoughness: 0.7, solidRoughness: 0.72,
+        streetEnvScale: 1.5, sidewalkRoughness: 0.58,
+        asphaltRoughness: 0.54, solidRoughness: 0.72,
         trimRoughness: 0.72, awningRoughness: 0.6,
         fireEscapeEnv: 1, contactBlobOpacity: 0.78,
         shadowBoost: 0.18,
@@ -507,8 +507,8 @@ export function detailSurfacePlan(on: boolean): DetailSurfacePlan {
         interiorPoolOpacity: 0.44,
       }
     : {
-        streetEnvScale: 1, sidewalkRoughness: 1,
-        asphaltRoughness: 1, solidRoughness: 0.92,
+        streetEnvScale: 1, sidewalkRoughness: 0.82,
+        asphaltRoughness: 0.82, solidRoughness: 0.92,
         trimRoughness: 1, awningRoughness: 0.9,
         fireEscapeEnv: 0.35, contactBlobOpacity: 0.55,
         shadowBoost: 0,
