@@ -191,7 +191,7 @@ respawn somewhere else in the city with everything reset.
   including iPad Pro — stay lean and never allocate it, and slow
   frames never turn your opt-in off.
 
-It is still a living prototype. OpenStreetMap has gaps, a tile can arrive
+It is a living city, and it is still growing. OpenStreetMap has gaps, a tile can arrive
 late, and a real block can occasionally expose a bug that a hundred other
 blocks did not. The point is that the city is data, not a diorama: when
 the data or the systems improve, every neighborhood improves with them.
@@ -281,10 +281,9 @@ server/   Bun HTTP server, action API, OSM tile pipeline, live feeds
   gated phases; WebGL remains the baseline renderer and no migration
   is claimed. Crosswalk paint is owned by one tile per zebra so
   stripes do not flicker in either renderer.
-- **Hardening pass.** External code audits were reviewed finding by
-  finding; the real issues were ported into the current code rather than
-  applied as a stale patch, then regression-tested citywide.
-  That pass covered save-state validation, geometry and
+- **Hardening pass.** External code audits were reviewed finding by finding; the real issues were ported into the
+  current code rather than applied as a stale patch, then regression-
+  tested citywide. That pass covered save-state validation, geometry and
   tile-eviction safety, single-flight tile loading, teleport generation
   guards, atomic world resets, weather/audio/traffic edge cases, bridge
   and arrival handling, storefront placement across tile seams, and
@@ -338,7 +337,7 @@ wants one writer.
 **Render (free tier, for testing):** New → Web Service → Docker, health
 check path `/healthz`, and set `DATABASE_PATH=/tmp/app.db`. No persistent
 disk on the free tier, so the city cache and progress reset on restart
-and the service spins down when idle. Fine for a proof of concept; use a
+and the service spins down when idle. Fine for testing; use a
 paid instance with the disk when persistence matters.
 
 Any Docker host works the same way: build the image, mount a volume for `DATABASE_PATH`, expose the port.
@@ -357,7 +356,7 @@ Next, eventually:
   havoc. The hardening pass and the single-instance Render shape
   (persistent disk, health check, one SQLite writer) are groundwork for
   that, not multiplayer itself: shared state, accounts and presence are
-  still to come, and the free tier remains a proof of concept.
+  still to come, and the free tier remains a testing shape, not the final home.
 - Expanding beyond NYC to anywhere with a valid address.
 
 ## Credits
