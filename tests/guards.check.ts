@@ -46,6 +46,19 @@ import {
 import {
   deployParachute, keepParachuteOut, parachuteEligibility, stepParachute,
 } from "../client/src/parachute";
+import {
+  FREE_FLY_BODY_OFFSETS, FREE_FLY_BODY_RADIUS,
+  freeFlyBoardPose, freeFlyCaps, freeFlyDescentCap,
+  freeFlyEligibility, freeFlyHorizontalCap, freeFlyLandingGain,
+  freeFlySlideVelocity, freeFlyToggleOff, freeFlyVerticalAsk,
+  isFlyCodeEntry, stepFreeFly, stepFreeFlyPoseBlend,
+  superFlyAltitudeOffset, superFlyCaps, superFlyCruiseAlt,
+  superFlySpeedCap, superFlyStallStep, superFlyTargetAlt, superFlyWaypoint,
+} from "../client/src/freeFly";
+import {
+  CAMERA_DEFAULT_DISTANCE, CAMERA_MAX_DISTANCE, CAMERA_MIN_DISTANCE,
+  freeFlyCameraDistance,
+} from "../client/src/cameraStability";
 import { buildingCacheKey } from "../server/src/building";
 import { CELL_COVERAGE, nearestFirst, sanitationCell } from "../server/src/nearby";
 import { z } from "zod";
@@ -658,6 +671,394 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   for (let i = 0; i < 60; i++) stepParachute(turn, Math.PI / 2, 0.05, 0);
   check("the stick steers the canopy where it points",
     turn.heading > 1.2 && turn.vx > 5);
+}
+
+
+// --- Hidden free-fly: the code, the caps, the envelope -------------------
+{
+  check("the Go entry is exactly FLY, any case, nothing else",
+    isFlyCodeEntry("FLY") && isFlyCodeEntry(" fly ") && isFlyCodeEntry("Fly") &&
+    !isFlyCodeEntry("FLY to JFK") && !isFlyCodeEntry("FL") &&
+    !isFlyCodeEntry("FLYY") && !isFlyCodeEntry(""));
+  const base = {
+    started: true, down: false, interior: false, transit: false,
+    vehicle: false, flight: false, ride: false, climbing: false,
+    swimming: false, seated: false, job: false, wanted: 0,
+    x: 300, z: 600, airborne: false,
+  };
+  check("free-fly starts on an ordinary street",
+    freeFlyEligibility(base).ok);
+  check("no free-fly indoors, in transit, in a vehicle, or mid-flight",
+    !freeFlyEligibility({ ...base, interior: true }).ok &&
+    !freeFlyEligibility({ ...base, transit: true }).ok &&
+    !freeFlyEligibility({ ...base, vehicle: true }).ok &&
+    !freeFlyEligibility({ ...base, flight: true }).ok &&
+    !freeFlyEligibility({ ...base, ride: true }).ok &&
+    !freeFlyEligibility({ ...base, climbing: true }).ok &&
+    !freeFlyEligibility({ ...base, swimming: true }).ok &&
+    !freeFlyEligibility({ ...base, seated: true }).ok &&
+    !freeFlyEligibility({ ...base, job: true }).ok &&
+    !freeFlyEligibility({ ...base, down: true }).ok &&
+    !freeFlyEligibility({ ...base, started: false }).ok &&
+    !freeFlyEligibility({ ...base, airborne: true }).ok);
+  check("no free-fly wanted, and none inside the restricted cylinders",
+    !freeFlyEligibility({ ...base, wanted: 1 }).ok &&
+    freeFlyEligibility({ ...base, wanted: 0.9 }).ok &&
+    !freeFlyEligibility({ ...base, x: -2329, z: 5167 }).ok &&
+    !freeFlyEligibility({ ...base, x: -4975, z: 7659 }).ok);
+
+  const desk = freeFlyCaps(false), phoneCaps = freeFlyCaps(true);
+  check("phones fly slower and lower than desktop, fast beats cruise",
+    phoneCaps.ceiling < desk.ceiling &&
+    phoneCaps.cruiseHigh < desk.cruiseHigh &&
+    phoneCaps.fastHigh < desk.fastHigh &&
+    phoneCaps.climb < desk.climb &&
+    desk.fastHigh > desk.cruiseHigh &&
+    freeFlyHorizontalCap(desk, 0, false, false) === desk.cruiseNear &&
+    freeFlyHorizontalCap(desk, 90, false, false) === desk.cruiseHigh &&
+    freeFlyHorizontalCap(desk, 90, true, false) === desk.fastHigh &&
+    freeFlyHorizontalCap(phoneCaps, 90, true, false) === phoneCaps.fastHigh);
+  check("grounded in fly mode is a walk, not a taxi",
+    freeFlyHorizontalCap(desk, 0, false, true) < 5 &&
+    freeFlyHorizontalCap(desk, 0, true, true) < 8);
+  check("the descent flares: brisk up high, a step at the bottom",
+    freeFlyDescentCap(desk, 200) === desk.descentMax &&
+    freeFlyDescentCap(desk, 0) < 1.5 &&
+    freeFlyDescentCap(phoneCaps, 0) < freeFlyDescentCap(desk, 0));
+
+  // The ceiling is a lid.
+  const capped = { x: 300, z: 600, y: desk.ceiling - 1, vx: 0, vz: 0, vy: 9, grounded: false };
+  for (let i = 0; i < 200; i++) {
+    stepFreeFly(capped, { desiredVx: 0, desiredVz: 0, vertical: 1, fast: true, compact: false, surfaceY: 0, landing: false }, 0.05);
+  }
+  check("free-fly will not climb past its ceiling", capped.y === desk.ceiling && capped.vy === 0);
+  const cappedPhone = { ...capped, y: phoneCaps.ceiling - 1, vy: 9 };
+  for (let i = 0; i < 200; i++) {
+    stepFreeFly(cappedPhone, { desiredVx: 0, desiredVz: 0, vertical: 1, fast: true, compact: true, surfaceY: 0, landing: false }, 0.05);
+  }
+  check("the phone ceiling is lower and just as firm",
+    cappedPhone.y === phoneCaps.ceiling && cappedPhone.y < capped.y);
+
+  // Auto-landing from altitude arrives at a step, over street and roof.
+  for (const surfaceY of [0, 80]) {
+    const falling = { x: 300, z: 600, y: surfaceY + 200, vx: 0, vz: 0, vy: 0, grounded: false };
+    for (let i = 0; i < 4000 && falling.y > surfaceY + 0.05; i++) {
+      stepFreeFly(falling, { desiredVx: 0, desiredVz: 0, vertical: 0, fast: false, compact: false, surfaceY, landing: true }, 0.05);
+    }
+    check(`auto-landing flares onto ${surfaceY ? "a roof" : "the street"}`,
+      falling.y <= surfaceY + 0.1 && falling.vy > -1.6 && falling.vy < 0);
+  }
+
+  // Steering straight at the restricted cylinders slides around them.
+  for (const zone of [{ x: -2329, z: 5167, r: 430 }, { x: -4975, z: 7659, r: 280 }]) {
+    const aimed = { x: zone.x + zone.r + 500, z: zone.z, y: 200, vx: 0, vz: 0, vy: 0, grounded: false };
+    let closest = Infinity;
+    for (let i = 0; i < 2400; i++) {
+      const dx = zone.x - aimed.x, dz = zone.z - aimed.z;
+      const d = Math.hypot(dx, dz) || 1;
+      stepFreeFly(aimed, {
+        desiredVx: dx / d * 46, desiredVz: dz / d * 46,
+        vertical: 0, fast: true, compact: false, surfaceY: 0, landing: false,
+      }, 0.05);
+      aimed.y = 200;
+      closest = Math.min(closest, Math.hypot(aimed.x - zone.x, aimed.z - zone.z));
+    }
+    check(`free-fly steered at a restricted cylinder never crosses it (r=${zone.r})`,
+      closest >= zone.r - 0.1);
+  }
+
+  check("switching off is a landing decision, never a drop",
+    freeFlyToggleOff({ grounded: true, agl: 0, vy: 0, horizontalSpeed: 0 }) === "off" &&
+    freeFlyToggleOff({ grounded: false, agl: 12, vy: -1, horizontalSpeed: 4 }) === "land-off" &&
+    freeFlyToggleOff({ grounded: false, agl: 120, vy: 0, horizontalSpeed: 0 }) === "refuse" &&
+    freeFlyToggleOff({ grounded: false, agl: 10, vy: 3, horizontalSpeed: 0 }) === "refuse" &&
+    freeFlyToggleOff({ grounded: false, agl: 10, vy: -1, horizontalSpeed: 30 }) === "refuse");
+
+  const grounded = { x: 300, z: 600, y: 40, vx: 0, vz: 0, vy: 0, grounded: true };
+  stepFreeFly(grounded, { desiredVx: 30, desiredVz: 0, vertical: 0, fast: false, compact: false, surfaceY: 40, landing: false }, 0.05);
+  check("grounded feet stay on their roof and gather at foot pace",
+    grounded.y === 40 && grounded.vy === 0 && grounded.vx < 5);
+  stepFreeFly(grounded, { desiredVx: 0, desiredVz: 0, vertical: 1, fast: false, compact: false, surfaceY: 40, landing: false }, 0.05);
+  check("a climb ask lifts grounded feet", grounded.vy > 0 && grounded.y > 40);
+
+  const poisoned = { x: 300, z: 600, y: 100, vx: 0, vz: 0, vy: 0, grounded: false };
+  stepFreeFly(poisoned, { desiredVx: Number.NaN, desiredVz: Number.NaN, vertical: Number.NaN, fast: false, compact: false, surfaceY: Number.NaN, landing: false }, Number.NaN);
+  check("NaN input does not poison free-fly",
+    [poisoned.x, poisoned.y, poisoned.z, poisoned.vx, poisoned.vy].every(Number.isFinite));
+
+  check("flying is free; roofs and ballparks answer with trespass heat",
+    freeFlyLandingGain("street") === 0 &&
+    freeFlyLandingGain("water") === 0 &&
+    freeFlyLandingGain("roof") > 0 &&
+    freeFlyLandingGain("ballpark") > freeFlyLandingGain("roof"));
+
+  // Wiring: the phone unlock, the buttons, and the guide hint exist
+  // only where the design puts them.
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  check("free-fly wiring: Go code only, UP/DOWN only in mode, nothing in the guide",
+    app.includes("isFlyCodeEntry(address)") &&
+    app.includes("enterFreeFlyCode()") &&
+    app.includes("{hud?.freeFly && (") &&
+    app.includes('label="UP"') && app.includes('label="DOWN"') &&
+    // Hidden means hidden: no standing City Guide instructions for
+    // the mode at all, unlocked or not (2026-12-23). The in-mode
+    // toast and card carry the hints.
+    !app.includes("FREE_FLY_UNLOCK") &&
+    !app.includes("Free-fly, the hidden one") &&
+    !game.includes("advanceFlyCode") &&
+    game.includes("toggleFreeFlyCode()") &&
+    game.includes("updateFreeFly(dt)") &&
+    game.includes("applyFreeFlyPose(dt)"));
+  // The board: prone and near horizontal at hover and at boost,
+  // chest arched, head up, arms straight behind along the body
+  // (modest shoulder pitch in a prone body, hands past the hips,
+  // nothing spread sideways), legs straight trailing. A climb
+  // tips it nose-up and a settle nose-down, never upright.
+  const hover = freeFlyBoardPose(0, 0, 0);
+  const boosted = freeFlyBoardPose(46, 0, 0);
+  const climbing = freeFlyBoardPose(10, 10, 0);
+  const settling = freeFlyBoardPose(10, -8, 0);
+  check("fly pose is a flat curved board, hands behind, legs trailing",
+    hover.rootPitch > 1.25 && hover.rootPitch < 1.45 &&
+    boosted.rootPitch > hover.rootPitch && boosted.rootPitch <= 1.5 &&
+    climbing.rootPitch < hover.rootPitch &&
+    settling.rootPitch > hover.rootPitch &&
+    hover.torsoPitch < -0.12 && hover.headPitch < -0.5 &&
+    hover.shoulderPitch > 0.35 && hover.shoulderPitch < 0.75 &&
+    boosted.shoulderPitch > hover.shoulderPitch &&
+    Math.abs(hover.shoulderRoll) <= 0.12 &&
+    Math.abs(hover.elbowPitch) <= 0.15 &&
+    Math.abs(hover.hipPitch) <= 0.2 && Math.abs(hover.kneePitch) <= 0.15 &&
+    hover.backOffset > 0.5 && hover.liftOffset > 0.2);
+  // Blend in over the lift, out over the settle, no snap either
+  // way and grounded is fully the ordinary gait again.
+  let blend = 0;
+  for (let i = 0; i < 6; i++) blend = stepFreeFlyPoseBlend(blend, true, 1 / 60);
+  const earlyBlend = blend;
+  for (let i = 0; i < 60; i++) blend = stepFreeFlyPoseBlend(blend, true, 1 / 60);
+  const fullBlend = blend;
+  for (let i = 0; i < 6; i++) blend = stepFreeFlyPoseBlend(blend, false, 1 / 60);
+  const settlingBlend = blend;
+  for (let i = 0; i < 90; i++) blend = stepFreeFlyPoseBlend(blend, false, 1 / 60);
+  check("board pose blends in on takeoff and out on landing",
+    earlyBlend > 0.2 && earlyBlend < 0.85 && fullBlend > 0.99 &&
+    settlingBlend > 0.15 && settlingBlend < 0.8 && blend === 0 &&
+    stepFreeFlyPoseBlend(Number.NaN, true, Number.NaN) === 0 &&
+    game.includes("endFreeFlyClean(true)") &&
+    app.includes('hud?.freeFly && !hud.freeFly.grounded ? "BOOST" : "RUN"') &&
+    desk.fastHigh > 8.6 * 4 && phoneCaps.fastHigh > 8.6 * 3 &&
+    desk.cruiseHigh > 8.6 * 2);
+  // Keyboard up/down: Space climbs, Ctrl settles, touch the same;
+  // Q/E turn the camera while flying and never climb or settle,
+  // C does nothing in the air.
+  const noKeys = {
+    space: false, touchUp: false, ctrl: false, touchDown: false,
+  };
+  check("Space climbs and Ctrl settles in free-fly; Q/E rotate",
+    freeFlyVerticalAsk({ ...noKeys, space: true }).up &&
+    freeFlyVerticalAsk({ ...noKeys, touchUp: true }).up &&
+    freeFlyVerticalAsk({ ...noKeys, ctrl: true }).down &&
+    freeFlyVerticalAsk({ ...noKeys, touchDown: true }).down &&
+    !freeFlyVerticalAsk(noKeys).up && !freeFlyVerticalAsk(noKeys).down &&
+    game.includes('if (keyActive("KeyQ")) camYaw += dt * 1.9') &&
+    game.includes('if (keyActive("KeyE")) camYaw -= dt * 1.9') &&
+    !game.includes('keys.has("KeyE")') &&
+    !game.includes('keys.has("KeyQ")') &&
+    !game.includes('keys.has("KeyC")') === false && // C is crouch, read elsewhere
+    game.includes("Space climbs") && game.includes("Ctrl settles"));
+  // Zoom: the whole chosen range travels, close third-person to
+  // the old pull-back caps, default framing unchanged, monotonic
+  // with no dead zone, and the near plane never slices the body
+  // at closest zoom at altitude.
+  const flyZoom = (chosen: number, compact: boolean) =>
+    freeFlyCameraDistance(chosen, compact);
+  let monotonic = true;
+  for (const compact of [false, true]) {
+    let prev = -Infinity;
+    for (let chosen = CAMERA_MIN_DISTANCE; chosen <= CAMERA_MAX_DISTANCE; chosen += 0.25) {
+      const dist = flyZoom(chosen, compact);
+      if (!(dist > prev)) monotonic = false;
+      prev = dist;
+    }
+  }
+  check("free-fly zoom runs close third-person to full pull-back",
+    monotonic &&
+    flyZoom(CAMERA_MIN_DISTANCE, false) <= 3.4 &&
+    flyZoom(CAMERA_MIN_DISTANCE, true) <= 3.6 &&
+    flyZoom(CAMERA_MIN_DISTANCE, false) < CAMERA_MIN_DISTANCE &&
+    Math.abs(flyZoom(CAMERA_DEFAULT_DISTANCE, false) - 15.2) < 0.01 &&
+    Math.abs(flyZoom(CAMERA_DEFAULT_DISTANCE, true) - 13.8) < 0.01 &&
+    flyZoom(CAMERA_MAX_DISTANCE, false) === 42 &&
+    flyZoom(CAMERA_MAX_DISTANCE, true) === 30 &&
+    flyZoom(Number.NaN, false) === flyZoom(CAMERA_DEFAULT_DISTANCE, false) &&
+    flightViewBudget(540, 300, flyZoom(CAMERA_MIN_DISTANCE, false)).near < 1 &&
+    game.includes("freeFlyCameraDistance(zoomDist, phone || lowPower)") &&
+    game.includes("target.y -= 1.95 * freeFlyPoseEased"));
+  // Ctrl down, touchdown, Space again: landing switches the mode
+  // off (no grounded fly state to get stuck in), the code flies
+  // again from the same spot, and a grounded climb ask gathers
+  // real height instead of being snapped back every frame.
+  const descending = { x: 300, z: 600, y: 6, vx: 0, vz: 0, vy: 0, grounded: false };
+  for (let i = 0; i < 600 && descending.y > 0.08; i++) {
+    stepFreeFly(descending, {
+      desiredVx: 0, desiredVz: 0, vertical: -1, fast: false,
+      compact: false, surfaceY: 0, landing: false,
+    }, 1 / 60);
+  }
+  const relift = { x: 300, z: 600, y: 0, vx: 0, vz: 0, vy: 0, grounded: true };
+  for (let i = 0; i < 30; i++) {
+    stepFreeFly(relift, {
+      desiredVx: 0, desiredVz: 0, vertical: 1, fast: false,
+      compact: false, surfaceY: 0, landing: false,
+    }, 1 / 60);
+  }
+  check("touchdown switches free-fly off; FLY re-enters, Space re-lifts",
+    descending.y <= 0.08 && descending.vy > -1.6 &&
+    freeFlyEligibility(base).ok &&
+    relift.y > 0.08 && relift.vy > 0 &&
+    !game.includes("landAndOff") &&
+    !game.includes("free-fly-land-off") &&
+    game.includes("FLY in Go flies again") &&
+    game.includes("Touchdown switches free-fly off, always") &&
+    game.includes("touchdown switches it off, and FLY in Go flies again"));
+  // F is interact on the press, always: no in-game code sequence,
+  // no buffer, nothing between the key and the cone/car/door. The
+  // code lives only in the Go box (2026-12-23).
+  check("F interacts instantly; the code is Go-box only",
+    !game.includes("pendingFlyFAt") &&
+    !game.includes("flyCode") &&
+    !game.includes("suppressFAction") &&
+    game.includes('performInteractKey(e.code === "KeyF" ? "F" : "Enter")') &&
+    app.includes("isFlyCodeEntry(address)") &&
+    !app.includes("Start a game to use Go") &&
+    !game.includes("Start a game to use Go") &&
+    app.includes("!startedRef.current && !started") &&
+    app.includes("const game = gameRef.current;") &&
+    app.includes('if (refusal === "") return;') &&
+    !app.includes("Start the game first") &&
+    !game.includes("Start the game first") &&
+    !app.includes("then the code means something") &&
+    !game.includes("then the code means something"));
+  // The prone body is a capsule: samples head-to-heels, each with
+  // a real radius, and contact spends the into-wall velocity so
+  // the body slides along glass instead of re-penetrating.
+  const slid = freeFlySlideVelocity(10, 4, -1, 0);
+  const slidCorner = freeFlySlideVelocity(6, -8, 0.6, 0.8);
+  check("free-fly facade collision is a sliding capsule, not a point",
+    FREE_FLY_BODY_OFFSETS.length >= 5 &&
+    Math.min(...FREE_FLY_BODY_OFFSETS) <= -0.8 &&
+    Math.max(...FREE_FLY_BODY_OFFSETS) >= 0.8 &&
+    FREE_FLY_BODY_RADIUS >= 0.4 &&
+    slid.vx === 0 && slid.vz === 4 &&
+    Math.abs(slidCorner.vx * 0.6 + slidCorner.vz * 0.8) < 0.0001 &&
+    Math.hypot(slidCorner.vx, slidCorner.vz) > 0 &&
+    freeFlySlideVelocity(5, 2, 1, 0).vx === 5 &&
+    game.includes("collideFreeFlyBody(s)") &&
+    game.includes("FREE_FLY_BODY_OFFSETS") &&
+    game.includes("speed * dt / 0.3"));
+  // Super-speed address flight: cruise far out, approach pace
+  // near, loading guard when the built city runs out ahead,
+  // phones slower and lower, glide altitude, and a waypoint that
+  // bends the arc around the restricted cylinders.
+  const superDesk = superFlyCaps(false), superPhone = superFlyCaps(true);
+  check("super-speed arc: cruise, approach, loading guard, phone caps",
+    superDesk.cruiseSpeed > desk.fastHigh * 3 &&
+    superDesk.cruiseAlt >= 90 && superDesk.cruiseAlt <= 120 &&
+    superPhone.cruiseAlt < superDesk.cruiseAlt && superPhone.cruiseAlt <= 90 &&
+    superFlyTargetAlt({ dist: 5000, compact: false, arrivalY: 0, currentY: 285 }) === superDesk.cruiseAlt &&
+    superPhone.cruiseSpeed < superDesk.cruiseSpeed &&
+    superPhone.cruiseAlt < superDesk.cruiseAlt &&
+    superDesk.cruiseAlt < desk.ceiling &&
+    superFlySpeedCap({ dist: 5000, compact: false, loadedAhead: 5000 }) === superDesk.cruiseSpeed &&
+    superFlySpeedCap({ dist: 5000, compact: false, loadedAhead: 0 }) < 12 &&
+    superFlySpeedCap({ dist: 5000, compact: false, loadedAhead: 200 }) <
+      superFlySpeedCap({ dist: 5000, compact: false, loadedAhead: 600 }) &&
+    superFlySpeedCap({ dist: 60, compact: false, loadedAhead: 5000 }) < 40 &&
+    superFlySpeedCap({ dist: 5000, compact: true, loadedAhead: 5000 }) === superPhone.cruiseSpeed &&
+    superFlyTargetAlt({ dist: 5000, compact: false, arrivalY: 0, currentY: 40 }) === superDesk.cruiseAlt &&
+    superFlyTargetAlt({ dist: 100, compact: false, arrivalY: 0, currentY: 285 }) < 60 &&
+    superFlyTargetAlt({ dist: 0, compact: false, arrivalY: 12, currentY: 285 }) === 12 &&
+    game.includes("Super-speed to ${label}") &&
+    game.includes("superFlySpeedCap({") &&
+    game.includes("finishSuperFlyTrip(false)"));
+  const detour = superFlyWaypoint(-2329 + 900, 5167, -2329 - 900, 5167);
+  check("super-speed arc bends around restricted airspace",
+    detour != null &&
+    Math.hypot(detour.x + 2329, detour.z - 5167) >= 430 &&
+    superFlyWaypoint(300, 600, 900, 600) === null &&
+    superFlyWaypoint(-2329 + 900, 5167, -2329, 5167) === null);
+  // UP/DOWN move the cruise live inside a safe band; obstacle
+  // clearance outranks DOWN; the offset fades on approach so a
+  // landing still arrives. The stall watchdog fires on a corner
+  // (real pace allowed, body barely moving) and never on a
+  // loading-guard hover (the pace itself is the crawl).
+  let offset = 0;
+  for (let i = 0; i < 600; i++) {
+    offset = superFlyAltitudeOffset({ offset, up: true, down: false, dt: 1 / 60, compact: false });
+  }
+  const offsetUp = offset;
+  for (let i = 0; i < 1200; i++) {
+    offset = superFlyAltitudeOffset({ offset, up: false, down: true, dt: 1 / 60, compact: false });
+  }
+  check("super-speed UP/DOWN move the cruise inside a safe band",
+    offsetUp > 100 && offsetUp <= 150 && offset >= -48 && offset < 0 &&
+    superFlyAltitudeOffset({ offset: 0, up: true, down: true, dt: 1, compact: false }) === 0 &&
+    superFlyCruiseAlt({ dist: 3000, compact: false, arrivalY: 0, currentY: 108, offset: 60, obstacleTop: 0 }) >
+      superFlyCruiseAlt({ dist: 3000, compact: false, arrivalY: 0, currentY: 108, offset: 0, obstacleTop: 0 }) &&
+    superFlyCruiseAlt({ dist: 3000, compact: false, arrivalY: 0, currentY: 108, offset: -48, obstacleTop: 190 }) >= 205 &&
+    superFlyCruiseAlt({ dist: 3000, compact: false, arrivalY: 0, currentY: 108, offset: -48, obstacleTop: 0 }) >= 42 &&
+    superFlyCruiseAlt({ dist: 40, compact: false, arrivalY: 0, currentY: 60, offset: 150, obstacleTop: 0 }) < 45 &&
+    game.includes("superFlyAltitudeOffset({") &&
+    game.includes("trip.altOffset"));
+  let stallT = 0, escaped = false;
+  for (let i = 0; i < 180 && !escaped; i++) {
+    const step = superFlyStallStep({ stallT, speed: 0.5, pace: 68, dist: 900, dt: 1 / 60 });
+    stallT = step.stallT; escaped = step.escape;
+  }
+  let hoverT = 0, hoverEscaped = false;
+  for (let i = 0; i < 600; i++) {
+    const step = superFlyStallStep({ stallT: hoverT, speed: 0.5, pace: 6, dist: 900, dt: 1 / 60 });
+    hoverT = step.stallT; hoverEscaped = hoverEscaped || step.escape;
+  }
+  const climber = { x: 300, z: 600, y: 100, vx: 0, vz: 0, vy: 0, grounded: false };
+  for (let i = 0; i < 60; i++) {
+    stepFreeFly(climber, {
+      desiredVx: 0, desiredVz: 0, vertical: 1, fast: false,
+      compact: false, surfaceY: 0, landing: false,
+      speedCap: 68, climbCap: 34, descentCap: 30,
+    }, 1 / 60);
+  }
+  check("corner stall escapes; loading hover and ordinary climb do not",
+    escaped && !hoverEscaped && hoverT === 0 &&
+    climber.y > 112 && climber.vy > 20 &&
+    game.includes("superFlyStallStep({") &&
+    game.includes("trip.escapeT = 2.4") &&
+    game.includes("buildingAt(") &&
+    !game.includes("s.y + 22"));
+  // Shoes: a tapered footprint sole and crossed lace cords, never
+  // the flat board slab and rungs (2026-12-23).
+  const character = readFileSync(
+    new URL("../client/src/characterModel.ts", import.meta.url), "utf8");
+  check("trainer soles are footprints and laces are crossed cords",
+    character.includes("trainerSoleGeometry") &&
+    character.includes("Footprint width by row") &&
+    !character.includes("0.094, 0.03, 0.24") &&
+    character.includes("CylinderGeometry(0.0027, 0.0027, 0.042, 3, 1, true)") &&
+    character.includes("side * 0.128") &&
+    !character.includes("side * 0.11;") &&
+    app.includes("GPS flies you to the place at super speed") &&
+    app.includes("Jump teleports, as always") &&
+    app.includes('flyingNow && goMode === "own"') &&
+    app.includes('travelTo(hit, "gps")') &&
+    game.includes('via === "gps"') &&
+    game.includes("Corridor score") &&
+    game.includes("aerialStreaming()") &&
+    game.includes("aerialTiles.has(tileKey(pt.tx, pt.tz))"));
+  check("no PAUSE on terminal setback screens",
+    (app.match(/\{!hud\?\.setback && \(/g) ?? []).length >= 2 &&
+    app.includes("if (hud?.setback) return;") &&
+    app.includes("if (hud?.setback && pauseOpen) setPauseOpen(false)"));
 }
 
 // ---- audit round 3 (2026-12-18) --------------------------------------

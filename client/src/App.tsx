@@ -25,6 +25,7 @@ type TimeMode,
 type WorldData,
 } from "./game";
 import { PHOTO_FACADES } from "./landmarks";
+import { isFlyCodeEntry } from "./freeFly";
 import { KNOWN_PLACES } from "../../server/src/places";
 import { COMPACT_DEVICE } from "./textures";
 import keyArt from "./assets/key-art.webp";
@@ -584,6 +585,10 @@ function GameScreen({
     quote: Awaited<ReturnType<typeof api.getRideQuote>>;
   } | null>(null);
   const [traveling, setTraveling] = useState<string | null>(null);
+  /** The trip in flight is the GPS super-speed arc, not a Jump
+   * teleport: the card's words follow the mode, not whether the
+   * body happens to be airborne (Jump while flying teleports). */
+  const [travelSuper, setTravelSuper] = useState(false);
   const [inputReset, setInputReset] = useState(0);
   // Interaction picker state, keyed by what is in reach: walking up to a
   // new overlap (bus stop + subway stairs + a cart) starts compact again,
@@ -1071,6 +1076,9 @@ function GameScreen({
   useEffect(() => {
     // Bench teleports are measurement, not discovery.
     if (!hud || !started || benchMode) return;
+    // Free-fly above the rooftops finds nothing: a landmark is
+    // discovered by arriving, not by passing over it.
+    if (hud.freeFly && !hud.freeFly.grounded && hud.freeFly.aglFt > 65) return;
     for (const lm of landmarks) {
       if (foundSet.has(lm.name) || marking.current.has(lm.name)) continue;
       if (Math.hypot(lm.x - hud.x, lm.z - hud.z) < lm.radius) {
@@ -1159,6 +1167,12 @@ function GameScreen({
   // Held driving controls, each finger on its own pointer: gas and steering
   // together, brake mid-turn, exactly like the stick and JUMP.
   const held = useRef({ left: false, right: false, gas: false, brake: false });
+  const freeFlyHeld = useRef({ up: false, down: false });
+  const holdFreeFly = (key: "up" | "down") => (down: boolean) => {
+    freeFlyHeld.current[key] = down;
+    gameRef.current?.setFreeFlyVertical(
+      freeFlyHeld.current.up, freeFlyHeld.current.down);
+  };
   const hold = (key: keyof typeof held.current) => (down: boolean) => {
     held.current[key] = down;
     gameRef.current?.setSteer((held.current.right ? 1 : 0) - (held.current.left ? 1 : 0));
@@ -1170,6 +1184,8 @@ function GameScreen({
    * moves, so nothing latches and nothing needs a car to reset it. */
   const resetControls = () => {
     held.current = { left: false, right: false, gas: false, brake: false };
+    freeFlyHeld.current = { up: false, down: false };
+    gameRef.current?.setFreeFlyVertical(false, false);
     gameRef.current?.setJoystick(0, 0);
     gameRef.current?.setSteer(0);
     gameRef.current?.setPedals(false, false);
@@ -1239,7 +1255,15 @@ function GameScreen({
    * the steering in a vehicle), Esc on a keyboard — P stays pickup,
    * the verb it already owns. Explicit pause freezes every screen;
    * panels still only auto-pause mobile. */
-  const openPause = () => { resetControls(); setPauseOpen(true); };
+  const openPause = () => {
+    // No pause on a terminal screen: "The city wins this round" and
+    // its kin own the moment, and there is nothing to freeze.
+    if (hud?.setback) return;
+    resetControls(); setPauseOpen(true);
+  };
+  useEffect(() => {
+    if (hud?.setback && pauseOpen) setPauseOpen(false);
+  }, [hud?.setback, pauseOpen]);
   const resumeGame = () => {
     setPauseOpen(false);
     window.setTimeout(() => gameRef.current?.focusGame(), 0);
@@ -1331,7 +1355,10 @@ function GameScreen({
     if (lm && !started) start();
   };
 
-  const travelTo = async (hit: { label: string; detail?: string; x: number; z: number; inCoverage: boolean }) => {
+  const travelTo = async (
+    hit: { label: string; detail?: string; x: number; z: number; inCoverage: boolean },
+    via: "jump" | "gps" = "jump",
+  ) => {
     if (!hit.inCoverage) return;
     if ((hudRef.current?.progress.wanted ?? 0) >= 1) {
       setGoNote("Wanted — quick travel is disabled. Escape in the city: break contact, duck into the subway, ride away.");
@@ -1347,22 +1374,36 @@ function GameScreen({
     setGoNote(null);
     const controller = new AbortController();
     travelAbort.current = controller;
+    // Jump is teleport, always — even mid-flight, where arrival
+    // switches free-fly off cleanly. Only GPS while flying is the
+    // super-speed arc (game.ts), which takes as long as the city
+    // is wide: bound that by distance instead of the tile-load
+    // minute, and say flight words on the card, not building words.
+    const flying = via === "gps" && !!(hudRef.current?.freeFly &&
+      !hudRef.current.freeFly.grounded);
+    setTravelSuper(flying);
+    const flightDist = hudRef.current
+      ? Math.hypot(hit.x - hudRef.current.x, hit.z - hudRef.current.z)
+      : 0;
     // Bounded, always: a tile that will not come says so and hands the
     // controls back, instead of a loading card with no exit.
-    const timer = window.setTimeout(() => controller.abort(), 90_000);
+    const timer = window.setTimeout(() => controller.abort(),
+      flying ? Math.min(600_000, 90_000 + flightDist * 45) : 90_000);
     // Label and detail travel separately: arrival judges decks by
     // the label alone, so a bridge park is never its bridge and a
     // bridge whose detail mentions a park is still its promenade.
-    const ok = (await gameRef.current?.teleport(hit.x, hit.z, controller.signal, { label: hit.label, detail: hit.detail })) ?? false;
+    const ok = (await gameRef.current?.teleport(hit.x, hit.z, controller.signal, { label: hit.label, detail: hit.detail }, via)) ?? false;
     window.clearTimeout(timer);
     if (seq !== travelSeq.current) return; // a newer trip owns the card
     travelAbort.current = null;
     setTraveling(null); travelingRef.current = false;
+    setTravelSuper(false);
     if (!ok && controller.signal.aborted) {
-      setGoNote(
-        `The streets around ${hit.label} took too long to load, so nothing moved. Tap it again to retry, or pick another address.`,
+      setGoNote(flying
+        ? `Flight to ${hit.label} stopped — you're still flying where you are. Pick the address again to resume the trip.`
+        : `The streets around ${hit.label} took too long to load, so nothing moved. Tap it again to retry, or pick another address.`,
       );
-      setPanel("go");
+      if (!flying) setPanel("go");
       return;
     }
     if (ok) {
@@ -1373,6 +1414,10 @@ function GameScreen({
       if (!startedRef.current) start();
       setToast(`You're at ${hit.label}`);
       window.setTimeout(() => setToast(null), 4200);
+    } else if (flying) {
+      // Landed short, cancelled from the card, or heat ended it:
+      // the flight words already said which; no map-load story.
+      setGoNote(`Flight to ${hit.label} ended short of the address.`);
     } else {
       setGoNote(
         `That part of the map wouldn't load just now. You're still where you were — tap ${hit.label} again to retry.`,
@@ -1420,6 +1465,20 @@ function GameScreen({
   });
   const chooseDestination = (hit: { label: string; detail?: string; x: number; z: number; inCoverage: boolean }) => {
     if (!hit.inCoverage) return;
+    // Flying already: GPS alone means the super-speed flight —
+    // it never asks a flying player for a car, the body is the
+    // vehicle. Jump stays teleport even mid-flight, ending
+    // free-fly cleanly on arrival (2026-12-23, the owner's call:
+    // only GPS is super speed).
+    const flyingNow = !!(hudRef.current?.freeFly &&
+      !hudRef.current.freeFly.grounded);
+    if (flyingNow && goMode === "own") {
+      void travelTo(hit, "gps"); return;
+    }
+    if (flyingNow && goMode !== "jump") {
+      setGoNote("You're flying — GPS flies you there at super speed, Jump teleports. Land first for a cab.");
+      return;
+    }
     if (goMode === "jump") { void travelTo(hit); return; }
     if (goMode === "own" && hudRef.current?.drivingType !== "car") {
       setGoNote("Hop into a car first — GPS needs a wheel to take. Any car on the street will do.");
@@ -1437,6 +1496,41 @@ function GameScreen({
     quoteRide.mutate({ hit, seq: ++quoteSeq.current });
   };
   const submitAddress = () => {
+    // The hidden code, typed where an address goes — the only
+    // unlock path, phone and desktop alike. No in-game key
+    // sequence: F is interact and answers on the press. A refusal
+    // keeps the panel open with the reason; success closes it and
+    // the lift is the answer.
+    if (isFlyCodeEntry(address)) {
+      setAddressError(null);
+      setGoNote(null);
+      if (!startedRef.current && !started) {
+        // On the title the code simply does nothing, silently:
+        // every wording of "start first" read as a bug to a
+        // player already looking at the city behind the title
+        // (2026-12-23, three times). No message at all.
+        return;
+      }
+      // In game, the toggle must land: re-sync every started
+      // flag first (App ref, App state, the game's own), so a
+      // rebuilt city or a stale ref can never strand the code
+      // in a silent no-op while the HUD says otherwise. A
+      // missing handle keeps the panel and the typed code, so
+      // the next Go retries instead of pretending success.
+      const game = gameRef.current;
+      if (!game) return;
+      start();
+      const refusal = game.enterFreeFlyCode();
+      if (refusal === "") return; // silent refusal: panel stays
+      if (refusal) {
+        setGoNote(refusal);
+      } else {
+        setAddress("");
+        setGoNote(null);
+        showPanel("none");
+      }
+      return;
+    }
     if (address.trim().length < 2) {
       setAddressError("Type an address, a corner, or a place name first.");
       return;
@@ -1473,7 +1567,7 @@ function GameScreen({
   const cardAction = hud?.transit?.actions[Math.min(hud.transit.selected ?? 0, Math.max(0, hud.transit.actions.length - 1))];
   // Just clear of the thumbs that are actually on screen, not a fixed
   // 210px: JUMP ends at 92, PUNCH/KICK at 144, a held item's row at 196.
-  const cardBottom = !hud?.controls.fight ? 100 : hud.progress.heldItem ? 204 : 152;
+  const cardBottom = hud?.freeFly ? 148 : !hud?.controls.fight ? 100 : hud.progress.heldItem ? 204 : 152;
   // One owner per HUD slot (hudLayers.ts): the interaction card, the
   // near-vehicle pill, the dead-engine card and the radio name used to
   // share the bottom center and paint over each other — the Hyatt
@@ -2457,7 +2551,7 @@ function GameScreen({
               <li>Any residential building can be entered, from its lobby to its apartments, shaped by its PLUTO, HPD, DOB and ACRIS public records</li>
               <li>The city remembers you. Regulars are waved over and charged less, and people you hurt may cross the street. Visiting a neighborhood earns its passport stamp</li>
               <li>Each day brings MTA alerts on the boards, live sports on stadium boards and permitted events on their real blocks. Trains rumble under the grates, and the sax player is in Washington Square on Tuesdays</li>
-              <li>Tap the minimap, or press M, for the whole city · F gets in and out of vehicles · Q / E only turn the camera</li>
+              <li>Tap the minimap, or press M, for the whole city · F gets in and out of vehicles · Q / E turn the camera</li>
             </ul>
             <GuideHeading id="info-sources" title="Sources & credits" />
             <div>
@@ -2569,13 +2663,20 @@ function GameScreen({
               A street address, a corner, or a place name — looked up in the same OpenStreetMap the
               city is built from. You'll land on that sidewalk.
             </p>
+            {hud?.freeFly && !hud.freeFly.grounded && (
+              <p className="mt-2 text-xs leading-relaxed font-bold text-[#22d3ee]">
+                You're flying: GPS flies you to the place at super speed — no car needed. Jump teleports, as always.
+              </p>
+            )}
             {goMode !== "jump" && (
               <p className="mt-2 text-xs leading-relaxed text-[#aab4d4]">
                 {goMode === "taxi"
                   ? "Hail a yellow cab and ride the real streets on the real TLC meter — rush hour, overnight, holidays and congestion charges included."
                   : goMode === "rideshare"
                     ? "A car comes to you. In-game estimate: distance, time, and demand when the city is busy."
-                    : "Scenic Route GPS in a car you hopped into — free, and the wheel is yours back any time."}{" "}
+                    : hud?.freeFly && !hud.freeFly.grounded
+                      ? "GPS while flying: pick a place and you fly there at super speed."
+                      : "Scenic Route GPS in a car you hopped into — free, and the wheel is yours back any time."}{" "}
                 Pick an address or a place below. Subway and buses stay manual, as they should.
               </p>
             )}
@@ -2676,7 +2777,7 @@ function GameScreen({
                 </div>
                 <div className="mt-2 flex items-center justify-between gap-2">
                   <p className="text-xs font-bold text-[#aab4d4]">
-                    Building the streets around {traveling}…
+                    {travelSuper ? `Flying to ${traveling}…` : `Building the streets around ${traveling}…`}
                   </p>
                   <button
                     type="button"
@@ -2766,7 +2867,7 @@ function GameScreen({
         {topSlot === "traveling" && traveling && (
           <div className="absolute inset-x-0 z-30 flex justify-center px-4" style={{ top: noticeTop }}>
             <div className={`${plate} flex items-center gap-3 rounded-full px-5 py-2.5`}>
-              <p className="text-xs font-bold text-[#aab4d4]">Building the streets around {traveling}…</p>
+              <p className="text-xs font-bold text-[#aab4d4]">{travelSuper ? `Flying to ${traveling}…` : `Building the streets around ${traveling}…`}</p>
               <button
                 type="button"
                 onClick={() => travelAbort.current?.abort()}
@@ -2945,10 +3046,12 @@ function GameScreen({
                 now takes no touches itself, only its buttons do
                 (the gaps drag the camera, as they should), and
                 PAUSE sits one layer over it besides. */}
+            {!hud?.setback && (
             <button type="button" aria-label="Pause" aria-pressed={pauseOpen} onPointerDown={(e) => { e.preventDefault(); openPause(); }}
               onClick={(e) => { if (e.detail === 0) openPause(); }}
               onContextMenu={(e) => e.preventDefault()}
               className={`absolute right-[168px] bottom-[100px] z-[21] h-11 w-12 touch-none rounded-full border text-[8px] font-extrabold tracking-wide backdrop-blur-md transition select-none active:scale-95 ${pauseOpen ? "border-[#ffd166] bg-[#ffd166]/30 text-white" : "border-white/30 bg-[#0b0e1a]/82 text-[#eef1ff]"}`}>❚❚ PAUSE</button>
+            )}
             <div className="pointer-events-none absolute right-4 bottom-5 z-20 flex touch-none flex-col items-end gap-2 [&_button]:pointer-events-auto">
               {hud?.flight && (
                 <div className="flex gap-2">
@@ -2958,6 +3061,16 @@ function GameScreen({
                   <HoldButton label="THR +" ariaLabel="Throttle up" resetSignal={inputReset} onHold={hold("gas")}
                     className="h-14 w-[64px] rounded-[20px] border-[#2ee06e]/60 bg-[#2ee06e]/20 text-[10px] tracking-wide text-[#d2ffe0]"
                     heldClassName="border-[#2ee06e] bg-[#2ee06e]/45" />
+                </div>
+              )}
+              {hud?.freeFly && (
+                <div className="flex gap-2">
+                  <HoldButton label="DOWN" ariaLabel="Descend" resetSignal={inputReset} onHold={holdFreeFly("down")}
+                    className="h-14 w-[64px] rounded-[20px] border-[#ff9f43]/60 bg-[#ff9f43]/20 text-[10px] tracking-wide text-[#ffe3c2]"
+                    heldClassName="border-[#ff9f43] bg-[#ff9f43]/45" />
+                  <HoldButton label="UP" ariaLabel="Climb" resetSignal={inputReset} onHold={holdFreeFly("up")}
+                    className="h-14 w-[64px] rounded-[20px] border-[#22d3ee]/60 bg-[#22d3ee]/20 text-[10px] tracking-wide text-[#cff6ff]"
+                    heldClassName="border-[#22d3ee] bg-[#22d3ee]/45" />
                 </div>
               )}
               {hud?.controls.fight && (
@@ -3026,11 +3139,11 @@ function GameScreen({
                   if (e.detail === 0) toggleRun();
                 }}
                 onContextMenu={(e) => e.preventDefault()}
-                aria-label={hud?.tiptoe || (verbHeld.run && verbHeld.crouch) ? "Run (tiptoeing: run and crouch together)" : "Run"}
+                aria-label={hud?.freeFly && !hud.freeFly.grounded ? "Boost" : hud?.tiptoe || (verbHeld.run && verbHeld.crouch) ? "Run (tiptoeing: run and crouch together)" : "Run"}
                 aria-pressed={running || verbHeld.run || !!hud?.tiptoe}
                 className={`h-14 w-14 touch-none rounded-full border text-[11px] font-extrabold tracking-widest backdrop-blur-md transition select-none active:scale-95 ${running || verbHeld.run || hud?.tiptoe ? "border-[#22d3ee] bg-[#22d3ee]/30 text-white" : "border-white/20 bg-[#0b0e1a]/70 text-[#c3cbe6]"}`}
               >
-                RUN
+                {hud?.freeFly && !hud.freeFly.grounded ? "BOOST" : "RUN"}
               </button>
               )}
               {hud?.controls.jump && (
@@ -3245,12 +3358,14 @@ function GameScreen({
                 )}
               </div>
             </div>
+            {!hud?.setback && (
             <div className="absolute bottom-[116px] left-4 z-[21] touch-none">
               <button type="button" aria-label="Pause" aria-pressed={pauseOpen} onPointerDown={(e) => { e.preventDefault(); openPause(); }}
                 onClick={(e) => { if (e.detail === 0) openPause(); }}
                 onContextMenu={(e) => e.preventDefault()}
                 className={`h-11 w-14 touch-none rounded-full border text-[8px] font-extrabold tracking-wide backdrop-blur-md transition select-none active:scale-95 ${pauseOpen ? "border-[#ffd166] bg-[#ffd166]/30 text-white" : "border-white/30 bg-[#0b0e1a]/82 text-[#eef1ff]"}`}>❚❚ PAUSE</button>
             </div>
+            )}
             <div className={`absolute right-4 bottom-[116px] z-20 flex touch-none gap-2`}>
               <button type="button" aria-label={hud?.drivingType === "bicycle" || hud?.drivingType === "citibike" ? "Bike bell" : "Horn"} onPointerDown={(e) => { e.preventDefault(); gameRef.current?.horn(); }}
                 className="h-11 w-16 rounded-full border border-[#ffd166]/70 bg-[#0b0e1a]/82 text-[10px] font-extrabold tracking-widest text-[#ffd166] backdrop-blur-md active:scale-95">{hud?.drivingType === "bicycle" || hud?.drivingType === "citibike" ? "BELL" : "HORN"}</button>

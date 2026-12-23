@@ -508,7 +508,7 @@ interface DetailSpec {
 }
 const DETAIL: Record<CharacterDetail, DetailSpec> = {
   near: { sphere: [9, 6], small: [7, 4], torus: [5, 11], details: true },
-  mid: { sphere: [5, 4], small: [5, 3], torus: [3, 7], details: false },
+  mid: { sphere: [5, 4], small: [5, 3], torus: [3, 6], details: false },
 };
 
 const ballPiece = (
@@ -805,6 +805,51 @@ function appendPieces(b: GeoBuilder, pieces: CharacterPiece[]): void {
   merged.dispose();
 }
 
+/** A trainer sole as a footprint, sized to the sculpted shoe shell
+ * itself (measured: shell x centre ±0.128, width 0.107, heel z
+ * -0.142 to toe z 0.124, underside y ~0.01). The previous sole sat
+ * 20 mm medial and 47 mm forward of that shell, so prone in
+ * free-fly it read as a white board strapped under — and past —
+ * each shoe, heel unsupported (owner screenshots, 2026-12-23,
+ * twice). This one is inset from the shell on every side: 86 mm
+ * at the ball, narrower heel and waist, toe rounding in, 11 mm
+ * thick, shaded well down — from behind in flight the pale slab
+ * was the whole shoe (2026-12-23, again) — both faces chamfered
+ * so no flat slab edge shows, and
+ * the toe thinning and springing up. Local space: x across, z
+ * heel (-0.122) to toe (+0.122), y centred. */
+function trainerSoleGeometry(detail: CharacterDetail): THREE.BufferGeometry {
+  const rows = detail === "near" ? 5 : 1;
+  const geometry = new THREE.BoxGeometry(0.086, 0.011, 0.232, 1, 1, rows);
+  const pos = geometry.getAttribute("position");
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    const z = pos.getZ(i);
+    const t = z / 0.232 + 0.5; // 0 heel, 1 toe
+    // Footprint width by row: round heel, pinched waist, wide
+    // ball, toe rounding in to a point-ish front.
+    const width = t < 0.18 ? 0.72 + 0.75 * t
+      : t < 0.45 ? 0.855 + 0.18 * (t - 0.18)
+      : t < 0.8 ? 0.904 + 0.27 * (t - 0.45)
+      : 1 - 2.6 * (t - 0.8) * (t - 0.8) - 1.5 * (t - 0.8);
+    x *= Math.max(0.42, width);
+    // Chamfer both faces: the widest line is the midsole stripe,
+    // top tucked under the shell, tread narrower than the stripe.
+    x *= y > 0 ? 0.88 : 0.9;
+    // Thickness: full at the heel, thinning to the toe, which
+    // springs up instead of ploughing flat.
+    if (t > 0.72) {
+      const k = (t - 0.72) / 0.28;
+      y = y * (1 - 0.45 * k) + 0.006 * k * k;
+    }
+    if (t < 0.1) y *= 0.82 + 1.8 * t;
+    pos.setXYZ(i, x, y, z);
+  }
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
 /** Soft accessories and garment details over the sculpt: collar and
  * hem bands that close the shell boundaries, a shirt inset, zipper,
  * backpack with cloth straps, totes, scarf, long-coat skirt, shoe
@@ -819,7 +864,7 @@ function accessoryPieces(detail: CharacterDetail): CharacterPiece[] {
   // (owner screenshot, Pinky) — the neckline read as a scoop back.
   add({
     geometry: new THREE.TorusGeometry(0.078, 0.028,
-      detail === "near" ? 4 : 3, detail === "near" ? 9 : 7),
+      detail === "near" ? 4 : 3, detail === "near" ? 9 : 6),
     palette: "coatDark", bone: "torso",
     matrix: pieceMatrix(0, 1.535, -0.004, Math.PI / 2 - 0.14, 0, 0, 1.08, 0.82, 1),
   });
@@ -831,7 +876,7 @@ function accessoryPieces(detail: CharacterDetail): CharacterPiece[] {
   });
   // Hem band at the jacket's lower edge.
   add({
-    geometry: new THREE.CylinderGeometry(0.16, 0.167, 0.07, detail === "near" ? 14 : 9, 1, true),
+    geometry: new THREE.CylinderGeometry(0.16, 0.167, 0.07, detail === "near" ? 14 : 8, 1, true),
     palette: "coatDark", bone: "torso", blendBone: "hips", blendY: [0.97, 0.87],
     matrix: pieceMatrix(0, 0.92, -0.004, 0, 0, 0, 1, 1, 0.68), shade: 0.92,
   });
@@ -854,7 +899,7 @@ function accessoryPieces(detail: CharacterDetail): CharacterPiece[] {
   }
   // Long coat skirt.
   add({
-    geometry: new THREE.CylinderGeometry(0.182, 0.232, 0.5, detail === "near" ? 14 : 10, 2, true),
+    geometry: new THREE.CylinderGeometry(0.182, 0.232, 0.5, detail === "near" ? 14 : 9, 2, true),
     palette: "coat", part: CHARACTER_PARTS.skirt, bone: "skirt",
     blendBone: "torso", blendY: [0.82, 1.14],
     matrix: pieceMatrix(0, 1.04, -0.004, 0, 0, 0, 1.06, 1, 0.76),
@@ -881,7 +926,7 @@ function accessoryPieces(detail: CharacterDetail): CharacterPiece[] {
     { part: CHARACTER_PARTS.pack, shade: 0.86 }));
   if (spec.details) {
     add({
-      geometry: new THREE.TorusGeometry(0.05, 0.012, 5, 10),
+      geometry: new THREE.TorusGeometry(0.05, 0.012, 4, 8),
       palette: "dark", part: CHARACTER_PARTS.pack, bone: "pack",
       matrix: pieceMatrix(0, 1.475, -0.192),
     });
@@ -890,8 +935,13 @@ function accessoryPieces(detail: CharacterDetail): CharacterPiece[] {
     add(boxPiece(0, 0.98, -0.29, 0.175, 0.026, 0.012, "sole", "pack", 0,
       { part: CHARACTER_PARTS.pack }));
     for (const side of [-1, 1]) {
-      add(ballPiece(spec, true, side * 0.148, 1.08, -0.192, 0.04, 0.62, 1.45, 0.88,
-        "bag", "pack", { part: CHARACTER_PARTS.pack, shade: 0.88 }));
+      add({
+        geometry: new THREE.SphereGeometry(0.04, 6, 3),
+        palette: "bag", part: CHARACTER_PARTS.pack, bone: "pack",
+        shade: 0.88,
+        matrix: pieceMatrix(side * 0.148, 1.08, -0.192, 0, 0, 0,
+          0.62, 1.45, 0.88),
+      });
     }
   }
   // Totes: in the right hand, or on the shoulder.
@@ -905,16 +955,36 @@ function accessoryPieces(detail: CharacterDetail): CharacterPiece[] {
     add(boxPiece(cx + 0.09, cy + 0.25, 0, 0.022, 0.18, 0.022, "bag", bone, 0, { part }));
     add(boxPiece(cx, cy + 0.34, 0, 0.19, 0.022, 0.022, "bag", bone, 0, { part }));
   }
-  // Trainer soles and laces over the sculpted shoe shell.
+  // Trainer soles and laces, registered to the sculpted shoe
+  // shell (see trainerSoleGeometry for the measured shell): sole
+  // centred under it and inset all round, laces flush on the
+  // tongue. The old placement floated the cords 2-5 cm above the
+  // shell top — rungs sticking out in air beside the shoe, prone
+  // and walking alike (2026-12-23).
   for (const side of [-1, 1] as const) {
     const foot = side < 0 ? "footL" : "footR";
-    const hx = side * 0.11;
-    add(boxPiece(hx, 0.015, 0.04, 0.094, 0.03, 0.24, "sole", foot, 0,
-      { shade: 0.96 }));
+    const hx = side * 0.128;
+    add({
+      geometry: trainerSoleGeometry(detail),
+      palette: "sole", bone: foot, shade: 0.72, shadeBottom: 0.4,
+      matrix: pieceMatrix(hx, 0.011, -0.006, -0.02, 0, 0),
+    });
     if (spec.details) {
+      // Three crossed pairs lying on the tongue, ankle to toe:
+      // the shell top falls from y ~0.055 at the ankle (z -0.04)
+      // to ~0.03 over the toes (z 0.03), and the cords follow it
+      // down, ends tucked inside the shell's width.
       for (let i = 0; i < 3; i++) {
-        add(boxPiece(hx, 0.07 - i * 0.005, 0.028 + i * 0.032,
-          0.056, 0.01, 0.015, "sole", foot));
+        const z = -0.038 + i * 0.03;
+        const y = 0.052 - i * 0.01;
+        for (const lean of [-1, 1] as const) {
+          add({
+            geometry: new THREE.CylinderGeometry(0.0027, 0.0027, 0.042, 3, 1, true),
+            palette: "sole", bone: foot, shade: 0.82,
+            matrix: pieceMatrix(hx, y, z, 0.32, 0,
+              Math.PI / 2 + lean * 0.3),
+          });
+        }
       }
     }
   }
@@ -931,7 +1001,7 @@ function glassesPieces(detail: CharacterDetail): CharacterPiece[] {
   for (const side of [-1, 1]) {
     pieces.push({
       geometry: new THREE.TorusGeometry(0.025, 0.0032,
-        detail === "near" ? 4 : 3, detail === "near" ? 14 : 9),
+        detail === "near" ? 4 : 3, detail === "near" ? 10 : 9),
       palette: "dark", part: CHARACTER_PARTS.glasses, bone: "glasses",
       matrix: pieceMatrix(side * 0.033, 1.68, 0.098, 0, 0, 0, 1.06, 0.9, 1),
     });

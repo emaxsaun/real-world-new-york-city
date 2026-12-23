@@ -77,6 +77,7 @@ advanceZoomDistance,
 CAMERA_DEFAULT_DISTANCE,
 clampCameraDistance,
 climbFramingDistance,
+freeFlyCameraDistance,
 newWheelZoomState,
 pinchCameraDistance,
 rayBlockerDistance,
@@ -125,8 +126,18 @@ altitudeShadowBudget, flightViewBudget,
 streamEvictionScore, tileYieldsBudget, TRAM_NEAR,
 } from "./altitudeView";
 import {
-deployParachute, parachuteEligibility, stepParachute, type ParachuteStateLike,
+deployParachute, parachuteEligibility, parachuteRestrictedAt,
+stepParachute, type ParachuteStateLike,
 } from "./parachute";
+import {
+FREE_FLY_BODY_OFFSETS, FREE_FLY_BODY_RADIUS, FREE_FLY_UNLOCK,
+freeFlyBoardPose, freeFlyEligibility, freeFlyHorizontalCap,
+freeFlyCaps, freeFlyLandingGain, freeFlySlideVelocity,
+freeFlyToggleOff, freeFlyVerticalAsk, stepFreeFly,
+stepFreeFlyPoseBlend, superFlyAltitudeOffset, superFlyCruiseAlt,
+superFlySpeedCap, superFlyStallStep, superFlyWaypoint,
+type FreeFlyLandingKind, type FreeFlyStateLike,
+} from "./freeFly";
 import {
 chooseDodgeOffset, chooseLaneChangeOffset, laneChangeGoals, queuePatienceS,
 type DodgeCircle, type DodgeSample, type LaneMirrorBody,
@@ -561,6 +572,10 @@ export interface HudUpdate {
   closures: { name: string; x: number; z: number; radius: number }[];
   /** Present only in the scenic plane. */
   flight: { phase: string; altitudeFt: number; speedKt: number; heading: number; airport: string } | null;
+  /** Present only in hidden free-fly (freeFly.ts). The shell draws
+   * UP/DOWN from this and nothing else, so the buttons cannot appear
+   * in ordinary play. */
+  freeFly: { altitudeFt: number; aglFt: number; speedMph: number; grounded: boolean; landing: boolean } | null;
   radio: string | null;
   /** The nearest way to make money right now, always present on the
    * street so $0 is never a soft-lock. */
@@ -4117,7 +4132,7 @@ function buildPlayer() {
   const colors = characterPaletteColors({
     coat: "#2f6db3", coatDark: "#24507f", shirt: "#d9d5cc", pants: "#46536e",
     skin: "#c98d64", hair: "#3a2c22", shoes: "#d63a4e", accent: "#24507f",
-    bag: "#374151", forearm: "#2f6db3", shin: "#46536e", sole: "#e6e0d4",
+    bag: "#374151", forearm: "#2f6db3", shin: "#46536e", sole: "#b3aa99",
     dark: "#1d2c3d", lip: "#8a4a42", eyeWhite: "#f2ede6", iris: "#4a3220",
   });
   character.palette.setPalette(colors);
@@ -4338,6 +4353,15 @@ export interface GameHandle {
   /** The touch CROUCH toggle; Ctrl and C hold it on a keyboard. */
   setCrouch: (crouch: boolean) => void;
   jump: () => void;
+  /** The hidden code, entered as text in the Go/search box — the
+   * only unlock path, on every device. Null on success; the refusal
+   * words otherwise, for the panel to show without closing. Toggles:
+   * entering it in free-fly lands and switches off by the same
+   * landing rules. There is no in-game key sequence: F is interact
+   * and answers on the press. */
+  enterFreeFlyCode: () => string | null;
+  /** Held UP/DOWN in free-fly; both false on release or UI reset. */
+  setFreeFlyVertical: (up: boolean, down: boolean) => void;
   /** Get into the nearest parked car, or get out of the one being driven. */
   toggleCar: () => void;
   /** Recovery for a wedged vehicle: nearest mapped road surface, stopped. */
@@ -4358,7 +4382,7 @@ export interface GameHandle {
   /** Go to an address: fetch and build that tile (chunked, so the page
    * stays alive), drop the old neighborhood, and stand on that sidewalk.
    * False when the spot is past the mapped region or its tile won't load. */
-  teleport: (x: number, z: number, signal?: AbortSignal, destination?: string | TravelDestination) => Promise<boolean>;
+  teleport: (x: number, z: number, signal?: AbortSignal, destination?: string | TravelDestination, via?: "jump" | "gps") => Promise<boolean>;
   /** Swap freshly re-pulled tiles in one at a time, in the same small
    * slices as streaming — never a whole-game rebuild for one area. */
   replaceTiles: (list: { tx: number; tz: number }[]) => void;
@@ -6546,6 +6570,54 @@ export function createGame(
   let parachuteRoofExit: { x: number; z: number; y: number; name: string | null } | null = null;
   const flightInput = { x: 0, y: 0 };
   let flightSuspendedUntil = 0;
+  /** Hidden free-fly (freeFly.ts): null in ordinary play, which is
+   * nearly always. While it stands, groundY is the body's altitude
+   * and pos.y stays 0 — the parachute's own arrangement. */
+  let freeFlyState: FreeFlyRuntime | null = null;
+  const freeFlyTouch = { up: false, down: false };
+  /** Board-pose blend (freeFly.ts): 0 is the ordinary gait, 1 is
+   * flat on the wind. It outlives the mode by the length of a
+   * landing settle, so switching off on the ground still stands
+   * the body up smoothly instead of snapping it upright. The
+   * eased copy is what the camera target and zoom read. */
+  let freeFlyPoseBlend = 0;
+  let freeFlyPoseEased = 0;
+  /** A super-speed address flight in progress (freeFly.ts): GPS
+   * to an address while flying and the body flies the arc instead
+   * of teleporting (Jump teleports, always). The trip owns
+   * steering until touchdown, cancel, or a newer trip; resolve
+   * answers the teleport caller (the Go card) exactly once. */
+  interface SuperFlyTrip {
+    x: number; z: number;
+    label: string;
+    destination: string | TravelDestination;
+    /** Computed once the destination tile is built; null en route. */
+    arrival: { x: number; z: number; y: number; camYaw: number; facing: number } | null;
+    /** Seconds stuck slow far from the address (a tower corner):
+     * the arc escapes rather than grinding glass. */
+    stallT: number;
+    /** UP/DOWN cruise offset, metres on the arc's altitude ask. */
+    altOffset: number;
+    /** Tallest tower in the corridor ahead, from the last scan;
+     * the arc climbs over it and steers toward the lower side. */
+    obstacleTop: number;
+    obstacleSide: number;
+    scanT: number;
+    /** Corner escape in progress: seconds left, and which way. */
+    escapeT: number;
+    escapeSide: number;
+    escapes: number;
+    /** Progress watchdog: best distance to the address so far,
+     * and seconds without beating it while allowed real pace. */
+    bestDist: number;
+    noProgressT: number;
+    resolve: (ok: boolean) => void;
+  }
+  let superFlyTrip: SuperFlyTrip | null = null;
+  /** Roofs and ballparks already answered with trespass heat this
+   * session: one landing, one incident, however often the player
+   * hops on and off the same roof. */
+  const freeFlyTrespass = new Set<string>();
   /** Seconds of driving input with no movement: the wedged-car detector. */
   let stuckTimer = 0;
   /** Tile churn counters, so flicker reports can be checked with numbers. */
@@ -15261,6 +15333,33 @@ export function createGame(
       const p = rideSample(rideState, rideState.dist + (phone ? 260 : 380));
       cx = p.x; cz = p.z;
     }
+    if (freeFlyState && !freeFlyState.grounded) {
+      // Free-fly streams where the body is heading, farther than a
+      // walk and nowhere near a plane: the caps already price the
+      // speed against this lookahead, and phone budgets do not move.
+      // The super-speed arc looks much farther up its own heading —
+      // its loading guard is only as good as the tiles it asks for.
+      const reach = superFlyTrip
+        ? (phone || lowPower ? 660 : 960)
+        : phone || lowPower ? 240 : 340;
+      if (superFlyTrip) {
+        // The corridor is priced from the destination, not the
+        // current speed: at trip start the body is nearly still,
+        // and a speed-scaled centre asked for no city ahead until
+        // the arc was already crossing empty sky (2026-12-23).
+        const dx = superFlyTrip.x - pos.x, dz = superFlyTrip.z - pos.z;
+        const d = Math.hypot(dx, dz) || 1;
+        const ahead = Math.min(reach, d);
+        cx = pos.x + (dx / d) * ahead;
+        cz = pos.z + (dz / d) * ahead;
+      } else {
+        const speed = Math.hypot(freeFlyState.vx, freeFlyState.vz);
+        if (speed > 1) {
+          cx = pos.x + (freeFlyState.vx / speed) * Math.min(reach, speed * 9);
+          cz = pos.z + (freeFlyState.vz / speed) * Math.min(reach, speed * 9);
+        }
+      }
+    }
     if (flightState) {
       // A plane streams where the nose points, as far ahead as its
       // speed spends: a fixed reach gave a fast plane too little time
@@ -15291,15 +15390,37 @@ export function createGame(
           // High up, where every tile edge is in plain sight and a turn
           // sweeps the lookahead across boroughs, loyalty is worth more:
           // simulated circling flight installs measurably fewer tiles.
-          const loyalty = flightState ? 140 : groundY > 40 ? 100 : 60;
-          const dist = Math.min(rectDist(pos.x, pos.z, b), rectDist(cx, cz, b) - 60) - (tiles.has(key) ? loyalty : 0);
+          const loyalty = flightState ? 140 : groundY > 40 ? 100 : 60; // free-fly altitude is groundY, so it inherits this
+          let dist = Math.min(rectDist(pos.x, pos.z, b), rectDist(cx, cz, b) - 60) - (tiles.has(key) ? loyalty : 0);
+          if (superFlyTrip) {
+            // Corridor score: tiles ahead of the body along the
+            // trip line outrank the built city behind it, which
+            // used to hold the tile cap while the horizon ahead
+            // was empty ocean (2026-12-23). Behind is penalised,
+            // far-lateral waits, the next ~900 m of corridor wins.
+            const dx = superFlyTrip.x - pos.x, dz = superFlyTrip.z - pos.z;
+            const d = Math.hypot(dx, dz) || 1;
+            const ux = dx / d, uz = dz / d;
+            const tcx = (b.minX + b.maxX) / 2 - pos.x;
+            const tcz = (b.minZ + b.maxZ) / 2 - pos.z;
+            const along = tcx * ux + tcz * uz;
+            const lateral = Math.abs(tcx * uz - tcz * ux);
+            dist = Math.max(0, lateral - 540) +
+              (along < 0 ? -along * 1.25 : along * 0.08) +
+              Math.max(0, along - 1180) * 0.6 -
+              (tiles.has(key) ? 40 : 0);
+          }
           // Built tiles do not become "desired" merely by existing.
           // That loyalty let yesterday's neighborhood occupy the cap
           // while a nearer dense tile waited forever.
           // From a bridge deck you see farther; desktop streams farther
           // to match. Phone caps and budgets are untouched.
           const radius = LOAD_RADIUS + (phone || lowPower ? 0 : Math.min(320, Math.max(0, groundY) * 6));
-          if (rectDist(cx, cz, b) <= radius || rectDist(pos.x, pos.z, b) <= radius * 0.82) {
+          // The corridor itself is desired, end to end: on a phone
+          // the radius discs around body and lookahead left the
+          // middle of the arc undesired, so nothing built there.
+          const corridor = superFlyTrip != null && dist < 860;
+          if (corridor || rectDist(cx, cz, b) <= radius || rectDist(pos.x, pos.z, b) <= radius * 0.82) {
             out.push({ tx, tz, key, dist });
           }
         }
@@ -15552,8 +15673,13 @@ export function createGame(
   /** Keep the massing set honest, one new tile per streaming tick so a
    * dense arrival can never hitch the frame it was meant to steady. */
   const updateAerialTiles = () => {
-    const altitude = flightState?.y ?? parachuteState?.y ?? 0;
-    const aloft = altitude >= AERIAL_LOD_DROP_ALTITUDE;
+    const altitude = flightState?.y ?? parachuteState?.y ??
+      (freeFlyState && !freeFlyState.grounded ? freeFlyState.y : 0);
+    // The super-speed arc cruises lower now (82 m on a phone,
+    // under the drop altitude): it is aloft by definition, or
+    // its corridor massing would be culled mid-flight and the
+    // horizon would go back to ocean (2026-12-23).
+    const aloft = !!superFlyTrip || altitude >= AERIAL_LOD_DROP_ALTITUDE;
     // On the ground the same massing is the land itself: a desired,
     // cached, not-yet-built tile near the player stands as claimed
     // ground, roads and building mass instead of the water plane or
@@ -15565,64 +15691,76 @@ export function createGame(
           (!aloft && (desiredDist.get(key) ?? Infinity) > 560))
         removeAerialTile(key);
     }
-    if (aerialTiles.size >= MAX_TILES) return;
-    // Four ground stand-ins, not two: a teleport arrival whose
-    // neighbors were still fetching stood on navy water at Van
-    // Cortlandt, St. George and JFK while "1 to go" never cleared.
-    if (!aloft && aerialTiles.size >= plan.aerialGroundCap) return;
-    const next = [...desiredKeys]
-      .filter((key) => !aerialTiles.has(key) && !aerialFailed.has(key) &&
-        (aloft
-          ? aerialLodWanted({ altitude, desired: true, built: tiles.has(key), cached: tileCache.has(key) })
-          : !tiles.has(key) && tileCache.has(key) && (desiredDist.get(key) ?? Infinity) < 520))
-      .sort((a, b) => (desiredDist.get(a) ?? 0) - (desiredDist.get(b) ?? 0))[0];
-    if (!next) return;
-    const data = tileCache.get(next);
-    if (!data) return;
-    // Combined ceiling (see altitudeView.ts): full streets
-    // plus massing at its fraction, never massing on top of a budget
-    // the ground underfoot already overran.
-    const aerialHeld = [...aerialTiles.values()].reduce((n, held) => n + held.cost, 0);
-    // The nearest unbuilt ground is not scenery the budget may refuse:
-    // it is the difference between streets and the harbor plane. Only
-    // farther stand-ins yield to the ceiling.
-    const groundUrgent = !aloft && (desiredDist.get(next) ?? Infinity) < 160;
-    if (!groundUrgent && !aerialFitsBudget(builtCost(), aerialHeld, tileCost(data), PHONE_TILE_BUDGET)) return;
-    // Phase F byte ceiling: massing geometry is small, but it is not
-    // free, and a far stand-in past the ceiling waits like any far
-    // tile. Ground-urgent massing stands regardless — streets, not
-    // the harbor plane.
-    if (!groundUrgent && byteCeilingBlocks({
-      heldBytes: heldBytesTotal(),
-      projectedBytes: estimateTileBytes({
-        cost: tileCost(data) * AERIAL_COST_FRACTION,
-        heldBytes: heldBytesTotal(), heldCost: builtCost(),
-        fallbackBytesPerCost: plan.fallbackBytesPerCost, replacement: false,
-      }),
-      ceilingMB: benchByteCeilingOff ? 100_000 : byteCeilingMB,
-      distanceM: rectDist(pos.x, pos.z, data.bounds),
-      heldTiles: tiles.size, replacement: false,
-    })) return;
-    try {
-      const group = buildAerialTile(data);
-      aerialTiles.set(next, {
-        group, cost: tileCost(data) * AERIAL_COST_FRACTION,
-        tallestM: data.buildings.reduce((m, b) => Math.max(m, b.height), 0),
-      });
-      scene.add(group);
-      measureHeldBytes();
-    } catch {
-      // Massing is scenery: one malformed outline must never take the
-      // streamer, or the frame, with it. The full tile still builds,
-      // and this key is not retried every tick.
-      aerialFailed.add(next);
+    // One per tick ordinarily; the super-speed arc crosses a
+    // tile in seconds, so its corridor massing builds three at
+    // a time and the horizon is city, not ocean (2026-12-23).
+    for (let builtNow = 0; builtNow < (superFlyTrip ? 4 : 1); builtNow++) {
+      if (aerialTiles.size >= MAX_TILES) break;
+      // Four ground stand-ins, not two: a teleport arrival whose
+      // neighbors were still fetching stood on navy water at Van
+      // Cortlandt, St. George and JFK while "1 to go" never cleared.
+      if (!aloft && aerialTiles.size >= plan.aerialGroundCap) break;
+      const next = [...desiredKeys]
+        .filter((key) => !aerialTiles.has(key) && !aerialFailed.has(key) &&
+          (aloft
+            ? aerialLodWanted({ altitude: superFlyTrip ? Math.max(altitude, 120) : altitude, desired: true, built: tiles.has(key), cached: tileCache.has(key) })
+            : !tiles.has(key) && tileCache.has(key) && (desiredDist.get(key) ?? Infinity) < 520))
+        .sort((a, b) => (desiredDist.get(a) ?? 0) - (desiredDist.get(b) ?? 0))[0];
+      if (!next) break;
+      const data = tileCache.get(next);
+      if (!data) break;
+      // Combined ceiling (see altitudeView.ts): full streets
+      // plus massing at its fraction, never massing on top of a budget
+      // the ground underfoot already overran.
+      const aerialHeld = [...aerialTiles.values()].reduce((n, held) => n + held.cost, 0);
+      // The nearest unbuilt ground is not scenery the budget may refuse:
+      // it is the difference between streets and the harbor plane. Only
+      // farther stand-ins yield to the ceiling.
+      const groundUrgent = !aloft && (desiredDist.get(next) ?? Infinity) < 160;
+      if (!groundUrgent && !aerialFitsBudget(builtCost(), aerialHeld, tileCost(data),
+          PHONE_TILE_BUDGET * (superFlyTrip ? 1.5 : 1))) break;
+      // Phase F byte ceiling: massing geometry is small, but it is not
+      // free, and a far stand-in past the ceiling waits like any far
+      // tile. Ground-urgent massing stands regardless — streets, not
+      // the harbor plane.
+      if (!groundUrgent && byteCeilingBlocks({
+        heldBytes: heldBytesTotal(),
+        projectedBytes: estimateTileBytes({
+          cost: tileCost(data) * AERIAL_COST_FRACTION,
+          heldBytes: heldBytesTotal(), heldCost: builtCost(),
+          fallbackBytesPerCost: plan.fallbackBytesPerCost, replacement: false,
+        }),
+        ceilingMB: benchByteCeilingOff ? 100_000 : byteCeilingMB,
+        distanceM: rectDist(pos.x, pos.z, data.bounds),
+        heldTiles: tiles.size, replacement: false,
+      })) break;
+      try {
+        const group = buildAerialTile(data);
+        aerialTiles.set(next, {
+          group, cost: tileCost(data) * AERIAL_COST_FRACTION,
+          tallestM: data.buildings.reduce((m, b) => Math.max(m, b.height), 0),
+        });
+        scene.add(group);
+        measureHeldBytes();
+      } catch {
+        // Massing is scenery: one malformed outline must never take the
+        // streamer, or the frame, with it. The full tile still builds,
+        // and this key is not retried every tick.
+        aerialFailed.add(next);
+      }
     }
   };
 
+  /** Queue priority follows the nose, not the fuselage, whenever
+   * the body is high and fast — plane, super-speed arc, or a
+   * boosted free-fly. Judging the arc by street distance fetched
+   * and built the city behind it first (2026-12-23). */
+  const aerialStreaming = () => !!flightState || !!superFlyTrip ||
+    (!!freeFlyState && !freeFlyState.grounded && freeFlyState.y > 45);
   const updateStreaming = (dt: number) => {
     updatePhotoFronts(dt);
     streamTimer += dt;
-    if (streamTimer > 0.3) {
+    if (streamTimer > (superFlyTrip ? 0.12 : 0.3)) {
       streamTimer = 0;
       const now = performance.now();
       for (const want of desiredTiles()) {
@@ -15649,7 +15787,9 @@ export function createGame(
       // haze; the hard cap and density budget below still decide what
       // the plane may actually hold, so memory never grows for this.
       const here = tileAt(pos.x, pos.z);
-      const dropAt = LOAD_RADIUS + (flightState ? (phone ? 360 : 540) : phone ? 175 : 360);
+      const dropAt = LOAD_RADIUS + (flightState ? (phone ? 360 : 540)
+        : freeFlyState && !freeFlyState.grounded && freeFlyState.y > 45 ? (phone ? 260 : 440)
+        : phone ? 175 : 360);
       for (const tile of [...tiles.values()]) {
         if (tile.tx === here.tx && tile.tz === here.tz) continue;
         if (rectDist(pos.x, pos.z, tile.data.bounds) > dropAt) unloadTile(tile);
@@ -15676,7 +15816,7 @@ export function createGame(
       const byDesired = (a: { tx: number; tz: number }, b: { tx: number; tz: number }) =>
         (desiredDist.get(tileKey(a.tx, a.tz)) ?? rectDist(pos.x, pos.z, tileBounds(a.tx, a.tz))) -
         (desiredDist.get(tileKey(b.tx, b.tz)) ?? rectDist(pos.x, pos.z, tileBounds(b.tx, b.tz)));
-      fetchQueue.sort(flightState ? byDesired : byDist);
+      fetchQueue.sort(aerialStreaming() ? byDesired : byDist);
       for (let i = buildQueue.length - 1; i >= 0; i--) {
         const queued = buildQueue[i] as WorldData;
         const qk = tileKey(queued.tx ?? 0, queued.tz ?? 0);
@@ -15696,7 +15836,7 @@ export function createGame(
     // Desktop takes three: on a hosted copy (Render) the wire, not the
     // thread, was the slow part, and two requests left it idle between
     // parses. Phone stays at one large parse at a time.
-    while (fetching.size < (phone ? 1 : 3) && fetchQueue.length && options.fetchTile) {
+    while (fetching.size < (phone ? 1 : superFlyTrip ? 4 : 3) && fetchQueue.length && options.fetchTile) {
       const next = fetchQueue.shift() as { tx: number; tz: number; key: string };
       if (tiles.has(next.key)) continue;
       fetching.add(next.key);
@@ -15720,7 +15860,8 @@ export function createGame(
             tileCache.delete(old);
           }
           if (!tiles.has(next.key) && !streamingPaused && !teleportInFlight &&
-              rectDist(pos.x, pos.z, data.bounds) <= LOAD_RADIUS + 200) buildQueue.push(data);
+              (desiredKeys.has(next.key) ||
+                rectDist(pos.x, pos.z, data.bounds) <= LOAD_RADIUS + 200)) buildQueue.push(data);
         })
         .catch(() => {
           fetching.delete(next.key);
@@ -15731,7 +15872,7 @@ export function createGame(
     }
     // Build a few milliseconds at a time; more when the tile is close
     if (!building && buildQueue.length) {
-      buildQueue.sort((a, b) => flightState
+      buildQueue.sort((a, b) => aerialStreaming()
         ? (desiredDist.get(tileKey(a.tx ?? 0, a.tz ?? 0)) ?? rectDist(pos.x, pos.z, a.bounds)) -
           (desiredDist.get(tileKey(b.tx ?? 0, b.tz ?? 0)) ?? rectDist(pos.x, pos.z, b.bounds))
         : rectDist(pos.x, pos.z, a.bounds) - rectDist(pos.x, pos.z, b.bounds));
@@ -15741,7 +15882,7 @@ export function createGame(
       // calculation's nose-and-loyalty score (altitudeView.ts), so a
       // dense tile ahead is not held hostage by one behind the wing.
       const streamScore = (key: string, bounds: WorldData["bounds"]) =>
-        streamEvictionScore(desiredDist.get(key), rectDist(pos.x, pos.z, bounds), !!flightState);
+        streamEvictionScore(desiredDist.get(key), rectDist(pos.x, pos.z, bounds), aerialStreaming());
       const newScore = streamScore(k, data.bounds);
       if (tiles.has(k) && !replacements.has(k)) {
         buildQueue.shift();
@@ -15774,7 +15915,7 @@ export function createGame(
           })[0];
         if (evictable && (replacements.has(k) || newDist < 120 ||
             tileYieldsBudget(streamScore(evictable.key, evictable.data.bounds), newScore,
-              desiredKeys.has(evictable.key), !!flightState))) {
+              desiredKeys.has(evictable.key), aerialStreaming()))) {
           unloadTile(evictable);
         } else if (far && replacements.has(k)) {
           unloadTile(far);
@@ -15811,7 +15952,7 @@ export function createGame(
             .filter((t) => !(t.tx === here.tx && t.tz === here.tz) && t.key !== k &&
               rectDist(pos.x, pos.z, t.data.bounds) > 70 &&
               tileYieldsBudget(streamScore(t.key, t.data.bounds), newScore,
-                desiredKeys.has(t.key), !!flightState))
+                desiredKeys.has(t.key), aerialStreaming()))
             .sort((a, b) => streamScore(b.key, b.data.bounds) - streamScore(a.key, a.data.bounds))[0];
           if (!far) break;
           unloadTile(far);
@@ -18143,7 +18284,7 @@ export function createGame(
       bag: hex(outfit?.bag ?? 0x374151),
       forearm: hex(bareArms ? skin : coat),
       shin: hex(outfit?.shorts ? skin : pants),
-      sole: "#d8d2c6", dark: "#20242c", lip: "#8a4a42",
+      sole: "#a39a89", dark: "#20242c", lip: "#8a4a42",
       eyeWhite: "#f2ede6", iris: "#4a3220",
     }));
     const presentation = outfit?.presentation ??
@@ -20345,6 +20486,14 @@ export function createGame(
     downState = { title, detail, t: 0, kind };
     setback = title; setbackDetail = detail; setbackT = 3.4;
     climbState = null; seatState = null; handholdState = null; vy = 0;
+    if (freeFlyState) {
+      // Down is down, at the surface the body was over — never a
+      // setback pose hovering at free-fly altitude.
+      groundY = freeFlyState.surfaceY;
+      freeFlyState = null;
+      freeFlyTouch.up = false; freeFlyTouch.down = false;
+      player.root.rotation.set(0, facing, 0);
+    }
     if (driving) { driving.vx = 0; driving.vz = 0; pos.x = driving.x + Math.cos(driving.rot) * 2.2; pos.z = driving.z - Math.sin(driving.rot) * 2.2; groundY = driving.y; driving = null; }
     player.root.visible = true;
   };
@@ -21084,7 +21233,7 @@ export function createGame(
       ? deck.vehicle ?? `${deck.kind}:${deck.boat ?? deck.cabin}` : null;
     if (shoeTrackAllowed({
           dirty: cleanliness() < 85, driving: !!driving, swimming,
-          flying: !!flightState, parachuting: !!parachuteState,
+          flying: !!flightState || (!!freeFlyState && !freeFlyState.grounded), parachuting: !!parachuteState,
           riding: !!cycloneRide || !!wheelRide,
           interior: !!interiorState, transitKind: transitState?.kind ?? null,
           airY: pos.y, speed: speedNow,
@@ -28064,6 +28213,10 @@ export function createGame(
   const updatePassport = (dt: number) => {
     passportTimer -= dt;
     if (passportTimer > 0 || interiorState || transitState?.kind === "station" || transitState?.kind === "train") return;
+    // A stamp is for visiting, not overflying: free-fly above the
+    // rooftops earns nothing until the feet are back in the place.
+    if (freeFlyState && !freeFlyState.grounded &&
+        freeFlyState.y - freeFlyState.surfaceY > 20) return;
     passportTimer = 1.4;
     const found = passportHood(PASSPORT_HOODS, pos.x, pos.z);
     if (!found) return;
@@ -31815,6 +31968,10 @@ export function createGame(
   };
   let trashBags: { x: number; z: number; r?: number }[] = [];
   const collideGameplay = () => {
+    // Free-fly above head height passes over people, vendors and
+    // street furniture; grounded or skimming, they are solid as ever.
+    if (freeFlyState && !freeFlyState.grounded &&
+        freeFlyState.y - freeFlyState.surfaceY > 1.2) return;
     // Waiting for a bus is still standing on the street. Returning for
     // every transit state is why a waiting player could clip through it.
     if (interiorState || (transitState && transitState.kind !== "waitingBus" && transitState.kind !== "waitingTram" && transitState.kind !== "waitingFerry")) return;
@@ -32509,7 +32666,8 @@ export function createGame(
     // Cars hurt people, including the player; driving into somebody is
     // never a free shortcut through the crowd.
     if (!transitState && !interiorState && !swimming) {
-      if (!driving) {
+      if (!driving && !(freeFlyState && !freeFlyState.grounded &&
+          freeFlyState.y - freeFlyState.surfaceY > 1.2)) {
         for (const car of trafficCars) {
           if (car.route && Math.abs(car.y - groundY) < 3 && Math.abs(car.speed) > 4.5 &&
               Math.hypot(car.x - pos.x, car.z - pos.z) < 2.25) {
@@ -32565,7 +32723,7 @@ export function createGame(
     // inward from the OSM point (often along the street) and demanded
     // speed after building collision had already stopped you, so walking
     // into Kitaro Sushi did nothing and only the button worked.
-    if (!driving && !transitState && !interiorState && !climbState && !swimming && gameplayTime > interiorCooldown && groundY < 4) {
+    if (!driving && !transitState && !interiorState && !climbState && !swimming && !freeFlyState && gameplayTime > interiorCooldown && groundY < 4) {
       const atThreshold = (x: number, z: number, nx: number, nz: number, halfWidth: number) => {
         const dx = pos.x - x, dz = pos.z - z;
         const outward = dx * nx + dz * nz;
@@ -32598,11 +32756,11 @@ export function createGame(
       }
     }
     // Cyclone platform and Tram platform: walk up and get on.
-    if (!cycloneRide && cycloneCooldown <= 0 && !driving && !transitState && !interiorState && groundY > 4 &&
+    if (!cycloneRide && cycloneCooldown <= 0 && !driving && !transitState && !interiorState && !freeFlyState && groundY > 4 &&
         pos.x > 660 && pos.x < 670 && pos.z > 20444.5 && pos.z < 20449.35) {
       startCyclone(); // boards the dwelling train, or waits for the one out on the course
     }
-    const platform = !transitState && !interiorState && !driving ? tramPlatform() : null;
+    const platform = !transitState && !interiorState && !driving && !freeFlyState ? tramPlatform() : null;
     if (platform && transitTime > tramBoardCooldown) {
       const tram = tramSchedule();
       if (tram.dwelling >= 0) {
@@ -34370,7 +34528,7 @@ export function createGame(
    * reachable from its guest corridor, however close in plan view. */
   const outdoorVehicleHere = () => outdoorVehicleAllowed({
     interior: !!interiorState, transit: !!transitState, swimming,
-    climbing: !!climbState, flying: !!flightState,
+    climbing: !!climbState, flying: !!flightState || !!freeFlyState,
     parachuting: !!parachuteState, cyclone: !!cycloneRide,
     wheel: !!wheelRide, down: !!downState, seated: !!seatState,
     roof: !!roofRide,
@@ -35912,6 +36070,7 @@ export function createGame(
     // was blamed on. The pool waits, unchanged, for the descent.
     const altitudeDetailOff=(flightState!=null&&flightState.y>45)||
       (parachuteState!=null&&parachuteState.y>45)||
+      (freeFlyState!=null&&!freeFlyState.grounded&&freeFlyState.y>45)||
       (transitState?.kind==="tram"&&groundY>40);
     streetLifeGroup.visible=!altitudeDetailOff&&!interiorState&&transitState?.kind!=="station"&&transitState?.kind!=="train";
     if(!streetLifeGroup.visible)return;
@@ -36030,7 +36189,7 @@ export function createGame(
   const updateTransit = (dt: number) => {
     transitTime += dt;
     // Walking into a real subway stairwell is entering the station.
-    if (!transitState && !interiorState && !driving && started && groundY < 4 && transitTime > entranceCooldown) {
+    if (!transitState && !interiorState && !driving && !freeFlyState && started && groundY < 4 && transitTime > entranceCooldown) {
       const door = nearestEntrance(pos.x, pos.z, 1.7);
       if (door) {
         // The mapped stair says which trains it serves. One physical
@@ -39066,7 +39225,7 @@ export function createGame(
     // landing; the next jump always takes a release and a new press.
     const press = jumpPress({
       repeat,
-      canJump: started && !driving && !parachuteState && !swimming && !cycloneRide && !downState,
+      canJump: started && !driving && !parachuteState && !freeFlyState && !swimming && !cycloneRide && !downState,
       grounded: pos.y <= 0.001,
     });
     if (press === "buffer") { jumpBufferedUntil = performance.now() + JUMP_BUFFER_MS; return; }
@@ -40737,7 +40896,7 @@ export function createGame(
     // No cab comes to 400 metres: a quote opened
     // before takeoff could start, and board, a ride mid-flight or
     // under a canopy.
-    if (flightState || parachuteState) {
+    if (flightState || parachuteState || freeFlyState) {
       say("You are in the air. Land first — cabs keep to the streets.", 4); return false;
     }
     // A cab is not an escape hatch: quick travel and
@@ -41257,7 +41416,7 @@ export function createGame(
       const d = Math.hypot(pos.x - car.x, pos.z - car.z);
       // Street level, not just overhead: a canopy or
       // a roof directly above the cab is not boarding it.
-      if (d < 8 && !driving && !flightState && !parachuteState &&
+      if (d < 8 && !driving && !flightState && !parachuteState && !freeFlyState &&
           Math.abs(groundY - car.y) < 3) {
         r.boardT += dt;
         if (r.boardT > 0.5) {
@@ -41645,6 +41804,20 @@ export function createGame(
     group: THREE.Group; canopy: THREE.Group;
     airport: Airport; fine: number; surfaceY: number;
   }
+  interface FreeFlyRuntime extends FreeFlyStateLike {
+    surfaceY: number;
+    /** Auto-landing in progress. Touchdown always switches the
+     * mode off, so there is no land-and-stay state to strand the
+     * player in (2026-12-23: Ctrl down, Space would not lift). */
+    landing: boolean;
+    /** Wanted reached a star mid-air: the landing cannot be cancelled. */
+    forcedLanding: boolean;
+    /** Seconds of gentle activation lift left. */
+    liftT: number;
+    /** Highest AGL this airborne stretch, for the touchdown words. */
+    maxAgl: number;
+    t: number;
+  }
   interface DepartingPlane {
     group: THREE.Group; prop: THREE.Group;
     x: number; z: number; y: number; heading: number; speed: number;
@@ -41998,8 +42171,700 @@ export function createGame(
       player.head.rotation.x = 0.12;
     }
   };
+  // --- hidden free-fly -----------------------------------------------------
+  // freeFly.ts owns the caps, the code, eligibility and the flare.
+  // This is the body: activation, facade sliding through the ordinary
+  // collision, gentle touchdowns on the parachute's surfaces, and the
+  // consequences of where the feet come down. No heat for flying;
+  // trespass heat for roofs and ballparks, once per place per session.
+  const freeFlyAgl = () => freeFlyState
+    ? Math.max(0, freeFlyState.y - freeFlyState.surfaceY) : 0;
+  /** The fly pose lets go of the body at once: arms, legs, torso
+   * and head back to the ordinary gait's to own, blend zeroed.
+   * Hard exits only — teleport, dispose, down. A landing or a
+   * grounded switch-off blends out through applyFreeFlyPose. */
+  const resetFreeFlyPose = () => {
+    freeFlyPoseBlend = 0;
+    freeFlyPoseEased = 0;
+    player.armL.joint.rotation.set(0, 0, -0.14);
+    player.armR.joint.rotation.set(0, 0, 0.14);
+    player.armL.mid.rotation.x = -0.3;
+    player.armR.mid.rotation.x = -0.3;
+    player.legL.joint.rotation.set(0, 0, -0.08);
+    player.legR.joint.rotation.set(0, 0, 0.08);
+    player.legL.mid.rotation.x = 0.1;
+    player.legR.mid.rotation.x = 0.1;
+    player.torso.rotation.set(0, 0, 0);
+    player.head.rotation.set(0, 0, 0);
+    player.hips.position.y = 0.94;
+    player.root.rotation.set(0, facing, 0);
+  };
+  /** End a super-speed trip and answer its caller once. */
+  const finishSuperFlyTrip = (ok: boolean) => {
+    const trip = superFlyTrip;
+    if (!trip) return;
+    superFlyTrip = null;
+    trip.resolve(ok);
+  };
+  const endFreeFlyClean = (softPose = false) => {
+    // Any hard or soft exit that is not the trip's own touchdown
+    // (landFreeFly clears the trip first) cancels the arc.
+    finishSuperFlyTrip(false);
+    if (!freeFlyState) return;
+    freeFlyState = null;
+    freeFlyTouch.up = false; freeFlyTouch.down = false;
+    player.root.visible = true; blob.visible = true;
+    // A soft exit (landed, switched off, into the river) lets the
+    // board blend stand the body up; a hard one (teleport,
+    // dispose, down) must not carry a prone pose into the next
+    // place, so it resets here.
+    if (!softPose) resetFreeFlyPose();
+    restoreStreetFog();
+  };
+  /** Switch off from the ground the body is actually on. */
+  const exitFreeFly = (message?: string) => {
+    const s = freeFlyState;
+    if (!s) return;
+    pos.x = s.x; pos.z = s.z; pos.y = 0; vy = 0;
+    groundY = s.surfaceY;
+    endFreeFlyClean(true);
+    safeLanding();
+    if (message) say(message, 4.5);
+    streamTimer = 1;
+    signsDirty = true;
+  };
+  const freeFlyRefusalWords = (reason: string, zone?: string): string => {
+    switch (reason) {
+      case "down": return "Not while you are down. Back on your feet first.";
+      case "interior": return "No flying indoors — head outside first.";
+      case "transit": return "No flying in transit — get off and head outside first.";
+      case "vehicle": return "No flying in a vehicle — get out first.";
+      case "flight": return "One kind of flying at a time — land first.";
+      case "ride": return "Finish the ride first.";
+      case "climbing": return "Finish the climb first.";
+      case "swimming": return "Get out of the water first.";
+      case "seated": return "Stand up first, then try Go again.";
+      case "job": return "Finish the job first — fares and deliveries stay on the street.";
+      case "wanted": return "No free-fly with the police looking for you — lose the heat first.";
+      case "restricted": return `Free-fly keeps out of ${zone ?? "restricted airspace"} — walk clear of it first.`;
+      case "airborne": return "Land first, then try Go again.";
+      default: return "Not from here.";
+    }
+  };
+  /** Switch the mode on from the feet, with a gentle lift so the
+   * unlock is felt, not just announced. Returns refusal words or
+   * null. The first success is the unlock: durable, and the only
+   * thing that lets the City Guide mention the mode. */
+  /** Eligibility right now, read by activation from the Go box. */
+  const freeFlyEligibilityNow = () => freeFlyEligibility({
+    started, down: !!downState, interior: !!interiorState,
+    transit: !!transitState,
+    vehicle: !!driving || !!rideState || !!takeover,
+    flight: !!flightState || !!parachuteState || flightPending,
+    ride: !!cycloneRide || !!wheelRide,
+    climbing: !!climbState, swimming,
+    seated: !!seatState || !!handholdState || !!ballparkMoment,
+    job: !!fareState || !!deliveryState,
+    wanted: progress.wanted,
+    x: pos.x, z: pos.z,
+    airborne: pos.y > 0.05 || !!roofRide,
+  });
+  const activateFreeFly = (): string | null => {
+    const allowed = freeFlyEligibilityNow();
+    if (!allowed.ok) {
+      // Not started: silence. Every "start a game" wording read
+      // as a bug to a player looking at the city (2026-12-23).
+      if (allowed.reason === "not-started") return "";
+      const words = freeFlyRefusalWords(allowed.reason, allowed.zone);
+      say(words, 4);
+      return words;
+    }
+    const surface = parachuteSurface(pos.x, pos.z, groundY + 1.5);
+    const surfaceY = surface.water ? groundY : surface.y;
+    const first = !progress.unlocks.includes(FREE_FLY_UNLOCK);
+    if (first) progress.unlocks.push(FREE_FLY_UNLOCK);
+    progress.stats.freeFlyFlights = (progress.stats.freeFlyFlights ?? 0) + 1;
+    parachuteRoofExit = null;
+    freeFlyState = {
+      x: pos.x, z: pos.z, y: surfaceY + 0.35,
+      vx: 0, vz: 0, vy: 2.6,
+      grounded: false, surfaceY,
+      landing: false, forcedLanding: false,
+      liftT: 0.65, maxAgl: 0, t: 0,
+    };
+    pos.y = 0; vy = 0; groundY = freeFlyState.y;
+    player.root.visible = true; blob.visible = true;
+    streamTimer = 1;
+    const controls = phone || lowPower
+      ? "Stick moves, UP and DOWN climb and settle, BOOST is fast"
+      : "WASD moves, Space climbs, Ctrl settles, Q and E turn the camera, Shift boosts, scroll zooms right in";
+    say(first
+      ? `Hidden free-fly unlocked. ${controls}. Land on a roof, settle back to the street — the card lands you, touchdown switches it off, and FLY in Go flies again. GPS to an address while flying and you will fly there at super speed — UP and DOWN move the cruise. Jump still teleports.`
+      : `Free-fly on. ${controls}.`, first ? 7 : 4.5);
+    emitProgress();
+    return null;
+  };
+  /** The code, from the Go entry — the only path, every device.
+   * Switching off is a landing decision: grounded is off now, low
+   * and sinking lands then switches off, anything else refuses
+   * rather than dropping the player. */
+  const toggleFreeFlyCode = (): string | null => {
+    const s = freeFlyState;
+    if (!s) return activateFreeFly();
+    const decision = freeFlyToggleOff({
+      grounded: s.grounded,
+      agl: freeFlyAgl(),
+      vy: s.vy,
+      horizontalSpeed: Math.hypot(s.vx, s.vz),
+    });
+    if (decision === "off") {
+      exitFreeFly("Free-fly off. Feet on the city again.");
+      return null;
+    }
+    if (decision === "land-off") {
+      finishSuperFlyTrip(false);
+      s.landing = true;
+      say("Settling down — free-fly switches off at touchdown.", 3.5);
+      return null;
+    }
+    const words = "Too high or too fast to switch off — descend, or use Land here on the card.";
+    say(words, 4);
+    return words;
+  };
+  const beginFreeFlyLanding = () => {
+    const s = freeFlyState;
+    if (!s || s.grounded) return;
+    if (superFlyTrip) {
+      finishSuperFlyTrip(false);
+      say("Super-speed flight cancelled — landing here instead.", 3.5);
+    }
+    s.landing = true;
+    say("Landing here — free-fly switches off at touchdown. UP cancels.", 3.5);
+  };
+  /** Touchdown switches free-fly off, always: the parachute's
+   * settle, then feet, ordinary verbs and FLY in Go to fly
+   * again. Street, park and deck land free; a roof or a ballpark
+   * answers with trespass heat once per place per session and
+   * keeps its stairs; water ends the mode in a swim. Landing
+   * used to stay in the mode grounded, where Space could not
+   * lift the body again — a stuck state with only the card out. */
+  const landFreeFly = (
+    s: FreeFlyRuntime,
+    surface: ReturnType<typeof parachuteSurface>,
+  ) => {
+    const trip = superFlyTrip;
+    superFlyTrip = null;
+    const wasLanding = s.landing;
+    const high = s.maxAgl > 8;
+    progress.stats.freeFlyLandings =
+      (progress.stats.freeFlyLandings ?? 0) + 1;
+    s.landing = false;
+    s.forcedLanding = false;
+    s.maxAgl = 0;
+    // No pose snap at touchdown: grounded now, so the board blend
+    // stands the body up over the settle (applyFreeFlyPose).
+    pos.x = s.x; pos.z = s.z; pos.y = 0; vy = 0;
+    if (surface.water) {
+      endFreeFlyClean(true);
+      swimming = true; swimEnergy = 100;
+      groundY = river.position.y - 1.02;
+      blob.visible = true;
+      audio.splash();
+      safeLanding();
+      say("Touchdown in the river — free-fly off, swimming on.", 4.5);
+      if (trip) trip.resolve(false);
+      emitProgress();
+      streamTimer = 1;
+      return;
+    }
+    const building = buildingAt(s.x, s.z);
+    const roof = !!building && surface.y > 4 &&
+      Math.abs(building.height - surface.y) < 0.35;
+    const stadium = STADIUMS.find((q) =>
+      Math.hypot(q.x - s.x, q.z - s.z) < 160);
+    const ballpark = !!stadium &&
+      (surface.y < 6 || /stadium/i.test(building?.name ?? ""));
+    const kind: FreeFlyLandingKind = ballpark ? "ballpark"
+      : roof ? "roof" : "street";
+    s.grounded = true;
+    s.y = surface.y;
+    s.surfaceY = surface.y;
+    s.vy = 0;
+    groundY = surface.y;
+    blob.visible = true;
+    audio.thud(0.22);
+    safeLanding();
+    parachuteRoofExit = roof
+      ? { x: s.x, z: s.z, y: surface.y, name: building?.name ?? null }
+      : null;
+    const gain = freeFlyLandingGain(kind);
+    const placeKey = kind === "ballpark" ? `ballpark:${stadium?.id}`
+      : kind === "roof" && building
+        ? `roof:${Math.round(building.cx)}:${Math.round(building.cz)}:${Math.round(building.height)}`
+        : null;
+    const firstTrespass = gain > 0 && placeKey != null &&
+      !freeFlyTrespass.has(placeKey);
+    if (firstTrespass && placeKey) freeFlyTrespass.add(placeKey);
+    exitFreeFly(kind === "roof"
+      ? `Touchdown on ${building?.name ? `the roof of ${building.name}` : "a roof"}, soft as a delivery — free-fly off. FLY in Go flies again; the card has the stairs.`
+      : kind === "ballpark"
+        ? "Touchdown at the ballpark — free-fly off. Grounds crew has questions. FLY in Go flies again."
+        : wasLanding || high
+          ? "Touchdown, gentle as the parachute taught you — free-fly off. FLY in Go flies again."
+          : "Touchdown — free-fly off, feet on the street. FLY in Go flies again.");
+    if (trip) {
+      // The arc's own touchdown: face the address the way an
+      // ordinary arrival would, and answer the Go card.
+      const arrived = trip.arrival != null &&
+        Math.hypot(s.x - trip.arrival.x, s.z - trip.arrival.z) < 60;
+      if (arrived && trip.arrival) {
+        facing = trip.arrival.facing;
+        camYaw = trip.arrival.camYaw;
+      }
+      trip.resolve(arrived);
+    }
+    if (firstTrespass) {
+      addWanted(gain, kind === "ballpark"
+        ? "landing on the ballpark field"
+        : "landing on a roof");
+    }
+    emitProgress();
+    streamTimer = 1;
+    signsDirty = true;
+  };
+  /** Facade collision for the prone body: a capsule head-to-heels
+   * (freeFly.ts offsets), not the walking circle. Every sample is
+   * pushed out of every building whose height band the body is in,
+   * iteratively so corners resolve, and the into-wall velocity is
+   * spent on contact so the body slides along glass instead of
+   * re-penetrating each substep. Tall mapped colliders (towers,
+   * bulkheads, masts) get the same capsule. This replaces the
+   * ordinary collide() while airborne: its 0.45 m centre circle
+   * left head, hands and heels inside facades the centre had
+   * legally cleared (Hyatt glass, 2026-12-23). */
+  const collideFreeFlyBody = (s: FreeFlyRuntime) => {
+    const fx = Math.sin(facing), fz = Math.cos(facing);
+    const radius = FREE_FLY_BODY_RADIUS;
+    for (let pass = 0; pass < 3; pass++) {
+      let pushed = false;
+      const pushOut = (nx: number, nz: number, depth: number) => {
+        if (!(depth > 0)) return;
+        const len = Math.hypot(nx, nz) || 1;
+        const ux = nx / len, uz = nz / len;
+        s.x += ux * depth;
+        s.z += uz * depth;
+        const slid = freeFlySlideVelocity(s.vx, s.vz, ux, uz);
+        s.vx = slid.vx; s.vz = slid.vz;
+        pushed = true;
+      };
+      for (const tile of tilesNear(s.x, s.z, SEAM_REACH)) {
+        for (const poly of polysNear(tile, s.x, s.z)) {
+          if (poly.hidden || poly.name === "Yankee Stadium" ||
+              poly.name === "Citi Field") continue;
+          // Above the roofline the body is over the building, not
+          // in it; below a mapped underside it passes under.
+          if (s.y > poly.height - 0.25) continue;
+          if ((poly.minHeight ?? 0) > s.y + 0.45) continue;
+          if (s.x < poly.minX - 1.6 || s.x > poly.maxX + 1.6 ||
+              s.z < poly.minZ - 1.6 || s.z > poly.maxZ + 1.6) continue;
+          for (const off of FREE_FLY_BODY_OFFSETS) {
+            const px = s.x + fx * off, pz = s.z + fz * off;
+            const c = closestOnBuilding(px, pz, poly);
+            if (pointInBuilding(px, pz, poly)) {
+              pushOut(c.x - px, c.z - pz, c.dist + radius + 0.02);
+            } else if (c.dist < radius) {
+              pushOut(px - c.x, pz - c.z, radius - c.dist + 0.01);
+            }
+          }
+        }
+        for (const col of collidersNear(tile, s.x, s.z)) {
+          const base = col.y ?? 0, top = base + (col.h ?? 4);
+          if (s.y > top - 0.2 || base > s.y + 0.45) continue;
+          if (Math.abs(col.x - s.x) > col.r + 2 ||
+              Math.abs(col.z - s.z) > col.r + 2) continue;
+          for (const off of FREE_FLY_BODY_OFFSETS) {
+            const px = s.x + fx * off, pz = s.z + fz * off;
+            const dx = px - col.x, dz = pz - col.z;
+            const min = col.r + radius;
+            const d = Math.hypot(dx, dz);
+            if (d < min) pushOut(dx, dz, min - d + 0.01);
+          }
+        }
+      }
+      if (!pushed) break;
+    }
+    clampRegion(s, 4);
+  };
+  const updateFreeFly = (dt: number) => {
+    const s = freeFlyState;
+    if (!s) return;
+    if (downState) {
+      groundY = s.surfaceY;
+      endFreeFlyClean();
+      return;
+    }
+    s.t += dt;
+    // Heat ends the joyride: grounded switches off, airborne lands
+    // itself and cannot be talked out of it.
+    if (progress.wanted >= 1 && !s.forcedLanding) {
+      if (s.grounded) {
+        exitFreeFly("Police attention ends free-fly. Feet on the city — lose the heat.");
+        return;
+      }
+      s.forcedLanding = true;
+      s.landing = true;
+      finishSuperFlyTrip(false);
+      say("Police attention ends the joyride — landing now.", 4);
+    }
+    const ix = flightInput.x, iy = flightInput.y;
+    const mag = Math.min(1, Math.hypot(ix, iy));
+    let desiredVx = 0, desiredVz = 0;
+    if (mag > 0.08) {
+      // The walking stick's geography, as under the canopy: push
+      // where you want to go, judged from the camera.
+      const angle = Math.atan2(ix, -iy);
+      const dir = viewYaw - angle;
+      const cap = freeFlyHorizontalCap(
+        freeFlyCaps(phone || lowPower), freeFlyAgl(),
+        runHeld || keys.has("ShiftLeft") || keys.has("ShiftRight"),
+        s.grounded);
+      desiredVx = -Math.sin(dir) * cap * mag;
+      desiredVz = -Math.cos(dir) * cap * mag;
+    }
+    const fast = runHeld || keys.has("ShiftLeft") || keys.has("ShiftRight");
+    // Space up, Ctrl down, nothing else (freeFly.ts): Q/E keep
+    // turning the camera while flying, C stays crouch.
+    const verticalAsk = freeFlyVerticalAsk({
+      space: keys.has("Space"),
+      touchUp: freeFlyTouch.up,
+      ctrl: keys.has("ControlLeft") || keys.has("ControlRight"),
+      touchDown: freeFlyTouch.down,
+    });
+    const up = verticalAsk.up;
+    const down = verticalAsk.down;
+    if (s.landing && up && !s.forcedLanding && !superFlyTrip) {
+      s.landing = false;
+      say("Landing cancelled — the city is yours again.", 3);
+    }
+    let vertical = (up ? 1 : 0) - (down ? 1 : 0);
+    if (s.liftT > 0) {
+      s.liftT -= dt;
+      if (vertical === 0 && !s.landing) vertical = 0.45;
+    }
+    // Super-speed address flight owns the steering: up over the
+    // roofs, across at a roof-skimming cruise, down the glide to
+    // the arrival sidewalk, touchdown switching the mode off as
+    // ever. The loading guard prices the pace against built tile
+    // ahead, so the arc slows before the void instead of crossing
+    // into unbuilt streets; the restricted cylinders bend it
+    // around; the corridor scan lifts it over towers and steers
+    // toward the lower side, so a corner is a turn, not a trap.
+    // UP/DOWN (Space/Ctrl, touch buttons) move the cruise live.
+    let superCap: number | undefined;
+    let superClimbCap: number | undefined;
+    let superDescentCap: number | undefined;
+    const trip = superFlyTrip;
+    if (trip && !s.grounded && !s.forcedLanding) {
+      const compact = phone || lowPower;
+      const distDest = Math.hypot(trip.x - s.x, trip.z - s.z);
+      if (!trip.arrival && distDest < 1000 && loadedAt(trip.x, trip.z)) {
+        trip.arrival = arrivalPoint(trip.x, trip.z, trip.destination);
+      }
+      const target = trip.arrival ?? trip;
+      const distTarget = Math.hypot(target.x - s.x, target.z - s.z);
+      const waypoint = distTarget > 160
+        ? superFlyWaypoint(s.x, s.z, target.x, target.z) : null;
+      const aim = waypoint ?? target;
+      const aimDist = Math.hypot(aim.x - s.x, aim.z - s.z) || 1;
+      const ux = (aim.x - s.x) / aimDist, uz = (aim.z - s.z) / aimDist;
+      // Corridor scan, a few times a second: tallest mapped tower
+      // in a lane ahead, and which side of the lane is lower.
+      // Only built tiles answer — an unbuilt tile has no collider
+      // either, and the loading guard is already slowing for it.
+      trip.scanT -= dt;
+      if (trip.scanT <= 0) {
+        trip.scanT = 0.16;
+        let top = 0, leftTop = 0, rightTop = 0;
+        const reach = Math.min(430, Math.max(90, distTarget * 0.75));
+        for (const ahead of [30, 60, 100, 150, 210, 290, 380, 430]) {
+          if (ahead > reach) break;
+          for (const side of [-16, 0, 16]) {
+            const b = buildingAt(
+              s.x + ux * ahead - uz * side,
+              s.z + uz * ahead + ux * side);
+            if (!b || b.hidden) continue;
+            // A tower already behind the nose height-wise only
+            // matters if it reaches near the body.
+            if (b.height < s.y - 55) continue;
+            top = Math.max(top, b.height);
+            if (side < 0) leftTop = Math.max(leftTop, b.height);
+            if (side > 0) rightTop = Math.max(rightTop, b.height);
+          }
+        }
+        trip.obstacleTop = top;
+        trip.obstacleSide = leftTop <= rightTop ? -1 : 1;
+      }
+      let loadedAhead = 0;
+      for (const probe of [70, 140, 230, 350, 500, 680, 860, 1020]) {
+        const px = s.x + ux * probe, pz = s.z + uz * probe;
+        const pt = tileAt(px, pz);
+        // Past the mapped rows there is nothing to build — open
+        // water on the straight line must not stall the guard.
+        // Aerial massing counts: it is the mapped city standing
+        // there, and the full tile installs as the arc arrives.
+        if (inRegion(pt.tx, pt.tz) && !loadedAt(px, pz) &&
+            !aerialTiles.has(tileKey(pt.tx, pt.tz))) break;
+        loadedAhead = probe;
+      }
+      superCap = superFlySpeedCap({
+        dist: waypoint ? Math.max(distTarget, 900) : distTarget,
+        compact, loadedAhead,
+      });
+      let pace = waypoint ? superCap
+        : Math.min(superCap, Math.max(3.2, distTarget * 0.85));
+      // A tower taller than the body, close ahead: shed some pace
+      // while the climb and the steer-around do their work, so
+      // arrival at the facade is a slide, never a wedge.
+      const towerAhead = trip.obstacleTop > s.y + 8 && distTarget > 70;
+      if (towerAhead) pace = Math.min(pace, compact ? 52 : 68);
+      // Steer toward the lower side of the lane while climbing
+      // over it; the offset fades as the tower clears.
+      let dirX = ux, dirZ = uz;
+      if (towerAhead && trip.escapeT <= 0) {
+        const bend = 0.42 * trip.obstacleSide;
+        dirX = ux - uz * bend;
+        dirZ = uz + ux * bend;
+        const len = Math.hypot(dirX, dirZ) || 1;
+        dirX /= len; dirZ /= len;
+      }
+      desiredVx = dirX * pace;
+      desiredVz = dirZ * pace;
+      // UP/DOWN move the cruise; the offset fades on approach.
+      trip.altOffset = superFlyAltitudeOffset({
+        offset: trip.altOffset, up, down, dt, compact,
+      });
+      const arrivalY = trip.arrival?.y ?? 0;
+      let targetAlt = superFlyCruiseAlt({
+        dist: distTarget, compact, arrivalY, currentY: s.y,
+        offset: trip.altOffset, obstacleTop: trip.obstacleTop,
+      });
+      // Corner escape: climb hard and travel sideways out of the
+      // wedge. Vertical is never blocked by a facade, so however
+      // tight the corner, the body rises clear of the roofline
+      // and the sideways ask walks it around the tower.
+      if (trip.escapeT > 0) {
+        trip.escapeT -= dt;
+        targetAlt = Math.max(targetAlt,
+          Math.min(freeFlyCaps(compact).ceiling - 8,
+            Math.max(s.y + 34, trip.obstacleTop + 26)));
+        const escapePace = Math.max(pace, compact ? 30 : 40);
+        superCap = Math.max(superCap, escapePace);
+        desiredVx = (ux * 0.35 - uz * trip.escapeSide) * escapePace;
+        desiredVz = (uz * 0.35 + ux * trip.escapeSide) * escapePace;
+      }
+      vertical = Math.max(-1, Math.min(1, (targetAlt - s.y) / 22));
+      // The arc's own verticals: fast enough to clear a tower
+      // seen 300 m out, flaring with height on the way down.
+      superClimbCap = trip.escapeT > 0 ? 40 : compact ? 26 : 34;
+      superDescentCap = compact ? 22 : 30;
+      if (trip.arrival && distTarget < 20 &&
+          s.y - arrivalY < 30) {
+        // Final: the ordinary landing flare takes the last metres.
+        s.landing = true;
+        vertical = -1;
+      }
+      // Watchdogs. Stall: allowed real pace, barely moving, far
+      // out — a corner has the body (freeFly.ts). Progress: the
+      // address has not come 8 m closer in five seconds at pace.
+      // Either starts an escape; a second escape also raises the
+      // cruise offset over the obstacle, so the same tower does
+      // not collect the body twice. A loading-guard hover trips
+      // neither: there the pace itself is the crawl.
+      const speedNowFly = Math.hypot(s.vx, s.vz);
+      const stall = superFlyStallStep({
+        stallT: trip.stallT, speed: speedNowFly, pace,
+        dist: distTarget, dt,
+      });
+      trip.stallT = stall.stallT;
+      if (distTarget < trip.bestDist - 8) {
+        trip.bestDist = distTarget;
+        trip.noProgressT = 0;
+      } else if (pace > 15 && distTarget > 80 && trip.escapeT <= 0) {
+        trip.noProgressT += dt;
+      } else {
+        trip.noProgressT = Math.max(0, trip.noProgressT - dt);
+      }
+      if ((stall.escape || trip.noProgressT > 5) && trip.escapeT <= 0) {
+        trip.noProgressT = 0;
+        trip.escapes++;
+        trip.escapeT = 2.4;
+        trip.escapeSide = trip.escapes % 2 === 0
+          ? -trip.obstacleSide : trip.obstacleSide;
+        if (trip.escapes >= 2 && trip.obstacleTop > 0) {
+          trip.altOffset = Math.max(trip.altOffset,
+            trip.obstacleTop + 24 - (compact ? 82 : 108));
+        }
+        // Spend the into-corner velocity now; the escape ask
+        // rebuilds speed sideways and up, not into the glass.
+        s.vx *= 0.25; s.vz *= 0.25;
+        s.vy = Math.max(s.vy, 9);
+      }
+      streamTimer = Math.min(streamTimer, 0.05);
+    }
+    // Substeps near 0.3 m: fast flight — boost or the super-speed
+    // arc — meets a facade in pieces, so the capsule slides the
+    // body along it instead of tunnelling through a corner.
+    const speed = Math.max(
+      Math.hypot(s.vx, s.vz), Math.abs(s.vy),
+      Math.hypot(desiredVx, desiredVz));
+    const steps = Math.min(26, Math.max(1, Math.ceil(speed * dt / 0.3)));
+    for (let i = 0; i < steps && freeFlyState === s; i++) {
+      const before = parachuteSurface(s.x, s.z, Math.max(s.y, s.surfaceY));
+      if (!s.grounded) s.surfaceY = before.y;
+      stepFreeFly(s, {
+        desiredVx, desiredVz, vertical, fast,
+        compact: phone || lowPower,
+        surfaceY: before.y,
+        landing: s.landing,
+        speedCap: superCap,
+        easeRate: superCap != null ? 1.7 : undefined,
+        climbCap: superClimbCap,
+        descentCap: superDescentCap,
+      }, dt / steps);
+      clampRegion(s, 4);
+      pos.x = s.x; pos.z = s.z; pos.y = 0; vy = 0; groundY = s.y;
+      if (s.grounded) {
+        collide();
+        s.x = pos.x; s.z = pos.z;
+      } else {
+        collideFreeFlyBody(s);
+        pos.x = s.x; pos.z = s.z;
+      }
+      const surface = parachuteSurface(
+        s.x, s.z, Math.max(s.y + 1.5, before.y));
+      if (s.grounded) {
+        if (vertical > 0 && s.y > surface.y + 0.08) {
+          s.grounded = false;
+          s.surfaceY = surface.y;
+          parachuteRoofExit = null;
+        } else if (vertical > 0) {
+          // A climb ask from grounded feet gathers height; the
+          // surface snap below must not reset y and vy every
+          // frame, which is exactly how Space after a Ctrl
+          // landing used to do nothing (2026-12-23). Touchdown
+          // switches the mode off now, so this is the belt to
+          // that braces: no grounded state can strand the player.
+          s.surfaceY = surface.y;
+        } else if (surface.y >= s.y - 0.35) {
+          // Ramp, deck or roof continuing under the feet.
+          s.y = surface.y;
+          s.surfaceY = surface.y;
+          s.vy = 0;
+        } else {
+          // Walked off an edge in fly mode: hover where the roof
+          // ended. No fall, no damage — descend when ready.
+          s.grounded = false;
+          s.surfaceY = surface.y;
+          s.vy = Math.max(s.vy, 0);
+          parachuteRoofExit = null;
+        }
+      } else {
+        s.surfaceY = surface.y;
+        s.maxAgl = Math.max(s.maxAgl, s.y - surface.y);
+        const settling = s.vy <= 0.2 && s.y <= surface.y + 0.08 &&
+          (vertical < 0 || s.landing || s.y <= surface.y + 0.01);
+        if (settling) {
+          s.y = surface.y;
+          landFreeFly(s, surface);
+        }
+      }
+    }
+    if (freeFlyState !== s) return;
+    pos.x = s.x; pos.z = s.z; pos.y = 0; vy = 0; groundY = s.y;
+    playerVel.x = s.vx; playerVel.z = s.vz;
+    speedNow = Math.hypot(s.vx, s.vz);
+    lastGroundY = groundY;
+    if (speedNow > 0.5) {
+      const want = Math.atan2(s.vx, s.vz);
+      facing += angleWrap(want - facing) * Math.min(1, dt * 6);
+      // The super-speed arc frames itself: camera swings behind
+      // the flight unless the player is actively looking around.
+      if (superFlyTrip && speedNow > 30 &&
+          performance.now() > lookHoldUntil) {
+        camYaw += angleWrap(want + Math.PI - camYaw) *
+          Math.min(1, dt * 1.4);
+      }
+    }
+    player.root.visible = true;
+    blob.visible = true;
+  };
+  const applyFreeFlyPose = (dt: number) => {
+    const s = freeFlyState;
+    if (downState) {
+      // The down pose owns the body; no board blend fights it.
+      freeFlyPoseBlend = 0;
+      freeFlyPoseEased = 0;
+      return;
+    }
+    // Flat like a board, curved, hands behind him (freeFly.ts):
+    // prone and near horizontal even in a hover, chest arched,
+    // head up, arms straight back along the body, legs straight
+    // trailing. The blend tips the body into it over the takeoff
+    // lift and stands it back up over the landing settle, lerping
+    // from whatever the gait just posed, so grounded feet — in
+    // the mode or out of it — are an ordinary walk again.
+    freeFlyPoseBlend = stepFreeFlyPoseBlend(
+      freeFlyPoseBlend, !!s && !s.grounded, dt);
+    const k = freeFlyPoseBlend;
+    freeFlyPoseEased = k * k * (3 - 2 * k);
+    if (k <= 0) {
+      if (s) player.root.rotation.set(0, facing, 0);
+      return;
+    }
+    const pose = freeFlyBoardPose(
+      s ? Math.hypot(s.vx, s.vz) : 0, s ? s.vy : 0, s ? s.t : 0);
+    const e = freeFlyPoseEased;
+    const mix = (now: number, board: number) => now + (board - now) * e;
+    player.root.rotation.set(pose.rootPitch * e, facing, pose.roll * e, "YXZ");
+    // Centre the prone body on the player point: back along
+    // facing and up, scaled by the same blend.
+    player.root.position.x -= Math.sin(facing) * pose.backOffset * e;
+    player.root.position.z -= Math.cos(facing) * pose.backOffset * e;
+    player.root.position.y += pose.liftOffset * e;
+    player.armL.joint.rotation.set(
+      mix(player.armL.joint.rotation.x, pose.shoulderPitch),
+      mix(player.armL.joint.rotation.y, 0),
+      mix(player.armL.joint.rotation.z, -pose.shoulderRoll));
+    player.armR.joint.rotation.set(
+      mix(player.armR.joint.rotation.x, pose.shoulderPitch),
+      mix(player.armR.joint.rotation.y, 0),
+      mix(player.armR.joint.rotation.z, pose.shoulderRoll));
+    player.armL.mid.rotation.x = mix(player.armL.mid.rotation.x, pose.elbowPitch);
+    player.armR.mid.rotation.x = mix(player.armR.mid.rotation.x, pose.elbowPitch);
+    player.legL.joint.rotation.set(
+      mix(player.legL.joint.rotation.x, pose.hipPitch),
+      mix(player.legL.joint.rotation.y, 0),
+      mix(player.legL.joint.rotation.z, -pose.hipRoll));
+    player.legR.joint.rotation.set(
+      mix(player.legR.joint.rotation.x, pose.hipPitch + 0.02),
+      mix(player.legR.joint.rotation.y, 0),
+      mix(player.legR.joint.rotation.z, pose.hipRoll));
+    player.legL.mid.rotation.x = mix(player.legL.mid.rotation.x, pose.kneePitch);
+    player.legR.mid.rotation.x = mix(player.legR.mid.rotation.x, pose.kneePitch + 0.02);
+    player.torso.rotation.set(
+      mix(player.torso.rotation.x, pose.torsoPitch),
+      mix(player.torso.rotation.y, 0),
+      mix(player.torso.rotation.z, pose.roll * 0.6));
+    player.head.rotation.set(
+      mix(player.head.rotation.x, pose.headPitch),
+      mix(player.head.rotation.y, pose.headYaw),
+      mix(player.head.rotation.z, 0));
+    player.hips.position.y = mix(player.hips.position.y, 0.94);
+    player.hips.rotation.y = mix(player.hips.rotation.y, 0);
+    player.hips.rotation.z = mix(player.hips.rotation.z, 0);
+  };
   const startFlight = async (airport: Airport) => {
-    if (flightPending || flightState || parachuteState || driving || transitState || interiorState || rideState) return;
+    if (flightPending || flightState || parachuteState || freeFlyState || driving || transitState || interiorState || rideState) return;
     if (progress.wanted >= 1) { say("No flight school in New York is renting you a plane with the police looking for you.", 5); return; }
     if (gameplayTime < flightSuspendedUntil) {
       say("The instructor has your name in a notebook. Not today — come back when the lesson has sunk in.", 5); return;
@@ -42018,7 +42883,7 @@ export function createGame(
       // Recheck everything, not just the flying states: a mode that
       // somehow began during the load owns the player, and no fee is
       // charged for a plane that never leaves.
-      if (flightState || parachuteState || driving || transitState || interiorState ||
+      if (flightState || parachuteState || freeFlyState || driving || transitState || interiorState ||
           rideState || cycloneRide || wheelRide || progress.wanted >= 1 || progress.cash < 40) return;
       progress.cash -= 40; audio.cash();
     const { group, prop } = buildScenicPlane();
@@ -42209,6 +43074,38 @@ export function createGame(
     }
   };
   const flightHud = (): HudUpdate["transit"] => {
+    const fly = freeFlyState;
+    if (fly) {
+      const ft = Math.round(fly.y * 3.28084 / 10) * 10;
+      const agl = Math.max(0, Math.round(freeFlyAgl() * 3.28084 / 10) * 10);
+      const mph = Math.round(Math.hypot(fly.vx, fly.vz) * 2.236936);
+      const controls = superFlyTrip
+        ? phone || lowPower
+          ? "UP/DOWN move the cruise · Land here stops the flight"
+          : "Space/Ctrl move the cruise · Q/E turn · scroll zooms · Land here stops the flight"
+        : phone || lowPower
+          ? "stick moves · UP/DOWN climb and settle · BOOST fast"
+          : "WASD moves · Space climbs · Ctrl settles · Q/E turn · Shift boost · scroll zooms";
+      return {
+        title: superFlyTrip ? `Super-speed to ${superFlyTrip.label}`
+          : fly.grounded ? "Free-fly · on the ground"
+          : fly.landing ? "Free-fly · landing" : "Free-fly over New York",
+        detail: fly.grounded
+          ? `${ft} ft · feet down · ${controls} · FLY in Go switches it off`
+          : `${ft} ft · ${agl} ft above the city · ${mph} mph · ${controls}`,
+        actions: fly.grounded
+          ? [
+              { id: "free-fly-off", label: "Switch off free-fly" },
+              ...(parachuteRoofExit
+                ? [{ id: "flight-parachute-stairs", label: "Take the stairs down" }]
+                : []),
+            ]
+          : fly.landing
+            ? [{ id: "free-fly-cancel", label: "Cancel landing" }]
+            : [{ id: "free-fly-land", label: "Land here" }],
+        selected: 0,
+      };
+    }
     const jump = parachuteState;
     if (jump) {
       const ft = Math.round(jump.y * 3.28084 / 10) * 10;
@@ -42231,7 +43128,7 @@ export function createGame(
       } else {
         return {
           title: roof.name ? `Roof of ${roof.name}` : "A New York roof",
-          detail: "Canopy gathered · the bulkhead door is open and building security has questions",
+          detail: "The bulkhead door is open and building security has questions",
           actions: [{ id: "flight-parachute-stairs", label: "Take the stairs down" }],
           selected: 0,
         };
@@ -42262,6 +43159,18 @@ export function createGame(
     };
   };
   const flightAction = (id: string): boolean => {
+    if (id.startsWith("free-fly-")) {
+      if (!freeFlyState) return true;
+      if (id === "free-fly-land") beginFreeFlyLanding();
+      else if (id === "free-fly-cancel" && !freeFlyState.forcedLanding) {
+        freeFlyState.landing = false;
+        if (superFlyTrip) finishSuperFlyTrip(false);
+        say("Landing cancelled — the city is yours again.", 3);
+      } else if (id === "free-fly-off" && freeFlyState.grounded) {
+        exitFreeFly("Free-fly off. Feet on the city again.");
+      }
+      return true;
+    }
     if (id.startsWith("flight-start:")) {
       const airport = AIRPORTS.find((a) => a.id === id.slice(13));
       if (airport) void startFlight(airport);
@@ -42302,7 +43211,7 @@ export function createGame(
     return true;
   };
   const toggleCar = () => {
-    if (!started || flightPending) return;
+    if (!started || flightPending || freeFlyState) return;
     // Getting out is always allowed; getting in is a street verb.
     // Indoors this used to mount the motorcycle outside the entrance
     // through the wall, because only transit was gated here.
@@ -42421,6 +43330,7 @@ export function createGame(
     if (rideState) { removeRideCar(rideState); rideState = null; beacon.visible = false; }
     endFlightClean();
     endParachuteClean();
+    endFreeFlyClean();
     player.root.rotation.set(0, facing, 0);
     if (transitState?.kind === "station") for (const t of transitState.trains) if (t) disposeGroup(t.group);
     if (transitState?.kind === "train") disposeGroup(transitState.vehicle.group);
@@ -42770,10 +43680,55 @@ export function createGame(
     return { x: point.x, z: point.z, y: point.y, camYaw: look + Math.PI, facing: look };
   };
 
-  const teleport = async (x: number, z: number, signal?: AbortSignal, destination: string | TravelDestination = "", restore = false, restoreY?: number): Promise<boolean> => {
+  const teleport = async (x: number, z: number, signal?: AbortSignal, destination: string | TravelDestination = "", restore = false, restoreY?: number, via: "jump" | "gps" = "jump"): Promise<boolean> => {
     if (!restore && progress.wanted >= 1) { say("Wanted — escape in the city. No quick travel."); return false; }
     const t = tileAt(x, z);
     if (!inRegion(t.tx, t.tz)) return false;
+    // GPS to an address while flying: fly there. Super-speed arc
+    // over the roofs, down to the arrival sidewalk, touchdown off
+    // (freeFly.ts prices the pace; updateFreeFly steers). Jump is
+    // teleport, always — even mid-flight, where arrival ends
+    // free-fly cleanly (placePlayer) — only GPS is super speed
+    // (2026-12-23). A destination inside restricted airspace
+    // keeps the ordinary jump instead: the arc never enters it,
+    // and stranding the player hovering at its boundary would be
+    // worse than arriving. The streamer keeps running (no
+    // teleportInFlight hold): the loading guard slows the arc to
+    // whatever city is built ahead of it.
+    if (!restore && via === "gps" && freeFlyState &&
+        !freeFlyState.grounded && !parachuteRestrictedAt(x, z)) {
+      teleportGeneration++; // retire any ordinary trip in flight
+      finishSuperFlyTrip(false);
+      const label = typeof destination === "string"
+        ? destination || "your address" : destination.label;
+      freeFlyState.landing = false;
+      freeFlyState.liftT = 0;
+      say(`Super-speed to ${label} — over the roofs and down to the street. Cancel on the card stops the flight.`, 5);
+      streamTimer = 0;
+      return new Promise<boolean>((resolve) => {
+        const trip: SuperFlyTrip = {
+          x, z, label, destination,
+          arrival: null, stallT: 0, altOffset: 0,
+          obstacleTop: 0, obstacleSide: 1, scanT: 0,
+          escapeT: 0, escapeSide: 1, escapes: 0,
+          bestDist: Math.hypot(x - pos.x, z - pos.z),
+          noProgressT: 0, resolve,
+        };
+        superFlyTrip = trip;
+        signal?.addEventListener("abort", () => {
+          if (superFlyTrip === trip) {
+            finishSuperFlyTrip(false);
+            say("Super-speed flight cancelled — still flying, right where you are.", 4);
+          }
+        }, { once: true });
+      });
+    }
+    // An ordinary teleport — Jump above all — retires any
+    // super-speed arc before loading: the body must not keep
+    // flying to the old address under the loading card, and
+    // arrival ends free-fly cleanly.
+    if (superFlyTrip) finishSuperFlyTrip(false);
+    if (freeFlyState) freeFlyState.landing = false;
     const generation = ++teleportGeneration;
     teleportInFlight++;
     const superseded = () => disposed || generation !== teleportGeneration || !!signal?.aborted;
@@ -42982,7 +43937,7 @@ export function createGame(
    * all: street trash cans, cones and loose items, room props and
    * bottles, and things dropped in a station, train, bus or ferry. */
   const pickupNearestItem = () => {
-    if (driving || swimming || climbState || cycloneRide || wheelRide) {
+    if (driving || swimming || climbState || cycloneRide || wheelRide || freeFlyState) {
       say("Nothing to pick up from here.");
     } else if (interiorState) {
       const { prop, bottle } = nearestChaos(interiorState);
@@ -43072,6 +44027,13 @@ export function createGame(
    * station mezzanine — and plain words naming the way out where it
    * would erase the river, a fall, a ride or a driver's wheel. */
   const recoverPlayer = () => {
+    if (freeFlyState) {
+      say(freeFlyState.grounded
+        ? "Free-fly is on — land or use the card to switch it off, then R works as ever."
+        : "Land first — the card lands you, and R works again on the ground.", 3.8);
+      sendHud();
+      return;
+    }
     const decision = recoveryDecision({
       started, down: !!downState,
       flying: !!flightState || flightPending, parachuting: !!parachuteState,
@@ -43116,6 +44078,23 @@ export function createGame(
     "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ShiftLeft", "ShiftRight",
     "ControlLeft", "ControlRight", "KeyC",
   ]);
+  /** The ordinary F/Enter interact, on the press itself: beside a
+   * vehicle outdoors F takes
+   * it over the building door sharing the picker; indoors F
+   * confirms the room's card (the elevator) instead of reaching
+   * through the wall for a vehicle. */
+  const performInteractKey = (key: "F" | "Enter") => {
+    const hud = !cycloneRide ? transitHud() : null;
+    const chosen = hud?.actions[hud.selected ?? 0];
+    const decision = interactKeyDecision({
+      key,
+      driving: !!driving,
+      vehicleAtHand: vehicleAtHand(),
+      hasCardAction: !!chosen,
+    });
+    if (decision === "card" && chosen) { transitAction(chosen.id); sendHud(); }
+    else toggleCar();
+  };
   const onKeyDown = (e: KeyboardEvent) => {
     // Typing an address is not driving: form fields keep their keys.
     const target = e.target as HTMLElement | null;
@@ -43134,10 +44113,15 @@ export function createGame(
         focusGame();
       }
     }
+    // No in-game code sequence: free-fly unlocks only by typing
+    // FLY in the Go/search box, so F is never buffered, delayed or
+    // reinterpreted — it interacts on the press, every time
+    // (2026-12-23).
     if (e.code === "Space" && !e.repeat && parachuteState?.phase === "freefall") openParachute();
     // Repeat included on purpose: doJump decides, and a held Space
-    // is one jump, never a bunny hop (footwork.ts).
-    else if (e.code === "Space" && !flightState && !parachuteState) doJump(e.repeat);
+    // is one jump, never a bunny hop (footwork.ts). In free-fly Space
+    // is climb, read held in updateFreeFly.
+    else if (e.code === "Space" && !flightState && !parachuteState && !freeFlyState) doJump(e.repeat);
     if (e.code === "Tab" && !e.repeat) {
       const hud = transitHud();
       if (hud && hud.actions.length > 1) {
@@ -43146,24 +44130,15 @@ export function createGame(
         sendHud();
       }
     }
-    if ((e.code === "KeyF" || e.code === "Enter") && !e.repeat) {
-      // F is the vehicle key, Enter is the menu key (hudLayers.ts):
-      // beside a vehicle outdoors F takes it over the building door
-      // sharing the picker; indoors F confirms the room's card (the
-      // elevator) instead of reaching through the wall for a vehicle.
-      const hud = !cycloneRide ? transitHud() : null;
-      const chosen = hud?.actions[hud.selected ?? 0];
-      const decision = interactKeyDecision({
-        key: e.code === "KeyF" ? "F" : "Enter",
-        driving: !!driving,
-        vehicleAtHand: vehicleAtHand(),
-        hasCardAction: !!chosen,
-      });
-      if (decision === "card" && chosen) { transitAction(chosen.id); sendHud(); }
-      else toggleCar();
+    // In free-fly F does nothing (no vehicle to take, and it must
+    // not confirm the fly card's Land here by accident); Enter
+    // still confirms the card.
+    if (((e.code === "KeyF" && !freeFlyState) ||
+        e.code === "Enter") && !e.repeat) {
+      performInteractKey(e.code === "KeyF" ? "F" : "Enter");
     }
     if (e.code === "KeyR" && !e.repeat) recoverPlayer();
-    if (!e.repeat && started && !flightState && !parachuteState) {
+    if (!e.repeat && started && !flightState && !parachuteState && !freeFlyState) {
       if (e.code === "KeyJ") attack("punch");
       else if (e.code === "KeyK") attack("kick");
       else if (e.code === "KeyG") useItem();
@@ -43210,6 +44185,8 @@ export function createGame(
     touchSteer = 0;
     pedals.gas = false;
     pedals.brake = false;
+    freeFlyTouch.up = false;
+    freeFlyTouch.down = false;
   };
   const onVisibility = () => {
     resetGameInput(); // hidden or back again: no key survives the trip
@@ -43633,10 +44610,10 @@ export function createGame(
         : null,
       controls: {
         move: !downState && !climbState && ballparkMoment?.kind !== "bases" && (!driving || !!flightState) && !wheelRide && transitState?.kind !== "tram" && cycloneRide?.phase !== "riding" && cycloneRide?.phase !== "boarding",
-        fight: !downState && !driving && !flightState && !parachuteState && !cycloneRide && !wheelRide,
-        jump: !downState && !climbState && !driving && !flightState && !parachuteState && !cycloneRide && !wheelRide && !swimming,
+        fight: !downState && !driving && !flightState && !parachuteState && !freeFlyState && !cycloneRide && !wheelRide,
+        jump: !downState && !climbState && !driving && !flightState && !parachuteState && !freeFlyState && !cycloneRide && !wheelRide && !swimming,
         run: !downState && !climbState && !driving && !flightState && !parachuteState && !cycloneRide && transitState?.kind !== "tram",
-        crouch: !downState && !climbState && !driving && !flightState && !parachuteState && !cycloneRide && !wheelRide && !swimming && transitState?.kind !== "tram",
+        crouch: !downState && !climbState && !driving && !flightState && !parachuteState && !freeFlyState && !cycloneRide && !wheelRide && !swimming && transitState?.kind !== "tram",
       },
       crouched: crouchedNow || isLowProfile(crouchBlend),
       tiptoe: tiptoeNow || tiptoeBlend > 0.55,
@@ -43648,10 +44625,17 @@ export function createGame(
         speedKt: Math.round(flightState.speed * 1.94384),
         heading: flightState.heading, airport: flightState.airport.id,
       } : null,
+      freeFly: freeFlyState ? {
+        altitudeFt: Math.round(freeFlyState.y * 3.28084),
+        aglFt: Math.round(freeFlyAgl() * 3.28084),
+        speedMph: Math.round(Math.hypot(freeFlyState.vx, freeFlyState.vz) * 2.236936),
+        grounded: freeFlyState.grounded,
+        landing: freeFlyState.landing,
+      } : null,
       radio: driving && !driving.vehicleType && radioStation >= 0 ? RADIO_NAMES[radioStation] ?? null : null,
       opportunity: nearestOpportunity(),
       enclosed: !!interiorState || transitState?.kind === "station" || transitState?.kind === "train",
-      restorable: !interiorState && !transitState && !flightState && !parachuteState && !cycloneRide && !wheelRide &&
+      restorable: !interiorState && !transitState && !flightState && !parachuteState && !freeFlyState && !cycloneRide && !wheelRide &&
         !swimming && !climbState && !downState,
     });
   };
@@ -43856,7 +44840,8 @@ export function createGame(
       // crisp, only the far city falls away, a room is barely
       // touched, and the sky never is. Occlusion does the grounding
       // the blur was being asked to fake.
-      polish.render(scene, camera, flightState || parachuteState
+      polish.render(scene, camera, flightState || parachuteState ||
+          (freeFlyState && !freeFlyState.grounded && freeFlyAgl() > 20)
         ? { focus: focusDist, sharp: 60, strength: 0, ao: 0 }
         : interiorState || transitState
           ? { focus: focusDist, sharp: 11, strength: 0.45, ao: 1 }
@@ -43961,6 +44946,9 @@ export function createGame(
         if (keyActive("KeyS") || keyActive("ArrowDown")) iy += 1;
         if (keyActive("KeyA") || keyActive("ArrowLeft")) ix -= 1;
         if (keyActive("KeyD") || keyActive("ArrowRight")) ix += 1;
+        // Q/E turn the camera in every mode, free-fly included:
+        // Space climbs and Ctrl settles, so rotation never fights
+        // the verticals for the same keys.
         if (keyActive("KeyQ")) camYaw += dt * 1.9;
         if (keyActive("KeyE")) camYaw -= dt * 1.9;
       }
@@ -43984,7 +44972,7 @@ export function createGame(
       // a door, a seat, the water, a climb or another vehicle ends
       // it, never stores it up to resume on the way back out.
       if (driving || interiorState || transitState || swimming || seatState || climbState ||
-          flightState || parachuteState || cycloneRide || wheelRide || downState || roofRide || takeover) {
+          flightState || parachuteState || freeFlyState || cycloneRide || wheelRide || downState || roofRide || takeover) {
         exitSlide.x = 0; exitSlide.z = 0;
       }
       const sliding = Math.hypot(exitSlide.x, exitSlide.z) > 0.3;
@@ -44000,7 +44988,7 @@ export function createGame(
       {
         const crouchInput = crouchHeld || keys.has("ControlLeft") ||
           keys.has("ControlRight") || keys.has("KeyC");
-        const crouchHere = started && !driving && !flightState && !parachuteState &&
+        const crouchHere = started && !driving && !flightState && !parachuteState && !freeFlyState &&
           !swimming && !climbState && !cycloneRide && !wheelRide && !seatState &&
           !handholdState && !downState && !takeover && !ridingTransit &&
           ballparkMoment?.kind !== "bases" && showT <= 0 && mealT <= 0 &&
@@ -44018,7 +45006,7 @@ export function createGame(
         tiptoeBlend = stepTiptoeBlend(tiptoeBlend, tiptoeNow, dt);
         if (!crouchHere && tiptoeBlend < 0.001) tiptoeBlend = 0;
       }
-      if (started && !flightState && !parachuteState && !climbState && ballparkMoment?.kind !== "bases" && !driving && !takeover && !ridingTransit && !cycloneRide && !wheelRide && !seatState && !handholdState && (mag > 0.08 || sliding)) {
+      if (started && !flightState && !parachuteState && !freeFlyState && !climbState && ballparkMoment?.kind !== "bases" && !driving && !takeover && !ridingTransit && !cycloneRide && !wheelRide && !seatState && !handholdState && (mag > 0.08 || sliding)) {
         const angle = Math.atan2(ix, -iy);
         const buzz = impairmentLevel();
         const dir = viewYaw - angle + (reduced ? 0 : Math.sin(elapsed * 1.6) * 0.16 * buzz + Math.sin(elapsed * 4.3) * 0.05 * buzz);
@@ -44148,6 +45136,7 @@ export function createGame(
       if (!enclosedNow) updateRide(dt);
       updateFlight(dt);
       updateParachute(dt);
+      updateFreeFly(dt);
       updateDepartingPlane(dt);
       if (!enclosedNow) {
         const fastest = driving ? Math.hypot(driving.vx, driving.vz) : 0;
@@ -44190,6 +45179,10 @@ export function createGame(
           while (diff < -Math.PI) diff += Math.PI * 2;
           camYaw += diff * Math.min(1, dt * 1.7);
         }
+      } else if (freeFlyState) {
+        speedNow = Math.hypot(freeFlyState.vx, freeFlyState.vz);
+        playerVel.x = freeFlyState.vx;
+        playerVel.z = freeFlyState.vz;
       } else {
         speedNow += ((ballparkRunSpeed || targetSpeed) - speedNow) * Math.min(1, dt * 10);
         playerVel.x = dt > 0 ? (pos.x - prevX) / dt : 0;
@@ -44198,7 +45191,7 @@ export function createGame(
 
       if (driving || interiorState || transitState || swimming || cycloneRide || wheelRide || seatState) roofRide = null;
       else if (roofRide && pos.y <= 0.001) syncRoofRide(); // traffic and physics moved it; you went with it
-      if (!driving && (vy !== 0 || pos.y > 0)) {
+      if (!driving && !freeFlyState && (vy !== 0 || pos.y > 0)) {
         const prevFeet = groundY + pos.y;
         pos.y += vy * dt;
         vy -= 21 * dt;
@@ -44220,7 +45213,7 @@ export function createGame(
       }
       footStuckCool = Math.max(0, footStuckCool - dt);
       {
-        const footInput = started && !driving && !parachuteState && !interiorState && !transitState && !swimming &&
+        const footInput = started && !driving && !parachuteState && !freeFlyState && !interiorState && !transitState && !swimming &&
           !roofRide && !seatState && !cycloneRide && !wheelRide && mag > 0.35 && pos.y <= 0.05;
         if (footInput && Math.hypot(pos.x - prevX, pos.z - prevZ) < dt * 0.3) footStuckT += dt;
         else footStuckT = Math.max(0, footStuckT - dt * 2);
@@ -44427,10 +45420,20 @@ export function createGame(
       } else if (player.root.rotation.z !== 0) player.root.rotation.set(0, facing, 0);
       if (!driving && !cycloneRide) applyGameplayPose();
       applyParachutePose();
-      blob.position.set(pos.x, groundY + 0.035, pos.z);
-      const lift = Math.min(1, pos.y / 1.5);
-      blob.scale.setScalar(1 - lift * 0.38);
-      blobMat.opacity = 0.78 - lift * 0.46;
+      applyFreeFlyPose(dt);
+      if (freeFlyState && !freeFlyState.grounded) {
+        // The contact shadow stays on the city below and thins with
+        // height: the one honest altitude cue at a glance.
+        const agl = freeFlyAgl();
+        blob.position.set(pos.x, freeFlyState.surfaceY + 0.035, pos.z);
+        blob.scale.setScalar(Math.max(0.35, 1 - Math.min(1, agl / 60) * 0.65));
+        blobMat.opacity = Math.max(0.08, 0.78 - Math.min(1, agl / 60) * 0.7);
+      } else {
+        blob.position.set(pos.x, groundY + 0.035, pos.z);
+        const lift = Math.min(1, pos.y / 1.5);
+        blob.scale.setScalar(1 - lift * 0.38);
+        blobMat.opacity = 0.78 - lift * 0.46;
+      }
 
       if (!enclosedNow) updatePedestrians(
         dt, pos.x, pos.z,
@@ -44465,6 +45468,11 @@ export function createGame(
         camYaw += diff * Math.min(1, dt * 1.6);
       }
       const target = new THREE.Vector3(pos.x, groundY + pos.y + (parachuteState?.phase === "canopy" ? 3.1 : driving ? 2.1 : transitState?.kind === "train" || transitState?.kind === "bus" ? 1.68 : transitState || interiorState ? 2.05 : 2.5), pos.z);
+      // The prone board body lies at the player point, not under a
+      // standing head: the target settles onto it with the pose
+      // blend, so close zoom frames the flyer instead of the empty
+      // air 2.5 m above him, and landing raises it back.
+      if (freeFlyPoseEased > 0) target.y -= 1.95 * freeFlyPoseEased;
       // The camera settles with the body, on the same eased blend, so
       // a crouch frames a crouched person instead of the air a standing
       // one was in. The remembered zoom is never touched.
@@ -44484,6 +45492,13 @@ export function createGame(
         : wheelRide ? vehicleCameraDistance("wheel", zoomDist)
         : flightState ? vehicleCameraDistance("plane", zoomDist)
         : parachuteState ? Math.min(30, Math.max(12, zoomDist * 1.45))
+        : freeFlyState
+          // The whole chosen zoom range, mapped (cameraStability.ts):
+          // close third-person to the old pull-back caps, eased in
+          // with the pose blend so takeoff and landing never snap
+          // the camera, and the one persisted distance means zoom
+          // chosen in the air is still there on the ground.
+          ? zoomDist + (freeFlyCameraDistance(zoomDist, phone || lowPower) - zoomDist) * freeFlyPoseEased
         : driving?.bus ? vehicleCameraDistance("bus", zoomDist)
         : driving?.vehicleType ? vehicleCameraDistance("two-wheeler", zoomDist)
         : driving ? vehicleCameraDistance("car", zoomDist) : zoomDist;
@@ -44520,6 +45535,12 @@ export function createGame(
         }
       }
       let dist = wantDist;
+      // Free-fly collides at every altitude now that zoom runs
+      // close third-person to full pull-back: a camera 3 m behind
+      // the board, or 42 m back across a tower, must not sit
+      // inside a facade at any height. The sample step below
+      // scales with the wanted distance, so the far pull-back
+      // costs no more samples than the street's widest zoom.
       if (!transitState && !interiorState && !cycloneRide && !flightState && !parachuteState) {
         // Continuous camera collision. Discrete 0.6 m samples popped the
         // view in steps and flip-flopped at wall edges — the Penn Station
@@ -44615,7 +45636,8 @@ export function createGame(
             climbCamera.yaw = bestYaw;
           }
         }
-        const desired = clearDistance(camYaw, camPitch, phone || lowPower ? 0.45 : 0.3);
+        const desired = clearDistance(camYaw, camPitch,
+          Math.max(phone || lowPower ? 0.45 : 0.3, wantDist / 72));
         // Immediate pull-in, debounced release: a facade corner that
         // alternates between wall and open street no longer pumps the
         // view in and out while the player is actively moving.
@@ -44892,7 +45914,9 @@ export function createGame(
         // behind it in that order, and the near plane spent on depth
         // precision below. The tram cabin affords double the bus's near
         // plane, which is the same river-and-streets flicker from 75 m.
-        const altitudeNow = flightState?.y ?? parachuteState?.y;
+        const altitudeNow = flightState?.y ?? parachuteState?.y ??
+          (freeFlyState && !freeFlyState.grounded && freeFlyState.y > 45
+            ? freeFlyState.y : undefined);
         const flightView = altitudeNow != null ? flightViewBudget(LOAD_RADIUS, altitudeNow, dist) : null;
         if (flightView && scene.fog instanceof THREE.Fog) {
           scene.fog.near = flightView.fogNear;
@@ -44917,6 +45941,7 @@ export function createGame(
       // (altitudeView.ts). On the street this is the old budget exactly.
       const shadowAltitude = flightState ? flightState.y
         : parachuteState ? parachuteState.y
+        : freeFlyState && !freeFlyState.grounded ? freeFlyState.y
         : transitState?.kind === "tram" ? groundY : 0;
       const shadowBudget = altitudeShadowBudget(shadowAltitude, phone || lowPower);
       const shadowParamsChanged = sun.shadow.camera.right !== shadowBudget.half ||
@@ -44953,6 +45978,7 @@ export function createGame(
       // street, where they can be read.
       const altitudeDetailOff = (flightState != null && flightState.y > 45) ||
         (parachuteState != null && parachuteState.y > 45) ||
+        (freeFlyState != null && !freeFlyState.grounded && freeFlyState.y > 45) ||
         (transitState?.kind === "tram" && groundY > 40);
       if (altitudeDetailOff) {
         for (const sprite of shownSigns) sprite.visible = false;
@@ -44962,7 +45988,7 @@ export function createGame(
         refreshSigns(pos.x, pos.z);
         // Stuck recovery: a tile that streamed in around the player, or a
         // landing inside solid geometry, puts them back on open ground.
-        if (started && !transitState && !interiorState && !driving && !cycloneRide && groundY < 4 &&
+        if (started && !transitState && !interiorState && !driving && !cycloneRide && !freeFlyState && groundY < 4 &&
             (buildingAt(pos.x, pos.z) ||
               [TRAM_PTS[0], TRAM_PTS[TRAM_PTS.length - 1]].some((e) => e && Math.hypot(e[0] - pos.x, e[1] - pos.z) < 8.5) ||
               tilesNear(pos.x, pos.z, 40).some((tile) =>
@@ -45142,7 +46168,8 @@ export function createGame(
       // changed its own sharpness every few seconds, which reads as
       // flicker all by itself. Sustained slowness still degrades.
       if (pixelRatio < pixelRatioHome && frameEma < 17.4 && !uiHold && teleportInFlight === 0 &&
-          !flightState && !parachuteState && transitState?.kind !== "tram") {
+          !flightState && !parachuteState &&
+          !(freeFlyState && !freeFlyState.grounded) && transitState?.kind !== "tram") {
         recoveryTimer += dt;
         if (recoveryTimer > 4) {
           recoveryTimer = 0;
@@ -45181,7 +46208,8 @@ export function createGame(
           pixelRatioCeiling - pixelRatioStart >= EARN_MIN_GAIN &&
           pixelRatio < pixelRatioCeiling - 0.001 &&
           frameEma < 17.4 && !uiHold && teleportInFlight === 0 &&
-          !flightState && !parachuteState && transitState?.kind !== "tram" &&
+          !flightState && !parachuteState &&
+          !(freeFlyState && !freeFlyState.grounded) && transitState?.kind !== "tram" &&
           streamingCount() === 0 &&
           (!benchMode || benchResolutionOverride === true)) {
         earnTimer += dt;
@@ -45669,6 +46697,7 @@ export function createGame(
       for (const key of [...aerialTiles.keys()]) removeAerialTile(key);
       endFlightClean(); // the active plane too, not only the canopy
       endParachuteClean();
+      endFreeFlyClean();
       audio.close();
       webgpuGeneration++;
       webgpuHandle?.destroy();
@@ -45807,6 +46836,15 @@ export function createGame(
     setRun: (run) => { runHeld = run; },
     setCrouch: (crouch) => { crouchHeld = crouch; },
     jump: doJump,
+    enterFreeFlyCode: () => {
+      const refusal = toggleFreeFlyCode();
+      sendHud();
+      return refusal;
+    },
+    setFreeFlyVertical: (up, down) => {
+      freeFlyTouch.up = up;
+      freeFlyTouch.down = down;
+    },
     toggleCar: () => { toggleCar(); sendHud(); },
     resetCarToRoad: () => { const ok = resetCarToRoad(true); sendHud(); return ok; },
     focusGame,
@@ -45836,8 +46874,8 @@ export function createGame(
       sendHud();
     },
     placePlayer: (x, z, yaw) => { placePlayer(x, z, yaw); sendHud(); },
-    teleport: async (x, z, signal, destination) => {
-      const ok = await teleport(x, z, signal, destination);
+    teleport: async (x, z, signal, destination, via) => {
+      const ok = await teleport(x, z, signal, destination, false, undefined, via ?? "jump");
       if (ok) sendHud();
       return ok;
     },
@@ -45973,7 +47011,8 @@ export function createGame(
         drawCalls: renderer.info.render.calls,
         triangles: renderer.info.render.triangles,
         progress: { score: progress.score, cash: progress.cash, health: progress.health,
-          wanted: progress.wanted, stats: { ...progress.stats }, achievements: [...progress.achievements] },
+          wanted: progress.wanted, stats: { ...progress.stats }, achievements: [...progress.achievements],
+          unlocks: [...progress.unlocks] },
         vendors: allVendors().map((v) => ({ id: v.id, kind: v.kind, x: v.x, z: v.z, damage: v.damage ?? 0 })),
         courts: [...tiles.values()].flatMap((t) => t.courts)
           .filter((c) => Math.hypot(c.x - pos.x, c.z - pos.z) < 500),
@@ -45986,6 +47025,7 @@ export function createGame(
         aerialTiles: [...aerialTiles.keys()],
         flight: flightState ? { phase: flightState.phase, x: flightState.x, z: flightState.z, y: flightState.y, heading: flightState.heading, speed: flightState.speed } : null,
         parachute: parachuteState ? { phase: parachuteState.phase, x: parachuteState.x, z: parachuteState.z, y: parachuteState.y, vy: parachuteState.vy, heading: parachuteState.heading, surfaceY: parachuteState.surfaceY } : null,
+        freeFly: freeFlyState ? { x: freeFlyState.x, z: freeFlyState.z, y: freeFlyState.y, vx: freeFlyState.vx, vz: freeFlyState.vz, vy: freeFlyState.vy, grounded: freeFlyState.grounded, landing: freeFlyState.landing, surfaceY: freeFlyState.surfaceY, agl: freeFlyAgl() } : null,
         departingPlane: departingPlane ? { x: departingPlane.x, z: departingPlane.z, y: departingPlane.y, airport: departingPlane.airport.id } : null,
         budget: {
           phone, maxTiles: MAX_TILES, loadRadius: LOAD_RADIUS, pixelRatio,

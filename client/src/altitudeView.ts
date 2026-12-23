@@ -66,7 +66,12 @@ export function flightViewBudget(
   // stay metres outside it at every zoom — roughly tripling depth
   // precision on the ground stack and tower walls below.
   const streetNear = Math.round(clamp(cameraDistance * 0.32, 0.35, 1.6) * 10) / 10;
-  const highNear = clamp(cameraDistance * 0.22, 2.2, 5);
+  // The floor is the street's, not the plane's: free-fly zooms to a
+  // close third-person (3.2 m) at altitude, and a 2.2 m near plane
+  // sliced the prone body it was framing. Plane and canopy never
+  // come closer than 10 m, where 0.22 of the distance already
+  // clears the old floor, so their budget is unchanged.
+  const highNear = clamp(cameraDistance * 0.22, 0.35, 5);
   const near = Math.round(
     (streetNear + (highNear - streetNear) * clamp(alt / 140, 0, 1)) * 10,
   ) / 10;

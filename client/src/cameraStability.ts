@@ -335,6 +335,36 @@ export function vehicleCameraDistance(kind: VehicleCameraKind, chosen: number): 
   return range.framing + (range.max - range.framing) * t;
 }
 
+/** Free-fly zoom: the same one chosen distance, mapped piecewise
+ * like a vehicle's so wheel, pinch and +/- all travel the whole
+ * range with no dead zone. Closest chosen is a close third-person
+ * over the prone body — nearer than the street's closest, because
+ * the camera target sits on the body, not above a standing head —
+ * the default chosen keeps the pull-back framing free-fly shipped
+ * with, and widest chosen keeps the old far caps, which are priced
+ * against tile streaming: phones pull back less far than desktop.
+ * The old mapping multiplied the chosen distance and floored it at
+ * 12-14 m, so zooming all the way in still left the flyer tiny in
+ * the middle of Broadway (2026-12-23). Because the mapping reads
+ * the one persisted distance, zoom chosen in the air is still the
+ * zoom on landing, and the caller's pose blend eases between the
+ * street distance and this one so takeoff never snaps. */
+export const FREE_FLY_CAMERA = {
+  compact: { min: 3.4, framing: 13.8, max: 30 },
+  desktop: { min: 3.2, framing: 15.2, max: 42 },
+} as const;
+
+export function freeFlyCameraDistance(chosen: number, compact: boolean): number {
+  const range = compact ? FREE_FLY_CAMERA.compact : FREE_FLY_CAMERA.desktop;
+  const distance = clampCameraDistance(chosen);
+  if (distance <= CAMERA_DEFAULT_DISTANCE) {
+    const t = (distance - CAMERA_MIN_DISTANCE) / (CAMERA_DEFAULT_DISTANCE - CAMERA_MIN_DISTANCE);
+    return range.min + (range.framing - range.min) * t;
+  }
+  const t = (distance - CAMERA_DEFAULT_DISTANCE) / (CAMERA_MAX_DISTANCE - CAMERA_DEFAULT_DISTANCE);
+  return range.framing + (range.max - range.framing) * t;
+}
+
 /** Smooth the player's chosen zoom itself, in log space so a ratio
  * step feels the same close in and far out. Buttons, pinch and wheel
  * all set the same target; this is the one animation they share, so
