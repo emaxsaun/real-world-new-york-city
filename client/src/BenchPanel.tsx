@@ -25,7 +25,12 @@ import { VISUAL_PLAN_SUMMARY } from "./visualPlan";
 import {
   evaluateWebGpuSpike,
   webGpuSpikeLines,
+  webgpuAbDelta,
+  webgpuCompositeLines,
   webgpuSpikeEnabledFromUrl,
+  type WebGpuAbDelta,
+  type WebGpuAbSide,
+  type WebGpuCompositeState,
   type WebGpuEvaluation,
   type WebGpuProbeFacts,
 } from "./phaseH";
@@ -33,6 +38,7 @@ import {
 const RESULTS_KEY = "rwnyc-bench-results";
 const DEVICE_KEY = "rwnyc-bench-device";
 const WEBGPU_KEY = "rwnyc-webgpu-spike";
+const WEBGPU_AB_KEY = "rwnyc-webgpu-ab";
 const MEASURE_MS = 5000;
 const SETTLE_TIMEOUT_MS = 30_000;
 
@@ -40,6 +46,23 @@ function loadResults(): BenchResult[] {
   try {
     const parsed = JSON.parse(localStorage.getItem(RESULTS_KEY) ?? "[]") as unknown;
     return Array.isArray(parsed) ? (parsed as BenchResult[]) : [];
+  } catch { return []; }
+}
+
+interface WebGpuAbRow {
+  bookmarkId: string;
+  label: string;
+  capturedAt: string;
+  deviceLabel: string;
+  off: WebGpuAbSide;
+  on: WebGpuAbSide;
+  delta: WebGpuAbDelta;
+}
+
+function loadWebGpuAb(): WebGpuAbRow[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(WEBGPU_AB_KEY) ?? "[]") as unknown;
+    return Array.isArray(parsed) ? (parsed as WebGpuAbRow[]) : [];
   } catch { return []; }
 }
 
@@ -105,6 +128,16 @@ export function BenchPanel(props: {
     } catch { return null; }
   });
   const [webgpuBusy, setWebgpuBusy] = useState(false);
+  /** Desktop WebGPU composite switch + A/B rows (phaseH.ts).
+   * Rows persist beside the bookmark results so Download JSON
+   * carries the off/on evidence together. */
+  const [webgpuOn, setWebgpuOn] = useState<boolean | null>(null);
+  /** Desktop detail layer A/B (desktopDetail.ts): null follows
+   * WebGPU presentation (shipped), true forces the geometry on
+   * alone, false forces it off under the composite — so a row
+   * can price geometry and grade separately. */
+  const [detailOverride, setDetailOverride] = useState<boolean | null>(null);
+  const [webgpuAb, setWebgpuAb] = useState<WebGpuAbRow[]>(loadWebGpuAb);
   const cancelRef = useRef(false);
 
   useEffect(() => {
@@ -113,8 +146,28 @@ export function BenchPanel(props: {
   useEffect(() => {
     try { localStorage.setItem(DEVICE_KEY, deviceLabel); } catch { /* best effort */ }
   }, [deviceLabel]);
+  useEffect(() => {
+    try { localStorage.setItem(WEBGPU_AB_KEY, JSON.stringify(webgpuAb)); } catch { /* best effort */ }
+  }, [webgpuAb]);
 
   const game = () => props.getGame();
+
+  // The ?webgpu=1 flag may have opted the session in before the
+  // panel mounted; reflect the game's actual state on the switch.
+  useEffect(() => {
+    let tries = 0;
+    const timer = window.setInterval(() => {
+      tries++;
+      const wg = game()?.debug.bench.snapshot().webgpu as
+        WebGpuCompositeState | undefined;
+      if (wg && wg.status !== "starting") {
+        setWebgpuOn(wg.active);
+        window.clearInterval(timer);
+      } else if (tries > 40) window.clearInterval(timer);
+    }, 500);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   /** Arrive at a bookmark: rain and season first (so fog muting and
    * decorations agree), exact hour/date, teleport, then pin the facing
@@ -233,6 +286,26 @@ export function BenchPanel(props: {
           `${(snap.phaseF as { ceilingOff?: boolean } | undefined)?.ceilingOff ? " CEILING OFF" : ""}` +
           `${(snap.phaseF as { diedLastSession?: boolean } | undefined)?.diedLastSession ? " DIED-LAST-SESSION" : ""}`,
         `tile cost ${String(snap.builtTileCost)}/${String(snap.tileBudget)}`,
+        (() => {
+          const wg = snap.webgpu as WebGpuCompositeState | undefined;
+          return wg
+            ? `webgpu ${wg.status}${wg.active ? ` ${wg.width}x${wg.height} look ${wg.look || "?"} tex ${wg.textureMB.toFixed(1)}MB init ${wg.initMs?.toFixed(0) ?? "?"}ms submit ${wg.submitMsAvg?.toFixed(2) ?? "?"}ms` : wg.reason ? ` (${wg.reason})` : ""}${wg.lastFallbackReason ? ` lastFailure "${wg.lastFallbackReason}" retries ${wg.retryAttempts ?? 0}${wg.retryScheduled ? " scheduled" : ""}` : ""}`
+            : "webgpu unreported";
+        })(),
+        (() => {
+          const dd = snap.desktopDetail as {
+            allocated?: boolean; visible?: boolean;
+            taggedMeshes?: number; bikeFirstPerson?: boolean;
+            streetBoxes?: number; streetBoxesSolid?: number;
+            shadowIntensity?: number;
+            budgets?: { facadeReliefCapPerTile?: number;
+              pieceCeilingPerTile?: number;
+              cloudDetail?: number };
+          } | undefined;
+          return dd
+            ? `detail ${dd.allocated ? "allocated" : "none"} ${dd.visible ? "visible" : "hidden"} meshes ${dd.taggedMeshes ?? 0} boxes ${dd.streetBoxesSolid ?? 0}/${dd.streetBoxes ?? 0} reliefCap ${dd.budgets?.facadeReliefCapPerTile ?? 0} pieceCeiling ${dd.budgets?.pieceCeilingPerTile ?? 0} cloud ${dd.budgets?.cloudDetail ?? 0} shadow ${(dd.shadowIntensity ?? 0).toFixed(2)}${dd.bikeFirstPerson ? " bikeFP" : ""}`
+            : "detail unreported";
+        })(),
       ].join("; "),
     };
     setResults((prev) => [...prev.filter(
@@ -532,6 +605,22 @@ export function BenchPanel(props: {
     }
   };
 
+  const toggleDetail = () => {
+    const g = game();
+    if (!g) return;
+    const next = detailOverride === null ? true : detailOverride ? false : null;
+    if (g.debug.bench.detailExperiment(next)) {
+      setDetailOverride(next);
+      setStatus(next === true
+        ? "Detail layer forced ON without the composite (chrome, accessories, crowns, clutter, cockpit). Measure traffic-closeup."
+        : next === false
+          ? "Detail layer forced OFF (composite grade alone). Measure the same bookmark."
+          : "Detail layer shipped: follows WebGPU presentation.");
+    } else {
+      setStatus("Detail layer refused: lean tier allocated nothing to show.");
+    }
+  };
+
   const togglePhaseF = () => {
     const g = game();
     if (!g) return;
@@ -551,7 +640,7 @@ export function BenchPanel(props: {
   const runWebgpuSpike = async () => {
     if (webgpuBusy) return;
     setWebgpuBusy(true);
-    setStatus("Phase H: probing WebGPU in isolation — the city stays on WebGL…");
+    setStatus("Phase H: probing WebGPU in isolation — the city renders in WebGL either way…");
     try {
       const { runWebGpuSpike } = await import("./webgpuSpike");
       const facts = await runWebGpuSpike();
@@ -583,6 +672,166 @@ export function BenchPanel(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /** One side of the WebGPU A/B at wherever the player stands:
+   * settle, sample real frame intervals, read held memory and
+   * the composite's own stats from the same snapshot. */
+  const measureWebGpuSide = async (): Promise<WebGpuAbSide | null> => {
+    const g = game();
+    if (!g) return null;
+    await settle();
+    if (cancelRef.current) return null;
+    g.debug.bench.resetFrameSamples();
+    await sleep(MEASURE_MS);
+    const stats = frameStats(g.debug.bench.frameSamples());
+    const snap = g.debug.bench.snapshot();
+    const wg = snap.webgpu as WebGpuCompositeState | undefined;
+    const phaseF = snap.phaseF as { heldMB?: number } | undefined;
+    return {
+      p50Ms: stats.p50Ms,
+      p95Ms: stats.p95Ms,
+      fpsAtP50: stats.fpsAtP50,
+      heldMB: Number(phaseF?.heldMB ?? 0),
+      compositeTextureMB: Number(wg?.textureMB ?? 0),
+      initMs: typeof wg?.initMs === "number" ? wg.initMs : null,
+      active: wg?.active === true,
+      reason: String(wg?.reason ?? ""),
+      look: String(wg?.look ?? ""),
+    };
+  };
+
+  /** Wait for the composite to present (or honestly fall back)
+   * after the switch flips; adapter/device init is async. */
+  const waitWebGpu = async (wantActive: boolean): Promise<WebGpuCompositeState | null> => {
+    const g = game();
+    if (!g) return null;
+    const deadline = Date.now() + 12_000;
+    while (Date.now() < deadline && !cancelRef.current) {
+      const wg = g.debug.bench.snapshot().webgpu as WebGpuCompositeState | undefined;
+      if (wg && (wantActive
+        ? wg.active || wg.status === "fallback"
+        : !wg.active && wg.status !== "starting")) return wg;
+      await sleep(250);
+    }
+    return (g.debug.bench.snapshot().webgpu as WebGpuCompositeState | undefined) ?? null;
+  };
+
+  const toggleWebGpu = async () => {
+    const g = game();
+    if (!g || webgpuBusy) return;
+    const next = webgpuOn !== true;
+    setWebgpuBusy(true);
+    try {
+      const accepted = g.debug.bench.webgpuExperiment(next);
+      const wg = await waitWebGpu(next);
+      setWebgpuOn(wg?.active === true);
+      if (wg) setProbeText(webgpuCompositeLines(wg).join("\n"));
+      setStatus(!accepted
+        ? "WebGPU composite refused on this tier — plain WebGL, nothing allocated."
+        : next
+          ? wg?.active
+            ? "WebGPU look presenting (bloom, clarity, richer color). Measure a bookmark, or run the A/B."
+            : `WebGPU composite fell back: ${wg?.reason ?? "unknown"}`
+          : "WebGPU composite off — plain WebGL (lens back).");
+    } finally { setWebgpuBusy(false); }
+  };
+
+  /** Off/on at the current spot. Works inside an interior too:
+   * walk in by hand, then run this — the row is labeled by the
+   * caller, so an interior row says so. Leaves the composite
+   * off, so the next bookmark starts from the shipped frame. */
+  const runWebGpuAbAt = async (
+    bookmarkId: string, label: string,
+  ): Promise<WebGpuAbRow | null> => {
+    const g = game();
+    if (!g) return null;
+    setStatus(`${label}: WebGPU A/B — measuring plain WebGL first, hold still…`);
+    g.debug.bench.webgpuExperiment(false);
+    await waitWebGpu(false);
+    const off = await measureWebGpuSide();
+    if (!off || cancelRef.current) return null;
+    setStatus(`${label}: WebGPU A/B — switching the composite on…`);
+    const accepted = g.debug.bench.webgpuExperiment(true);
+    const wg = await waitWebGpu(true);
+    let on: WebGpuAbSide;
+    if (!accepted || !wg?.active) {
+      on = {
+        ...off, active: false,
+        compositeTextureMB: Number(wg?.textureMB ?? 0),
+        initMs: typeof wg?.initMs === "number" ? wg.initMs : null,
+        reason: wg?.reason || "composite did not present on this device",
+      };
+    } else {
+      setStatus(`${label}: WebGPU A/B — measuring with the composite, hold still…`);
+      const measured = await measureWebGpuSide();
+      if (!measured) return null;
+      on = measured;
+    }
+    g.debug.bench.webgpuExperiment(false);
+    await waitWebGpu(false);
+    setWebgpuOn(false);
+    const row: WebGpuAbRow = {
+      bookmarkId, label,
+      capturedAt: new Date().toISOString(),
+      deviceLabel: deviceLabel.trim() || "unlabeled device",
+      off, on, delta: webgpuAbDelta(off, on),
+    };
+    setWebgpuAb((prev) => [...prev.filter(
+      (r) => !(r.bookmarkId === row.bookmarkId && r.deviceLabel === row.deviceLabel),
+    ), row]);
+    setProbeText([
+      `${label} — WebGPU composite A/B`,
+      `WebGL  p50 ${off.p50Ms.toFixed(1)}ms p95 ${off.p95Ms.toFixed(1)}ms ` +
+        `${off.fpsAtP50.toFixed(0)}fps held ${off.heldMB.toFixed(0)}MB`,
+      `WebGPU${on.look ? ` (${on.look})` : ""} p50 ${on.p50Ms.toFixed(1)}ms p95 ${on.p95Ms.toFixed(1)}ms ` +
+        `${on.fpsAtP50.toFixed(0)}fps held ${on.heldMB.toFixed(0)}MB ` +
+        `+ frame texture ${on.compositeTextureMB.toFixed(1)}MB ` +
+        `init ${on.initMs === null ? "unmeasured" : `${on.initMs.toFixed(0)}ms`}`,
+      `delta p50 ${row.delta.p50DeltaMs >= 0 ? "+" : ""}${row.delta.p50DeltaMs.toFixed(1)}ms ` +
+        `p95 ${row.delta.p95DeltaMs >= 0 ? "+" : ""}${row.delta.p95DeltaMs.toFixed(1)}ms ` +
+        `fps ${row.delta.fpsDelta >= 0 ? "+" : ""}${row.delta.fpsDelta.toFixed(0)} ` +
+        `memory ${row.delta.memoryDeltaMB >= 0 ? "+" : ""}${row.delta.memoryDeltaMB.toFixed(1)}MB`,
+      row.delta.verdict,
+      "Lens pauses while the composite presents; PNG captures stay the WebGL frame.",
+    ].join("\n"));
+    setStatus(`${label}: A/B done. ${row.delta.verdict}`);
+    return row;
+  };
+
+  const runWebGpuAbHere = async () => {
+    if (busy || webgpuBusy) return;
+    cancelRef.current = false;
+    setBusy("webgpu-ab-here");
+    try {
+      const state = game()?.debug.state();
+      const interior = state?.roadmap as { interior?: { name?: string } | null } | undefined;
+      const label = interior?.interior?.name
+        ? `Interior — ${interior.interior.name}`
+        : "Current spot";
+      await runWebGpuAbAt(
+        interior?.interior?.name ? "interior-current" : "current-spot", label);
+    } finally { setBusy(null); }
+  };
+
+  /** The named A/B set: Times Square day + night and the rainy
+   * night, off/on at each. Interiors join by hand via A/B here
+   * (teleport cannot honestly put the player at a table). */
+  const runWebGpuAbBookmarks = async () => {
+    if (busy || webgpuBusy) return;
+    cancelRef.current = false;
+    setBusy("webgpu-ab-bookmarks");
+    try {
+      for (const id of ["times-square-day", "times-square-night", "rainy-night"]) {
+        if (cancelRef.current) break;
+        const bookmark = BENCH_BOOKMARKS.find((b) => b.id === id);
+        if (!bookmark) continue;
+        if (await goTo(bookmark)) {
+          await runWebGpuAbAt(bookmark.id, bookmark.label);
+        }
+      }
+      setStatus("WebGPU A/B bookmarks done. Enter a restaurant or station and run A/B here for the interior row, then Download JSON.");
+    } finally { setBusy(null); }
+  };
+
   const exportJson = () => {
     const g = game();
     const payload = {
@@ -592,6 +841,9 @@ export function BenchPanel(props: {
       snapshot: g?.debug.bench.snapshot() ?? null,
       budgets: TIER_BUDGETS,
       phaseH: webgpuSpike,
+      webgpuComposite:
+        (g?.debug.bench.snapshot().webgpu as WebGpuCompositeState | undefined) ?? null,
+      webgpuAb,
       results,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
@@ -722,6 +974,34 @@ export function BenchPanel(props: {
           >
             Phase H: {webgpuBusy ? "probing…" : webgpuSpike ? webgpuSpike.evaluation.verdict : "WebGPU spike"}
           </button>
+          <button
+            type="button" className={buttonClass} disabled={webgpuBusy || busy != null}
+            aria-label="Toggle desktop WebGPU composite"
+            onClick={() => void toggleWebGpu()}
+          >
+            WebGPU composite: {webgpuOn === null ? "?" : webgpuOn ? "on" : "off"}
+          </button>
+          <button
+            type="button" className={buttonClass}
+            aria-label="Toggle desktop detail layer"
+            onClick={toggleDetail}
+          >
+            Detail layer: {detailOverride === null ? "shipped" : detailOverride ? "forced on" : "forced off"}
+          </button>
+          <button
+            type="button" className={buttonClass} disabled={webgpuBusy || busy != null}
+            aria-label="Run WebGPU composite A/B here"
+            onClick={() => void runWebGpuAbHere()}
+          >
+            WebGPU A/B here
+          </button>
+          <button
+            type="button" className={buttonClass} disabled={webgpuBusy || busy != null}
+            aria-label="Run WebGPU composite A/B at Times Square and rainy night bookmarks"
+            onClick={() => void runWebGpuAbBookmarks()}
+          >
+            WebGPU A/B bookmarks
+          </button>
           <button type="button" className={buttonClass} onClick={exportJson}>Download JSON</button>
           <button
             type="button" className={buttonClass}
@@ -758,9 +1038,29 @@ export function BenchPanel(props: {
             </tbody>
           </table>
         )}
+        {webgpuAb.length > 0 && (
+          <table className="mt-2 w-full text-left text-[10.5px] text-[#c3cbe6]">
+            <thead>
+              <tr className="text-[#8b95b8]">
+                <th className="py-1 pr-1">WebGPU A/B</th><th className="pr-1">p50 off→on</th>
+                <th className="pr-1">p95 off→on</th><th>Δmem</th>
+              </tr>
+            </thead>
+            <tbody>
+              {webgpuAb.map((r) => (
+                <tr key={`${r.bookmarkId}-${r.deviceLabel}`} className="border-t border-white/8">
+                  <td className="py-1 pr-1">{r.label}</td>
+                  <td className="pr-1">{r.off.p50Ms.toFixed(1)}→{r.on.p50Ms.toFixed(1)}</td>
+                  <td className="pr-1">{r.off.p95Ms.toFixed(1)}→{r.on.p95Ms.toFixed(1)}</td>
+                  <td>{r.delta.memoryDeltaMB >= 0 ? "+" : ""}{r.delta.memoryDeltaMB.toFixed(0)}MB</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
         <details className="mt-2">
           <summary aria-label="Visual plan summary" className="cursor-pointer text-[11px] font-bold text-[#ffd166]">
-            Visual plan (Phase H — WebGPU spike, awaiting owner gate)
+            Visual plan (desktop WebGPU composite, awaiting owner gate)
           </summary>
           <pre className="mt-1 whitespace-pre-wrap rounded-lg bg-white/6 p-2 text-[10.5px] leading-snug text-[#c3cbe6]">
             {VISUAL_PLAN_SUMMARY}

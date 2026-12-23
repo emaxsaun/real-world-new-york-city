@@ -39,7 +39,7 @@ import { datePresets, holidayName, parseSceneDate, sceneDateIso, sceneDateLabel,
 import { escapeDecision } from "./pointerLock";
 import { activeStickySection, bottomHudSlot, guideSectionDoor, missionArrowDeg, noticeLeftBehind, panelCollapsesBottomMenu, stickySectionScrollTop, toggledPanel, topHudSlot, worldPaused, type NoticeAnchor } from "./hudLayers";
 import { benchEnabledFromUrl } from "./bench";
-import { webgpuSpikeEnabledFromUrl } from "./phaseH";
+import { WEBGPU_COMPOSITE_STORAGE_KEY, webgpuSpikeEnabledFromUrl } from "./phaseH";
 import { BenchPanel } from "./BenchPanel";
 
 // The address field carries the server schema's own limits
@@ -385,11 +385,16 @@ function GameScreen({
   // sampling records, and bench teleports neither award landmarks nor
   // move the saved place. Without the flag none of this exists.
   // Phase H's WebGPU spike flag (?webgpu=1) opens the same panel —
-  // the panel is where the spike reports — and nothing else: the
-  // renderer stays WebGL either way (phaseH.ts).
+  // the panel is where the spike reports — and opts this session
+  // into the desktop WebGPU composite (phaseH.ts). The city
+  // still renders through WebGL; on a phone or tablet the flag
+  // allocates no WebGPU at all, and the panel probe is the only
+  // change. The persisted form is the City Guide toggle below.
+  const webgpuFlag = useMemo(
+    () => webgpuSpikeEnabledFromUrl(window.location.search, window.location.hash), []);
   const benchMode = useMemo(
     () => benchEnabledFromUrl(window.location.search, window.location.hash) ||
-      webgpuSpikeEnabledFromUrl(window.location.search, window.location.hash), []);
+      webgpuFlag, [webgpuFlag]);
   const topHudRef = useRef<HTMLDivElement>(null);
   const [topHud, setTopHud] = useState({ bottom: 326, width: 0 });
   const gameRef = useRef<GameHandle | null>(null);
@@ -471,6 +476,23 @@ function GameScreen({
   const [mouseCapture, setMouseCapture] = useState(() => {
     try { return localStorage.getItem("rwnyc-mouse-capture") === "on"; }
     catch { return false; }
+  });
+  // Desktop WebGPU composite: off by default, the player's
+  // explicit opt-in, remembered per browser like mouse capture
+  // above — no saved value means off on first visit, a saved
+  // "on" restores it on reload. The ?webgpu=1 flag opts one
+  // session in without persisting. Only shown on non-compact
+  // screens; the game itself is the authority and refuses
+  // lean/coarse/software tiers without allocating WebGPU. A
+  // fallback (no adapter, device loss, governor) shows plain
+  // WebGL for the session but never erases the opt-in: the
+  // switch stays where the player left it, the next load tries
+  // again, and only the toggle below writes the preference.
+  const [webgpuComposite, setWebgpuComposite] = useState(() => {
+    try {
+      return localStorage.getItem(WEBGPU_COMPOSITE_STORAGE_KEY) === "on" ||
+        webgpuSpikeEnabledFromUrl(window.location.search, window.location.hash);
+    } catch { return false; }
   });
   const cursorReleasedAt = useRef(0);
   // The City Guide pill that is lit: the section actually on screen,
@@ -913,6 +935,7 @@ function GameScreen({
           }
         }, {
         bench: benchMode,
+        webgpu: webgpuComposite,
         fetchTile: (tx, tz, fresh) => fetchTileRef.current(tx, tz, fresh),
         fetchBuilding: async (x, z, hint) =>
           (await api.getBuilding({ x, z, name: hint?.name ?? null, address: hint?.address ?? null, height: hint?.height ?? null })).building,
@@ -2348,6 +2371,29 @@ function GameScreen({
                 <span className="text-[11px] text-[#8b95b8]">{mouseCapture ? "Click the city to look with the mouse · Esc frees it" : "Off by default · drag to look, cursor always yours"}</span>
               </div>
             )}
+            {!COMPACT_DEVICE && (
+              <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                <span className="mr-1 text-xs font-extrabold text-[#c3cbe6]">WebGPU composite</span>
+                {([true, false] as boolean[]).map((on) => (
+                  <button key={String(on)} type="button" aria-pressed={webgpuComposite === on}
+                    aria-label={`WebGPU composite ${on ? "on" : "off"}`}
+                    onClick={() => {
+                      // The toggle is the preference: it persists
+                      // either way, even if this session's start
+                      // is refused or falls back — the game
+                      // reports that in its own message, and the
+                      // next load retries an "on".
+                      gameRef.current?.setWebGpuComposite(on);
+                      setWebgpuComposite(on);
+                      try { localStorage.setItem(WEBGPU_COMPOSITE_STORAGE_KEY, on ? "on" : "off"); } catch { /* this session still honors it */ }
+                    }}
+                    className={`rounded-full border px-3 py-1.5 text-xs font-extrabold transition active:scale-95 ${webgpuComposite === on ? "border-[#ffd166] bg-[#ffd166]/20 text-[#ffd166]" : "border-white/20"}`}>
+                    {on ? "On" : "Off"}
+                  </button>
+                ))}
+                <span className="text-[11px] text-[#8b95b8]">Desktop PC/Mac look, off by default like mouse capture · on adds bloom, warm halation, clarity, local tone and brighter, richer color with open shadows, plus a detail layer — facade piers, sills, lintels, window jambs, keystones and dentils, window air-conditioners and blinds, window mullions and curtains, water-table plinths, storefront ledges, transoms, mid rails and door pulls, awning valances and blade signs, brownstone door surrounds, fire-escape iron, tar seams and trench patches, sealed cracks and utility paint marks in the asphalt, chrome, brake discs, glass roofs, hood creases, mirror indicators, window rails and roof crossbars on cars, hats, headphones and quilted layers with pocket zips on the crowd, denser tree crowns with iron pit grates over dark soil and mulch rings, framed ceiling panels, vents, chair rails and wall reveals indoors, manholes and solid street clutter — bundles, crates and planters you walk around, not through — contact grounding, finer clouds, and a first-person view over the bars when you zoom right in on a bike · only a hard failure falls back to plain WebGL, briefly — your opt-in stays on and it retries itself · your choice is remembered on this browser · phones and tablets always stay lean on WebGL</span>
+              </div>
+            )}
             <GuideSub>Getting around</GuideSub>
             <ul className="guide-list">
               <li>Left stick or WASD / arrows — walk</li>
@@ -2363,6 +2409,7 @@ function GameScreen({
               <li>Driving: W, Up or Shift — gas, or hold GAS and steer together · S, Down or Space — brake, and keep holding to reverse · A and D or Left and Right — steer. Bikes say PEDAL, scooters and motorcycles THROTTLE, and BRAKE slows the same way</li>
               <li>Shift is the fast key everywhere: run on foot, gas in a vehicle, throttle in the plane. Space jumps on foot and brakes and reverses in a vehicle. R recovers a wedged vehicle to the nearest road, and F gets you out, at any speed — the vehicle keeps rolling with everything it had</li>
               <li>Collisions matter: cars can be shoved aside, poles bend, hydrants spray and walls scrape paint</li>
+              <li>With the WebGPU look on (desktop, Controls above), zooming right in while riding a bicycle or Citi Bike puts you first-person over the bars — bell, speed display and your hands on the grips. Drag to look around; zoom back out and the third-person ride returns exactly as it was</li>
             </ul>
             <GuideSub>Time of day</GuideSub>
             <ul className="guide-list">

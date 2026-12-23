@@ -114,6 +114,7 @@ clearestLevel,
 colorSurfaceLevels,
 crosswalkPlaneY,
 paintRectsOverlap,
+pointInPaintRect,
 segmentHitsPaintRect,
 type PaintRect,
 } from "./groundPaint";
@@ -209,6 +210,29 @@ import {
   tileFadeOpacity, tileFadePlan, type InteriorLightPlan,
 } from "./phaseG";
 import { advanceFall, fallSpeed, fallingY, flakeSway, groundPatchY, snowCapSpec, snowCapVisible } from "./weatherMotion";
+import {
+  WEBGPU_COMPOSITE_OFF,
+  webgpuCompositeEligible, webgpuCompositeLookFor, webgpuRetryDelayMs,
+  type WebGpuCompositeState,
+} from "./phaseH";
+import type { WebGpuCompositeHandle } from "./webgpuComposite";
+import {
+  BIKE_EYE, MANHOLE_RADIUS, accessoriesFor, accessoryScale,
+  asphaltCrackWanted, bikeFirstPerson,
+  carDetailVariant, clutterBudget, cockpitMph, desktopDetailPlan,
+  detailGlassPlan, detailPaintPlan, detailPieceCeilingPerTile,
+  detailRoll, detailShadowIntensity,
+  detailSurfacePlan, facadeReliefPlan, interiorDetailWanted,
+  interiorRevealSpacing,
+  manholeLaneOffset, manholeSpacing,
+  plinthWanted, produceCrateSolid, resolveStreetBox, resolveStreetRect,
+  storefrontDoorPullWanted, storefrontTransomWanted,
+  streetBoxCollider, tarSeamSpacing,
+  trenchPatchSize, treePitGrateWanted, treePitMulchWanted,
+  utilityPaintMark, windowAcUnit,
+  windowBlindWanted, windowCurtainWanted, windowMullionWanted,
+  windowReliefHeights, type StreetBoxCollider, type StreetRectSolid,
+} from "./desktopDetail";
 import { UMBRELLA, UMBRELLA_POSE, carriesUmbrella, umbrellaCanopyGeometry, umbrellaColor, umbrellaTilt } from "./umbrella";
 import {
   FIRST_NAMES, paletteForProfile, personProfileFor, pronounsFor, seasonalOutfitFor,
@@ -242,7 +266,7 @@ carPaintTexture,
 characterAtlasTexture, clothingTexture, furTexture,
 releaseBrandTexture,
 facadeDef,
-facadeMaterial,
+facadeMaterial, applyFacadeDetailLook,
 fireEscapeTexture,
 grassTexture, foliageTexture, barkTexture, grassTuftTexture,
 sandTexture,
@@ -3113,9 +3137,44 @@ function extrudedProfile(points: [number, number][], width: number, bevel = 0.07
   return geo;
 }
 
+// --- desktop detail layer (desktopDetail.ts) -------------------------------
+// Allocated only on the desktop-gloss tier, visible only while the
+// WebGPU composite presents (or the bench forces it alone). The
+// flags live at module scope because buildCars and the car
+// geometry cache sit outside createGame; createGame sets them
+// before any tile or traffic builds, and a lean session never
+// flips allocation on, so its city allocates no detail mesh,
+// geometry or material at all. Tagging is by userData so a toggle
+// is one scene traverse — no registry to leak unloaded tiles into.
+let desktopDetailAllocated = false;
+let desktopDetailVisible = false;
+function tagDesktopDetail<T extends THREE.Object3D>(object: T): T {
+  object.userData.desktopDetail = true;
+  object.visible = desktopDetailVisible;
+  return object;
+}
+
+/** Sixth gloss phase, performance half: a merged detail mesh
+ * never moves after its tile builds, so it stops paying the
+ * per-frame matrix update every scene object otherwise pays,
+ * and its bounding sphere is computed once here so frustum
+ * culling is exact from the first frame. Only for merged
+ * static meshes — instanced accessories, cars and leaf cards
+ * keep their dynamic path (props knock over, crowds walk). */
+function tagStaticDesktopDetail(mesh: THREE.Mesh): THREE.Mesh {
+  tagDesktopDetail(mesh);
+  mesh.matrixAutoUpdate = false;
+  mesh.updateMatrix();
+  mesh.geometry.computeBoundingSphere();
+  return mesh;
+}
+
 interface CarGeos {
   body: THREE.BufferGeometry;
   glass: THREE.BufferGeometry;
+  /** Chrome/interior/plate detail, desktop layer only; null on
+   * every lean build so the geometry is never even made. */
+  detail: THREE.BufferGeometry | null;
   /** Trim + arches; moving cars add spinning wheels separately. */
   trim: THREE.BufferGeometry;
   /** Trim + arches + the four static wheels, for parked rows. */
@@ -3205,10 +3264,15 @@ function archetypeProfile(kind: CarArchetype): ArchetypeProfile {
   }
 }
 
-const carGeoCache = new Map<CarArchetype, CarGeos>();
+const carGeoCache = new Map<string, CarGeos>();
 
 function carGeometries(kind: CarArchetype): CarGeos {
-  const cached = carGeoCache.get(kind);
+  // The detail variant is its own cache entry: a lean session's
+  // geometry never carries the chrome part or the brake discs,
+  // and a desktop session rebuilt in the same tab cannot inherit
+  // a lean build's cache (or the reverse).
+  const cacheKey = desktopDetailAllocated ? `${kind}:detail` : kind;
+  const cached = carGeoCache.get(cacheKey);
   if (cached) return cached;
   const spec = ARCHETYPES[kind];
   const profile = archetypeProfile(kind);
@@ -3268,6 +3332,26 @@ function carGeometries(kind: CarArchetype): CarGeos {
     }
     // One dark lug, so even a slow roll is visibly turning.
     wheel.sphere(out, r * 0.34, 0, 0.045, C(0x17181c));
+  }
+  if (desktopDetailAllocated) {
+    // Brake disc and caliper behind the spokes, both faces: the
+    // detail that makes a close wheel read as machinery instead
+    // of a silver disc. It spins with the wheel because it is
+    // part of the wheel geometry the pools already draw.
+    for (const out of [-0.115, 0.115]) {
+      const disc = new THREE.CylinderGeometry(r * 0.46, r * 0.46, 0.03, 18);
+      disc.rotateZ(Math.PI / 2);
+      disc.translate(out, 0, 0);
+      wheel.add(disc, C(0x8f959e));
+      wheel.box(out, r * 0.3, -r * 0.28, 0.05, r * 0.34, r * 0.2, C(0xb02a2a));
+    }
+    // Tire shoulder rings: a tread edge the light can catch.
+    for (const out of [-0.1, 0.1]) {
+      const ring = new THREE.TorusGeometry(r * 0.97, 0.018, 6, 22);
+      ring.rotateY(Math.PI / 2);
+      ring.translate(out, 0, 0);
+      wheel.add(ring, C(0x232529));
+    }
   }
   const wheelGeo = wheel.geometry();
   // Trim: arches, grille, bumpers, plates, mirrors, handles, rocker
@@ -3367,14 +3451,208 @@ function carGeometries(kind: CarArchetype): CarGeos {
   crumple.box(0.1, 0.3, -0.04, W * 0.6, 0.12, 0.42, C(0xb9bcc0), 0.14);
   crumple.box(-W * 0.1, -0.34, 0.22, W * 0.98, 0.13, 0.16, C(0x7d7f85), -0.17);
   crumple.box(W * 0.3, 0.12, 0.2, 0.34, 0.2, 0.14, C(0x9a8a7a), 0.5);
+  // Desktop detail layer (desktopDetail.ts): one merged part per
+  // archetype — chrome window surround and skirt strip, mirror
+  // glass, projector rings inside the lamp clusters, plate
+  // glyphs, grille mesh, exhaust tips, antenna fin, headrest
+  // silhouettes against the glass. Vertex colours are absolute
+  // (the instance colour tints the whole part by variant:
+  // brightwork, blackout, workaday), so one instanced mesh per
+  // group carries every car's trim. Built only when allocated.
+  let detailGeo: THREE.BufferGeometry | null = null;
+  if (desktopDetailAllocated) {
+    const detail = new GeoBatch();
+    const chrome = C(0xd7dde6), darkChrome = C(0x565d68);
+    const beltY = profile.handleY + 0.09;
+    for (const sx of [-1, 1]) {
+      const x = sx * (W / 2 + 0.008);
+      // Window surround along the beltline and up the rear pillar.
+      detail.box(x, beltY, -0.1, 0.02, 0.035, L * 0.58, chrome);
+      detail.box(x, profile.shutY - 0.34, -0.1, 0.02, 0.03, L * 0.66, chrome);
+      // Mirror glass face, pale blue, inside the housing trim draws.
+      detail.box(sx * (W / 2 + 0.045), profile.mirrorY + 0.01,
+        profile.mirrorZ - 0.06, 0.02, 0.09, 0.17, C(0xaec6d8));
+      // Headrest silhouettes just inside the glass line: the
+      // cabin hint that stops the glasshouse reading solid.
+      for (const hz of [0.28, -0.72]) {
+        detail.box(sx * (W / 2 - 0.34), profile.mirrorY + 0.16, hz,
+          0.3, 0.24, 0.12, C(0x2e3138));
+      }
+      // Exhaust tip under the rear bumper.
+      const exhaust = new THREE.CylinderGeometry(0.045, 0.05, 0.16, 10);
+      exhaust.rotateX(Math.PI / 2);
+      exhaust.translate(sx * W * 0.32, 0.24, -L / 2 - 0.05);
+      detail.add(exhaust, darkChrome);
+      // Window frame uprights, chrome door handles and a side
+      // indicator: the flank furniture a close pass reads first.
+      for (const pillar of profile.pillars) {
+        detail.box(x, pillar.y, pillar.z, 0.018, pillar.h, 0.035, chrome);
+      }
+      for (const hz of [0.28, -0.72]) {
+        detail.box(x, profile.handleY, hz, 0.025, 0.03, 0.19, chrome);
+      }
+      detail.box(x, profile.handleY - 0.16, L / 2 - 1.05,
+        0.02, 0.045, 0.14, C(0xe08a1e));
+      // Chrome side skirt and door edge guards: the lower
+      // flank catches the street's light line.
+      detail.box(x, 0.3, -0.05, 0.02, 0.05, L * 0.62, chrome);
+      for (const ez of [0.62, -0.38]) {
+        detail.box(x, profile.handleY - 0.28, ez, 0.018, 0.5, 0.03, darkChrome);
+      }
+      // Fuel door ring on the rear flank.
+      if (sx > 0) {
+        const fuel = new THREE.TorusGeometry(0.085, 0.012, 5, 16);
+        fuel.rotateY(Math.PI / 2);
+        fuel.translate(x, profile.handleY + 0.02, -L / 2 + 0.72);
+        detail.add(fuel, darkChrome);
+      }
+      // Wheel-arch lip: a bright bead over each arch trim draws.
+      for (const wz of [-L / 2 + 0.85, L / 2 - 0.9]) {
+        const lip = new THREE.TorusGeometry(r * 1.2, 0.016, 5, 14, Math.PI);
+        lip.rotateY(Math.PI / 2);
+        lip.translate(sx * (W / 2 + 0.005), r + 0.03, wz);
+        detail.add(lip, darkChrome);
+      }
+      // Projector rings in the headlamp cluster, segmented tail.
+      for (const dx of [-0.11, 0.11]) {
+        const ring = new THREE.TorusGeometry(0.052, 0.016, 6, 14);
+        ring.translate(sx * (W / 2 - 0.32) + dx, ly, L / 2 + 0.035);
+        detail.add(ring, chrome);
+      }
+      for (let s = 0; s < 3; s++) {
+        detail.box(sx * (W / 2 - 0.32) + (s - 1) * 0.13, ly + 0.05,
+          -L / 2 - 0.035, 0.1, 0.055, 0.02, C(0xff5a4e));
+      }
+    }
+    // Grille mesh: fine verticals over the trim grille.
+    for (let i = -6; i <= 6; i++) {
+      detail.box(i * 0.07, ly - 0.14, L / 2 + 0.055, 0.018, 0.15, 0.015, chrome);
+    }
+    detail.box(0, ly - 0.14, L / 2 + 0.06, W * 0.46, 0.025, 0.015, chrome);
+    // Grille badge, lower intake slats and a rear diffuser:
+    // the ends of the car get the same furniture as the flanks.
+    const badge = new THREE.CylinderGeometry(0.055, 0.055, 0.02, 14);
+    badge.rotateX(Math.PI / 2);
+    badge.translate(0, ly - 0.14, L / 2 + 0.07);
+    detail.add(badge, chrome);
+    for (let i = -3; i <= 3; i++) {
+      detail.box(i * 0.16, 0.34, L / 2 + 0.075, 0.03, 0.13, 0.015, darkChrome);
+      detail.box(i * 0.15, 0.3, -L / 2 - 0.075, 0.035, 0.16, 0.015, darkChrome);
+    }
+    // Plate glyphs: dark bars on the pale plates trim already
+    // draws, front and rear — a plate you can almost read.
+    for (const [py, pz] of [[0.48, L / 2 + 0.09], [ly - 0.12, -L / 2 - 0.07]] as [number, number][]) {
+      for (let i = 0; i < 6; i++) {
+        detail.box(-0.125 + i * 0.05, py, pz, 0.028, 0.09, 0.012, C(0x2c3e5a));
+      }
+      detail.box(0, py + 0.075, pz, 0.3, 0.02, 0.012, C(0x2c3e5a));
+    }
+    // Bumper chrome strips, front and rear.
+    detail.box(0, 0.52, L / 2 + 0.085, W * 0.82, 0.045, 0.02, chrome);
+    detail.box(0, 0.56, -L / 2 - 0.085, W * 0.82, 0.045, 0.02, chrome);
+    // Antenna fin on the roof's rear crown, spoiler lip on the
+    // trunk/hatch edge, wiper rests at the windshield base.
+    const fin = new THREE.ConeGeometry(0.055, 0.16, 4);
+    fin.scale(0.45, 1, 1.9);
+    fin.translate(0, spec.roofY + 0.05, kind === "pickup" ? -0.42 : -0.95);
+    detail.add(fin, darkChrome);
+    if (kind === "sedan" || kind === "hatchback") {
+      detail.box(0, profile.handleY + 0.06, -L / 2 + 0.1, W * 0.72, 0.035, 0.22, darkChrome);
+    }
+    for (const sx of [-1, 1]) {
+      detail.rod([sx * 0.12, beltY + 0.02, 1.18],
+        [sx * 0.52, beltY + 0.1, 1.02], 0.012, C(0x1c1e23));
+    }
+    // Fifth gloss phase, same one part: a glass roof panel inset
+    // in the painted crown (the panel a third-person camera
+    // actually reads), hood creases falling to the nose, side
+    // reflectors at the bumper corners, and a chrome frame
+    // around each plate. Pickups keep their painted cab roof.
+    if (kind !== "pickup") {
+      const roofLen = kind === "sedan" ? 1.5 : kind === "hatchback" ? 2.2
+        : kind === "wagon" ? 2.6 : kind === "crossover" ? 2.2 : 2.4;
+      const roofZ = kind === "sedan" ? -0.2 : kind === "wagon" ? -0.8 : -0.65;
+      detail.box(0, spec.roofY - 0.005, roofZ, W - 0.62, 0.02, roofLen,
+        C(0x14202e));
+      detail.box(0, spec.roofY + 0.008, roofZ, W - 0.7, 0.008, roofLen - 0.12,
+        C(0x2c4258));
+    }
+    for (const sx of [-1, 1]) {
+      detail.rod([sx * 0.52, profile.handleY + 0.03, 0.92],
+        [sx * 0.6, profile.handleY - 0.1, L / 2 - 0.38], 0.009, darkChrome);
+      detail.box(sx * (W / 2 + 0.01), 0.52, L / 2 - 0.22,
+        0.02, 0.05, 0.16, C(0xe08a1e));
+      detail.box(sx * (W / 2 + 0.01), 0.56, -L / 2 + 0.22,
+        0.02, 0.05, 0.16, C(0xc22e2e));
+    }
+    for (const [py, pz] of [[0.48, L / 2 + 0.095], [ly - 0.12, -L / 2 - 0.075]] as [number, number][]) {
+      detail.box(0, py + 0.095, pz, 0.38, 0.018, 0.012, chrome);
+      detail.box(0, py - 0.095, pz, 0.38, 0.018, 0.012, chrome);
+      for (const sx of [-1, 1]) {
+        detail.box(sx * 0.185, py, pz, 0.018, 0.2, 0.012, chrome);
+      }
+    }
+    // Sixth gloss phase, same one part: mirror indicator
+    // strips, a rear wiper on the tall-backed kinds, roof
+    // crossbars between the rails the body already draws, and
+    // the trunk/hatch shut seam across the tail.
+    for (const sx of [-1, 1]) {
+      detail.box(sx * (W / 2 + 0.055), profile.mirrorY + 0.01,
+        profile.mirrorZ + 0.045, 0.015, 0.028, 0.13, C(0xe08a1e));
+    }
+    if (kind === "hatchback" || kind === "wagon" ||
+        kind === "crossover" || kind === "suv") {
+      detail.rod([0.06, profile.handleY + 0.34, -L / 2 + 0.16],
+        [0.42, profile.handleY + 0.52, -L / 2 + 0.3], 0.011,
+        C(0x1c1e23));
+      detail.box(0.04, profile.handleY + 0.32, -L / 2 + 0.14,
+        0.07, 0.05, 0.05, darkChrome);
+    }
+    if (profile.roofRails) {
+      for (const rz of [-1.55, -0.15]) {
+        detail.box(0, spec.roofY + 0.075, rz, W - 0.18, 0.035, 0.09,
+          darkChrome);
+      }
+    }
+    detail.box(0, profile.handleY + 0.02, -L / 2 - 0.012,
+      W * 0.78, 0.018, 0.015, darkChrome);
+    // Seventh gloss phase (final), same one part: a chrome
+    // window top rail over the glass, handle recess shadows
+    // under the chrome pulls, segmented ticks in the rear
+    // light bar, and the charge-port door on the rear flank
+    // opposite the fuel door — the last flank furniture a
+    // close pass resolves, no new mesh.
+    for (const sx of [-1, 1]) {
+      const x = sx * (W / 2 + 0.008);
+      detail.box(x, spec.roofY - 0.09, -0.18, 0.02, 0.03,
+        L * 0.46, chrome);
+      for (const hz of [0.28, -0.72]) {
+        detail.box(x, profile.handleY - 0.045, hz,
+          0.018, 0.035, 0.21, C(0x1c1e23));
+      }
+      if (sx < 0) {
+        const charge = new THREE.TorusGeometry(0.075, 0.011, 5, 16);
+        charge.rotateY(Math.PI / 2);
+        charge.translate(x, profile.handleY + 0.02, -L / 2 + 0.72);
+        detail.add(charge, chrome);
+        detail.box(x, profile.handleY + 0.02, -L / 2 + 0.72,
+          0.015, 0.02, 0.09, darkChrome);
+      }
+    }
+    for (let s = -2; s <= 2; s++) {
+      detail.box(s * W * 0.11, ly + 0.22, -L / 2 - 0.048,
+        0.035, 0.028, 0.012, C(0xff5a4e));
+    }
+    detailGeo = detail.geometry();
+  }
   const geos: CarGeos = {
-    body: bodyBatch.geometry(), glass, trim: trimGeo,
+    body: bodyBatch.geometry(), glass, detail: detailGeo, trim: trimGeo,
     trimParked: trimParked.geometry(), lamps: lamps.geometry(),
     wheel: wheelGeo, glow: glow.geometry(),
     taxi: taxiTrim.geometry(), crumple: crumple.geometry(),
   };
-  for (const geo of Object.values(geos)) geo.userData.shared = true;
-  carGeoCache.set(kind, geos);
+  for (const geo of Object.values(geos)) if (geo) geo.userData.shared = true;
+  carGeoCache.set(cacheKey, geos);
   return geos;
 }
 
@@ -3399,15 +3677,21 @@ interface CarMaterials {
   wreck: THREE.MeshStandardMaterial;
   blob: THREE.MeshBasicMaterial;
   glow: THREE.MeshBasicMaterial;
+  /** Chrome detail part; null unless the desktop layer allocated. */
+  detail: THREE.MeshPhysicalMaterial | null;
 }
 
 let carMaterialsCache: CarMaterials | null = null;
+let carMaterialsDetail = false;
 /** Dusk glow 0..1 and the bench A/B amplitude, shared by every car
  * material so one write relights the whole fleet. */
 const carLampState = { glow: 0, amp: 1 };
 
 function carMaterials(): CarMaterials {
-  if (carMaterialsCache) return carMaterialsCache;
+  if (carMaterialsCache && carMaterialsDetail === desktopDetailAllocated) {
+    return carMaterialsCache;
+  }
+  carMaterialsDetail = desktopDetailAllocated;
   const paint = paintPlan(COMPACT_DEVICE);
   const glass = glassPlan(COMPACT_DEVICE);
   // Paint and glass reflect the painted city horizon: a flank picks up
@@ -3448,8 +3732,16 @@ function carMaterials(): CarMaterials {
       map: glowTex, vertexColors: true, transparent: true, opacity: 0,
       depthWrite: false, blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide }),
+    // Chrome that actually reflects: metalness near 1 over the
+    // painted horizon, vertex colours deciding brightwork vs
+    // blackout per instance. Desktop layer only.
+    detail: desktopDetailAllocated ? new THREE.MeshPhysicalMaterial({
+      color: 0xffffff, vertexColors: true, roughness: 0.14,
+      metalness: 0.88, clearcoat: 0.7, clearcoatRoughness: 0.06,
+      envMap: cityEnvironment() ?? undefined, envMapIntensity: 2.15,
+    }) : null,
   };
-  for (const mat of Object.values(materials)) mat.userData.shared = true;
+  for (const mat of Object.values(materials)) if (mat) mat.userData.shared = true;
   carMaterialsCache = materials;
   applyCarLampGlow();
   return materials;
@@ -3473,6 +3765,27 @@ function setCarLampGlow(glow: number, amp = 1): void {
     Number.isFinite(glow) ? glow : 0));
   carLampState.amp = amp;
   applyCarLampGlow();
+}
+
+/** Paint/glass parameters follow the desktop detail layer: on
+ * is the tighter clearcoat and stronger sky sample
+ * (desktopDetail.ts), off restores the shipped desktop plan
+ * exactly. One shared material pair, so the whole fleet
+ * changes in the same frame the chrome appears. */
+function applyCarDetailPaint(on: boolean): void {
+  if (!carMaterialsCache || !desktopDetailAllocated) return;
+  const paint = on ? detailPaintPlan() : paintPlan(COMPACT_DEVICE);
+  const glass = on ? detailGlassPlan() : glassPlan(COMPACT_DEVICE);
+  const body = carMaterialsCache.body;
+  body.clearcoat = paint.clearcoat;
+  body.clearcoatRoughness = paint.clearcoatRoughness;
+  body.roughness = paint.roughness;
+  body.envMapIntensity = paint.envMapIntensity;
+  const glassMat = carMaterialsCache.glass;
+  glassMat.clearcoat = glass.clearcoat;
+  glassMat.clearcoatRoughness = glass.clearcoatRoughness;
+  glassMat.roughness = glass.roughness;
+  glassMat.envMapIntensity = glass.envMapIntensity;
 }
 
 interface CarSpot {
@@ -3539,6 +3852,7 @@ function buildCars(spots: CarSpot[], castShadow: boolean, moving = false): {
     taxiMesh?: THREE.InstancedMesh; blob?: THREE.InstancedMesh;
     wheelsFront?: THREE.InstancedMesh; wheelsRear?: THREE.InstancedMesh;
     damage?: THREE.InstancedMesh; glow?: THREE.InstancedMesh;
+    detail?: THREE.InstancedMesh;
   }
   const slots = new Map<number, CarEntry>();
   const all: THREE.InstancedMesh[] = [];
@@ -3580,6 +3894,12 @@ function buildCars(spots: CarSpot[], castShadow: boolean, moving = false): {
     const blob = castShadow ? undefined
       : make(carBlobGeometry(), mats.blob, entries.length);
     if (blob) blob.renderOrder = 2;
+    // Desktop detail layer: one chrome part per group, tagged so
+    // the WebGPU opt-in shows and hides it with the rest of the
+    // layer. Absent entirely on lean builds.
+    const detailMesh = geos.detail && mats.detail
+      ? tagDesktopDetail(make(geos.detail, mats.detail, entries.length))
+      : undefined;
     let wheelsFront: THREE.InstancedMesh | undefined;
     let wheelsRear: THREE.InstancedMesh | undefined;
     let damage: THREE.InstancedMesh | undefined;
@@ -3598,6 +3918,15 @@ function buildCars(spots: CarSpot[], castShadow: boolean, moving = false): {
     entries.forEach(({ s, i }, slot) => {
       body.setColorAt(slot, s.color);
       glassMesh.setColorAt(slot, WHITE);
+      if (detailMesh) {
+        // Variant tint over the chrome vertex colours: brightwork
+        // stays bright, blackout darkens the surround, workaday
+        // sits between. Seeded by the car's own spot.
+        const variant = carDetailVariant(
+          Math.round(s.x * 13 + s.z * 7) + (s.taxi ? 5 : 0));
+        detailMesh.setColorAt(slot, variant === 0
+          ? C(0xffffff) : variant === 1 ? C(0x3a3f47) : C(0x9aa1ab));
+      }
       if (damage) {
         for (let k = 0; k < 5; k++) {
           damage.setColorAt(slot * 5 + k, k === 4
@@ -3608,12 +3937,13 @@ function buildCars(spots: CarSpot[], castShadow: boolean, moving = false): {
       slots.set(i, {
         slot, taxi: s.taxi, kind, color: s.color.clone(),
         body, glass: glassMesh, trim, lamps, taxiMesh, blob,
-        wheelsFront, wheelsRear, damage, glow,
+        wheelsFront, wheelsRear, damage, glow, detail: detailMesh,
       });
     });
     if (body.instanceColor) body.instanceColor.needsUpdate = true;
     if (glassMesh.instanceColor) glassMesh.instanceColor.needsUpdate = true;
     if (damage?.instanceColor) damage.instanceColor.needsUpdate = true;
+    if (detailMesh?.instanceColor) detailMesh.instanceColor.needsUpdate = true;
     void spec;
   }
 
@@ -3631,7 +3961,7 @@ function buildCars(spots: CarSpot[], castShadow: boolean, moving = false): {
     const W = spec.width;
     if (opts.hidden) {
       for (const mesh of [entry.body, entry.glass, entry.trim, entry.lamps,
-        entry.taxiMesh, entry.blob, entry.glow]) {
+        entry.taxiMesh, entry.blob, entry.glow, entry.detail]) {
         mesh?.setMatrixAt(entry.slot, hiddenMatrix);
       }
       for (const mesh of [entry.wheelsFront, entry.wheelsRear]) {
@@ -3663,6 +3993,7 @@ function buildCars(spots: CarSpot[], castShadow: boolean, moving = false): {
     entry.lamps.setMatrixAt(entry.slot, matrix);
     entry.blob?.setMatrixAt(entry.slot, matrix);
     entry.glow?.setMatrixAt(entry.slot, matrix);
+    entry.detail?.setMatrixAt(entry.slot, matrix);
     entry.taxiMesh?.setMatrixAt(entry.slot,
       entry.taxi ? matrix : hiddenMatrix);
     if (entry.wheelsFront && entry.wheelsRear) {
@@ -4035,6 +4366,13 @@ export interface GameHandle {
   setUiHold: (held: boolean, explicitPause?: boolean) => void;
   /** Mouse capture on or off (the player's switch); off releases now. */
   setMouseCapture: (enabled: boolean) => void;
+  /** Desktop WebGPU composite on or off (the player's switch,
+   * phaseH.ts). False when this device may not allocate it
+   * (phone/tablet/budget/coarse/software): the game stays on
+   * plain WebGL and nothing WebGPU was touched. True means the
+   * request was accepted; if the adapter/device then fails, the
+   * composite falls back to WebGL and says so in a notice. */
+  setWebGpuComposite: (enabled: boolean) => boolean;
   /** Put the player back where a WebView reload took them from. */
   restorePlace: (x: number, z: number, y?: number) => Promise<boolean>;
   /** Automated playtest hooks: state and placement, no gameplay of their own. */
@@ -4099,6 +4437,18 @@ export interface GameHandle {
        * the tile fade and room temperatures (false/null). Bench
        * only. */
       phaseGExperiment: (off: boolean | null) => boolean;
+      /** Desktop WebGPU composite A/B switch (phaseH.ts): true
+       * opts in, false/null back to plain WebGL. Refuses outside
+       * bench and on any lean/coarse/software tier, where the
+       * composite is never allocated. */
+      webgpuExperiment: (on: boolean | null) => boolean;
+      /** Desktop detail layer A/B switch (desktopDetail.ts):
+       * true forces the chrome/accessories/crowns/clutter/cockpit
+       * on without the composite, false forces it off under it,
+       * null follows WebGPU presentation (shipped). Refuses
+       * outside bench and on lean tiers, where nothing was
+       * allocated to show. */
+      detailExperiment: (on: boolean | null) => boolean;
       /** Time N renders of the current scene with gl.finish, optionally
        * without the lens, sky or fog — the cost deltas Phase 0 records.
        * Submission time alone would flatter a GPU-bound phone. */
@@ -4115,6 +4465,10 @@ export interface GameOptions {
    * debug.bench experiments. Off — the ordinary game — records nothing
    * and refuses every bench mutation. */
   bench?: boolean;
+  /** Session opt-in to the desktop WebGPU composite (?webgpu=1).
+   * Ignored on lean/coarse/software tiers, which never allocate
+   * WebGPU; the City Guide toggle is the persisted form. */
+  webgpu?: boolean;
   /** Fetch one tile of the city by grid coordinate, null outside the region. */
   fetchTile?: (tx: number, tz: number, fresh?: boolean) => Promise<WorldData | null>;
   /** The open-data public record of the building at a game position. */
@@ -4370,6 +4724,10 @@ interface TileRuntime {
   segments: Segment[];
   roadLines: RoadLine[];
   colliders: Collider[];
+  /** Detail-layer street boxes (bundles, crates, planters):
+   * solid only while the layer is visible, so the collision
+   * and the drawing arrive and leave together. */
+  detailColliders: StreetBoxCollider[];
   knockables: Knockable[];
   parked: ParkedCar[];
   parkedCars: ReturnType<typeof buildCars> | null;
@@ -4423,6 +4781,7 @@ interface TileRuntime {
   polyGrid: Map<number, Poly[]>;
   segGrid: Map<number, Segment[]>;
   colliderGrid: Map<number, Collider[]>;
+  detailColliderGrid: Map<number, StreetBoxCollider[]>;
   knockableGrid: Map<number, Knockable[]>;
   parkedGrid: Map<number, ParkedCar[]>;
   railingGrid: Map<number, TileRuntime["railings"][number][]>;
@@ -4703,6 +5062,22 @@ function propGeometries(desktopGloss: boolean) {
   cluster(parkShrub,0.62,0.5,0.3,0.55,C(0x35573a),0.72);
   cluster(parkShrub,-0.58,0.54,-0.25,0.58,C(0x243d26),0.72);
 
+  // Desktop detail layer: a second, smaller-card shell per crown
+  // kind (desktopDetail.ts budgets), seeded differently so it
+  // fills the base shell's gaps instead of doubling its cards.
+  // Same seasonal foliage material, same wind, same dappled
+  // depth — autumn crowns go dense and gold, winter stays twiggy
+  // because the painting, not the count, carries the season.
+  // Null on lean tiers: the geometry is never made.
+  const extraCards = desktopDetailPlan({
+    desktopGloss, webgpuActive: false, benchOverride: null,
+  }).extraLeafCards;
+  const streetCenters: [number, number, number, number][] =
+    [[0,5.2,0,1.15],[0.95,4.6,0.35,0.85],[-0.9,4.8,-0.3,0.9],[0.2,6.0,-0.45,0.85],[-0.35,4.35,0.8,0.75],[0.75,5.6,-0.65,0.72],[-0.8,5.7,0.5,0.7],[-0.15,6.45,0.15,0.65]];
+  const parkCenters: [number, number, number, number][] =
+    [[0,6.7,0,2.3],[1.55,5.7,0.55,1.55],[-1.5,5.9,-0.45,1.6],[0.35,7.9,-0.6,1.45],[-0.5,5.3,1.05,1.3],[0.8,8.2,0.7,1.05]];
+  const shrubCenters: [number, number, number, number][] =
+    [[0,0.62,0,0.82],[0.62,0.5,0.3,0.58],[-0.58,0.54,-0.25,0.6]];
   const geos = {
     lamp: { solid: lamp.geometry(), head: lampHead },
     // All lamps dim in the static/knockable geometry; the lit lamp is a
@@ -4710,18 +5085,27 @@ function propGeometries(desktopGloss: boolean) {
     signal: signal(-1),
     hydrant: { solid: hydrant.geometry() },
     tree: { solid: tree.geometry(), trunk: treeTrunk.geometry(),
-      cards: leafCardGeometry([[0,5.2,0,1.15],[0.95,4.6,0.35,0.85],[-0.9,4.8,-0.3,0.9],[0.2,6.0,-0.45,0.85],[-0.35,4.35,0.8,0.75],[0.75,5.6,-0.65,0.72],[-0.8,5.7,0.5,0.7],[-0.15,6.45,0.15,0.65]],
-        { per: leafCardCount("street", desktopGloss), size: desktopGloss ? 1.02 : 1.15, seed: 12345 }) },
+      cards: leafCardGeometry(streetCenters,
+        { per: leafCardCount("street", desktopGloss), size: desktopGloss ? 1.02 : 1.15, seed: 12345 }),
+      cardsDetail: desktopGloss ? leafCardGeometry(streetCenters,
+        { per: extraCards.street, size: 0.72, seed: 54321 }) : null },
     parkTree: { solid: parkTree.geometry(), trunk: parkTrunk.geometry(),
-      cards: leafCardGeometry([[0,6.7,0,2.3],[1.55,5.7,0.55,1.55],[-1.5,5.9,-0.45,1.6],[0.35,7.9,-0.6,1.45],[-0.5,5.3,1.05,1.3],[0.8,8.2,0.7,1.05]],
-        { per: leafCardCount("park", desktopGloss), size: desktopGloss ? 1.5 : 1.7, seed: 67890 }) },
+      cards: leafCardGeometry(parkCenters,
+        { per: leafCardCount("park", desktopGloss), size: desktopGloss ? 1.5 : 1.7, seed: 67890 }),
+      cardsDetail: desktopGloss ? leafCardGeometry(parkCenters,
+        { per: extraCards.park, size: 1.02, seed: 98765 }) : null },
     parkPine: { solid: parkPine.geometry(), trunk: pineTrunk.geometry(),
       cards: leafCardGeometry(PINE_TIERS,
         { per: leafCardCount("pine", desktopGloss), size: desktopGloss ? 1.02 : 1.12, seed: 24680,
-          squash: PINE_CARD_SQUASH, upBlend: 0.55, tint: [0.6, 0.76, 0.64] }) },
+          squash: PINE_CARD_SQUASH, upBlend: 0.55, tint: [0.6, 0.76, 0.64] }),
+      cardsDetail: desktopGloss ? leafCardGeometry(PINE_TIERS,
+        { per: extraCards.pine, size: 0.8, seed: 86420,
+          squash: PINE_CARD_SQUASH, upBlend: 0.55, tint: [0.66, 0.82, 0.7] }) : null },
     parkShrub: { solid: parkShrub.geometry(),
-      cards: leafCardGeometry([[0,0.62,0,0.82],[0.62,0.5,0.3,0.58],[-0.58,0.54,-0.25,0.6]],
-        { per: leafCardCount("shrub", desktopGloss), size: desktopGloss ? 0.62 : 0.72, seed: 13579 }) },
+      cards: leafCardGeometry(shrubCenters,
+        { per: leafCardCount("shrub", desktopGloss), size: desktopGloss ? 0.62 : 0.72, seed: 13579 }),
+      cardsDetail: desktopGloss ? leafCardGeometry(shrubCenters,
+        { per: extraCards.shrub, size: 0.44, seed: 97531 }) : null },
     tuft: { solid: (() => {
       const batch = new GeoBatch();
       for (let i = 0; i < 3; i++) {
@@ -4738,7 +5122,7 @@ function propGeometries(desktopGloss: boolean) {
   };
   // Shared by every tile: unloading a tile must never dispose these.
   for (const entry of Object.values(geos)) {
-    for (const geo of Object.values(entry)) geo.userData.shared = true;
+    for (const geo of Object.values(entry)) if (geo) geo.userData.shared = true;
   }
   return geos;
 }
@@ -4925,6 +5309,28 @@ export function createGame(
    * software renderers keep every budget the mobile gate was passed
    * with — gloss degrades, the gate does not move. */
   const desktopGloss = polishEligible({ phone, coarse, lowPower });
+  // Desktop detail layer allocation (desktopDetail.ts): decided
+  // here, before any tile, traffic or crowd builds, so a lean
+  // session never allocates a detail mesh and a gloss session
+  // builds them hidden until the WebGPU opt-in presents.
+  desktopDetailAllocated = desktopGloss;
+  desktopDetailVisible = false;
+  // A rebuilt game in the same tab starts from the shipped
+  // city: cached facade/storefront materials must not carry a
+  // previous session's detail look into this one.
+  applyFacadeDetailLook(false);
+  /** Bench-only detail-layer force; null follows WebGPU
+   * presentation, the shipped rule. */
+  let benchDetailOverride: boolean | null = null;
+  /** Sun shadow intensity the solar path last chose, before the
+   * detail layer's boost (desktopDetail.ts). The layer toggles
+   * against this base, so on/off never drifts the shipped
+   * number, and every solar write re-derives from it. */
+  let shadowIntensityBase = 0.55;
+  /** Sky/surface/contact half of the detail layer, assigned
+   * once the sky and shared materials exist below; the toggle
+   * above only ever calls it on a visibility change. */
+  let applyDetailLook: ((on: boolean) => void) | null = null;
   /** Phase F memory plan (phaseF.ts): the tile cap, load radius,
    * density budget and byte ceiling in force. Lean and desktop
    * numbers are the shipped ones the gates passed with; a fresh
@@ -4943,6 +5349,27 @@ export function createGame(
    * the room temperatures can be measured against before. */
   let benchPhaseGOff = false;
   const polish = desktopGloss ? createPolishPass(renderer) : null;
+  // Desktop WebGPU composite (phaseH.ts / webgpuComposite.ts):
+  // opt-in only, desktop-class only, and the city still renders
+  // through WebGL — WebGPU presents the finished frame through
+  // a WGSL grade. Eligibility is decided here, before any
+  // dynamic import, so a lean session never loads the module.
+  // The control functions live beside renderScene, where say()
+  // and the grade overlay exist; this state is declared early
+  // so the context-loss listener below can drop the composite.
+  const webgpuEligibility = webgpuCompositeEligible(
+    { phone, coarse, lowPower });
+  const webgpuState: WebGpuCompositeState = {
+    ...WEBGPU_COMPOSITE_OFF,
+    eligible: webgpuEligibility.eligible,
+    eligibilityReason: webgpuEligibility.reason,
+  };
+  let webgpuHandle: WebGpuCompositeHandle | null = null;
+  let webgpuGeneration = 0;
+  /** Pending automatic recovery after a hard failure
+   * (phaseH.ts webgpuRetryDelayMs). Cancelled only by the
+   * player's toggle off or a healthy presentation. */
+  let webgpuRetryTimer: ReturnType<typeof setTimeout> | null = null;
   renderer.domElement.addEventListener("contextmenu", (e) => e.preventDefault());
   // A GPU context loss must be a hiccup, not the end of the session:
   // allow the browser to restore it instead of killing the canvas.
@@ -4961,6 +5388,24 @@ export function createGame(
     earnedRevoked = true; // and earned pixels are not re-earned this session
     earnTimer = 0;
     polish?.disable();
+    // The composite's source frame is gone with the context;
+    // plain WebGL (restored) is the picture again.
+    if (webgpuHandle) {
+      webgpuGeneration++;
+      webgpuHandle.destroy();
+      webgpuHandle = null;
+      webgpuState.active = false;
+      webgpuState.status = "fallback";
+      webgpuState.reason = "WebGL context lost — back on WebGL.";
+      webgpuState.lastFallbackReason = webgpuState.reason;
+      webgpuState.look = "";
+      webgpuState.fallbacks++;
+      applyDesktopDetail();
+      // Hard failure, temporary: the opt-in stays on and
+      // recovery retries once the context is back (the
+      // restored handler below brings the retry forward).
+      scheduleWebGpuRetry();
+    }
   });
   renderer.domElement.addEventListener("webglcontextrestored", () => {
     // The PMREM target's contents did not survive the loss; the next
@@ -4972,6 +5417,15 @@ export function createGame(
     // The lens is gone with the context; the lean grade layer takes
     // over the vignette until the session ends.
     refreshGradeOverlay();
+    // The context is back: if the player left WebGPU opted in,
+    // recover it now instead of waiting out the retry delay.
+    if (webgpuState.requested && webgpuState.eligible &&
+        !webgpuState.active && webgpuRetryTimer !== null) {
+      clearTimeout(webgpuRetryTimer);
+      webgpuRetryTimer = null;
+      webgpuState.retryScheduled = false;
+      setWebGpuComposite(true);
+    }
   });
   renderer.domElement.addEventListener("gesturestart", (e) => e.preventDefault());
   container.appendChild(renderer.domElement);
@@ -5013,7 +5467,7 @@ export function createGame(
   container.appendChild(gradeOverlay);
   let gradeGovernorOff = false;
   function refreshGradeOverlay(): void {
-    const wanted = leanGradeWanted({
+    const wanted = !webgpuState.active && leanGradeWanted({
       lensEnabled: polish?.enabled ?? false,
       governorOff: gradeGovernorOff,
       benchOverride: benchGradeOverride,
@@ -5023,6 +5477,31 @@ export function createGame(
       gradeOverlay.style.background =
         leanGradeBackground(leanGradeFor(currentAtmosphere));
     }
+  }
+
+  /** Desktop detail layer visibility (desktopDetail.ts): the
+   * chrome, accessories, extra leaf shells, street clutter and
+   * bike cockpit draw only while the WebGPU composite presents
+   * (bench may force the layer alone). One traverse on toggle,
+   * never per frame; new tiles tag their detail meshes with the
+   * current state as they build. Paint/glass parameters follow
+   * in the same call, so the fleet and its chrome change
+   * together. A lean session allocated nothing and this is a
+   * no-op there. */
+  function applyDesktopDetail(): void {
+    const plan = desktopDetailPlan({
+      desktopGloss,
+      webgpuActive: webgpuState.active,
+      benchOverride: benchDetailOverride,
+    });
+    if (plan.visible === desktopDetailVisible) return;
+    desktopDetailVisible = plan.visible;
+    scene.traverse((object) => {
+      if (object.userData.desktopDetail) object.visible = plan.visible;
+    });
+    applyCarDetailPaint(plan.visible);
+    applyFacadeDetailLook(plan.visible);
+    applyDetailLook?.(plan.visible);
   }
 
   const skyDome = createSkyDome(phone || lowPower);
@@ -5378,14 +5857,14 @@ export function createGame(
     })); })(),
     paint: installGroundWeather(withSurfaceDetail(new THREE.MeshStandardMaterial({
       map: wornPaintTexture(), vertexColors: true, roughness: 0.8, metalness: 0,
-      side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -12,
+      side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -24,
     }), "concrete", 3, 3, 0.3)),
     // Zebras get their own decal offset, stronger than lane paint: the
     // planes themselves sit only centimetres over the asphalt bodies
     // stand on (see groundPaint.ts), so depth, not height, keeps order.
     crosswalk: installGroundWeather(withSurfaceDetail(new THREE.MeshStandardMaterial({
       map: wornPaintTexture(), vertexColors: true, roughness: 0.8, metalness: 0,
-      side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -20,
+      side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -40,
     }), "concrete", 3, 3, 0.3)),
     roof: installGroundWeather(withSurfaceDetail(new THREE.MeshStandardMaterial({
       map: roofTexture(), vertexColors: true, roughness: 1, metalness: 0,
@@ -5486,6 +5965,42 @@ export function createGame(
       polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -12,
     }),
   };
+  // The detail layer's material half (desktopDetail.ts
+  // detailSurfacePlan): sky cloud detail, street env/roughness,
+  // contact grounding and shadow depth follow the opt-in, and
+  // off restores every shipped number. Assigned here because
+  // the sky and shared materials are born here; a lean session
+  // never toggles the layer, so none of this ever runs there.
+  applyDetailLook = (on: boolean) => {
+    const surface = detailSurfacePlan(on);
+    skyDome.setDetail(on);
+    const env = streetEnvIntensity(groundWeather.wet) *
+      surface.streetEnvScale;
+    shared.sidewalk.envMapIntensity = env;
+    shared.asphalt.envMapIntensity = env;
+    shared.plaza.envMapIntensity = env * 0.85;
+    shared.sidewalk.roughness = surface.sidewalkRoughness;
+    shared.asphalt.roughness = surface.asphaltRoughness;
+    shared.solid.roughness = surface.solidRoughness;
+    shared.trim.roughness = surface.trimRoughness;
+    shared.awning.roughness = surface.awningRoughness;
+    shared.fireEscape.envMapIntensity = surface.fireEscapeEnv;
+    shared.contactBlob.opacity = surface.contactBlobOpacity;
+    sun.shadow.intensity = detailShadowIntensity(shadowIntensityBase, on);
+    // Crowns drink more sky while the layer presents; off
+    // restores the shipped env weight exactly. The numbers
+    // live in the surface plan (desktopDetail.ts), and the
+    // interior light pools deepen with the framed panels.
+    shared.foliage.envMapIntensity = surface.foliageEnv;
+    shared.pineFoliage.envMapIntensity = surface.foliageEnv;
+    shared.canopyCore.envMapIntensity = surface.canopyEnv;
+    shared.bark.envMapIntensity = surface.barkEnv;
+    shared.interiorPool.opacity = surface.interiorPoolOpacity;
+    // Boxes just became solid: anything parked or placed where
+    // one now stands is reconciled, never left inside it.
+    if (on) vehicleFurnitureDirty = true;
+    shadowDirty = true;
+  };
   /** Leaf cards cast their own shadow on a desktop: the depth pass
    * samples the same canvas, so shade under a crown dapples instead
    * of landing as one solid blob. The shadow map is static, so this
@@ -5538,6 +6053,11 @@ export function createGame(
    * spawn and recovery all have to ask about them, and some of those run
    * before the live-prop code is reached during setup. */
   let liveSolids: { x: number; z: number; rot: number; hw: number; hd: number }[] = [];
+  /** Produce-crate pairs the neighborhood dressing stands on
+   * the sidewalk (Chinatown/Flushing): drawn always, solid
+   * always. Declared with the world state because vehicle
+   * placement asks about them before the dressing code runs. */
+  let neighborhoodSolids: StreetRectSolid[] = [];
   let vehicleFurnitureDirty = false;
   const spawn = { x: world.spawn.x, z: world.spawn.z };
   const pos = { x: spawn.x, z: spawn.z, y: 0 };
@@ -5780,6 +6300,10 @@ export function createGame(
    * (decks, trains, ferries, rides), and one NaN there would take the
    * camera with it permanently. The frame loop falls back to this. */
   let groundYFallback = 0;
+  /** First-person bike cockpit in force this frame (desktop
+   * detail layer + bicycle + closest zoom, desktopDetail.ts).
+   * The near plane and the bench snapshot read it. */
+  let bikeFpActive = false;
   let vy = 0;
   let facing = Math.PI;
   let camYaw = 0;
@@ -6094,6 +6618,10 @@ export function createGame(
   const polysNear = (tile: TileRuntime, x: number, z: number) => gridItems(tile.polyGrid, x, z, 75, 1);
   const segmentsNear = (tile: TileRuntime, x: number, z: number) => gridItems(tile.segGrid, x, z, 75, 1);
   const collidersNear = (tile: TileRuntime, x: number, z: number) => gridItems(tile.colliderGrid, x, z, 20, 1);
+  /** Street boxes exist exactly when they are drawn: hidden
+   * layer, no collision; visible layer, solid boxes. */
+  const detailCollidersNear = (tile: TileRuntime, x: number, z: number) =>
+    desktopDetailVisible ? gridItems(tile.detailColliderGrid, x, z, 20, 1) : [];
   const knockablesNear = (tile: TileRuntime, x: number, z: number) => gridItems(tile.knockableGrid, x, z, 20, 1);
   const parkedNear = (tile: TileRuntime, x: number, z: number, radius = 1) => gridItems(tile.parkedGrid, x, z, 20, radius);
   const railingsNear = (tile: TileRuntime, x: number, z: number) => gridItems(tile.railingGrid, x, z, 20, 0);
@@ -6270,7 +6798,12 @@ export function createGame(
     if (y >= 4) return false;
     const box = vehicleBox(car);
     if (liveSolids.some((q) => boxHitsBox(box, q))) return true;
+    if (neighborhoodSolids.some((q) => boxHitsBox(box, q))) return true;
     for (const tile of tilesNear(car.x, car.z, 30)) {
+      for (const col of detailCollidersNear(tile, car.x, car.z)) {
+        if (y < col.y - 2 || y > col.y + col.h) continue;
+        if (boxHitsCircle(box, col.x, col.z, col.r)) return true;
+      }
       for (const col of collidersNear(tile, car.x, car.z)) {
         if (y < (col.y ?? 0) - 2 || y > (col.y ?? 0) + (col.h ?? 4)) continue;
         if (boxHitsCircle(box, col.x, col.z, col.r)) return true;
@@ -6878,6 +7411,12 @@ export function createGame(
     yield;
     const props = data.props ?? [];
     const colliders: Collider[] = [];
+    const detailColliders: StreetBoxCollider[] = [];
+    /** Street tree pits the detail layer may grate (fifth gloss
+     * phase): collected where the pit is drawn, spent from the
+     * clutter leftovers. Empty on lean tiers. */
+    const detailTreePits: { x: number; z: number; dx: number; dz: number;
+      width: number; length: number; ground: number; seed: number }[] = [];
     const subwayEntrances: TileRuntime["subwayEntrances"] = [];
     const knockables: Knockable[] = [];
     const facadeMeshes: { id: string; mesh: THREE.Mesh }[] = [];
@@ -6891,6 +7430,26 @@ export function createGame(
     const solid = new GeoBatch();
     const glowSolid = new GeoBatch();
     const trim = new QuadBatch();
+    // Desktop detail layer relief (desktopDetail.ts): facade
+    // piers/sills/lintels/dentils, storefront depth, stoop and
+    // fire-escape iron, awning valances and blade signs — one
+    // merged mesh per tile, tagged for the opt-in, capped by
+    // the plan. Null on lean tiers: never allocated, never
+    // built, the shipped tile exactly.
+    const detailRelief = desktopGloss ? new GeoBatch() : null;
+    const detailGlow = desktopGloss ? new GeoBatch() : null;
+    let detailReliefPieces = 0;
+    const detailReliefCap = desktopDetailPlan({
+      desktopGloss, webgpuActive: false, benchOverride: null,
+    }).facadeReliefCapPerTile;
+    /** Spend relief pieces against the tile cap; false when the
+     * tile's garnish bill is full. */
+    const spendRelief = (pieces: number): boolean => {
+      if (!detailRelief || pieces <= 0) return false;
+      if (detailReliefPieces + pieces > detailReliefCap) return false;
+      detailReliefPieces += pieces;
+      return true;
+    };
     // Phase B decals, pooled across the whole tile build and merged
     // into one mesh each at the end: AO grounding always on, spill
     // and glow with the lamps. Caps keep a dense tile's triangle
@@ -8192,6 +8751,12 @@ export function createGame(
             if (Math.max(y0, y1) < 2.5 && crossingSpots.some((spot) =>
                 Math.abs(spot.cx - (x0 + x1) / 2) < 30 && Math.abs(spot.cz - (z0 + z1) / 2) < 30 &&
                 segmentHitsPaintRect(x0, z0, x1, z1, crossingRect(spot), 0.35))) continue;
+            // One owner per dash: the tile whose core holds its
+            // midpoint draws the whole dash, the neighbour draws
+            // none of it. Both drawing the boundary sliver put two
+            // coplanar white planes over the same asphalt — the
+            // stripe flicker, in either renderer (2026-12-22).
+            if (!inCore((x0 + x1) / 2, (z0 + z1) / 2)) continue;
             // Centimetres over the highest ground under this dash, never
             // the old global paint band a quarter-metre over the road.
             const paintY = (x: number, z: number, base: number) =>
@@ -8266,7 +8831,7 @@ export function createGame(
 
     // Zebra crossings at the real mapped crossing nodes, drawn last of
     // the ground so the plane can read every surface under it. The
-    // stripes sit 18 mm over the highest asphalt, mall or plaza they
+    // stripes sit 22 mm over the highest asphalt, mall or plaza they
     // cross — paint a body stands on, not a plane through its ankles —
     // with a stronger decal offset than lane paint and a guaranteed
     // separation from any zebra overlapping the same intersection.
@@ -8276,6 +8841,12 @@ export function createGame(
       let zebraN = 0;
       for (const spot of crossingSpots) {
         if (++zebraN % 16 === 0) yield;
+        // One owner per zebra, like the dashes: a crossing in the
+        // tile margin was drawn by both tiles at levels a rounding
+        // apart, and the stripes flickered whichever renderer
+        // presented them. The owner draws the whole zebra, even
+        // where it reaches past the core edge.
+        if (!inCore(spot.cx, spot.cz)) continue;
         const rect = crossingRect(spot);
         const nx = -spot.dz, nz = spot.dx;
         let ground = -Infinity;
@@ -8284,7 +8855,7 @@ export function createGame(
         // up coplanar with the stripes.
         for (const along of [-CROSSWALK_HALF_LENGTH, -CROSSWALK_HALF_LENGTH / 2, 0,
             CROSSWALK_HALF_LENGTH / 2, CROSSWALK_HALF_LENGTH]) {
-          for (let off = -spot.width / 2; off <= spot.width / 2 + 0.01; off += 1.25) {
+          for (let off = -spot.width / 2; off <= spot.width / 2 + 0.01; off += 0.625) {
             ground = Math.max(ground, localGroundY(
               spot.cx + spot.dx * along + nx * off,
               spot.cz + spot.dz * along + nz * off, 0));
@@ -8743,6 +9314,296 @@ export function createGame(
               trim.wall(da, db, wallH - band - 0.32, wallH - band, 0, 0, 1, 1, corniceColor.clone().multiplyScalar(0.78));
             }
           }
+          // Desktop detail relief (desktopDetail.ts): the wall
+          // stands proud of its painting. Piers between bays,
+          // sills and lintels on the readable floors, floor
+          // ledges on glass, dentils under the cornice, and
+          // storefront piers with a fascia ledge and threshold
+          // at the base — aligned to the same bay/floor grid
+          // the facade canvas paints, street walls only, never
+          // across a photograph, capped per tile.
+          if (detailRelief && edge.street && minH <= 0 &&
+              !PHOTO_HOST_BUILDINGS.has(b.name ?? "")) {
+            const rot = Math.atan2(edge.nx, edge.nz);
+            const at = (along: number, outD: number): [number, number] => [
+              edge.a[0] + edge.dx * along + edge.nx * outD,
+              edge.a[1] + edge.dz * along + edge.nz * outD,
+            ];
+            if (storefrontTransomWanted(shopId) && base > 3 &&
+                edge.len >= 4 && spendRelief(units + 8)) {
+              const [fx, fz] = at(edge.len / 2, 0.18);
+              detailRelief.box(fx, base - 0.16, fz,
+                edge.len, 0.19, 0.38, trimColor, rot);
+              detailRelief.box(fx, base - 0.62, fz,
+                edge.len, 0.1, 0.24,
+                trimColor.clone().multiplyScalar(0.72), rot);
+              const [tx2, tz2] = at(edge.len / 2, 0.17);
+              detailRelief.box(tx2, 0.05, tz2,
+                edge.len, 0.1, 0.36, C(0x55504a), rot);
+              for (let i = 0; i <= units; i++) {
+                const [px, pz] = at(i * edge.len / units, 0.08);
+                detailRelief.box(px, (base - 0.4) / 2 + 0.1, pz,
+                  0.24, base - 0.4, 0.24,
+                  trimColor.clone().multiplyScalar(0.88), rot);
+              }
+              // Fifth gloss phase: the transom rail over the shop
+              // glass, above every door head, with a paler glazing
+              // bead under it — the horizontal the piers were
+              // waiting for.
+              const [rx2, rz2] = at(edge.len / 2, 0.1);
+              detailRelief.box(rx2, base * 0.74, rz2,
+                edge.len, 0.08, 0.14,
+                trimColor.clone().multiplyScalar(0.8), rot);
+              detailRelief.box(rx2, base * 0.74 - 0.09, rz2,
+                edge.len, 0.035, 0.08,
+                trimColor.clone().multiplyScalar(1.05), rot);
+              // Sixth gloss phase: the shop glass's mid rail and
+              // kick plate — the horizontals a real storefront
+              // is actually built from, above the threshold the
+              // earlier phases already drew.
+              const [mx2, mz2] = at(edge.len / 2, 0.09);
+              detailRelief.box(mx2, base * 0.4, mz2,
+                edge.len, 0.06, 0.12,
+                trimColor.clone().multiplyScalar(0.76), rot);
+              detailRelief.box(mx2, 0.24, mz2,
+                edge.len, 0.3, 0.1,
+                trimColor.clone().multiplyScalar(0.5), rot);
+              // Seventh gloss phase (final): vertical door
+              // pulls on the glass divisions a walker actually
+              // pulls open, with standoff feet top and bottom —
+              // proud of the glass, clear of the threshold.
+              if (storefrontDoorPullWanted(shopId)) {
+                for (let i = 1; i < units; i++) {
+                  const [dx3, dz3] = at(i * edge.len / units, 0.16);
+                  detailRelief.box(dx3, 1.08, dz3,
+                    0.035, 0.62, 0.035,
+                    trimColor.clone().multiplyScalar(1.12), rot);
+                  for (const fy of [0.82, 1.34]) {
+                    const [fx2, fz2] = at(i * edge.len / units, 0.12);
+                    detailRelief.box(fx2, fy, fz2,
+                      0.03, 0.04, 0.09,
+                      trimColor.clone().multiplyScalar(0.9), rot);
+                  }
+                }
+              }
+            }
+            const bays = Math.max(1,
+              Math.round(edge.len / (identity.bayW ?? def.bayW)));
+            const relief = facadeReliefPlan({
+              street: edge.street, masonry: def.masonry, wall: def.wall,
+              edgeLen: edge.len, bays, floors, facadeH,
+            });
+            if (relief.pieces > 0 && spendRelief(relief.pieces)) {
+              const bayW = edge.len / bays;
+              const floorHWorld = facadeH / Math.max(1, floors);
+              const pierColor = trimColor.clone().multiplyScalar(0.94);
+              for (let i = 1; i <= relief.piers; i++) {
+                const [px, pz] = at(i * bayW, 0.09);
+                const pierH = Math.max(0.5, facadeH - 0.8);
+                detailRelief.box(px, base + pierH / 2, pz,
+                  0.19, pierH, 0.24, pierColor, rot);
+              }
+              const heights = windowReliefHeights(def.winH);
+              for (let f = 0; f < relief.dressedFloors; f++) {
+                for (let i = 0; i < bays; i++) {
+                  if (def.windows === "sparse" &&
+                      seeded(b.id + ei * 131 + f * 17 + i * 7) > 0.45) {
+                    continue;
+                  }
+                  const [sx, sz] = at((i + 0.5) * bayW, 0.12);
+                  detailRelief.box(sx,
+                    base + (f + heights.sill) * floorHWorld, sz,
+                    bayW * Math.max(0.52, def.winW + 0.2),
+                    0.1, 0.3, pierColor, rot);
+                  const [lx, lz] = at((i + 0.5) * bayW, 0.1);
+                  detailRelief.box(lx,
+                    base + (f + heights.lintel) * floorHWorld, lz,
+                    bayW * Math.max(0.56, def.winW + 0.24),
+                    0.16, 0.24,
+                    pierColor.clone().multiplyScalar(0.82), rot);
+                  // Window side jambs on the readable floors:
+                  // the frame stands around the glass, not just
+                  // over and under it.
+                  if (f < relief.jambFloors) {
+                    const jambH = Math.max(0.3,
+                      (heights.lintel - heights.sill) * floorHWorld);
+                    const jambY = base +
+                      (f + (heights.sill + heights.lintel) / 2) * floorHWorld;
+                    for (const side of [-1, 1]) {
+                      const [jx, jz] = at(
+                        (i + 0.5) * bayW +
+                          side * bayW * (def.winW / 2 + 0.035), 0.07);
+                      detailRelief.box(jx, jambY, jz,
+                        0.09, jambH, 0.2,
+                        pierColor.clone().multiplyScalar(0.9), rot);
+                    }
+                  }
+                }
+              }
+              for (let f = 1; f <= relief.floorBands; f++) {
+                const [bx, bz] = at(edge.len / 2, 0.1);
+                detailRelief.box(bx, base + f * floorHWorld, bz,
+                  edge.len, 0.17, 0.26, pierColor, rot);
+                // Spandrel shadow strip under the ledge.
+                const [gx2, gz2] = at(edge.len / 2, 0.05);
+                detailRelief.box(gx2, base + f * floorHWorld - 0.17, gz2,
+                  edge.len, 0.12, 0.14,
+                  pierColor.clone().multiplyScalar(0.62), rot);
+              }
+              for (let i = 0; i < relief.dentils; i++) {
+                const [dx2, dz2] = at(
+                  (i + 0.5) * edge.len / relief.dentils, 0.2);
+                detailRelief.box(dx2, wallH - 1.14, dz2,
+                  0.27, 0.23, 0.32, corniceColor, rot);
+              }
+              // Fourth gloss phase extras, on their own spend so
+              // a tile at its relief cap loses these and keeps
+              // everything the earlier phases were judged on:
+              // keystones over the readable lintels, window AC
+              // units in a sparse seeded few of the punched
+              // openings, and the water-table plinth where the
+              // ground floor is wall rather than shop glass.
+              if (spendRelief(relief.jambFloors * bays * 2 + 2)) {
+                for (let f = 0; f < relief.jambFloors; f++) {
+                  for (let i = 0; i < bays; i++) {
+                    if (def.windows === "sparse" &&
+                        seeded(b.id + ei * 131 + f * 17 + i * 7) > 0.45) {
+                      continue;
+                    }
+                    const [kx, kz] = at((i + 0.5) * bayW, 0.12);
+                    detailRelief.box(kx,
+                      base + (f + heights.lintel) * floorHWorld + 0.16,
+                      kz, 0.17, 0.32, 0.28,
+                      pierColor.clone().multiplyScalar(1.06), rot);
+                    if (windowAcUnit(
+                      b.id * 3 + ei * 197 + f * 31 + i * 11, f)) {
+                      const [ax2, az2] = at((i + 0.5) * bayW, 0.24);
+                      const acY = base +
+                        (f + heights.sill) * floorHWorld + 0.24;
+                      detailRelief.box(ax2, acY, az2,
+                        Math.min(0.72, bayW * 0.44), 0.44, 0.36,
+                        C(0xb9bcc0), rot);
+                      for (let s = -1; s <= 1; s++) {
+                        const [gx3, gz3] = at((i + 0.5) * bayW, 0.43);
+                        detailRelief.box(gx3, acY + s * 0.12, gz3,
+                          Math.min(0.62, bayW * 0.38), 0.045, 0.02,
+                          C(0x4a4e55), rot);
+                      }
+                    }
+                  }
+                }
+                if (plinthWanted({
+                  street: edge.street, masonry: def.masonry,
+                  shopId, edgeLen: edge.len,
+                })) {
+                  const [px2, pz2] = at(edge.len / 2, 0.09);
+                  detailRelief.box(px2, 0.3, pz2,
+                    edge.len, 0.6, 0.2,
+                    pierColor.clone().multiplyScalar(0.72), rot);
+                  const [cx3, cz3] = at(edge.len / 2, 0.13);
+                  detailRelief.box(cx3, 0.64, cz3,
+                    edge.len, 0.09, 0.28,
+                    pierColor.clone().multiplyScalar(0.86), rot);
+                }
+              }
+              // Fifth gloss phase blinds, on their own spend after
+              // the fourth phase's extras: a sparse seeded few of
+              // the readable windows wear venetian slats recessed
+              // in the frame — homes behind the glass, not stripes
+              // on it. Warm pale, never across the AC unit's sill.
+              if (spendRelief(relief.jambFloors * bays)) {
+                for (let f = 0; f < relief.jambFloors; f++) {
+                  for (let i = 0; i < bays; i++) {
+                    if (!windowBlindWanted(
+                      b.id * 5 + ei * 211 + f * 37 + i * 13, f)) continue;
+                    if (def.windows === "sparse" &&
+                        seeded(b.id + ei * 131 + f * 17 + i * 7) > 0.45) {
+                      continue;
+                    }
+                    const blindW = bayW * Math.max(0.42, def.winW - 0.04);
+                    const headY = base +
+                      (f + heights.lintel) * floorHWorld - 0.14;
+                    const [hx, hz] = at((i + 0.5) * bayW, 0.045);
+                    detailRelief.box(hx, headY, hz,
+                      blindW, 0.05, 0.035, C(0xd8d2c2), rot);
+                    for (let slat = 1; slat <= 3; slat++) {
+                      detailRelief.box(hx, headY - slat * 0.11, hz,
+                        blindW, 0.028, 0.025,
+                        C(slat % 2 ? 0xcac2ae : 0xe2dccb), rot);
+                    }
+                  }
+                }
+              }
+              // Sixth gloss phase mullions, on their own spend
+              // after the blinds: about half the readable
+              // windows are divided by a recessed cross, dark
+              // against the glass, inside the jamb frame the
+              // third phase built — divided lights, not a grid
+              // laid over the painting.
+              if (spendRelief(relief.jambFloors * bays)) {
+                for (let f = 0; f < relief.jambFloors; f++) {
+                  for (let i = 0; i < bays; i++) {
+                    if (!windowMullionWanted(
+                      b.id * 7 + ei * 223 + f * 41 + i * 17, f)) continue;
+                    if (def.windows === "sparse" &&
+                        seeded(b.id + ei * 131 + f * 17 + i * 7) > 0.45) {
+                      continue;
+                    }
+                    const winW = bayW * Math.max(0.42, def.winW - 0.04);
+                    const winH = Math.max(0.3,
+                      (heights.lintel - heights.sill) * floorHWorld);
+                    const winY = base +
+                      (f + (heights.sill + heights.lintel) / 2) *
+                        floorHWorld;
+                    const [vx2, vz2] = at((i + 0.5) * bayW, 0.035);
+                    detailRelief.box(vx2, winY, vz2,
+                      0.045, winH, 0.03, C(0x2e3138), rot);
+                    detailRelief.box(vx2, winY + winH * 0.18, vz2,
+                      winW, 0.045, 0.03, C(0x2e3138), rot);
+                  }
+                }
+              }
+              // Seventh gloss phase (final) curtains, on their
+              // own spend after the mullions: a sparse seeded
+              // few of the readable windows wear side drapes
+              // and a rod recessed inside the jamb frame —
+              // homes behind the glass, sparser than blinds so
+              // the facade never reads as pattern.
+              if (spendRelief(relief.jambFloors * bays)) {
+                for (let f = 0; f < relief.jambFloors; f++) {
+                  for (let i = 0; i < bays; i++) {
+                    if (!windowCurtainWanted(
+                      b.id * 11 + ei * 239 + f * 43 + i * 19, f)) continue;
+                    if (def.windows === "sparse" &&
+                        seeded(b.id + ei * 131 + f * 17 + i * 7) > 0.45) {
+                      continue;
+                    }
+                    const winW = bayW * Math.max(0.42, def.winW - 0.04);
+                    const winH = Math.max(0.3,
+                      (heights.lintel - heights.sill) * floorHWorld);
+                    const winY = base +
+                      (f + (heights.sill + heights.lintel) / 2) *
+                        floorHWorld;
+                    const drape = C(detailRoll(
+                      b.id + ei * 7 + f * 3 + i) < 0.5
+                      ? 0x8a7a68 : 0x6e7a86);
+                    for (const side of [-1, 1]) {
+                      const [cx4, cz4] = at(
+                        (i + 0.5) * bayW + side * winW * 0.38, 0.04);
+                      detailRelief.box(cx4, winY, cz4,
+                        winW * 0.2, winH * 0.94, 0.03, drape, rot);
+                      detailRelief.box(cx4, winY, cz4,
+                        winW * 0.07, winH * 0.94, 0.045,
+                        drape.clone().multiplyScalar(0.78), rot);
+                    }
+                    const [rx3, rz3] = at((i + 0.5) * bayW, 0.05);
+                    detailRelief.box(rx3, winY + winH * 0.5, rz3,
+                      winW * 1.04, 0.03, 0.03, C(0x4a4e55), rot);
+                  }
+                }
+              }
+            }
+          }
         });
 
         // Inside corners collect shade: a soft vertical decal along
@@ -8892,6 +9753,37 @@ export function createGame(
                 const x = edge.mx + edge.dx * d + edge.nx * 2.25;
                 const z = edge.mz + edge.dz * d + edge.nz * 2.25;
                 solid.rod([x, 0, z], [x, 0.92, z], 0.025, C(0x23252a));
+              }
+              // Detail layer: the brownstone door surround —
+              // pilasters, a pediment ledge, lanterns either
+              // side of the door, finials on the fence and
+              // cheek caps on the stoop rails.
+              if (detailRelief && detailGlow && spendRelief(24)) {
+                const stoneLight = C(0x8a6a54);
+                for (const side of [-1.05, 1.05]) {
+                  const [px, pz] = at(side, 0.16);
+                  detailRelief.box(px, 2.6, pz, 0.24, 2.7, 0.3,
+                    stoneLight, rot);
+                  detailRelief.box(px, 4.02, pz, 0.34, 0.16, 0.38,
+                    stoneLight, rot);
+                  const [lx, lz] = at(side * 1.45, 0.34);
+                  detailRelief.box(lx, 3.28, lz, 0.16, 0.3, 0.16,
+                    C(0x1e2024), rot);
+                  detailGlow.box(lx, 3.28, lz, 0.1, 0.2, 0.1,
+                    C(0xffd9a0), rot);
+                }
+                const [gx, gz] = at(0, 0.2);
+                detailRelief.box(gx, 4.18, gz, 2.7, 0.2, 0.44,
+                  stoneLight, rot);
+                detailRelief.box(gx, 4.36, gz, 2.2, 0.16, 0.36,
+                  stoneLight.clone().multiplyScalar(0.88), rot);
+                for (let d = -edge.len / 2 + 0.5; d < edge.len / 2; d += 1.15) {
+                  if (Math.abs(d - (cx - edge.mx) * edge.dx -
+                      (cz - edge.mz) * edge.dz) < 1.5) continue;
+                  const x = edge.mx + edge.dx * d + edge.nx * 2.25;
+                  const z = edge.mz + edge.dz * d + edge.nz * 2.25;
+                  detailRelief.sphere(x, 0.98, z, 0.045, C(0x1e2024));
+                }
               }
             } else if (shopId === "house-base") {
               const [px, pz] = at(0, 1.15);
@@ -11226,6 +12118,45 @@ export function createGame(
             [c2[0], y, c2[1]], [a[0], y, a[1]], 0, 0, 1, 1, C(0x26282e),
           );
         }
+        // Detail layer iron: real rails, balusters, brackets
+        // and stair stringers over the painted switchbacks, so
+        // the escape casts and catches light as iron, not as a
+        // decal. Same geometry the climb already walks.
+        if (detailRelief && spendRelief(levels * 22 + 8)) {
+          const iron = C(0x22242a);
+          const pt = (along: number, outD: number, y: number): V3 => [
+            cx + edge.dx * along + edge.nx * outD, y,
+            cz + edge.dz * along + edge.nz * outD,
+          ];
+          for (let l = 0; l < levels; l++) {
+            const deckY = y0 + l * 3.1 + 0.12;
+            for (const railY of [deckY + 0.55, deckY + 1.02]) {
+              detailRelief.rod(pt(-width / 2, 0.98, railY),
+                pt(width / 2, 0.98, railY), 0.028, iron);
+              for (const side of [-width / 2, width / 2]) {
+                detailRelief.rod(pt(side, 0.12, railY),
+                  pt(side, 0.98, railY), 0.024, iron);
+              }
+            }
+            for (let k = 0; k <= 8; k++) {
+              const along = -width / 2 + width * k / 8;
+              detailRelief.rod(pt(along, 0.98, deckY),
+                pt(along, 0.98, deckY + 1.02), 0.016, iron);
+            }
+            for (const side of [-width / 2 + 0.4, 0, width / 2 - 0.4]) {
+              detailRelief.rod(pt(side, 0.08, deckY - 0.72),
+                pt(side, 0.94, deckY - 0.04), 0.026, iron);
+            }
+            // Stair stringer matching the painted switchback.
+            const flip = l % 2 === 1;
+            const footAlong = (flip ? 1 : -1) * width * 0.42;
+            const headAlong = (flip ? -1 : 1) * width * 0.28;
+            detailRelief.rod(pt(footAlong, 0.62, deckY + 0.06),
+              pt(headAlong, 0.62, deckY + 3.16), 0.03, iron);
+            detailRelief.rod(pt(footAlong, 0.62, deckY + 0.95),
+              pt(headAlong, 0.62, deckY + 4.0), 0.022, iron);
+          }
+        }
       }
       if (!fireEscapeBatch.empty) group.add(fireEscapeBatch.build(shared.fireEscape, false, false));
     }
@@ -11502,6 +12433,57 @@ export function createGame(
           solid.rod(corner(side, 0.02, 2.02), corner(side, 1.72, 2.36), 0.028, C(0x3d424b));
         }
         solid.box(cx + edge.nx * 0.03, 2.82, cz + edge.nz * 0.03, w, 0.09, 0.1, C(0x3d424b), Math.atan2(edge.nx, edge.nz));
+        // Detail layer: scalloped valance, support brackets, a
+        // blade sign on an iron arm and planters under the
+        // canvas — signage with depth, read along the block.
+        if (detailRelief && detailGlow && spendRelief(30)) {
+          const rot = Math.atan2(edge.nx, edge.nz);
+          const scallops = Math.max(4, Math.floor(w / 0.42));
+          for (let i = 0; i < scallops; i++) {
+            const along = -w / 2 + w * (i + 0.5) / scallops;
+            const x = cx + edge.dx * along + edge.nx * 1.76;
+            const z = cz + edge.dz * along + edge.nz * 1.76;
+            detailRelief.sphere(x, 2.08, z, 0.21,
+              color.clone().multiplyScalar(0.8), 0.55);
+          }
+          for (const side of [-1, 1]) {
+            const bx = cx + edge.dx * side * (w / 2 - 0.12);
+            const bz = cz + edge.dz * side * (w / 2 - 0.12);
+            detailRelief.rod([bx + edge.nx * 0.05, 1.72, bz + edge.nz * 0.05],
+              [bx + edge.nx * 1.68, 2.34, bz + edge.nz * 1.68],
+              0.024, C(0x2c2f36));
+            // Planter with a clipped shrub under each end. Solid
+            // while drawn (desktopDetail.ts street boxes): a
+            // planter you can walk through is the bundle bug
+            // wearing a shrub.
+            const px = cx + edge.dx * side * (w / 2 - 0.45) + edge.nx * 1.5;
+            const pz = cz + edge.dz * side * (w / 2 - 0.45) + edge.nz * 1.5;
+            detailRelief.box(px, 0.3, pz, 0.72, 0.6, 0.5, C(0x3a332c), rot);
+            detailRelief.box(px, 0.62, pz, 0.78, 0.06, 0.56, C(0x4a4238), rot);
+            for (const slat of [-0.22, 0, 0.22]) {
+              detailRelief.box(px + edge.dx * slat, 0.3, pz + edge.dz * slat,
+                0.05, 0.56, 0.54, C(0x2c2721), rot);
+            }
+            detailRelief.sphere(px, 0.82, pz, 0.34, C(0x2c4a2e), 0.8);
+            detailColliders.push(streetBoxCollider("planter", px, pz, 0));
+          }
+          // Blade sign: iron arm, bracket scroll, lit panel
+          // perpendicular to the front.
+          const armX = cx + edge.dx * (w / 2 + 0.15);
+          const armZ = cz + edge.dz * (w / 2 + 0.15);
+          detailRelief.rod([armX, 3.62, armZ],
+            [armX + edge.nx * 1.05, 3.62, armZ + edge.nz * 1.05],
+            0.026, C(0x22242a));
+          detailRelief.rod([armX, 3.05, armZ],
+            [armX + edge.nx * 0.92, 3.6, armZ + edge.nz * 0.92],
+            0.018, C(0x22242a));
+          const signX = armX + edge.nx * 0.78;
+          const signZ = armZ + edge.nz * 0.78;
+          detailRelief.box(signX, 3.08, signZ, 0.07, 0.92, 0.62,
+            C(0x22242a), rot);
+          detailGlow.box(signX, 3.08, signZ, 0.09, 0.78, 0.5,
+            color.clone().lerp(C(0xffe0ae), 0.55), rot);
+        }
       }
       if (!batch.empty) {
         group.add(batch.build(shared.awning, true, false));
@@ -11542,12 +12524,13 @@ export function createGame(
     };
     const addInstancedProps = (
       spots: PropSpot[],
-      parts: { geo: THREE.BufferGeometry; mat: THREE.Material; cast?: boolean }[],
+      parts: { geo: THREE.BufferGeometry; mat: THREE.Material; cast?: boolean; detail?: boolean }[],
     ) => {
       spots = spots.filter((q) => !modeledDressingClear(q.x, q.z, q.kind === "tree" ? 2.5 : 0.5));
       if (!spots.length) return;
-      const meshes = parts.map(({ geo, mat, cast }) => {
+      const meshes = parts.map(({ geo, mat, cast, detail }) => {
         const mesh = new THREE.InstancedMesh(geo, mat, spots.length);
+        if (detail) tagDesktopDetail(mesh);
         mesh.castShadow = cast ?? true;
         if (foliageDepth && mat === shared.foliage) {
           mesh.castShadow = true; mesh.customDepthMaterial = foliageDepth;
@@ -11856,6 +12839,10 @@ export function createGame(
         }
       }
       const rot = Math.atan2(dx, dz);
+      if (desktopGloss) {
+        detailTreePits.push({ x, z, dx, dz, width, length, ground,
+          seed: Math.round(x * 13 + z * 7) });
+      }
       // Soil 16 mm over the highest drawn surface under the footprint,
       // a low curb 24 mm over that: visible at every seam, never the
       // 28 cm planter feet used to sink into.
@@ -11890,7 +12877,430 @@ export function createGame(
         { geo: propGeos.tree.solid, mat: shared.canopyCore, cast: !desktopGloss },
         { geo: propGeos.tree.trunk, mat: shared.bark },
         { geo: propGeos.tree.cards, mat: shared.foliage, cast: false },
+        ...(propGeos.tree.cardsDetail
+          ? [{ geo: propGeos.tree.cardsDetail, mat: shared.foliage, cast: false, detail: true }]
+          : []),
       ]);
+    }
+
+    // Desktop detail layer: the street's own clutter, one merged
+    // mesh per tile — cast-iron manholes with raised grid bars in
+    // the travel lanes, drain grates at the curb, leaf litter and
+    // paper scraps along the sidewalk edge, crates and bundled
+    // cardboard by the curb, worn tire tracks across the zebra
+    // stripes. Seeded by the real way ids, capped by the plan
+    // (desktopDetail.ts), grounded on the surface actually drawn
+    // under each piece. Flat clutter (covers, grates, paper,
+    // scars) is walked over; the boxes standing on the sidewalk
+    // are solid while drawn (streetBoxCollider) — the owner
+    // clipped through the bundle in his screenshot, and a lean
+    // tile builds none of it.
+    if (desktopGloss) {
+      const plan = desktopDetailPlan({
+        desktopGloss, webgpuActive: false, benchOverride: null,
+      });
+      let roadMetres = 0;
+      for (const road of roadLines) {
+        if (road.name && !PED_CLASSES.has(road.cls) &&
+            !HIGHWAY_CLASSES.has(road.cls)) {
+          roadMetres += lineLength(road.line);
+        }
+      }
+      let budget = clutterBudget(roadMetres, plan.clutterCapPerTile);
+      if (budget > 0) {
+        const clutter = new GeoBatch();
+        const iron = C(0x3a3d42), ironDark = C(0x24262b);
+        // Rusty cast iron, the same palette the asphalt texture's
+        // painted cover wears (textures.ts): dark seat, rusted
+        // face, worn grid bars catching the light.
+        const coverSeat = C(0x3a2c24), coverFace = C(0x5d4232);
+        const coverBar = C(0x7d5a40), coverBarDark = C(0x2e211a);
+        /** Road-only proof for covers and grates: the piece's edge
+         * (center plus margin) must lie inside some at-grade
+         * carriageway band — never on a sidewalk, plaza or
+         * building the centerline arithmetic alone would allow
+         * at a curve or a cross street. */
+        const onAsphalt = (x: number, z: number, margin: number): boolean => {
+          const hit = nearestSegment(x, z, (q) =>
+            !PED_CLASSES.has(q.cls) && !HIGHWAY_CLASSES.has(q.cls) &&
+            q.cls !== "service" && q.ay < 2.5 && q.by < 2.5);
+          return !!hit && hit.dist + margin <= hit.seg.width / 2;
+        };
+        /** Flat detail pieces keep off the zebra paint: a cover,
+         * seam or trench intersecting the stripe plane flickers
+         * along the crossing line in either renderer. */
+        const offZebra = (x: number, z: number, pad: number): boolean =>
+          !crossingSpots.some((spot) =>
+            Math.abs(spot.cx - x) < 30 && Math.abs(spot.cz - z) < 30 &&
+            pointInPaintRect(x, z, crossingRect(spot), pad));
+        // Manholes and grates ride the named roads.
+        for (const road of roadLines) {
+          if (budget <= 0) break;
+          if (!road.name || PED_CLASSES.has(road.cls) ||
+              HIGHWAY_CLASSES.has(road.cls) || road.cls === "service") continue;
+          const seed = road.id ?? 7919;
+          const total = lineLength(road.line);
+          const spacing = manholeSpacing(seed);
+          for (let d = spacing * (0.3 + detailRoll(seed) * 0.5);
+               d < total && budget > 0; d += spacing) {
+            if (elevationAt(road.line, road.ys, d) > 2.5) continue;
+            const p = pointAt(road.line, d);
+            const laneOff = manholeLaneOffset(
+              road.width, detailRoll(seed + Math.floor(d)));
+            const x = p.x - p.dz * laneOff, z = p.z + p.dx * laneOff;
+            if (!inCore(x, z) || insideBuilding(x, z) ||
+                !onAsphalt(x, z, MANHOLE_RADIUS + 0.2) ||
+                !offZebra(x, z, MANHOLE_RADIUS + 0.1)) continue;
+            const y = Math.max(0.1, drawnGroundY(x, z) + 0.01);
+            const rot = Math.atan2(p.dx, p.dz);
+            // A 76 cm rusty cover, round at 28 segments, seated
+            // flush: dark rim, rusted face, and the raised
+            // basket-weave grid in both directions, each bar
+            // clipped to the chord it actually crosses.
+            clutter.cyl(x, y, z, MANHOLE_RADIUS, 0.018, coverSeat, 28);
+            clutter.cyl(x, y + 0.006, z, MANHOLE_RADIUS - 0.045, 0.014,
+              coverFace, 28);
+            for (let b = -2; b <= 2; b++) {
+              const off = b * 0.125;
+              const chord = 2 * Math.sqrt(Math.max(0.01,
+                (MANHOLE_RADIUS - 0.07) ** 2 - off ** 2)) * 0.94;
+              const tone = b % 2 === 0 ? coverBar : coverBarDark;
+              clutter.box(x + p.dx * off, y + 0.016, z + p.dz * off,
+                chord, 0.012, 0.05, tone, rot);
+              clutter.box(x - p.dz * off, y + 0.016, z + p.dx * off,
+                0.05, 0.012, chord, b % 2 === 0 ? coverBarDark : coverBar,
+                rot);
+            }
+            budget--;
+            // A drain grate at the curb near every other cover.
+            if (budget > 0 && detailRoll(seed + Math.floor(d) * 3) < 0.55) {
+              const side = detailRoll(seed + Math.floor(d) * 7) < 0.5 ? 1 : -1;
+              const gx = p.x - p.dz * side * (road.width / 2 - 0.35);
+              const gz = p.z + p.dx * side * (road.width / 2 - 0.35);
+              if (inCore(gx, gz) && !insideBuilding(gx, gz) &&
+                  onAsphalt(gx, gz, 0.35) && offZebra(gx, gz, 0.45)) {
+                const gy = Math.max(0.06, drawnGroundY(gx, gz) + 0.01);
+                clutter.box(gx, gy, gz, 0.55, 0.03, 0.9, ironDark, rot);
+                for (let s = -3; s <= 3; s++) {
+                  clutter.box(gx + p.dx * s * 0.11, gy + 0.018,
+                    gz + p.dz * s * 0.11, 0.44, 0.016, 0.05, iron, rot);
+                }
+                budget--;
+              }
+            }
+          }
+        }
+        // Paper, curb bundles and street scars along the
+        // sidewalks. Leaf piles are gone (owner, 2026-12-22:
+        // they read as poop piles at street scale); the budget
+        // they spent goes to the clutter that reads as city.
+        for (const s of sidewalkSpots(11, 1.9, 41, 0.85)) {
+          if (budget <= 0) break;
+          const roll = detailRoll(s.seed);
+          const y = Math.max(0.03, drawnGroundY(s.x, s.z) + 0.015);
+          // A solid bundle never seals a doorway: spots in a
+          // front's approach get paper instead of boxes.
+          const nearDoor = [...frontAnchors.values()].some((a) =>
+            Math.hypot(a.x - s.x, a.z - s.z) < 1.9);
+          if (roll < 0.45 || (roll < 0.78 && nearDoor)) {
+            // Paper scraps, a flattened cup and a bottle, city
+            // confetti with edges the light can catch.
+            clutter.box(s.x, y + 0.012, s.z, 0.32, 0.012, 0.24,
+              C(0xd8d2c2), roll * Math.PI);
+            clutter.box(s.x + 0.3, y + 0.01, s.z + 0.18, 0.2, 0.01, 0.16,
+              C(0xc9c2ae), roll * Math.PI * 1.7);
+            clutter.box(s.x - 0.22, y + 0.014, s.z - 0.2, 0.26, 0.014, 0.19,
+              C(0xb9c4cc), roll * Math.PI * 0.6);
+            clutter.cyl(s.x - 0.28, y + 0.035, s.z + 0.1, 0.035, 0.09,
+              C(0xe8e2d4), 8, 0.028);
+            clutter.cyl(s.x + 0.42, y + 0.03, s.z - 0.12, 0.032, 0.06,
+              C(0x3d6b4f), 9);
+          } else if (roll < 0.78) {
+            // Bundled cardboard and a crate waiting on collection,
+            // solid while drawn. The crate stands beside the
+            // bundle along the street, not further across the
+            // sidewalk toward the building line, and only where
+            // it clears the buildings, the lane and the doors.
+            // s.dx/s.dz is the outward normal; along-street is
+            // its perpendicular.
+            const rot = Math.atan2(s.dx, s.dz);
+            const alongX = -s.dz, alongZ = s.dx;
+            const stacked = detailRoll(s.seed + 9) < 0.45;
+            clutter.box(s.x, y + 0.22, s.z, 0.72, 0.44, 0.52,
+              C(0xa8845c), rot);
+            clutter.box(s.x, y + 0.46, s.z, 0.74, 0.05, 0.54,
+              C(0x8a6a44), rot);
+            // Flap seam, tape cross and a shipping label: a
+            // parcel, not a brown block.
+            clutter.box(s.x, y + 0.49, s.z, 0.74, 0.012, 0.07,
+              C(0xc9b18a), rot);
+            clutter.box(s.x, y + 0.49, s.z, 0.07, 0.012, 0.54,
+              C(0xc9b18a), rot);
+            clutter.box(s.x + s.dx * 0.265, y + 0.28, s.z + s.dz * 0.265,
+              0.24, 0.15, 0.012, C(0xe8e2d4), rot);
+            clutter.box(s.x + s.dx * 0.272, y + 0.3, s.z + s.dz * 0.272,
+              0.16, 0.025, 0.012, C(0x5c4a34), rot);
+            for (const strap of [-0.2, 0.2]) {
+              clutter.box(s.x + alongX * strap, y + 0.24,
+                s.z + alongZ * strap, 0.05, 0.47, 0.55, C(0x5c4a34), rot);
+            }
+            if (stacked) {
+              const tx = s.x + alongX * 0.06, tz = s.z + alongZ * 0.06;
+              clutter.box(tx, y + 0.64, tz, 0.46, 0.3, 0.38,
+                C(0xb89468), rot + 0.12);
+              clutter.box(tx, y + 0.8, tz, 0.48, 0.04, 0.4,
+                C(0x96754e), rot + 0.12);
+              clutter.box(tx, y + 0.825, tz, 0.48, 0.012, 0.06,
+                C(0xc9b18a), rot + 0.12);
+            }
+            detailColliders.push(
+              streetBoxCollider("bundle", s.x, s.z, y, stacked));
+            const crateX = s.x + alongX * 0.68, crateZ = s.z + alongZ * 0.68;
+            const crateNearDoor = [...frontAnchors.values()].some((a) =>
+              Math.hypot(a.x - crateX, a.z - crateZ) < 1.7);
+            if (!insideBuilding(crateX, crateZ) && laneClear(crateX, crateZ) &&
+                !crateNearDoor) {
+              const crateRot = rot + 0.2;
+              clutter.box(crateX, y + 0.19, crateZ,
+                0.44, 0.38, 0.44, C(0x2c463a), crateRot);
+              // Slatted bands and a rim: a crate, not a green cube.
+              for (const bandY of [0.07, 0.2, 0.33]) {
+                clutter.box(crateX, y + bandY, crateZ,
+                  0.465, 0.045, 0.465, C(0x24382e), crateRot);
+              }
+              clutter.box(crateX, y + 0.415, crateZ,
+                0.47, 0.05, 0.47, C(0x1e2e26), crateRot);
+              clutter.box(crateX + s.dx * 0.235, y + 0.2,
+                crateZ + s.dz * 0.235, 0.18, 0.11, 0.012,
+                C(0xd8d2c2), crateRot);
+              detailColliders.push(
+                streetBoxCollider("crate", crateX, crateZ, y));
+            }
+          } else {
+            // A bike-share-era curb ghost: a painted-over patch
+            // and a stub of old rail, the street remembering
+            // itself. Under a metre: at 1.5 m it read as a slab
+            // laid on the sidewalk, not a scar in it.
+            clutter.box(s.x, y + 0.006, s.z, 0.95, 0.01, 0.6,
+              C(0x2e3138), Math.atan2(s.dx, s.dz));
+            clutter.rod([s.x - 0.28, y + 0.016, s.z],
+              [s.x + 0.28, y + 0.016, s.z + 0.07], 0.02, iron);
+          }
+          budget--;
+        }
+        // Tire-polished wear across the zebra stripes: two dark
+        // tracks where every cab turns, over the paint, under
+        // nobody's feet in particular.
+        for (const spot of crossingSpots) {
+          if (budget <= 0) break;
+          if (!inCore(spot.cx, spot.cz)) continue;
+          if (detailRoll(spot.id) > 0.7) continue;
+          const nx = -spot.dz, nz = spot.dx;
+          for (const off of [-spot.width * 0.22, spot.width * 0.22]) {
+            const cx = spot.cx + nx * off, cz = spot.cz + nz * off;
+            // Bottom clear of the stripe plane, never coplanar
+            // with it: a box resting exactly on the paint is the
+            // same flicker wearing a darker coat.
+            clutter.box(cx, (spot.y ?? 0.14) + 0.014, cz,
+              0.55, 0.012, 3.4, C(0x26282e), Math.atan2(spot.dx, spot.dz));
+          }
+          budget--;
+        }
+        // Fourth gloss phase: the asphalt's own scars, spending
+        // only the budget the covers, boxes and crossings left —
+        // a dense tile loses these first, never the solid
+        // clutter. Tar seams where paving passes met, and the
+        // darker trench patches where the street was opened and
+        // put back, sealed edges catching a rim of light. Flat:
+        // walked and driven over, proven on the carriageway the
+        // same way the covers are.
+        for (const road of roadLines) {
+          if (budget <= 0) break;
+          if (!road.name || PED_CLASSES.has(road.cls) ||
+              HIGHWAY_CLASSES.has(road.cls) || road.cls === "service") continue;
+          const seed = road.id ?? 7919;
+          const total = lineLength(road.line);
+          const spacing = tarSeamSpacing(seed);
+          for (let d = spacing * (0.35 + detailRoll(seed + 3) * 0.5);
+               d < total && budget > 0; d += spacing) {
+            if (elevationAt(road.line, road.ys, d) > 2.5) continue;
+            const p = pointAt(road.line, d);
+            const rot = Math.atan2(p.dx, p.dz);
+            if (inCore(p.x, p.z) && !insideBuilding(p.x, p.z) &&
+                onAsphalt(p.x, p.z, road.width * 0.4) &&
+                offZebra(p.x, p.z, 0.3)) {
+              const y = Math.max(0.08, drawnGroundY(p.x, p.z) + 0.008);
+              // One seam across the carriageway, eased off the
+              // curbs, with a paler worn twin beside it.
+              clutter.box(p.x, y, p.z, road.width * 0.84, 0.012, 0.09,
+                C(0x1d1f24), rot);
+              clutter.box(p.x + p.dx * 0.16, y - 0.002, p.z + p.dz * 0.16,
+                road.width * 0.8, 0.01, 0.05, C(0x33363d), rot);
+              budget--;
+            }
+            // A trench patch in one lane near every third seam.
+            if (budget > 0 &&
+                detailRoll(seed + Math.floor(d) * 13) < 0.34) {
+              const size = trenchPatchSize(seed + Math.floor(d));
+              const laneOff = manholeLaneOffset(
+                road.width, detailRoll(seed + Math.floor(d) * 17));
+              const x = p.x - p.dz * laneOff, z = p.z + p.dx * laneOff;
+              if (inCore(x, z) && !insideBuilding(x, z) &&
+                  onAsphalt(x, z, size.width / 2 + 0.25) &&
+                  offZebra(x, z, size.length / 2)) {
+                const y = Math.max(0.08, drawnGroundY(x, z) + 0.007);
+                clutter.box(x, y, z, size.width, 0.012, size.length,
+                  C(0x23252b), rot);
+                // Sealed edges: the tar line around the patch.
+                for (const side of [-1, 1]) {
+                  clutter.box(
+                    x - p.dz * side * (size.width / 2), y + 0.004,
+                    z + p.dx * side * (size.width / 2),
+                    0.07, 0.014, size.length, C(0x17181d), rot);
+                  clutter.box(
+                    x + p.dx * side * (size.length / 2), y + 0.004,
+                    z + p.dz * side * (size.length / 2),
+                    size.width, 0.014, 0.07, C(0x17181d), rot);
+                }
+                budget--;
+              }
+            }
+          }
+        }
+        // Sixth gloss phase: utility locate paint, spending
+        // only what the covers, boxes, crossings and scars
+        // left — a coloured spray line with ticks across one
+        // lane, flat on the asphalt, proven on the carriageway
+        // and off the zebra paint like every other scar.
+        for (const road of roadLines) {
+          if (budget <= 0) break;
+          if (!road.name || PED_CLASSES.has(road.cls) ||
+              HIGHWAY_CLASSES.has(road.cls) || road.cls === "service") continue;
+          const seed = road.id ?? 7919;
+          const total = lineLength(road.line);
+          const spacing = tarSeamSpacing(seed + 101);
+          for (let d = spacing * (0.55 + detailRoll(seed + 7) * 0.4);
+               d < total && budget > 0; d += spacing) {
+            const paint = utilityPaintMark(seed + Math.floor(d) * 19);
+            if (paint === null) continue;
+            if (elevationAt(road.line, road.ys, d) > 2.5) continue;
+            const p = pointAt(road.line, d);
+            const laneOff = manholeLaneOffset(
+              road.width, detailRoll(seed + Math.floor(d) * 23));
+            const x = p.x - p.dz * laneOff, z = p.z + p.dx * laneOff;
+            if (!inCore(x, z) || insideBuilding(x, z) ||
+                !onAsphalt(x, z, 1.1) || !offZebra(x, z, 1.2)) continue;
+            const y = Math.max(0.08, drawnGroundY(x, z) + 0.009);
+            const rot = Math.atan2(p.dx, p.dz);
+            clutter.box(x, y, z, 0.09, 0.01, 2.1, C(paint), rot);
+            for (const tick of [-0.7, 0, 0.7]) {
+              clutter.box(x + p.dx * tick, y, z + p.dz * tick,
+                0.42, 0.01, 0.08, C(paint), rot);
+            }
+            budget--;
+          }
+        }
+        // Seventh gloss phase (final): sealed asphalt cracks,
+        // spending only what the covers, boxes, crossings, scars
+        // and utility paint left — a thin dark wandering tar line
+        // across one lane, flat, carriageway-proven and off the
+        // zebra paint like every other scar.
+        for (const road of roadLines) {
+          if (budget <= 0) break;
+          if (!road.name || PED_CLASSES.has(road.cls) ||
+              HIGHWAY_CLASSES.has(road.cls) || road.cls === "service") continue;
+          const seed = road.id ?? 7919;
+          const total = lineLength(road.line);
+          const spacing = tarSeamSpacing(seed + 211);
+          for (let d = spacing * (0.45 + detailRoll(seed + 13) * 0.4);
+               d < total && budget > 0; d += spacing) {
+            if (!asphaltCrackWanted(seed + Math.floor(d) * 29)) continue;
+            if (elevationAt(road.line, road.ys, d) > 2.5) continue;
+            const p = pointAt(road.line, d);
+            const laneOff = manholeLaneOffset(
+              road.width, detailRoll(seed + Math.floor(d) * 31));
+            const x = p.x - p.dz * laneOff, z = p.z + p.dx * laneOff;
+            if (!inCore(x, z) || insideBuilding(x, z) ||
+                !onAsphalt(x, z, 1.0) || !offZebra(x, z, 1.1)) continue;
+            const y = Math.max(0.08, drawnGroundY(x, z) + 0.008);
+            const rot = Math.atan2(p.dx, p.dz);
+            // Three short sealed segments, each kinked a little
+            // off the last: a crack that wandered, not a stripe.
+            let cx5 = x, cz5 = z;
+            for (let s = 0; s < 3; s++) {
+              const kink = (detailRoll(seed + Math.floor(d) + s * 7) - 0.5) * 0.5;
+              clutter.box(cx5, y, cz5, 0.07, 0.01, 0.85,
+                C(0x17181d), rot + kink);
+              cx5 += p.dx * 0.78 - p.dz * kink * 0.4;
+              cz5 += p.dz * 0.78 + p.dx * kink * 0.4;
+            }
+            budget--;
+          }
+        }
+        // Fifth gloss phase: iron grates in a seeded most of the
+        // street tree pits, spending only what the covers, boxes,
+        // crossings and scars left. Flat inside the drawn pit
+        // curb, below its top: walked over like a cover, and it
+        // stays in the pit if the tree itself is knocked down.
+        for (const pit of detailTreePits) {
+          if (budget <= 0) break;
+          if (!treePitGrateWanted(pit.seed)) {
+            // Seventh gloss phase (final): a pit without its
+            // grate wears a mulch ring and a root flare at the
+            // trunk instead of bare soil — flat inside the
+            // drawn curb, walked over, same leftover budget.
+            if (!treePitMulchWanted(pit.seed)) continue;
+            const mrot = Math.atan2(pit.dx, pit.dz);
+            const my = pit.ground + 0.02;
+            clutter.box(pit.x, my, pit.z,
+              pit.width - 0.12, 0.02, pit.length - 0.12,
+              C(0x3d2c1e), mrot);
+            clutter.cyl(pit.x, my + 0.012, pit.z, 0.34, 0.025,
+              C(0x4a3626), 14);
+            clutter.cyl(pit.x, my + 0.05, pit.z, 0.2, 0.09,
+              C(0x5a4632), 12, 0.13);
+            budget--;
+            continue;
+          }
+          const rot = Math.atan2(pit.dx, pit.dz);
+          const nx = pit.dz, nz = -pit.dx;
+          const y = pit.ground + 0.026;
+          // Sixth gloss phase: dark soil under the grate bars,
+          // so the pit reads as earth and iron instead of
+          // paving with a pattern on it. Same budget piece,
+          // flat inside the pit curb, walked over.
+          clutter.box(pit.x, y - 0.012, pit.z,
+            pit.width - 0.1, 0.014, pit.length - 0.1,
+            C(0x2e241a), rot);
+          for (const across of [-pit.width / 2 + 0.13, pit.width / 2 - 0.13]) {
+            clutter.box(pit.x + nx * across, y, pit.z + nz * across,
+              0.07, 0.018, pit.length - 0.16, ironDark, rot);
+          }
+          for (let bar = -2; bar <= 2; bar++) {
+            const along = bar * (pit.length / 5.4);
+            if (bar === 0) {
+              // Two half-bars leave the trunk its opening.
+              for (const side of [-1, 1]) {
+                clutter.box(
+                  pit.x + nx * side * (pit.width / 4 + 0.08), y,
+                  pit.z + nz * side * (pit.width / 4 + 0.08),
+                  pit.width / 2 - 0.2, 0.018, 0.07, iron, rot);
+              }
+              continue;
+            }
+            clutter.box(pit.x + pit.dx * along, y, pit.z + pit.dz * along,
+              pit.width - 0.18, 0.018, 0.07, iron, rot);
+          }
+          budget--;
+        }
+        if (!clutter.empty) {
+          // Casts: the bundle and crate throw a real shadow in
+          // the sun instead of floating on the paving.
+          const mesh = clutter.build(shared.solid, true, true);
+          tagStaticDesktopDetail(mesh);
+          group.add(mesh);
+        }
+      }
     }
 
     yield;
@@ -12023,13 +13433,14 @@ export function createGame(
           }
       }
       const plantInstances = (plants: Plant[], geo: THREE.BufferGeometry,
-        extra: { geo: THREE.BufferGeometry; mat: THREE.Material; cast?: boolean }[] = [],
+        extra: { geo: THREE.BufferGeometry; mat: THREE.Material; cast?: boolean; detail?: boolean }[] = [],
         coreMat: THREE.Material = shared.canopyCore) => {
         if (!plants.length) return;
         const mesh = new THREE.InstancedMesh(geo, coreMat, plants.length);
         mesh.castShadow = !desktopGloss; mesh.receiveShadow = true;
         const extras = extra.map((part) => {
           const m2 = new THREE.InstancedMesh(part.geo, part.mat, plants.length);
+          if (part.detail) tagDesktopDetail(m2);
           m2.castShadow = part.cast ?? true; m2.receiveShadow = true;
           const depth = part.mat === shared.pineFoliage ? pineDepth
             : part.mat === shared.foliage ? foliageDepth : null;
@@ -12055,15 +13466,27 @@ export function createGame(
       };
       plantInstances(broadleaf, propGeos.parkTree.solid, [
         { geo: propGeos.parkTree.trunk, mat: shared.bark },
-        { geo: propGeos.parkTree.cards, mat: shared.foliage, cast: false }]);
+        { geo: propGeos.parkTree.cards, mat: shared.foliage, cast: false },
+        ...(propGeos.parkTree.cardsDetail
+          ? [{ geo: propGeos.parkTree.cardsDetail, mat: shared.foliage, cast: false, detail: true }]
+          : [])]);
       plantInstances(evergreen, propGeos.parkPine.solid, [
         { geo: propGeos.parkPine.trunk, mat: shared.bark },
-        { geo: propGeos.parkPine.cards, mat: shared.pineFoliage, cast: false }], shared.solid);
+        { geo: propGeos.parkPine.cards, mat: shared.pineFoliage, cast: false },
+        ...(propGeos.parkPine.cardsDetail
+          ? [{ geo: propGeos.parkPine.cardsDetail, mat: shared.pineFoliage, cast: false, detail: true }]
+          : [])], shared.solid);
       plantInstances(shrubs, propGeos.parkShrub.solid, [
-        { geo: propGeos.parkShrub.cards, mat: shared.foliage, cast: false }]);
+        { geo: propGeos.parkShrub.cards, mat: shared.foliage, cast: false },
+        ...(propGeos.parkShrub.cardsDetail
+          ? [{ geo: propGeos.parkShrub.cardsDetail, mat: shared.foliage, cast: false, detail: true }]
+          : [])]);
       plantInstances(mallTrees, propGeos.tree.solid, [
         { geo: propGeos.tree.trunk, mat: shared.bark },
-        { geo: propGeos.tree.cards, mat: shared.foliage, cast: false }]);
+        { geo: propGeos.tree.cards, mat: shared.foliage, cast: false },
+        ...(propGeos.tree.cardsDetail
+          ? [{ geo: propGeos.tree.cardsDetail, mat: shared.foliage, cast: false, detail: true }]
+          : [])]);
       {
         // Grass standing up in the lawns: alpha tufts seeded around
         // the planting, capped hard on a phone. The ground canvas does
@@ -13154,6 +14577,16 @@ export function createGame(
       }
     }
 
+    if (detailRelief && !detailRelief.empty) {
+      const mesh = detailRelief.build(shared.solid, true, true);
+      tagStaticDesktopDetail(mesh);
+      group.add(mesh);
+    }
+    if (detailGlow && !detailGlow.empty) {
+      const mesh = detailGlow.build(shared.glow, false, false);
+      tagStaticDesktopDetail(mesh);
+      group.add(mesh);
+    }
     if (!solid.empty) group.add(solid.build(shared.solid, true, true));
     yield;
     if (!glowSolid.empty) group.add(glowSolid.build(shared.glow, false, false));
@@ -13202,6 +14635,7 @@ export function createGame(
       return grid;
     };
     const colliderGrid = makeGrid(colliders, 20, (c) => [c.x - c.r - 3, c.z - c.r - 3, c.x + c.r + 3, c.z + c.r + 3]);
+    const detailColliderGrid = makeGrid(detailColliders, 20, (c) => [c.x - c.r - 3, c.z - c.r - 3, c.x + c.r + 3, c.z + c.r + 3]);
     const knockableGrid = makeGrid(knockables, 20, (q) => [q.x - 4, q.z - 4, q.x + 4, q.z + 4]);
     const parkedGrid = makeGrid(parked, 20, (c) => [c.x, c.z, c.x, c.z]);
     const railingGrid = makeGrid(railings, 20, (r) => [Math.min(r.ax, r.bx) - 1, Math.min(r.az, r.bz) - 1, Math.max(r.ax, r.bx) + 1, Math.max(r.az, r.bz) + 1]);
@@ -13238,13 +14672,13 @@ export function createGame(
       minZ: Math.min(...drawn.map((q) => q.minZ)), maxZ: Math.max(...drawn.map((q) => q.maxZ)),
     } : null;
     return {
-      key, tx, tz, data, group, polys, segments, roadLines, colliders,
+      key, tx, tz, data, group, polys, segments, roadLines, colliders, detailColliders,
       knockables, parked, parkedCars, pedRoutes, pedSamples, trafficRoutes,
       places, facadeMeshes, shopMeshes, screenMats, photoMats, photoFronts, fronts: builtFronts, ownedMats,
       lampGlow, lampPools, spill, spillGlow, steam, landCells, dryPolys, subwayEntrances,
       trafficSignals, signalLamps, railings, plazas, benches: benchSeats,
       waterPolys, inlandPolys, shallowPolys, stairs: stairSurfaces, foliage, fireEscapes, courts: courtSpots,
-      polyGrid, segGrid, colliderGrid, knockableGrid, parkedGrid, railingGrid, signalGrid, buildingBounds,
+      polyGrid, segGrid, colliderGrid, detailColliderGrid, knockableGrid, parkedGrid, railingGrid, signalGrid, buildingBounds,
     };
   }
 
@@ -15106,7 +16540,7 @@ export function createGame(
     peds.push(ped);
   }
 
-  const pedParts = (() => {
+  const { meshes: pedParts, accessoryMeshes: pedAccessories } = (() => {
     // Articulated people, still one instanced mesh per part: pelvis and
     // coat, neck and a face, six haircuts, two-segment arms and legs with
     // hands and shoes, bags and scarves. A crowd of seventy-six on a phone
@@ -15224,6 +16658,105 @@ export function createGame(
         new THREE.MeshBasicMaterial({ map: blobShadowTexture(), transparent: true, opacity: 0.42, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 }),
       ),
     };
+    // Desktop detail layer accessories: three more instanced
+    // parts on the same single-path bodies — a knit beanie,
+    // headphones, and a layered collar with a chest strap.
+    // Allocated only on the gloss tier, tagged so the WebGPU
+    // opt-in shows them; assignment is per walker
+    // (desktopDetail.ts accessoriesFor), posed with the head and
+    // torso transforms the crowd already computes. No second
+    // rendering of a person, no tier assignment, no pop path.
+    const accessoryMeshes = desktopGloss ? (() => {
+      const hat = new GeoBatch();
+      hat.sphere(0, 0.085, -0.005, 0.128, C(0xffffff), 0.78);
+      hat.cyl(0, 0.038, -0.005, 0.132, 0.05, C(0xd8d8d8), 14);
+      hat.sphere(0, 0.186, -0.005, 0.038, C(0xf2f2f2), 0.85);
+      // Ribbed cuff stripes and a woven label: knit, not a cap
+      // of paint.
+      for (let k = 0; k < 8; k++) {
+        const a = (k / 8) * Math.PI * 2;
+        hat.box(Math.cos(a) * 0.131, 0.038, -0.005 + Math.sin(a) * 0.131,
+          0.018, 0.052, 0.018, C(0xbdbdbd), -a);
+      }
+      hat.box(0, 0.038, 0.132, 0.045, 0.028, 0.008, C(0x8a2f2f));
+      const phones = new GeoBatch();
+      const band = new THREE.TorusGeometry(0.128, 0.017, 7, 18, Math.PI);
+      band.translate(0, 0.015, 0);
+      phones.add(band, C(0x2a2d33));
+      phones.box(0, 0.148, 0, 0.09, 0.03, 0.055, C(0x3a3f47));
+      for (const sx of [-1, 1]) {
+        phones.box(sx * 0.122, -0.01, 0, 0.045, 0.11, 0.095, C(0xffffff));
+        phones.box(sx * 0.148, -0.01, 0, 0.014, 0.07, 0.06, C(0x8a8f98));
+        // Cushion ring and a yoke arm up to the band.
+        const cushion = new THREE.TorusGeometry(0.042, 0.013, 6, 14);
+        cushion.rotateY(Math.PI / 2);
+        cushion.translate(sx * 0.15, -0.01, 0);
+        phones.add(cushion, C(0x1c1e23));
+        phones.rod([sx * 0.125, 0.04, 0], [sx * 0.1, 0.13, 0], 0.011,
+          C(0x8a8f98));
+      }
+      const layer = new GeoBatch();
+      const collar = new THREE.TorusGeometry(0.135, 0.048, 8, 16);
+      collar.rotateX(Math.PI / 2);
+      collar.scale(1.15, 1, 0.92);
+      collar.translate(0, 0.27, 0.01);
+      layer.add(collar, C(0xffffff));
+      layer.rod([-0.15, 0.2, 0.165], [0.15, -0.2, 0.165], 0.034, C(0xe2e2e2));
+      layer.rod([0, 0.25, 0.185], [0, -0.32, 0.175], 0.013, C(0x555a61));
+      layer.box(0.1, -0.13, 0.19, 0.09, 0.07, 0.03, C(0x3a3f47));
+      // Pocket welts and hem band: a layered garment with
+      // construction, not a collar floating on a torso.
+      for (const sx of [-1, 1]) {
+        layer.box(sx * 0.11, -0.24, 0.175, 0.1, 0.025, 0.02, C(0xd8d8d8));
+      }
+      layer.box(0, -0.36, 0.16, 0.3, 0.035, 0.025, C(0xc9c9c9));
+      // Fifth gloss phase: quilted bands across chest and back
+      // and shoulder epaulettes — construction the crowd reads
+      // at walking distance, on the same single layer part.
+      for (const bandY of [0.08, -0.06, -0.2]) {
+        layer.box(0, bandY, 0.172, 0.31, 0.022, 0.018, C(0xbfbfbf));
+        layer.box(0, bandY, -0.172, 0.31, 0.022, 0.018, C(0xa8a8a8));
+      }
+      for (const sx of [-1, 1]) {
+        layer.box(sx * 0.17, 0.24, 0.01, 0.11, 0.03, 0.16, C(0xd0d0d0));
+      }
+      // Sixth gloss phase, same three parts: diamond stitching
+      // and drawstring tips on the layer, an ear band under
+      // the beanie cuff, and a headphone cable falling to the
+      // chest — construction at walking distance, no new part.
+      for (const sx of [-1, 1]) {
+        layer.rod([sx * 0.02, 0.14, 0.178], [sx * 0.14, -0.02, 0.178],
+          0.006, C(0x9a9a9a));
+        layer.rod([sx * 0.14, 0.14, 0.178], [sx * 0.02, -0.02, 0.178],
+          0.006, C(0x9a9a9a));
+        layer.rod([sx * 0.045, 0.22, 0.185], [sx * 0.055, 0.08, 0.19],
+          0.008, C(0xe2e2e2));
+        layer.sphere(sx * 0.055, 0.065, 0.19, 0.014, C(0x555a61), 1);
+      }
+      hat.cyl(0, 0.008, -0.005, 0.126, 0.028, C(0xc4c4c4), 14);
+      phones.rod([0.13, -0.05, 0.02], [0.16, -0.34, 0.1], 0.006,
+        C(0x1c1e23));
+      // Seventh gloss phase (final), same three parts: a chest
+      // pocket zip and a reflective hem strip on the layer, a
+      // folded-cuff seam ring on the beanie, and cushion
+      // segments under the headphone band.
+      layer.rod([-0.13, 0.16, 0.182], [-0.03, 0.16, 0.182],
+        0.007, C(0x555a61));
+      layer.box(0, -0.315, 0.168, 0.3, 0.02, 0.02, C(0xd8dde2));
+      layer.box(0, -0.315, -0.168, 0.3, 0.02, 0.02, C(0xb9bec6));
+      const cuffSeam = new THREE.TorusGeometry(0.13, 0.008, 5, 20);
+      cuffSeam.rotateX(Math.PI / 2);
+      cuffSeam.translate(0, 0.062, -0.005);
+      hat.add(cuffSeam, C(0xa8a8a8));
+      for (const bx of [-0.07, 0, 0.07]) {
+        phones.box(bx, 0.128, 0, 0.055, 0.028, 0.05, C(0x1c1e23));
+      }
+      return {
+        hat: tagDesktopDetail(inst(hat.geometry(), knitMat)),
+        headphones: tagDesktopDetail(inst(phones.geometry(), cloth(true))),
+        layer: tagDesktopDetail(inst(layer.geometry(), jacketMat)),
+      };
+    })() : null;
     // Colours come from the profile palette (people.ts).
     for (let i = 0; i < PED_COUNT; i++) {
       const ped = peds[i];
@@ -15264,6 +16797,12 @@ export function createGame(
       meshes.pack.setColorAt(i, bag);
       meshes.tote.setColorAt(i, bag);
       meshes.scarf.setColorAt(i, C(pal.accent));
+      if (accessoryMeshes) {
+        accessoryMeshes.hat.setColorAt(i, C(pal.accent));
+        accessoryMeshes.headphones.setColorAt(i, C(pal.bag));
+        accessoryMeshes.layer.setColorAt(i,
+          coat.clone().multiplyScalar(0.72));
+      }
     }
     for (const mesh of Object.values(meshes)) {
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -15271,13 +16810,26 @@ export function createGame(
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       scene.add(mesh);
     }
+    if (accessoryMeshes) {
+      for (const mesh of Object.values(accessoryMeshes)) {
+        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        mesh.frustumCulled = false;
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+        scene.add(mesh);
+      }
+    }
     meshes.blob.renderOrder = 2;
-    return meshes;
+    return { meshes, accessoryMeshes };
   })();
 
   // The mesh list once, not Object.values per downed pedestrian per
-  // frame.
-  const pedPartMeshes = Object.values(pedParts);
+  // frame. Accessories ride the same list, so hiding, density
+  // counts and matrix commits treat them as what they are: parts
+  // of the same body.
+  const pedPartMeshes = [
+    ...Object.values(pedParts),
+    ...(pedAccessories ? Object.values(pedAccessories) : []),
+  ];
 
   // --- the street crowd: one body, one rendering path ------------------------
   // Phase D layered three renderings over this crowd — instanced far
@@ -15656,6 +17208,35 @@ export function createGame(
             ped.escZ += (dz / d) * (0.72 - d) * 0.55;
           }
         }
+        // Street boxes are stepped around, not through: the
+        // detail layer's bundles/crates/planters while drawn,
+        // and the produce crates that are always drawn. Radial
+        // separation through the escape offset, so a route
+        // across a box slides around it and keeps walking.
+        if (ped.y < 4) {
+          for (const tile of tilesNear(ped.x + ped.escX, ped.z + ped.escZ, 18)) {
+            for (const c of detailCollidersNear(tile, ped.x + ped.escX, ped.z + ped.escZ)) {
+              if (Math.abs(c.y - ped.y) > 3) continue;
+              const out = resolveStreetBox(ped.x + ped.escX,
+                ped.z + ped.escZ, 0.34, c,
+                Math.cos(ped.facing), -Math.sin(ped.facing));
+              if (out.pushed) {
+                ped.escX = out.x - ped.x;
+                ped.escZ = out.z - ped.z;
+              }
+            }
+          }
+          for (const q of neighborhoodSolids) {
+            if (Math.abs(ped.x + ped.escX - q.x) > 3 ||
+                Math.abs(ped.z + ped.escZ - q.z) > 3) continue;
+            const out = resolveStreetRect(ped.x + ped.escX,
+              ped.z + ped.escZ, 0.34, q);
+            if (out.pushed) {
+              ped.escX = out.x - ped.x;
+              ped.escZ = out.z - ped.z;
+            }
+          }
+        }
         // A dodge should not put them through a wall either
         if (ped.y < 4 && buildingAt(ped.x + ped.escX, ped.z + ped.escZ)) {
           ped.escX *= 0.45;
@@ -15802,6 +17383,27 @@ export function createGame(
       setPart(pedParts.capHair, i, headX, headY, headZ, headYaw, lean * 0.25,
         ped.hairStyle === 5 ? sc : 0.0001);
       setPart(pedParts.scarf, i, headX - fx * 0.02 * sc, gy + (1.52 + bob) * sc, headZ - fz * 0.02 * sc, yaw, lean * 0.4, ped.scarf ? sc : 0.0001, 0, buildW);
+      // Desktop detail accessories ride the head/torso transforms
+      // above, scaled by apparent size so they shrink away
+      // instead of popping at a ring (desktopDetail.ts). The
+      // seed is the walker's own profile rolls, so the same
+      // person wears the same pieces every time they recycle.
+      if (pedAccessories) {
+        const worn = accessoriesFor(
+          ped.profile.rolls.accent * 1000 + ped.profile.rolls.bagColor * 37,
+          ped.hairStyle);
+        const accScale = sc * accessoryScale(
+          Math.hypot(x - camera.position.x, z - camera.position.z));
+        setPart(pedAccessories.hat, i, headX, headY, headZ,
+          headYaw, lean * 0.25, worn.includes("hat") ? accScale : 0.0001);
+        setPart(pedAccessories.headphones, i, headX, headY, headZ,
+          headYaw, lean * 0.25,
+          worn.includes("headphones") ? accScale : 0.0001);
+        setPart(pedAccessories.layer, i, x, gy + (1.2 + bob) * sc, z,
+          yaw + twist, lean + wobble * 0.4,
+          worn.includes("layer") ? accScale : 0.0001,
+          wobble + sway * 0.7, buildW);
+      }
       // Two-segment legs: the knee bends as the leg swings through, the
       // shoe stays flatter than the shin, and the stride is tied to speed
       // so feet plant instead of skating.
@@ -21673,6 +23275,61 @@ export function createGame(
       const poolMesh = pools.build(shared.interiorPool, false, false);
       poolMesh.renderOrder = 1;
       g.add(poolMesh);
+      // Sixth gloss phase indoors: a dark frame around each
+      // lit panel and a slatted vent between fixtures, one
+      // merged tagged mesh — the ceiling reads as built
+      // fixtures instead of glowing slabs, and toggling the
+      // opt-in inside the room shows/hides it with the layer.
+      // Lean rooms never build it (interiorDetailWanted).
+      if (interiorDetailWanted({
+        desktopGloss, roomHeight: h, roomWidth: w,
+      })) {
+        const trimBatch = new GeoBatch();
+        const frameColor = C(0x2c3138);
+        for (const x of ceilingPanelXs(w)) {
+          trimBatch.box(x, h - 0.16, -0.39, 2.52, 0.06, 0.06, frameColor);
+          trimBatch.box(x, h - 0.16, 0.39, 2.52, 0.06, 0.06, frameColor);
+          trimBatch.box(x - 1.23, h - 0.16, 0, 0.06, 0.06, 0.84, frameColor);
+          trimBatch.box(x + 1.23, h - 0.16, 0, 0.06, 0.06, 0.84, frameColor);
+          // Vent slats beside the fixture, offset toward the
+          // back wall so they never cross the panel itself.
+          for (let s = 0; s < 4; s++) {
+            trimBatch.box(x, h - 0.17, -1.15 + s * 0.11,
+              1.5, 0.04, 0.055, C(0x3a3f47));
+          }
+        }
+        // Seventh gloss phase (final), same tagged trim mesh:
+        // ceiling grid tees running the room's width either
+        // side of the fixture row, a chair rail and skirting
+        // cap on the back and side walls, and shallow wall
+        // reveals so a long wall reads as built panels, not
+        // one slab. Overhead or flush to walls that already
+        // collide — no new collider, lean rooms build none.
+        for (const tz of [-1.5, 1.5]) {
+          trimBatch.box(0, h - 0.15, tz, w - 0.4, 0.05, 0.06,
+            frameColor);
+        }
+        const railColor = C(wall).multiplyScalar(0.68);
+        trimBatch.box(0, 0.92, -d / 2 + 0.22, w - 0.3, 0.07, 0.07,
+          railColor);
+        trimBatch.box(-w / 2 + 0.22, 0.92, 0, 0.07, 0.07, d - 0.3,
+          railColor);
+        trimBatch.box(w / 2 - 0.22, 0.92, 0, 0.07, 0.07, d - 0.3,
+          railColor);
+        trimBatch.box(0, 0.34, -d / 2 + 0.22, w - 0.3, 0.05, 0.07,
+          railColor.clone().multiplyScalar(0.82));
+        const reveal = interiorRevealSpacing(w);
+        if (reveal > 0) {
+          for (let x = -w / 2 + reveal; x < w / 2 - 0.6; x += reveal) {
+            trimBatch.box(x, h / 2, -d / 2 + 0.2, 0.06,
+              Math.max(0.5, h - 0.5), 0.05,
+              railColor.clone().multiplyScalar(0.9));
+          }
+        }
+        const trimMesh = trimBatch.build(shared.solid, false, false);
+        tagStaticDesktopDetail(trimMesh);
+        g.add(trimMesh);
+      }
       const skirting = C(wall).multiplyScalar(0.52).getHex();
       tBox(g, 0, 0.22, -d / 2 + 0.21, w - 0.3, 0.2, 0.06, skirting);
       tBox(g, -w / 2 + 0.21, 0.22, 0, 0.06, 0.2, d - 0.3, skirting);
@@ -25323,6 +26980,7 @@ export function createGame(
     if (key === neighborhoodKey && Math.hypot(pos.x - neighborhoodCenter.x, pos.z - neighborhoodCenter.z) < 90) return;
     neighborhoodKey = key; neighborhoodCenter = { x: pos.x, z: pos.z };
     if (neighborhoodGroup) { disposeGroup(neighborhoodGroup); neighborhoodGroup = null; }
+    neighborhoodSolids = [];
     if (!area) return;
     neighborhoodGroup = new THREE.Group(); scene.add(neighborhoodGroup);
     const g = neighborhoodGroup;
@@ -25395,12 +27053,15 @@ export function createGame(
         }
         tRod(g, [signX - q.nx * 0.82, 5.95, signZ - q.nz * 0.82],
           [signX + q.nx * 0.18, 5.45, signZ + q.nz * 0.18], 0.026, 0x22262e);
-        // Produce and goods crates where the trade spills onto the sidewalk.
+        // Produce and goods crates where the trade spills onto the
+        // sidewalk — solid as drawn (produceCrateSolid), so the
+        // pair is walked around or jumped, never clipped through.
         if (["supermarket","convenience","greengrocer","restaurant","bakery"].includes(kind) && signs % 2 === 0) {
           const cx = q.x + q.nx * 1.5 - q.nz * 2.6, cz = q.z + q.nz * 1.5 + q.nx * 2.6;
           if (!buildingAt(cx, cz) && laneClearRuntime(cx, cz, 0.2)) {
             const crate = new THREE.Group(); crate.position.set(cx, surfaceAt(cx, cz, 0)?.y ?? 0, cz);
             crate.rotation.y = Math.atan2(q.nx, q.nz); g.add(crate);
+            neighborhoodSolids.push(produceCrateSolid(cx, cz, crate.rotation.y));
             for (const a of [-0.55, 0.55]) {
               tBox(crate, a, 0.32, 0, 1.0, 0.55, 0.72, 0x6a4a2c);
               for (let i = 0; i < 10; i++) {
@@ -25711,6 +27372,11 @@ export function createGame(
         pedParts.shinR.setColorAt(i, ped.shorts ? skin : pant);
         pedParts.scarf.setColorAt(i, C(pal.accent));
         pedParts.cap.setColorAt(i, C(pal.accent));
+        if (pedAccessories) {
+          pedAccessories.hat.setColorAt(i, C(pal.accent));
+          pedAccessories.headphones.setColorAt(i, C(pal.bag));
+          pedAccessories.layer.setColorAt(i, c.clone().multiplyScalar(0.72));
+        }
       });
       for (const m of pedPartMeshes) if (m.instanceColor) m.instanceColor.needsUpdate = true;
     }
@@ -30199,6 +31865,12 @@ export function createGame(
     if (atGrade) for (const d of dockSolids) if (Math.hypot(d.x - pos.x, d.z - pos.z) < 14) pushRect(d.x, d.z, d.rot, d.hw, d.hd);
     // LinkNYC kiosks, market tables and sign posts: drawn solid, solid.
     if (atGrade) for (const d of liveSolids) if (Math.hypot(d.x - pos.x, d.z - pos.z) < 8) pushRect(d.x, d.z, d.rot, d.hw, d.hd);
+    // Produce-crate pairs, with their real top: a jump clears
+    // the fruit, walking goes around.
+    if (atGrade) for (const d of neighborhoodSolids) {
+      if (pos.y >= d.top - 0.05 || Math.hypot(d.x - pos.x, d.z - pos.z) > 4) continue;
+      pushRect(d.x, d.z, d.rot, d.hw, d.hd);
+    }
     for (const d of busStopSolids) {
       if (Math.abs(d.y - groundY) > 3.5 || pos.y >= d.top - 0.12 || Math.hypot(d.x - pos.x, d.z - pos.z) > 7) continue;
       pushRect(d.x, d.z, d.rot, d.hw, d.hd);
@@ -30765,7 +32437,8 @@ export function createGame(
         groundWeather = next;
         groundWeatherUniforms.uGroundWet.value = next.wet;
         groundWeatherUniforms.uGroundSnow.value = next.snow;
-        const env = streetEnvIntensity(next.wet);
+        const env = streetEnvIntensity(next.wet) *
+          detailSurfacePlan(desktopDetailVisible).streetEnvScale;
         shared.sidewalk.envMapIntensity = env;
         shared.asphalt.envMapIntensity = env;
         shared.plaza.envMapIntensity = env * 0.85;
@@ -35407,6 +37080,37 @@ export function createGame(
         }
       }
     }
+    // Detail-layer street boxes: a bumper meets the bundle the
+    // feet meet, but cardboard is not concrete — depenetrate
+    // with almost no bounce, a thud at speed, no damage worth
+    // naming and nothing that can trap a car on the sidewalk.
+    if (car.y < 4) for (const circle of carCircles(car)) {
+      for (const tile of tilesNear(circle.x, circle.z, 30)) {
+        for (const box of detailCollidersNear(tile, circle.x, circle.z)) {
+          if (car.y > box.y + box.h || car.y < box.y - 2) continue;
+          const dx = circle.x - box.x, dz = circle.z - box.z;
+          const dist = Math.hypot(dx, dz);
+          const min = circle.r + box.r;
+          if (dist >= min) continue;
+          const nx = dist > 0.001 ? dx / dist : Math.sin(car.rot);
+          const nz = dist > 0.001 ? dz / dist : Math.cos(car.rot);
+          const hit = resolveStatic(car,
+            { nx, nz, penetration: min - dist, px: box.x, pz: box.z },
+            0.04, 0.25);
+          if (hit > 2.5) {
+            if (box.kind === "planter" && hit > 5) {
+              damageCar(car, box.x, box.z, impactAmount(hit, 0.25));
+            }
+            impactFeedback(car, box.x, box.z, nx, nz,
+              Math.min(0.5, hit / 24), "prop");
+            if (car === driving) audio.thud(0.16);
+          }
+          if (car.kind === "traffic" && hit > 1) {
+            car.stunned = Math.max(car.stunned, 0.4);
+          }
+        }
+      }
+    }
     // Carts, newsstands and docks are solid to vehicles; a struck cart
     // is damaged and shoved, not an invisible wall.
     if (car.y < 4) for (const n of neighbors) {
@@ -35436,6 +37140,9 @@ export function createGame(
         // LinkNYC kiosks, market tables, sign posts and event signs were
         // solid to feet but ghostly to bumpers — a kiosk through the roof.
         ...liveSolids,
+        // Produce-crate pairs: drawn always, solid to bumpers
+        // as they are to feet.
+        ...neighborhoodSolids,
         // Chess concrete, the ice-cream truck, the sale table, the
         // shine chair and the alternate-side poles. The crate, the
         // buckets and the open cases stay feet-only: a bumper does
@@ -37227,6 +38934,18 @@ export function createGame(
             if (groundY + pos.y >= (c.y ?? 0) + (c.h ?? 4) - 0.05) continue;
             if (groundY >= (c.y ?? 0) - 0.8 && groundY <= (c.y ?? 0) + (c.h ?? 4) && Math.abs(c.x - pos.x) < c.r + 4 && Math.abs(c.z - pos.z) < c.r + 4) push(c.x, c.z, c.r);
           }
+          // Detail-layer street boxes: solid exactly while
+          // drawn, top at the drawn top so a jump clears the
+          // bundle the owner used to clip through.
+          for (const c of detailCollidersNear(tile, pos.x, pos.z)) {
+            if (groundY + pos.y >= c.y + c.h - 0.05) continue;
+            if (groundY >= c.y - 0.8 && groundY <= c.y + c.h &&
+                Math.abs(c.x - pos.x) < c.r + 4 && Math.abs(c.z - pos.z) < c.r + 4) {
+              const out = resolveStreetBox(pos.x, pos.z, 0.38, c,
+                Math.sin(facing), Math.cos(facing));
+              pos.x = out.x; pos.z = out.z;
+            }
+          }
           for (const prop of knockablesNear(tile, pos.x, pos.z)) {
             if (pos.y >= 0.85 || prop.state === "taken" || groundY > 4 || Math.abs(prop.x - pos.x) > 18 || Math.abs(prop.z - pos.z) > 18) continue;
             if (prop.state !== "up") {
@@ -37836,6 +39555,113 @@ export function createGame(
         box(0,0.86,0.18,0.07,0.16,0.3,0x1d4e89);
       }
       if(delivery){ box(0,0.78,-wb-0.08,0.52,0.48,0.44,0x24382e); box(0,0.78,-wb+0.15,0.54,0.13,0.04,0xd8dde2); }
+      if (desktopGloss) {
+        // Desktop detail cockpit (desktopDetail.ts): the bell
+        // your thumb is already next to, a live speed display,
+        // brake cables, grip rings and hoods — dressed around
+        // the exact bars the grip solve wraps hands onto, so
+        // first-person zoom reads as riding, not floating.
+        // Tagged as one group; lean tiers build none of it.
+        const cockpit = new THREE.Group();
+        const cmat = (c: number, rough = 0.45, metal = 0.35) =>
+          new THREE.MeshStandardMaterial({ color: c, roughness: rough, metalness: metal });
+        const cbox = (x:number,y:number,z:number,sx:number,sy:number,sz:number,c:number,rx=0) => {
+          const m = new THREE.Mesh(new THREE.BoxGeometry(sx,sy,sz), cmat(c));
+          m.position.set(x,y,z); m.rotation.x = rx; cockpit.add(m); return m;
+        };
+        const crod = (ax:number,ay:number,az:number,bx:number,by:number,bz:number,r:number,c:number) => {
+          const a = new THREE.Vector3(ax,ay,az), b = new THREE.Vector3(bx,by,bz);
+          const d = b.clone().sub(a);
+          const m = new THREE.Mesh(new THREE.CylinderGeometry(r,r,d.length(),6), cmat(c, 0.6, 0.1));
+          m.position.copy(a).add(b).multiplyScalar(0.5);
+          m.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0), d.normalize());
+          cockpit.add(m); return m;
+        };
+        // Brass bell, left of the stem, striker tab toward the thumb.
+        const bell = new THREE.Mesh(
+          new THREE.SphereGeometry(0.037, 14, 9, 0, Math.PI * 2, 0, Math.PI * 0.55),
+          cmat(0xc9a24a, 0.28, 0.9));
+        bell.position.set(-0.145, 1.075, 0.355);
+        cockpit.add(bell);
+        cbox(-0.105, 1.055, 0.33, 0.045, 0.012, 0.02, 0x2a2d33);
+        // Display on the stem, tilted up at the rider. The canvas
+        // is repainted only when the whole-mph reading changes.
+        const displayCanvas = document.createElement("canvas");
+        displayCanvas.width = 128; displayCanvas.height = 80;
+        const displayCtx = displayCanvas.getContext("2d");
+        const displayTex = new THREE.CanvasTexture(displayCanvas);
+        displayTex.colorSpace = THREE.SRGBColorSpace;
+        cbox(0, 1.105, 0.345, 0.13, 0.085, 0.025, 0x17181c, -0.5);
+        const screen = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.115, 0.072),
+          new THREE.MeshBasicMaterial({ map: displayTex }));
+        screen.position.set(0, 1.117, 0.333);
+        // Face the rider's eyes, up and behind the bars. The
+        // group is still at the origin while it is built, so
+        // local and world agree for this one orientation.
+        screen.lookAt(new THREE.Vector3(0, 1.45, -0.3));
+        cockpit.add(screen);
+        g.userData.cockpitDisplay = {
+          canvas: displayCanvas, ctx: displayCtx, tex: displayTex, mph: -1,
+        };
+        for (const sx of [-1, 1]) {
+          // Grip rings and brake hoods at the solved grips.
+          for (let k = 0; k < 3; k++) {
+            const ring = new THREE.Mesh(
+              new THREE.TorusGeometry(0.021, 0.005, 6, 14), cmat(0x3a3f47, 0.7, 0.05));
+            ring.position.set(sx * (0.265 + k * 0.018), 1.048 - k * 0.003, 0.315 - k * 0.045);
+            ring.rotation.y = Math.PI / 2;
+            ring.rotation.x = 0.35;
+            cockpit.add(ring);
+          }
+          cbox(sx * 0.21, 1.045, 0.385, 0.045, 0.05, 0.11, 0x22242a, 0.35);
+          // Cables from the levers, down the fork, to the brakes.
+          crod(sx * 0.2, 1.03, 0.39, sx * 0.07, 0.88, 0.46, 0.006, 0x17181c);
+          crod(sx * 0.07, 0.88, 0.46, sx * 0.05, 0.55, wb - 0.04, 0.006, 0x17181c);
+          crod(sx * 0.16, 1.04, 0.36, sx * 0.04, 0.8, 0.3, 0.005, 0x232529);
+        }
+        // Bar tape wraps inboard of the grips, a stem cap bolt,
+        // and a front lamp under the bars — the cockpit a rider
+        // actually looks down at, not three gadgets on a tube.
+        for (const sx of [-1, 1]) {
+          for (let k = 0; k < 4; k++) {
+            const wrap = new THREE.Mesh(
+              new THREE.TorusGeometry(0.017, 0.0045, 5, 12),
+              cmat(k % 2 ? 0x2c2f36 : 0x3d4149, 0.8, 0.02));
+            wrap.position.set(sx * (0.13 + k * 0.022), 1.05, 0.34);
+            wrap.rotation.y = Math.PI / 2;
+            cockpit.add(wrap);
+          }
+        }
+        const stemCap = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.02, 0.02, 0.012, 12),
+          cmat(0x8a8f98, 0.35, 0.85));
+        stemCap.position.set(0, 1.062, 0.355);
+        cockpit.add(stemCap);
+        cbox(0, 0.985, 0.47, 0.07, 0.055, 0.06, 0x22242a);
+        const lampLens = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.024, 0.024, 0.012, 14),
+          new THREE.MeshBasicMaterial({ color: 0xfff2cf }));
+        lampLens.rotation.x = Math.PI / 2;
+        lampLens.position.set(0, 0.985, 0.505);
+        cockpit.add(lampLens);
+        // Reflectors front and rear, and a wire basket on the
+        // share bike's front rack.
+        cbox(0, 0.78, wb + 0.06, 0.09, 0.05, 0.015, 0xe8e2d4);
+        cbox(0, 0.72, -wb - 0.07, 0.09, 0.05, 0.015, 0xc22e2e);
+        if (type === "citibike") {
+          for (let i = 0; i < 5; i++) {
+            crod(-0.19 + i * 0.095, 0.74, wb + 0.3, -0.16 + i * 0.08, 0.98, wb + 0.34, 0.007, 0x2a2d33);
+          }
+          for (const y of [0.78, 0.88, 0.98]) {
+            crod(-0.19, y, wb + 0.31, 0.19, y, wb + 0.31, 0.007, 0x2a2d33);
+          }
+          crod(-0.19, 0.98, wb + 0.34, -0.19, 0.98, wb + 0.08, 0.007, 0x2a2d33);
+          crod(0.19, 0.98, wb + 0.34, 0.19, 0.98, wb + 0.08, 0.007, 0x2a2d33);
+        }
+        tagDesktopDetail(cockpit);
+        g.add(cockpit);
+      }
     } else if (type==="scooter") {
       // A Vespa, not a box: curved leg shield, floorboard, bulbous rear
       // body with side cowls, stepped seat, headset with lamp and mirrors.
@@ -38137,6 +39963,20 @@ export function createGame(
             rider.offX = (rider.offX ?? 0) + dx / d * (min - d);
             rider.offZ = (rider.offZ ?? 0) + dz / d * (min - d);
             rider.g.position.x += dx / d * (min - d); rider.g.position.z += dz / d * (min - d);
+            rider.speed = Math.min(rider.speed, 1.2);
+          }
+        }
+        // Detail-layer street boxes, solid to a wheel exactly
+        // while drawn: separated and slowed, never a launch.
+        for (const c of detailCollidersNear(tile, rx, rz)) {
+          if (Math.abs(c.y - ry) > 4) continue;
+          const out = resolveStreetBox(rider.g.position.x,
+            rider.g.position.z, 0.42, c,
+            Math.sin(rider.g.rotation.y), Math.cos(rider.g.rotation.y));
+          if (out.pushed) {
+            rider.offX = (rider.offX ?? 0) + out.x - rider.g.position.x;
+            rider.offZ = (rider.offZ ?? 0) + out.z - rider.g.position.z;
+            rider.g.position.x = out.x; rider.g.position.z = out.z;
             rider.speed = Math.min(rider.speed, 1.2);
           }
         }
@@ -41610,7 +43450,9 @@ export function createGame(
     // floor the canyon fix earned stays untouched — a shadowed block is
     // still sky-lit and readable — but the sun now actually occludes, so
     // cornices, canopies and the far side of the avenue have form.
-    sun.shadow.intensity = 0.58 + dayness * 0.14;
+    shadowIntensityBase = 0.58 + dayness * 0.14;
+    sun.shadow.intensity = detailShadowIntensity(
+      shadowIntensityBase, desktopDetailVisible);
     if (elevation > -2) {
       const el = (Math.max(2, elevation) * Math.PI) / 180;
       // Azimuth from north clockwise; game x is east, z is south.
@@ -41682,7 +43524,9 @@ export function createGame(
       -Math.cos(solar.azimuth) * Math.cos(lightElevation) * 420);
     if (next === "dusk") {
       hemi.color.set(0xaebde4); hemi.groundColor.set(0x5a5062);
-      hemi.intensity = 1.22 * (desktopGloss ? 0.9 : 1); sun.shadow.intensity = 0.62;
+      hemi.intensity = 1.22 * (desktopGloss ? 0.9 : 1);
+      shadowIntensityBase = 0.62;
+      sun.shadow.intensity = detailShadowIntensity(0.62, desktopDetailVisible);
       sun.color.set(0xffb98a); sun.intensity = 1.78;
       fill.intensity = 0.27;
       groundMat.color.set(0x9aa0ab); riverMat.color.set(0x5d748c);
@@ -41693,7 +43537,9 @@ export function createGame(
       setCarLampGlow(1, benchPhaseEOff ? 0 : 1);
     } else {
       hemi.color.set(0xd4e6f7); hemi.groundColor.set(0x8f8a7c);
-      hemi.intensity = 1.36 * (desktopGloss ? 0.9 : 1); sun.shadow.intensity = 0.72;
+      hemi.intensity = 1.36 * (desktopGloss ? 0.9 : 1);
+      shadowIntensityBase = 0.72;
+      sun.shadow.intensity = detailShadowIntensity(0.72, desktopDetailVisible);
       sun.color.set(0xfff1d8); sun.intensity = 3.3;
       fill.intensity = 0.19;
       groundMat.color.set(0xb4b9c2); riverMat.color.set(0x8fb0c4);
@@ -41813,6 +43659,139 @@ export function createGame(
 
   let frameErrorLogged = 0;
   let pausedHudAt = 0;
+  // --- desktop WebGPU composite control (phaseH.ts) -----------------------
+  // The smallest real WebGPU rendering path: the city renders
+  // through WebGL exactly as shipped, and on an opted-in
+  // desktop the finished frame is copied into WebGPU and
+  // presented through a WGSL cinematic grade (bloom, clarity,
+  // split tone, sky/sun glow — phaseH.ts). Every failure path lands
+  // here with the WebGL frame already underneath, so fallback
+  // is hiding a canvas, never recovering a picture. Lean,
+  // coarse and software tiers refuse before any import, so
+  // they never allocate an adapter, device, texture or canvas.
+  /** Schedule automatic recovery after a hard failure. The
+   * opt-in is the player's decision: it stays on through any
+   * fallback, plain WebGL shows meanwhile, and only their
+   * toggle turns it off. Three widening attempts
+   * (webgpuRetryDelayMs), then the next load or toggle. */
+  function scheduleWebGpuRetry(): number | null {
+    if (!webgpuState.requested || !webgpuState.eligible) return null;
+    if (webgpuRetryTimer !== null) return null;
+    const delay = webgpuRetryDelayMs(webgpuState.retryAttempts);
+    if (delay === null) {
+      webgpuState.retryScheduled = false;
+      return null;
+    }
+    webgpuState.retryScheduled = true;
+    webgpuRetryTimer = setTimeout(() => {
+      webgpuRetryTimer = null;
+      webgpuState.retryScheduled = false;
+      if (!webgpuState.requested || webgpuState.active) return;
+      webgpuState.retryAttempts++;
+      setWebGpuComposite(true);
+    }, delay);
+    return delay;
+  }
+  const webgpuFallback = (reason: string) => {
+    webgpuGeneration++;
+    webgpuHandle?.destroy();
+    webgpuHandle = null;
+    webgpuState.active = false;
+    webgpuState.status = "fallback";
+    webgpuState.reason = reason;
+    webgpuState.lastFallbackReason = reason;
+    webgpuState.look = "";
+    webgpuState.fallbacks++;
+    // Hard failure only reaches here (device/context loss,
+    // validation, failed start) — sustained slow frames never
+    // drop an opt-in; the governor spends pixels instead. The
+    // saved preference is untouched, recovery is scheduled,
+    // and it is silent: no on/off/drop pill (owner, 2026-12-22).
+    // The reason lives in the bench snapshot, not over the city.
+    scheduleWebGpuRetry();
+    applyDesktopDetail();
+    refreshGradeOverlay();
+    sendHud();
+  };
+  const setWebGpuComposite = (enabled: boolean): boolean => {
+    if (!enabled) {
+      // The only off there is: the player's own toggle. It
+      // cancels any pending recovery retry too.
+      webgpuGeneration++;
+      if (webgpuRetryTimer !== null) {
+        clearTimeout(webgpuRetryTimer);
+        webgpuRetryTimer = null;
+      }
+      webgpuState.retryScheduled = false;
+      webgpuState.retryAttempts = 0;
+      webgpuHandle?.destroy();
+      webgpuHandle = null;
+      webgpuState.requested = false;
+      webgpuState.active = false;
+      webgpuState.status = "off";
+      webgpuState.reason = "";
+      webgpuState.look = "";
+      applyDesktopDetail();
+      refreshGradeOverlay();
+      return true;
+    }
+    webgpuState.requested = true;
+    if (!webgpuState.eligible) {
+      webgpuState.active = false;
+      webgpuState.status = "fallback";
+      webgpuState.reason =
+        `WebGPU composite is desktop PC/Mac only — ${webgpuState.eligibilityReason}.`;
+      return false;
+    }
+    if (webgpuHandle || webgpuState.status === "starting") return true;
+    webgpuState.status = "starting";
+    webgpuState.reason = "";
+    const generation = ++webgpuGeneration;
+    // Dynamic import behind eligibility + opt-in: an ordinary
+    // session, and every lean session, never loads this module.
+    void import("./webgpuComposite")
+      .then(({ createWebGpuComposite }) => {
+        if (generation !== webgpuGeneration) return null;
+        return createWebGpuComposite(container, gradeOverlay, (reason) => {
+          if (generation === webgpuGeneration) webgpuFallback(reason);
+        });
+      })
+      .then((handle) => {
+        if (!handle) return;
+        if (generation !== webgpuGeneration) { handle.destroy(); return; }
+        webgpuHandle = handle;
+        webgpuState.active = true;
+        webgpuState.status = "active";
+        webgpuState.reason = "";
+        webgpuState.retryAttempts = 0;
+        webgpuState.retryScheduled = false;
+        // The WGSL grade carries the look now; the CSS
+        // grade layer and the desktop lens pause so the A/B
+        // prices one full-screen pass, not two stacked. The
+        // detail layer (desktopDetail.ts) appears in the same
+        // frame: chrome, accessories, denser crowns, street
+        // clutter and the bike cockpit are the opt-in's other
+        // half, and they leave with it on any fallback.
+        applyDesktopDetail();
+        refreshGradeOverlay();
+        sendHud();
+      })
+      .catch((error: unknown) => {
+        if (generation !== webgpuGeneration) return;
+        webgpuFallback(error instanceof Error
+          ? error.message
+          : "WebGPU composite could not start — staying on WebGL.");
+      });
+    return true;
+  };
+  // ?webgpu=1 session opt-in. On a lean device this records the
+  // refusal in the snapshot and allocates nothing.
+  if (options.webgpu) setWebGpuComposite(true);
+
+  /** Reused sun-projection scratch for the WebGPU grade; only
+   * touched while the composite presents (desktop opt-in). */
+  const webgpuSunPoint = new THREE.Vector3();
+  const webgpuCamDir = new THREE.Vector3();
   /** The one render path, shared by the live frame and the paused
    * preview behind a panel, so the city under the scrim is the same
    * city — lens and all — not a flatter stand-in. */
@@ -41824,7 +43803,54 @@ export function createGame(
       envPendingBucket = "";
       if (currentAtmosphere.bucket !== envBucket) rebuildEnvironment(currentAtmosphere);
     }
-    if (polish?.enabled) {
+    if (webgpuHandle && webgpuState.active) {
+      // Plain WebGL render (lens paused, phaseH.ts gaps), then
+      // WebGPU presents that exact frame through the WGSL
+      // cinematic grade for this moment's atmosphere, same
+      // task, while the drawing buffer is valid. A failed
+      // present has already hidden the WebGPU canvas via
+      // webgpuFallback; this frame is still the picture.
+      renderer.render(scene, camera);
+      const enclosed = !!interiorState ||
+        transitState?.kind === "station" || transitState?.kind === "train";
+      // Where the sun sits in frame, for the grade's glow:
+      // project a far point along the atmosphere's sun
+      // direction, fade the strength as it leaves the frame,
+      // and never glow for a sun behind the camera or indoors.
+      let sunUv: readonly [number, number] = [0.5, 0.5];
+      let sunStrength = 0;
+      if (!enclosed) {
+        const dir = currentAtmosphere.sunDirection;
+        camera.getWorldDirection(webgpuCamDir);
+        const facing = dir[0] * webgpuCamDir.x + dir[1] * webgpuCamDir.y +
+          dir[2] * webgpuCamDir.z;
+        if (facing > 0.02) {
+          webgpuSunPoint.set(
+            camera.position.x + dir[0] * 900,
+            camera.position.y + dir[1] * 900,
+            camera.position.z + dir[2] * 900,
+          ).project(camera);
+          const u = webgpuSunPoint.x * 0.5 + 0.5;
+          const v = 0.5 - webgpuSunPoint.y * 0.5;
+          const outside = Math.max(0, -u, u - 1, -v, v - 1);
+          sunUv = [u, v];
+          sunStrength = currentAtmosphere.sunGlowStrength *
+            Math.max(0, 1 - outside / 0.35);
+        }
+      }
+      const look = webgpuCompositeLookFor({
+        dayness: currentAtmosphere.dayness,
+        golden: currentAtmosphere.golden,
+        nightness: currentAtmosphere.nightness,
+        weather: currentAtmosphere.weather,
+        interior: enclosed,
+        sunUv,
+        sunStrength,
+        time: performance.now() / 1000,
+      });
+      webgpuState.look = look.label;
+      webgpuHandle.present(renderer.domElement, look);
+    } else if (polish?.enabled) {
       const focusDist = camera.position.distanceTo(new THREE.Vector3(pos.x, groundY + 1.4, pos.z));
       // Sharp first, soft second: the block and the next one stay
       // crisp, only the far city falls away, a room is barely
@@ -42774,6 +44800,65 @@ export function createGame(
         camera.position.y = Math.max(camera.position.y, (under?.y ?? 0) + 0.7, 0.7);
       }
       camera.lookAt(target.x + shakeX * 0.4, target.y + shakeY * 0.4, target.z);
+      // First-person bike (desktop detail layer): zoomed to the
+      // closest on a bicycle, the camera sits at the rider's
+      // eyes over the bars — bell, display and hands on the
+      // solved grips in frame, the street ahead. Drag-look still
+      // turns the head (camYaw/camPitch read as look offsets
+      // from the bike's heading), zooming out hands the
+      // third-person ride back untouched. The player body stays
+      // drawn: the arms and hands are the point.
+      bikeFpActive = bikeFirstPerson({
+        detailVisible: desktopDetailVisible,
+        vehicleType: driving?.vehicleType,
+        camDist,
+      }) && !interiorState && !transitState;
+      if (bikeFpActive && driving) {
+        const fx = Math.sin(facing), fz = Math.cos(facing);
+        const eyeX = pos.x + fx * BIKE_EYE.forward;
+        const eyeZ = pos.z + fz * BIKE_EYE.forward;
+        const eyeY = groundY + pos.y + BIKE_EYE.height;
+        camera.position.set(eyeX, eyeY, eyeZ);
+        // Look offset from heading: camYaw sits behind the
+        // rider in third person, so its deviation from
+        // facing+PI is the head turn; camPitch's deviation
+        // from the ride framing is the nod.
+        let headTurn = camYaw - (facing + Math.PI);
+        while (headTurn > Math.PI) headTurn -= Math.PI * 2;
+        while (headTurn < -Math.PI) headTurn += Math.PI * 2;
+        headTurn = THREE.MathUtils.clamp(headTurn, -1.15, 1.15);
+        const lookYaw = facing - headTurn;
+        const nod = THREE.MathUtils.clamp(
+          (camPitch - 0.24) * 0.9, -0.35, 0.55);
+        camera.lookAt(
+          eyeX + Math.sin(lookYaw) * 12,
+          eyeY - BIKE_EYE.lookDown * 12 - nod * 12 + shakeY * 0.4,
+          eyeZ + Math.cos(lookYaw) * 12,
+        );
+        // Cockpit display: repaint only on a whole-mph change.
+        const display = driving.group.userData.cockpitDisplay as
+          { ctx: CanvasRenderingContext2D | null; tex: THREE.CanvasTexture; mph: number } | undefined;
+        if (display?.ctx) {
+          const mph = cockpitMph(speedNow);
+          if (mph !== display.mph) {
+            display.mph = mph;
+            const ctx2d = display.ctx;
+            ctx2d.fillStyle = "#101820";
+            ctx2d.fillRect(0, 0, 128, 80);
+            ctx2d.fillStyle = "#e8f2ff";
+            ctx2d.font = "800 44px Archivo, system-ui, sans-serif";
+            ctx2d.textAlign = "center";
+            ctx2d.fillText(String(mph), 52, 52);
+            ctx2d.font = "700 17px Archivo, system-ui, sans-serif";
+            ctx2d.fillStyle = "#8fb8d8";
+            ctx2d.fillText("mph", 98, 52);
+            ctx2d.fillStyle = driving.vehicleType === "citibike"
+              ? "#2f9be8" : "#3ddc84";
+            ctx2d.fillRect(14, 64, 100, 5);
+            display.tex.needsUpdate = true;
+          }
+        }
+      }
       if (!reduced && impairmentLevel() > 0.05) {
         const buzz = impairmentLevel();
         camera.rotateZ(Math.sin(elapsed * 1.25) * 0.055 * buzz);
@@ -42815,7 +44900,8 @@ export function createGame(
         }
         sky.scale.setScalar(flightView?.skyScale ?? 1);
         stars.scale.setScalar(flightView?.skyScale ?? 1);
-        const near = underground || transitState?.kind === "bus" ? 0.12
+        const near = bikeFpActive ? 0.08
+          : underground || transitState?.kind === "bus" ? 0.12
           : transitState?.kind === "tram" ? TRAM_NEAR
           : flightView ? flightView.near : streetNear;
         const far = underground ? 560 : flightView ? flightView.far : 1250; // street sky sphere is 1,100 m
@@ -42980,6 +45066,12 @@ export function createGame(
         // Sustained slowness only: one streaming hitch must not pop the
         // pixel ratio and read as a flicker.
         qualityTimer = 0;
+        // An opted-in WebGPU composite is never dropped for
+        // frame time (owner decision, 2026-12-22): the player
+        // chose it and it persists. Sustained slowness spends
+        // the ladder below — lens, earned pixels, grade, pixel
+        // ratio — and only a hard failure (device/context loss,
+        // validation) falls back, temporarily, with recovery.
         if (polish?.enabled) {
           // The lens is a luxury; the city is not. It goes first and
           // does not come back mid-session to flicker. The lean grade
@@ -43281,6 +45373,63 @@ export function createGame(
           interiorAmbientNow: interiorLight.intensity,
           interiorFillNow: interiorFill.intensity,
         },
+        // Desktop WebGPU composite (phaseH.ts): request,
+        // eligibility, live presentation stats and fallback
+        // history — the A/B row's other half.
+        webgpu: {
+          ...webgpuState,
+          ...(webgpuHandle ? webgpuHandle.stats() : {}),
+          requested: webgpuState.requested,
+          eligible: webgpuState.eligible,
+          eligibilityReason: webgpuState.eligibilityReason,
+          status: webgpuState.status,
+          active: webgpuState.active,
+          reason: webgpuState.reason,
+          look: webgpuState.look,
+          fallbacks: webgpuState.fallbacks,
+          lastFallbackReason: webgpuState.lastFallbackReason,
+          retryAttempts: webgpuState.retryAttempts,
+          retryScheduled: webgpuState.retryScheduled,
+        },
+        // Desktop detail layer (desktopDetail.ts): allocation,
+        // visibility, bench force, budgets, tagged mesh count
+        // and whether the bike cockpit is in first person.
+        desktopDetail: (() => {
+          const plan = desktopDetailPlan({
+            desktopGloss,
+            webgpuActive: webgpuState.active,
+            benchOverride: benchDetailOverride,
+          });
+          let taggedMeshes = 0;
+          scene.traverse((object) => {
+            if (object.userData.desktopDetail) taggedMeshes++;
+          });
+          let streetBoxes = 0;
+          for (const tile of tiles.values()) {
+            streetBoxes += tile.detailColliders.length;
+          }
+          return {
+            allocated: plan.allocated,
+            visible: desktopDetailVisible,
+            benchOverride: benchDetailOverride,
+            webgpuActive: webgpuState.active,
+            budgets: {
+              carDetailMeshesPerGroup: plan.carDetailMeshesPerGroup,
+              npcAccessoryMeshes: plan.npcAccessoryMeshes,
+              extraLeafCards: plan.extraLeafCards,
+              clutterCapPerTile: plan.clutterCapPerTile,
+              facadeReliefCapPerTile: plan.facadeReliefCapPerTile,
+              pieceCeilingPerTile: detailPieceCeilingPerTile(plan),
+              cloudDetail: plan.cloudDetail,
+              bikeCockpitParts: plan.bikeCockpitParts,
+            },
+            taggedMeshes,
+            streetBoxes,
+            streetBoxesSolid: desktopDetailVisible ? streetBoxes : 0,
+            shadowIntensity: sun.shadow.intensity,
+            bikeFirstPerson: bikeFpActive,
+          };
+        })(),
       };
     },
     memoryEstimate: () => {
@@ -43430,6 +45579,16 @@ export function createGame(
       }
       return true;
     },
+    webgpuExperiment: (on) => {
+      if (!benchMode) return false;
+      return setWebGpuComposite(on === true);
+    },
+    detailExperiment: (on) => {
+      if (!benchMode || !desktopDetailAllocated) return false;
+      benchDetailOverride = on;
+      applyDesktopDetail();
+      return true;
+    },
     timeRender: (options = {}) => {
       if (!benchMode) return null;
       const frames = Math.min(120, Math.max(1, Math.floor(options.frames ?? 30)));
@@ -43511,6 +45670,9 @@ export function createGame(
       endFlightClean(); // the active plane too, not only the canopy
       endParachuteClean();
       audio.close();
+      webgpuGeneration++;
+      webgpuHandle?.destroy();
+      webgpuHandle = null;
       polish?.dispose();
       // The player's skeleton, palette material and shared
       // geometries go, so a rebuilt game never reuses a disposed
@@ -43518,6 +45680,7 @@ export function createGame(
       player.character.dispose();
       disposeCharacterGeometries();
       skyDome.dispose();
+      applyFacadeDetailLook(false);
       environment.dispose();
       setCityEnvironment(null);
       scene.environment = null;
@@ -43705,6 +45868,7 @@ export function createGame(
       mouseCapture = enabled;
       if (!enabled && document.pointerLockElement === el) document.exitPointerLock();
     },
+    setWebGpuComposite,
     restorePlace: async (x, z, y) => {
       const ok = await teleport(x, z, undefined, "", true, y);
       if (ok) sendHud();

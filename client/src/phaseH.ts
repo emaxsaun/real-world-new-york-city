@@ -1,6 +1,10 @@
 // Phase H of the second polish pass: the WebGPU spike, the pure
-// half. Evaluate and recommend only — WebGL stays the baseline,
-// no migration, nothing in the shipped renderer changes.
+// half. WebGL stays the baseline and renders the city; the only
+// WebGPU rendering is the desktop-only opt-in final composite at
+// the bottom of this file (webgpuComposite.ts), which presents
+// the finished WebGL frame through a visible WGSL cinematic
+// grade and falls back to plain WebGL on any failure. No
+// renderer migration.
 //
 // Owner gate into this phase (2026-12-22): Phase G interiors
 // judged nice on the phone (Marriott, T-Mobile, Pinky, a random
@@ -36,7 +40,10 @@
  * spike. Anything else — including ?webgpu=0 — is the ordinary
  * game, exactly as benchEnabledFromUrl treats ?bench. The flag
  * also opens the bench panel (App.tsx), because the panel is
- * where the spike reports; it never changes the renderer. */
+ * where the spike reports; on a desktop-class device it also
+ * opts the session into the WebGPU composite below. On a phone
+ * or tablet it changes nothing but the panel: the composite is
+ * never allocated there (webgpuCompositeEligible). */
 export function webgpuSpikeEnabledFromUrl(search: string, hash: string): boolean {
   try {
     const params = new URLSearchParams(search);
@@ -274,7 +281,7 @@ export function webGpuSpikeLines(
   const num = (v: number | null, unit = "") =>
     v === null ? "unreported" : `${Math.round(v * 10) / 10}${unit}`;
   const lines = [
-    "phaseH WebGPU spike (flag-gated probe; the game still renders through WebGL)",
+    "phaseH WebGPU spike (flag-gated probe; the city renders through WebGL, desktop composite optional)",
     `api ${yn(facts.apiPresent)} · adapter ${yn(facts.adapter)}` +
       `${facts.fallbackAdapter === true ? " (software fallback)" : ""}` +
       ` · device ${yn(facts.device)}` +
@@ -297,4 +304,444 @@ export function webGpuSpikeLines(
   lines.push("revisit when:");
   for (const t of evaluation.revisitTriggers) lines.push(`- ${t}`);
   return lines;
+}
+
+// --- the desktop WebGPU composite (owner-approved spike slice) --------------
+//
+// Owner decision (2026-12-22, after the Bike NYC borrow audit):
+// borrow the technique, never assets/code/art; WebGPU only on a
+// PC/Mac-class device, WebGL fallback on mobile. The smallest
+// real rendering path that honors every earlier gate is a final
+// composite, not a renderer migration:
+//
+//   - The city still renders through the shipped WebGL path —
+//     height fog, sky/PMREM, ground weather, character palette,
+//     crowd/hands/heads, interiors, Phase F ceilings, all of it
+//     byte-for-byte the v0.8 frame. The four GLSL blockers above
+//     are exactly why the scene itself does not move.
+//   - On a desktop-class device that opted in (?webgpu=1, the
+//     City Guide toggle, or the bench switch), each finished
+//     WebGL frame is copied into a WebGPU texture and presented
+//     through a WGSL cinematic grade on a canvas stacked over
+//     the WebGL one. The first grade was too polite to see in
+//     the owner's Mac Times Square A/B — a breath of saturation
+//     and a four-tap bloom whisper, while the desktop lens it
+//     replaces was paused — so the look now earns the toggle:
+//     multi-scale highlight bloom, clamped local-contrast
+//     clarity (the paused lens's sharpening, replaced), richer
+//     saturation/contrast, warm/cool split tone, sky and sun
+//     glow, an open-shadow exposure lift, a gentle vignette
+//     and a whisper of grain, all
+//     driven by the live atmosphere (day, golden hour, night,
+//     wet weather, interior). Default off, like mouse capture:
+//     only an explicit toggle, bench switch or ?webgpu=1 asks
+//     for it. That is real WebGPU rendering of the real frame,
+//     measurable against WebGL at the same bookmark.
+//   - Phones, tablets, budget Android, coarse-pointer and
+//     software-GPU devices never allocate it: eligibility is
+//     decided before any dynamic import, so the composite code
+//     is not even downloaded into a lean session's execution.
+//   - Any failure — no API, no adapter, software fallback
+//     adapter, device loss, copy/validation error, sustained
+//     slow frames (the governor) — hides the WebGPU canvas and
+//     the WebGL frame underneath is already the picture. There
+//     is no blank frame to fall back through.
+//
+// Named gaps, on purpose: the desktop lens (depth blur/AO) does
+// not run while the composite presents — two full-screen passes
+// would price the experiment, not the API — and the copied frame
+// carries no depth, so the WGSL clarity is local contrast, not
+// depth of field or occlusion; depth separation stays the
+// atmosphere's aerial perspective. Bench PNG captures remain
+// the WebGL frame without the WGSL grade; and the copy itself
+// is the cost being measured, so a slower A/B is a real answer,
+// not a bug to hide.
+
+/** The City Guide toggle's saved value ("on"/"off"), per
+ * browser like the mouse-capture preference: no saved value
+ * means off on first visit, a saved "on" restores the opt-in
+ * on reload (desktop only — lean tiers still refuse and
+ * allocate nothing), and only the player's own toggle writes
+ * it. A fallback never erases the opt-in; the next load tries
+ * again. The ?webgpu=1 flag opts one session in without
+ * writing this. */
+export const WEBGPU_COMPOSITE_STORAGE_KEY = "rwnyc-webgpu-composite";
+
+export interface WebGpuCompositeDevice {
+  /** COMPACT_DEVICE: phone, tablet, budget Android floor. */
+  phone: boolean;
+  /** Coarse pointer (touch laptop class included). */
+  coarse: boolean;
+  /** Software WebGL renderer (SwiftShader/llvmpipe class). */
+  lowPower: boolean;
+}
+
+export interface WebGpuCompositeEligibility {
+  eligible: boolean;
+  /** Why, in one line, safe to show the player. */
+  reason: string;
+}
+
+/** Who may even ask for the composite: a desktop with a real GPU
+ * and a fine pointer — the same tier that gets the lens
+ * (polishPass.ts polishEligible), for the same reason. Every
+ * lean tier resolves to WebGL before WebGPU is mentioned. */
+export function webgpuCompositeEligible(
+  device: WebGpuCompositeDevice,
+): WebGpuCompositeEligibility {
+  if (device.phone) {
+    return { eligible: false, reason: "phone/tablet/budget tier stays on WebGL — WebGPU is never allocated here" };
+  }
+  if (device.lowPower) {
+    return { eligible: false, reason: "software GPU stays on WebGL — a WebGPU composite would only add a copy" };
+  }
+  if (device.coarse) {
+    return { eligible: false, reason: "coarse-pointer device stays on WebGL — the composite is desktop PC/Mac only" };
+  }
+  return { eligible: true, reason: "desktop-class device: WebGPU composite may be opted into" };
+}
+
+/** The live atmosphere the WGSL grade answers to, as plain
+ * numbers the game already computes (atmosphere.ts) plus where
+ * the sun sits in frame. Nothing here imports three.js or the
+ * DOM, so the guards hold every curve to its bounds offline. */
+export interface WebGpuCompositeLookInput {
+  /** 0 at night, 1 in full day. */
+  dayness: number;
+  /** Golden-hour weight, 0..1. */
+  golden: number;
+  nightness: number;
+  weather: "clear" | "cloudy" | "wet" | "fog";
+  /** Inside a room, station or train: practical lights, no sky. */
+  interior: boolean;
+  /** Sun position in frame UV (0,0 top-left); strength is the
+   * atmosphere's sun-glow strength, already faded by the game
+   * when the sun leaves the frame. */
+  sunUv: readonly [number, number];
+  sunStrength: number;
+  /** Seconds, for grain only. */
+  time: number;
+}
+
+/** One frame's WGSL grade parameters. Every value is bounded
+ * by webgpuCompositeLookFor; the shader trusts them. */
+export interface WebGpuCompositeLook {
+  /** Which atmosphere the grade is wearing, for bench/snapshot. */
+  label: string;
+  /** Print exposure multiplier, applied after saturation and
+   * contrast with a soft highlight shoulder in the shader. */
+  exposure: number;
+  /** Shadow-only lift (full at black, gone by the highlights):
+   * opens shaded facades and street shadow without washing
+   * the blacks or flattening the bloom. */
+  shadowLift: number;
+  saturation: number;
+  contrast: number;
+  /** Multi-scale highlight bloom weight. */
+  bloom: number;
+  /** Clamped local-contrast (unsharp) weight. */
+  clarity: number;
+  /** Sixth gloss phase: wider local-tone weight, measured
+   * against the bloom ring's own average in the shader, so
+   * it costs no extra texture taps. Separates a shaded
+   * facade from the bright street in front of it without
+   * touching exposure — the brighter rich grade stands. */
+  localTone: number;
+  /** Seventh gloss phase (final): warm halation weight around
+   * true highlights, measured from the bloom taps already
+   * sampled in the shader — film's red fringe on a lit sign,
+   * at arithmetic cost only. Bounded small; fog and interiors
+   * ease it so haze and practicals stay clean. */
+  halation: number;
+  vignette: number;
+  grain: number;
+  /** Warm-highlight / cool-shadow split-tone weights. */
+  warm: number;
+  cool: number;
+  /** Wet-weather weight: cooler shadows, vertical light streaks. */
+  wet: number;
+  interior: number;
+  /** Sky-richness weight; zero indoors. */
+  sky: number;
+  dayness: number;
+  golden: number;
+  nightness: number;
+  sunUv: readonly [number, number];
+  sunStrength: number;
+  time: number;
+}
+
+const clampLook = (v: number, lo: number, hi: number) =>
+  Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : lo;
+
+/** The visible difference the toggle promises, by atmosphere.
+ * The first grade (saturation 1.06, contrast 1.03, four-tap
+ * bloom at 0.045, vignette 0.16) read as "exact same" in the
+ * owner's Mac A/B, partly because the desktop lens pauses
+ * while the composite presents. Every row here therefore sits
+ * clearly past that whisper — saturation at least 1.12, bloom
+ * at least 0.17, clarity replacing the lens's sharpening —
+ * while staying a grade, not a filter: highlights roll off in
+ * the shader, clarity detail is clamped so sign text keeps its
+ * edges, the vignette leaves the centre where the player reads
+ * the street, and the HUD is DOM above the canvas, untouched.
+ * Day gets richer sky and split tone; golden hour leans warm;
+ * night and wet weather push bloom and cool shadows (neon on
+ * wet pavement); interiors warm the practical lights and drop
+ * the sky and sun entirely; fog tones clarity and contrast
+ * back so the haze stays haze.
+ *
+ * Owner A/B at Broadway/50th (2026-12-22, off vs on): richer
+ * colour, but very dark. The crush was arithmetic, not the
+ * detail layer — contrast 1.10 around middle grey pulled every
+ * shadow down, the 0.24 vignette took another ~16% off the
+ * corners, the cool split tone multiplied shadow red by 0.90,
+ * and the only shadow lift ran at night/indoors/in rain, so a
+ * shaded daytime facade got all of the darkening and none of
+ * the opening. The rebalance keeps the quality rows exactly
+ * (saturation, bloom, clarity, sky, sun, grain) and pays the
+ * brightness back where it was taken: a bounded exposure per
+ * atmosphere, a shadow-only lift that is gone by the
+ * highlights, contrast eased to ~1.05 in day, and a vignette
+ * roughly halved and pushed outward. Night keeps its mood —
+ * less exposure than day, more lift, the deepest vignette of
+ * the set — it just stops crushing the street to black. */
+export function webgpuCompositeLookFor(
+  input: WebGpuCompositeLookInput,
+): WebGpuCompositeLook {
+  const dayness = clampLook(input.dayness, 0, 1);
+  const golden = clampLook(input.golden, 0, 1);
+  const nightness = clampLook(input.nightness, 0, 1);
+  const wet = input.weather === "wet" ? 1 : input.weather === "fog" ? 0.45 : 0;
+  const fog = input.weather === "fog" ? 1 : 0;
+  const interior = input.interior ? 1 : 0;
+  const label = interior
+    ? "interior practicals"
+    : wet >= 1
+      ? nightness > 0.45 ? "wet night neon" : "wet daylight"
+      : fog
+        ? "fog grade"
+        : golden > 0.45
+          ? "golden hour"
+          : nightness > 0.55
+            ? "night neon"
+            : dayness > 0.55
+              ? "day cinematic"
+              : "dusk cinematic";
+  return {
+    label,
+    // Brightness payback (owner A/B above): day and dusk get
+    // the most exposure, night the least so it stays night,
+    // fog and interiors sit between. The lift runs the other
+    // way — deepest where the frame is darkest.
+    exposure: clampLook(
+      1.065 - nightness * 0.025 - wet * 0.01 - fog * 0.02 - interior * 0.005,
+      1.02, 1.08),
+    shadowLift: clampLook(
+      0.044 + nightness * 0.016 + wet * 0.008 + interior * 0.008 -
+        fog * 0.004,
+      0.035, 0.07),
+    saturation: clampLook(
+      1.18 + golden * 0.05 + nightness * 0.02 - wet * 0.04 - fog * 0.02 -
+        interior * 0.03,
+      1.12, 1.24),
+    contrast: clampLook(
+      1.045 + nightness * 0.025 + golden * 0.008 - fog * 0.035 - wet * 0.008,
+      1.01, 1.08),
+    bloom: clampLook(
+      0.17 + nightness * 0.13 + golden * 0.05 + wet * 0.05 +
+        interior * 0.04 - fog * 0.01,
+      0.17, 0.34),
+    clarity: clampLook(
+      0.32 - fog * 0.14 - wet * 0.05 - interior * 0.02,
+      0.18, 0.34),
+    // Local tone follows clarity's weather logic at a gentler
+    // weight: fog keeps its haze, interiors keep their pools
+    // soft, night keeps a little separation between the lit
+    // signs and the street they light.
+    localTone: clampLook(
+      0.16 - fog * 0.07 - wet * 0.02 - interior * 0.03 +
+        nightness * 0.02,
+      0.08, 0.19),
+    // Halation follows bloom's logic at a fraction of its
+    // weight: night and wet streets fringe their signs,
+    // fog keeps its haze uncoloured, interiors barely.
+    halation: clampLook(
+      0.035 + nightness * 0.025 + wet * 0.012 - fog * 0.02 -
+        interior * 0.015,
+      0.012, 0.07),
+    vignette: clampLook(
+      0.13 + nightness * 0.05 + golden * 0.015 - interior * 0.025 -
+        fog * 0.015 - wet * 0.01,
+      0.10, 0.19),
+    grain: clampLook(
+      0.006 + nightness * 0.010 + wet * 0.003 - interior * 0.002,
+      0.004, 0.018),
+    warm: clampLook(
+      0.34 + golden * 0.18 + interior * 0.14 + nightness * 0.04 -
+        wet * 0.06 - fog * 0.04,
+      0.24, 0.56),
+    cool: clampLook(
+      0.30 + nightness * 0.16 + wet * 0.16 - interior * 0.06 - golden * 0.04,
+      0.22, 0.54),
+    wet,
+    interior,
+    sky: interior ? 0 : clampLook(
+      0.55 + dayness * 0.30 + golden * 0.15 - wet * 0.25 - fog * 0.35 -
+        nightness * 0.20,
+      0.15, 1),
+    dayness,
+    golden,
+    nightness,
+    sunUv: [
+      clampLook(input.sunUv[0], -0.5, 1.5),
+      clampLook(input.sunUv[1], -0.5, 1.5),
+    ],
+    sunStrength: interior
+      ? 0
+      : clampLook(input.sunStrength * 0.24 * (1 - wet * 0.55) * (1 - fog),
+        0, 0.32),
+    time: Number.isFinite(input.time) ? input.time : 0,
+  };
+}
+
+export const WEBGPU_COMPOSITE_GAPS: readonly string[] = [
+  "The city scene still renders through WebGL; WebGPU presents the finished frame through a WGSL cinematic grade (bloom, clarity, split tone, sky/sun glow). Sky, fog, weather, water, characters and interiors are the shipped WebGL frame underneath.",
+  "The desktop lens (depth blur + occlusion) pauses while the composite presents and the copied frame carries no depth, so WGSL clarity is local contrast, not depth of field; far-city depth separation is aerial perspective only.",
+  "Bench PNG captures are the WebGL frame; the WGSL grade is not in the PNG.",
+  "Each frame pays a full-frame copy into WebGPU. If the A/B is slower, that copy is the measured answer.",
+] as const;
+
+/** Live composite state as the game reports it (snapshot/bench).
+ * Every field is measured or decided, never estimated: textureMB
+ * is the one frame texture's bytes, initMs is adapter+device+
+ * pipeline wall time, submitMsAvg is CPU time to copy+submit. */
+export interface WebGpuCompositeState {
+  requested: boolean;
+  eligible: boolean;
+  eligibilityReason: string;
+  /** "off" | "starting" | "active" | "fallback" */
+  status: string;
+  active: boolean;
+  /** Fallback or refusal reason; "" while healthy/off by choice. */
+  reason: string;
+  /** The atmosphere grade presenting (webgpuCompositeLookFor
+   * label); "" while off. */
+  look: string;
+  adapterInfo: string;
+  format: string;
+  width: number;
+  height: number;
+  textureMB: number;
+  framesPresented: number;
+  fallbacks: number;
+  /** Why the composite last fell back (hard failure only:
+   * device/context loss, validation, start failure — sustained
+   * slow frames never drop an opt-in). "" if never. */
+  lastFallbackReason: string;
+  /** Automatic recovery attempts since the last healthy
+   * presentation or explicit toggle-on. */
+  retryAttempts: number;
+  /** A recovery retry is scheduled; the saved opt-in stays on
+   * either way, only the player's toggle turns it off. */
+  retryScheduled: boolean;
+  initMs: number | null;
+  firstFrameMs: number | null;
+  submitMsAvg: number | null;
+}
+
+export const WEBGPU_COMPOSITE_OFF: WebGpuCompositeState = {
+  requested: false, eligible: false, eligibilityReason: "",
+  status: "off", active: false, reason: "", look: "", adapterInfo: "",
+  format: "", width: 0, height: 0, textureMB: 0,
+  framesPresented: 0, fallbacks: 0,
+  lastFallbackReason: "", retryAttempts: 0, retryScheduled: false,
+  initMs: null, firstFrameMs: null, submitMsAvg: null,
+};
+
+/** Automatic recovery after a hard failure (device/context
+ * loss, validation error, failed start): the opt-in stays on,
+ * plain WebGL shows meanwhile, and the composite retries on a
+ * widening delay — three attempts, then it waits for the
+ * player's toggle or the next load rather than looping a
+ * broken device forever. Sustained slow frames are not a
+ * failure and never reach this: the governor spends pixels
+ * and luxuries first, an explicit opt-in is the player's. */
+export function webgpuRetryDelayMs(attemptsSoFar: number): number | null {
+  if (!Number.isFinite(attemptsSoFar) || attemptsSoFar < 0) return 4000;
+  if (attemptsSoFar === 0) return 4000;
+  if (attemptsSoFar === 1) return 12000;
+  if (attemptsSoFar === 2) return 30000;
+  return null;
+}
+
+export function webgpuCompositeLines(state: WebGpuCompositeState): string[] {
+  const num = (v: number | null, unit = "") =>
+    v === null ? "unmeasured" : `${Math.round(v * 100) / 100}${unit}`;
+  const lines = [
+    `webgpu composite: ${state.status}` +
+      `${state.active ? ` presenting ${state.width}x${state.height} ${state.format}` : ""}` +
+      `${state.active && state.look ? ` · look ${state.look}` : ""}` +
+      ` · requested ${state.requested ? "yes" : "no"}` +
+      ` · eligible ${state.eligible ? "yes" : "no"} (${state.eligibilityReason})`,
+  ];
+  if (state.adapterInfo) lines.push(`adapter: ${state.adapterInfo}`);
+  if (state.active || state.framesPresented > 0) {
+    lines.push(
+      `frames presented ${state.framesPresented} · frame texture ${num(state.textureMB, "MB")}` +
+      ` · init ${num(state.initMs, "ms")} · first frame ${num(state.firstFrameMs, "ms")}` +
+      ` · copy+submit avg ${num(state.submitMsAvg, "ms")}`,
+    );
+  }
+  if (state.reason) lines.push(`fallback/refusal: ${state.reason}`);
+  if (state.fallbacks > 0) lines.push(`fallbacks this session: ${state.fallbacks}`);
+  if (state.lastFallbackReason) {
+    lines.push(`last hard failure: ${state.lastFallbackReason}` +
+      ` · recovery attempts ${state.retryAttempts}` +
+      `${state.retryScheduled ? " · retry scheduled" : ""}` +
+      ` · opt-in ${state.requested ? "stays on" : "off"}`);
+  }
+  for (const gap of WEBGPU_COMPOSITE_GAPS) lines.push(`- gap: ${gap}`);
+  return lines;
+}
+
+/** One side of a bench A/B: the same bookmark measured with the
+ * composite off (plain WebGL + lens) and on (WebGL + WGSL
+ * composite, lens paused). Frame stats come from bench.ts. */
+export interface WebGpuAbSide {
+  p50Ms: number;
+  p95Ms: number;
+  fpsAtP50: number;
+  heldMB: number;
+  compositeTextureMB: number;
+  initMs: number | null;
+  active: boolean;
+  reason: string;
+  /** The atmosphere grade presenting on this side, when active. */
+  look?: string;
+}
+
+export interface WebGpuAbDelta {
+  p50DeltaMs: number;
+  p95DeltaMs: number;
+  fpsDelta: number;
+  memoryDeltaMB: number;
+  /** Plain-language reading; never claims more than two rows. */
+  verdict: string;
+}
+
+export function webgpuAbDelta(off: WebGpuAbSide, on: WebGpuAbSide): WebGpuAbDelta {
+  const p50DeltaMs = on.p50Ms - off.p50Ms;
+  const p95DeltaMs = on.p95Ms - off.p95Ms;
+  const fpsDelta = on.fpsAtP50 - off.fpsAtP50;
+  const memoryDeltaMB =
+    (on.heldMB + on.compositeTextureMB) - (off.heldMB + off.compositeTextureMB);
+  const verdict = !on.active
+    ? `Composite did not present (${on.reason || "inactive"}): this row is WebGL vs WebGL, no WebGPU evidence.`
+    : Math.abs(p50DeltaMs) < 0.5 && Math.abs(p95DeltaMs) < 1
+      ? "Within noise at this bookmark: the copy+grade costs no measurable frame time here."
+      : p50DeltaMs > 0
+        ? "Composite is slower at this bookmark: the full-frame copy is the likely bill."
+        : "Composite measured faster at this bookmark — check the lens-paused gap before crediting WebGPU.";
+  return { p50DeltaMs, p95DeltaMs, fpsDelta, memoryDeltaMB, verdict };
 }

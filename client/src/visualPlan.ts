@@ -4,11 +4,15 @@
 // the same plan condensed, and the two must not disagree. Budgets and
 // the tier classifier themselves live in bench.ts.
 
-export const VISUAL_PLAN_SUMMARY = `SECOND POLISH PASS — PHASE H IN PANE, AWAITING OWNER GATE.
-Owner judged Phase G interiors nice on the phone (Marriott, T-Mobile,
-Pinky, a random restaurant) and opened Phase H (2026-12-22): WebGPU
-spike behind a flag, evaluate/recommend only, WebGL baseline, no
-migration, preserve all.
+export const VISUAL_PLAN_SUMMARY = `SECOND POLISH PASS — DESKTOP GLOSS PHASES 1-7 DONE, FINAL ZIP.
+Owner judged Phase G interiors nice on the phone, Phase H's probe
+landed, v0.8 shipped live, and the owner approved the borrow-audit
+slice (2026-12-22): WebGPU on PC/Mac only, WebGL fallback on
+mobile, no borrowed assets/code/art. Seven desktop gloss phases
+followed on owner A/B gates (detail layer, facade relief, solid
+street boxes, brighter rich grade, sidewalk dots, crosswalk
+flicker fix, local tone, halation); Phase 7 is the last —
+diminishing returns inside the same budgets.
 Full plan: docs/VISUAL_PLAN.md.
 
 OWNER DECISIONS (2026-12-21)
@@ -242,15 +246,14 @@ refusing outside bench. Gate: walk/drive a tile boundary
 crowd stays, handles/heads unchanged, restaurant vs hospital
 vs station vs home light, break-in dim, smoothness/no reload.
 
-PHASE H (phaseH.ts + webgpuSpike.ts + BenchPanel)
-Evaluate/recommend only. Behind ?webgpu=1 (or #webgpu, or the
-bench panel button) a raw-WebGPU probe — dynamic-imported, so
-ordinary sessions never load it — requests an adapter/device in
-isolation, verifies a 1024-float compute job by readback, renders
-one triangle offscreen with depth, destroys everything, and
-reports limits/features beside a verdict. The game never renders
-through it; WebGL is untouched. Raw, not three/webgpu: that build
-is ~1.8MB unminified beside the ~0.59MB WebGL build in a
+PHASE H (phaseH.ts + webgpuSpike.ts + BenchPanel) — probe landed.
+Behind ?webgpu=1 (or #webgpu, or the bench panel button) a
+raw-WebGPU probe — dynamic-imported, so ordinary sessions never
+load it — requests an adapter/device in isolation, verifies a
+1024-float compute job by readback, renders one triangle
+offscreen with depth, destroys everything, and reports
+limits/features beside a verdict. Raw, not three/webgpu: that
+build is ~1.8MB unminified beside the ~0.59MB WebGL build in a
 single-file bundle, and evaluating must not tax every first load.
 Migration cost, from the shipped source: four GLSL blocker areas
 (height fog chunks, sky ShaderMaterial + PMREM, ground-weather/
@@ -258,16 +261,40 @@ water/wind onBeforeCompile, character palette/VAT onBeforeCompile)
 need TSL rewrites and re-judging — crowd/hands/heads included —
 plus lens, alphaHash fade, bundle/dual-path and a doubled device
 matrix. The city's measured ceilings are memory/streaming
-(F/G), which WebGPU does not raise. Verdict logic never
-recommends migrating on probe evidence: unavailable here ->
-stay; works on compact -> stay (lean rules, baseline iPad is
-the gate); works on desktop -> future opt-in candidate only.
-Revisit triggers: probe yes on the baseline devices themselves
-(iPad 9th first), a measured draw/shader-bound bottleneck, TSL
-blockers judged side by side, a bundle split measured in the
-shipped file. Gate: ?bench=1&webgpu=1 (or ?webgpu=1 alone) on
-phone + desktop, verdict row in Download JSON, ordinary play
-unchanged (no flag, no panel, no probe).
+(F/G), which WebGPU does not raise.
+
+DESKTOP WEBGPU COMPOSITE (phaseH.ts + webgpuComposite.ts)
+Owner-approved slice after the Bike NYC borrow audit: technique
+only, no assets/code/art. The city still renders through the
+shipped WebGL path — every blocker above stays untouched — and
+on an opted-in desktop-class device (?webgpu=1, the City Guide
+toggle, or the bench switch) each finished frame is copied into
+a WebGPU texture and presented through a WGSL cinematic grade
+(multi-scale highlight bloom, clamped local-contrast clarity,
+richer saturation/contrast, warm/cool split tone, sky/sun glow,
+vignette, grain — atmosphere-driven: day/golden/night/wet/
+interior; default off like mouse capture) on a canvas
+over the WebGL one. Phones, tablets, budget, coarse-pointer and
+software-GPU tiers refuse before any dynamic import: no adapter,
+device, texture or canvas is ever allocated there, and their
+frame is the lean WebGL frame. The opt-in persists per browser
+(default off, like mouse capture); only a hard failure — no
+API/adapter, software fallback adapter, device loss, validation
+error, context loss — hides the WebGPU canvas over the already-
+complete WebGL frame, silently, opt-in stays on, retrying
+4s/12s/30s then next load. Sustained slow frames never drop it. Named
+gaps: scene still WebGL (not a renderer migration); desktop
+lens pauses while the composite presents (clarity is local
+contrast, not depth of field — the copy carries no depth);
+bench PNGs are the
+WebGL frame without the WGSL grade; the full-frame copy is the
+measured cost. Bench: WebGPU composite switch, A/B here
+(interiors by hand), A/B bookmarks (Times Square day/night,
+rainy night) recording fps/p50/p95, held+frame-texture memory
+and init load per side into Download JSON. Gate: owner tests
+on Mac/PC (?webgpu=1, toggle, A/B rows, Times Square crowd/
+hands/heads, interior, night/rain), phone unchanged; if it is
+not good, revert to live v0.8.
 
 PHASES
 A: DONE, owner iPhone gate passed. B: DONE, owner iPhone gate
@@ -276,8 +303,8 @@ owner iPhone gate passed (no issues). D: DONE, owner approved
 ("excellent and a major step forward"). E: DONE, owner gate passed
 (handles good, 2026-12-22). F: DONE, owner phone gate passed
 (no regression, 2026-12-22). G: DONE, owner phone gate passed
-(interiors nice, 2026-12-22). H: DONE in pane, awaiting owner
-gate — spike only, no migration.
+(interiors nice, 2026-12-22). H: probe done; desktop composite
++ gloss phases 1-7 done on owner A/B gates — no migration.
 
 GATE EVERY PHASE
 Typecheck + guards pass; harness before/after in docs/visual-

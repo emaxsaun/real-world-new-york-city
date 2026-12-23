@@ -176,6 +176,18 @@ respawn somewhere else in the city with everything reset.
   and memory-pressure recovery instead of a reload. The iPhone Safari
   and Home Screen versions fill the screen in portrait, with safe-area
   room for the Dynamic Island, home indicator and Guide close button.
+- **Desktop WebGPU gloss** — on a PC or Mac you can opt in (City
+  Guide → Controls, off by default like mouse capture, remembered per
+  browser) to a richer cinematic grade — bloom, local tone, halation
+  — plus a detail layer: facade relief with jambs, keystones, curtains
+  and AC units, storefront awnings, blade signs and door pulls,
+  brownstone surrounds, fire escapes, denser tree crowns with pit
+  grates, detailed cars and crowd layers, a first-person bike cockpit
+  when you zoom all the way in, solid street boxes and crates, and
+  moderate sidewalk texture on sidewalks only. The city still renders
+  in WebGL; WebGPU presents the finished frame. Phones and tablets —
+  including iPad Pro — stay lean and never allocate it, and slow
+  frames never turn your opt-in off.
 
 It is still a living prototype. OpenStreetMap has gaps, a tile can arrive
 late, and a real block can occasionally expose a bug that a hundred other
@@ -195,6 +207,8 @@ the data or the systems improve, every neighborhood improves with them.
 - **Camera:** drag to look, wheel/trackpad or +/− to zoom. On desktop,
   optional mouse capture lets a click lock the cursor for look control;
   Esc releases the cursor first, then closes panels or pauses.
+- **Desktop gloss:** City Guide → Controls → WebGPU composite
+  (PC/Mac only, off by default, remembered per browser).
 - **Pause:** PAUSE button or Esc. On phone, opening a panel pauses the
   world under a translucent sheet so the city stays visible but still;
   desktop panels do not auto-pause.
@@ -259,11 +273,14 @@ server/   Bun HTTP server, action API, OSM tile pipeline, live feeds
   water, LOD/memory ceilings, tile fade-in and kind-aware interior
   light were added phase by phase with device gates. Street crowds use
   one stable rendering path so Times Square stays full instead of
-  swapping bodies in plain sight. WebGPU remains an opt-in probe only;
-  WebGL is the baseline and no migration is claimed.
+  swapping bodies in plain sight. A later desktop-only gloss arc
+  added an opt-in WebGPU composite grade and detail layer in seven
+  gated phases; WebGL remains the baseline renderer and no migration
+  is claimed. Crosswalk paint is owned by one tile per zebra so
+  stripes do not flicker in either renderer.
 - **Hardening pass.** External code audits were reviewed finding by 
   finding; the real issues were ported into the current code rather than
-  applied as a stale patch, then regression- tested citywide. 
+  applied as a stale patch, then regression-tested citywide.
   That pass covered save-state validation, geometry and
   tile-eviction safety, single-flight tile loading, teleport generation
   guards, atomic world resets, weather/audio/traffic edge cases, bridge

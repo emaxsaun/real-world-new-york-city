@@ -501,14 +501,16 @@ export interface FacadeDef {
   /** Wall material family: picks the Phase B detail maps and the
    * lit-window emissive weight. */
   wall: "brick" | "stone" | "concrete" | "glass" | "panel" | "siding";
+  /** Window kind and size as bay/floor fractions — the desktop
+   * relief layer aligns its sills and lintels to these. */
+  windows: "punched" | "curtain" | "ribbon" | "sparse";
+  winW: number;
+  winH: number;
 }
 
 interface Style extends FacadeDef {
-  windows: "punched" | "curtain" | "ribbon" | "sparse";
   frame: string;
   glass: string;
-  winW: number;
-  winH: number;
   lit: number;
   warm: number;
   ac: number;
@@ -827,6 +829,28 @@ function facadeCanvases(s: Style, mode: LightMode): [HTMLCanvasElement, HTMLCanv
 }
 
 const facadeCache = new Map<string, THREE.MeshStandardMaterial>();
+/** Desktop detail layer look (desktopDetail.ts): while it
+ * presents, facades and storefronts sample the sky harder and
+ * answer light tighter. Set only from the gloss opt-in path;
+ * a lean session never flips it, and off restores the shipped
+ * numbers below exactly, cached materials included. */
+let facadeDetailLook = false;
+export function applyFacadeDetailLook(on: boolean): void {
+  facadeDetailLook = on;
+  for (const [key, mat] of facadeCache) {
+    const [id, mode] = key.split(":");
+    const style = STYLES.find((x) => x.id === id);
+    if (style?.wall === "glass") {
+      mat.envMapIntensity = (mode === "dusk" ? 0.65 : 0.5) * (on ? 2.15 : 1);
+    }
+    mat.roughness = on ? 0.8 : 1;
+  }
+  for (const [key, mat] of shopCache) {
+    const mode = key.split(":")[1];
+    mat.envMapIntensity = (mode === "dusk" ? 0.4 : 0.28) * (on ? 2.25 : 1);
+    mat.roughness = on ? 0.34 : 0.55;
+  }
+}
 export function facadeMaterial(id: string, mode: LightMode): THREE.MeshStandardMaterial {
   const key = `${id}:${mode}`;
   const hit = facadeCache.get(key);
@@ -853,11 +877,12 @@ export function facadeMaterial(id: string, mode: LightMode): THREE.MeshStandardM
     ...(s.wall === "glass"
       ? {
           envMap: cityEnvironment() ?? undefined,
-          envMapIntensity: mode === "dusk" ? 0.65 : 0.5,
+          envMapIntensity: (mode === "dusk" ? 0.65 : 0.5) *
+            (facadeDetailLook ? 1.9 : 1),
         }
       : {}),
     vertexColors: true,
-    roughness: 1,
+    roughness: facadeDetailLook ? 0.84 : 1,
     metalness: s.wall === "glass" ? 0.04 : s.wall === "panel" ? 0.16 : 0,
     aoMapIntensity: s.wall === "glass" ? 0.35 : s.wall === "brick" ? 0.62 : 0.6,
     side: THREE.DoubleSide,
@@ -1263,9 +1288,10 @@ export function storefrontMaterial(id: string, mode: LightMode): THREE.MeshStand
   const mat = withSurfaceDetail(new THREE.MeshStandardMaterial({
     map: shopTex,
     envMap: cityEnvironment() ?? undefined,
-    envMapIntensity: mode === "dusk" ? 0.4 : 0.28,
+    envMapIntensity: (mode === "dusk" ? 0.4 : 0.28) *
+      (facadeDetailLook ? 2 : 1),
     vertexColors: true,
-    roughness: 0.55,
+    roughness: facadeDetailLook ? 0.38 : 0.55,
     metalness: 0.04,
     aoMapIntensity: 0.7,
     side: THREE.DoubleSide,
@@ -1441,12 +1467,30 @@ export function sidewalkTexture(): THREE.CanvasTexture {
     g.fillRect(i * slab - 1.5, 0, 3, 512);
     g.fillRect(0, i * slab - 1.5, 512, 3);
   }
-  // Gum at gum size — the old dots were dinner plates at street scale —
-  // stains, and a patched utility cut
+  // Gum and aggregate dots, back at a moderate size (owner,
+  // 2026-12-22: the circle/dot texture restored on sidewalks
+  // only, not pronounced, not on every surface). The canvas
+  // repeats every five metres, so a 3 px dot is a 6 cm gum
+  // spot — readable at walking distance, short of the dinner
+  // plates an earlier pass drew. Small gum first, then the
+  // medium circles that carry the texture, then a few pale
+  // aggregate flecks so the field is not only dark.
   for (let i = 0; i < 420; i++) {
     g.fillStyle = `rgba(34,34,38,${0.16 + rand() * 0.3})`;
     g.beginPath();
     g.arc(rand() * 512, rand() * 512, 0.7 + rand() * 1.3, 0, Math.PI * 2);
+    g.fill();
+  }
+  for (let i = 0; i < 190; i++) {
+    g.fillStyle = `rgba(36,37,42,${0.18 + rand() * 0.22})`;
+    g.beginPath();
+    g.arc(rand() * 512, rand() * 512, 2.1 + rand() * 2.1, 0, Math.PI * 2);
+    g.fill();
+  }
+  for (let i = 0; i < 90; i++) {
+    g.fillStyle = `rgba(226,228,232,${0.1 + rand() * 0.14})`;
+    g.beginPath();
+    g.arc(rand() * 512, rand() * 512, 1.4 + rand() * 1.8, 0, Math.PI * 2);
     g.fill();
   }
   for (let i = 0; i < 16; i++) {

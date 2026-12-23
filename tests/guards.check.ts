@@ -3987,7 +3987,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     game.includes("advanceGroundWeather(groundWeather, target, dt)") &&
     game.includes("streetEnvIntensity(next.wet)"));
   check("phase B: glass reflects harder at dusk and emits per family",
-    textures.includes('envMapIntensity: mode === "dusk" ? 0.65 : 0.5') &&
+    textures.includes('envMapIntensity: (mode === "dusk" ? 0.65 : 0.5)') &&
     game.includes('facadeDef(id).wall === "glass" ? 1.02 : 0.88'));
   check("phase B: bench reports the surface budget",
     game.includes("detailTextureMB: surfaceDetailStats().bytes") &&
@@ -4579,7 +4579,8 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     game.includes("archetype: archetypeFor(seeded(seed * 11 + 4), suv, taxi)") &&
     game.includes("archetype: spot.archetype") &&
     game.includes("archetype: traffic.archetype") &&
-    game.includes("const carGeoCache = new Map<CarArchetype, CarGeos>()") &&
+    game.includes("const carGeoCache = new Map<string, CarGeos>()") &&
+    game.includes("`${kind}:detail`") &&
     game.includes("mat.userData.shared = true") &&
     game.includes("!m.userData.shared") &&
     game.includes("setCarLampGlow(glow, benchPhaseEOff ? 0 : 1)"));
@@ -5319,6 +5320,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
   const phaseHSrc = readFileSync(new URL("../client/src/phaseH.ts", import.meta.url), "utf8");
   const spikeSrc = readFileSync(new URL("../client/src/webgpuSpike.ts", import.meta.url), "utf8");
+  const compositeSrc = readFileSync(new URL("../client/src/webgpuComposite.ts", import.meta.url), "utf8");
   check("phaseH flag: only ?webgpu=1 / #webgpu arms the spike",
     ph.webgpuSpikeEnabledFromUrl("?webgpu=1", "") &&
     ph.webgpuSpikeEnabledFromUrl("?bench=1&webgpu=1", "") &&
@@ -5380,6 +5382,589 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     !spikeSrc.includes('import("three') &&
     !panel.includes('from "./webgpuSpike"') &&
     game.includes('crowdPath: "single-instanced-sculpt-parts"'));
+  // Desktop composite slice (owner-approved 2026-12-22): real
+  // WebGPU presentation of the finished WebGL frame, desktop
+  // opt-in only, lean tiers never allocate it.
+  check("webgpu composite eligibility: only desktop-class may ask",
+    ph.webgpuCompositeEligible({ phone: false, coarse: false, lowPower: false }).eligible &&
+    !ph.webgpuCompositeEligible({ phone: true, coarse: false, lowPower: false }).eligible &&
+    !ph.webgpuCompositeEligible({ phone: false, coarse: true, lowPower: false }).eligible &&
+    !ph.webgpuCompositeEligible({ phone: false, coarse: false, lowPower: true }).eligible &&
+    ph.webgpuCompositeEligible({ phone: true, coarse: true, lowPower: true })
+      .reason.includes("never allocated"));
+  check("webgpu composite gaps are named, lines report state honestly",
+    ph.WEBGPU_COMPOSITE_GAPS.length >= 4 &&
+    ph.WEBGPU_COMPOSITE_GAPS.some((g) => g.includes("lens")) &&
+    ph.WEBGPU_COMPOSITE_GAPS.some((g) => g.includes("PNG")) &&
+    ph.webgpuCompositeLines({
+      ...ph.WEBGPU_COMPOSITE_OFF, requested: true, eligible: true,
+      eligibilityReason: "desktop", status: "fallback",
+      reason: "no adapter", fallbacks: 1,
+    }).join("\n").includes("fallback/refusal: no adapter"));
+  check("webgpu A/B delta: slower, noise and inactive read honestly",
+    ph.webgpuAbDelta(
+      { p50Ms: 16, p95Ms: 20, fpsAtP50: 62, heldMB: 300, compositeTextureMB: 0, initMs: null, active: false, reason: "" },
+      { p50Ms: 19, p95Ms: 26, fpsAtP50: 52, heldMB: 300, compositeTextureMB: 20, initMs: 120, active: true, reason: "" },
+    ).verdict.includes("slower") &&
+    ph.webgpuAbDelta(
+      { p50Ms: 16, p95Ms: 20, fpsAtP50: 62, heldMB: 300, compositeTextureMB: 0, initMs: null, active: false, reason: "" },
+      { p50Ms: 16.2, p95Ms: 20.4, fpsAtP50: 61, heldMB: 301, compositeTextureMB: 20, initMs: 90, active: true, reason: "" },
+    ).verdict.includes("Within noise") &&
+    ph.webgpuAbDelta(
+      { p50Ms: 16, p95Ms: 20, fpsAtP50: 62, heldMB: 300, compositeTextureMB: 0, initMs: null, active: false, reason: "" },
+      { p50Ms: 16, p95Ms: 20, fpsAtP50: 62, heldMB: 300, compositeTextureMB: 0, initMs: null, active: false, reason: "no adapter" },
+    ).verdict.includes("no WebGPU evidence"));
+  // The visible-difference grade (owner Mac A/B, 2026-12-22:
+  // the first grade read as "exact same"): every atmosphere
+  // row sits clearly past the old whisper (saturation 1.06,
+  // bloom 0.045, no clarity), bounded so it stays a grade.
+  const lookRows = [
+    ph.webgpuCompositeLookFor({ dayness: 1, golden: 0, nightness: 0, weather: "clear", interior: false, sunUv: [0.5, 0.3], sunStrength: 0.43, time: 1 }),
+    ph.webgpuCompositeLookFor({ dayness: 0.4, golden: 1, nightness: 0.1, weather: "clear", interior: false, sunUv: [0.5, 0.45], sunStrength: 1.35, time: 1 }),
+    ph.webgpuCompositeLookFor({ dayness: 0.2, golden: 0.6, nightness: 0.4, weather: "clear", interior: false, sunUv: [0.5, 0.5], sunStrength: 0.8, time: 1 }),
+    ph.webgpuCompositeLookFor({ dayness: 0, golden: 0, nightness: 1, weather: "clear", interior: false, sunUv: [0.5, 0.5], sunStrength: 0, time: 1 }),
+    ph.webgpuCompositeLookFor({ dayness: 0, golden: 0, nightness: 1, weather: "wet", interior: false, sunUv: [0.5, 0.5], sunStrength: 0, time: 1 }),
+    ph.webgpuCompositeLookFor({ dayness: 0.8, golden: 0, nightness: 0, weather: "fog", interior: false, sunUv: [0.5, 0.5], sunStrength: 0.4, time: 1 }),
+    ph.webgpuCompositeLookFor({ dayness: 1, golden: 0.5, nightness: 0, weather: "clear", interior: true, sunUv: [0.5, 0.3], sunStrength: 1.35, time: 1 }),
+  ];
+  check("webgpu look: every atmosphere is visibly past the old whisper, bounded",
+    lookRows.every((r) =>
+      r.saturation >= 1.12 && r.saturation <= 1.24 &&
+      r.contrast >= 1.01 && r.contrast <= 1.08 &&
+      r.bloom >= 0.17 && r.bloom <= 0.34 &&
+      r.clarity >= 0.18 && r.clarity <= 0.34 &&
+      r.vignette >= 0.10 && r.vignette <= 0.19 &&
+      r.exposure >= 1.02 && r.exposure <= 1.08 &&
+      r.shadowLift >= 0.035 && r.shadowLift <= 0.07 &&
+      r.grain >= 0.004 && r.grain <= 0.018 &&
+      r.warm >= 0.24 && r.cool >= 0.22) &&
+    lookRows.map((r) => r.label).join("|") ===
+      "day cinematic|golden hour|golden hour|night neon|wet night neon|fog grade|interior practicals");
+  // Owner A/B at Broadway/50th (2026-12-22): richer but very
+  // dark. Brightness is paid back per atmosphere — day the
+  // most exposure, night the deepest lift and vignette but
+  // still the least exposure, interiors open and barely
+  // vignetted — while the quality rows (saturation, bloom,
+  // clarity) keep their floors exactly.
+  check("webgpu look: brightness payback by atmosphere, quality rows kept",
+    (lookRows[0]?.exposure ?? 0) > (lookRows[3]?.exposure ?? 1) &&
+    (lookRows[0]?.exposure ?? 0) >= 1.06 &&
+    (lookRows[3]?.shadowLift ?? 0) > (lookRows[0]?.shadowLift ?? 1) &&
+    (lookRows[4]?.shadowLift ?? 0) > (lookRows[3]?.shadowLift ?? 1) &&
+    (lookRows[3]?.vignette ?? 0) > (lookRows[0]?.vignette ?? 1) &&
+    (lookRows[0]?.vignette ?? 1) <= 0.14 &&
+    (lookRows[6]?.vignette ?? 1) < (lookRows[0]?.vignette ?? 0) &&
+    (lookRows[6]?.shadowLift ?? 0) > (lookRows[0]?.shadowLift ?? 1) &&
+    (lookRows[0]?.contrast ?? 1) <= 1.05 &&
+    (lookRows[0]?.saturation ?? 0) >= 1.18 &&
+    (lookRows[0]?.bloom ?? 0) >= 0.17 &&
+    (lookRows[0]?.clarity ?? 0) >= 0.32);
+  check("webgpu look: night/wet bloom harder, fog calms clarity, interior kills sky/sun",
+    (lookRows[3]?.bloom ?? 0) > (lookRows[0]?.bloom ?? 0) &&
+    (lookRows[4]?.bloom ?? 0) > (lookRows[3]?.bloom ?? 0) &&
+    (lookRows[4]?.wet ?? 0) === 1 &&
+    (lookRows[5]?.clarity ?? 1) < (lookRows[0]?.clarity ?? 0) &&
+    (lookRows[5]?.sunStrength ?? 1) === 0 &&
+    (lookRows[6]?.sky ?? 1) === 0 &&
+    (lookRows[6]?.sunStrength ?? 1) === 0 &&
+    (lookRows[6]?.warm ?? 0) > (lookRows[0]?.warm ?? 0) &&
+    (lookRows[1]?.sunStrength ?? 0) > 0.25 &&
+    ph.webgpuCompositeLookFor({ dayness: Number.NaN, golden: 9, nightness: -3, weather: "wet", interior: false, sunUv: [9, -9], sunStrength: Number.POSITIVE_INFINITY, time: Number.NaN })
+      .sunUv[0] === 1.5);
+  check("webgpu look wiring: shader grades, game feeds atmosphere, default off",
+    compositeSrc.includes("params.clarity") &&
+    compositeSrc.includes("params.bloom") &&
+    compositeSrc.includes("skyMask") &&
+    compositeSrc.includes("params.sunStrength") &&
+    compositeSrc.includes("params.grain") &&
+    compositeSrc.includes("params.exposure") &&
+    compositeSrc.includes("params.shadowLift") &&
+    compositeSrc.includes("size: 96") &&
+    game.includes("webgpuCompositeLookFor({") &&
+    game.includes("currentAtmosphere.sunDirection") &&
+    game.includes("webgpuState.look = look.label") &&
+    app.includes('localStorage.getItem(WEBGPU_COMPOSITE_STORAGE_KEY) === "on"') &&
+    app.includes("off by default like mouse capture") &&
+    panel.includes("look ${wg.look") &&
+    ph.webgpuCompositeLines({
+      ...ph.WEBGPU_COMPOSITE_OFF, requested: true, eligible: true,
+      eligibilityReason: "desktop", status: "active", active: true,
+      look: "day cinematic", width: 1600, height: 900, format: "bgra8unorm",
+    }).join("\n").includes("look day cinematic"));
+  check("webgpu composite wiring: dynamic, gated, fallback, bench A/B",
+    game.includes('void import("./webgpuComposite")') &&
+    !game.includes('from "./webgpuComposite";\nimport { createWebGpuComposite') &&
+    game.includes("webgpuCompositeEligible(") &&
+    game.includes("webgpuHandle.present(renderer.domElement, look)") &&
+    game.includes("webgpuFallback(") &&
+    game.includes("webgpuExperiment: (on) => {") &&
+    game.includes("setWebGpuComposite,") &&
+    compositeSrc.includes("copyExternalImageToTexture") &&
+    compositeSrc.includes("isFallbackAdapter") &&
+    compositeSrc.includes("device.lost") &&
+    !compositeSrc.includes('from "three') &&
+    panel.includes("WebGPU A/B bookmarks") &&
+    panel.includes("times-square-night") &&
+    panel.includes("rainy-night") &&
+    panel.includes("webgpuAb,") &&
+    app.includes("WEBGPU_COMPOSITE_STORAGE_KEY") &&
+    app.includes("WebGPU composite"));
+}
+
+{
+  // Desktop detail layer (desktopDetail.ts): borrowed technique,
+  // own systems. Lean allocates nothing; gloss allocates hidden
+  // and shows only while the WebGPU opt-in presents (bench may
+  // force it alone); budgets bounded; assignment deterministic.
+  const dd = await import("../client/src/desktopDetail");
+  const pe = await import("../client/src/phaseE");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const panel = readFileSync(new URL("../client/src/BenchPanel.tsx", import.meta.url), "utf8");
+  const lean = dd.desktopDetailPlan({ desktopGloss: false, webgpuActive: true, benchOverride: true });
+  const glossOff = dd.desktopDetailPlan({ desktopGloss: true, webgpuActive: false, benchOverride: null });
+  const glossOn = dd.desktopDetailPlan({ desktopGloss: true, webgpuActive: true, benchOverride: null });
+  check("detail plan: lean allocates nothing, gloss hidden until opt-in presents",
+    !lean.allocated && !lean.visible &&
+    lean.carDetailMeshesPerGroup === 0 && lean.npcAccessoryMeshes === 0 &&
+    lean.clutterCapPerTile === 0 && lean.bikeCockpitParts === 0 &&
+    lean.facadeReliefCapPerTile === 0 && lean.cloudDetail === 0 &&
+    lean.extraLeafCards.street === 0 && lean.extraLeafCards.park === 0 &&
+    glossOff.allocated && !glossOff.visible &&
+    glossOn.allocated && glossOn.visible &&
+    dd.desktopDetailPlan({ desktopGloss: true, webgpuActive: false, benchOverride: true }).visible &&
+    !dd.desktopDetailPlan({ desktopGloss: true, webgpuActive: true, benchOverride: false }).visible);
+  check("detail budgets: one car part, three accessory parts, bounded crowns/clutter",
+    glossOn.carDetailMeshesPerGroup === 1 &&
+    glossOn.npcAccessoryMeshes === 3 &&
+    glossOn.extraLeafCards.street > 14 && glossOn.extraLeafCards.street <= 46 &&
+    glossOn.extraLeafCards.park > 16 && glossOn.extraLeafCards.park <= 50 &&
+    glossOn.extraLeafCards.pine > 0 && glossOn.extraLeafCards.shrub > 0 &&
+    glossOn.clutterCapPerTile > 0 && glossOn.clutterCapPerTile <= 1200 &&
+    glossOn.facadeReliefCapPerTile > 0 &&
+    glossOn.facadeReliefCapPerTile <= 8000 &&
+    glossOn.cloudDetail === 2 &&
+    glossOn.bikeCockpitParts > 0 && glossOn.bikeCockpitParts <= 24);
+  check("detail paint/glass: stronger than shipped desktop, bounded",
+    dd.detailPaintPlan().clearcoat >= pe.paintPlan(false).clearcoat &&
+    dd.detailPaintPlan().envMapIntensity > pe.paintPlan(false).envMapIntensity &&
+    dd.detailPaintPlan().roughness < pe.paintPlan(false).roughness &&
+    dd.detailGlassPlan().envMapIntensity > pe.glassPlan(false).envMapIntensity &&
+    dd.detailPaintPlan().clearcoat <= 1 && dd.detailGlassPlan().clearcoat <= 1 &&
+    dd.detailPaintPlan().envMapIntensity <= 2.5 && dd.detailGlassPlan().envMapIntensity <= 2.5);
+  const variants = new Set(Array.from({ length: 400 }, (_, i) => dd.carDetailVariant(i * 13.7)));
+  check("detail car variant: deterministic, all three reachable",
+    variants.size === 3 &&
+    dd.carDetailVariant(123.4) === dd.carDetailVariant(123.4));
+  let hatOverCap = false, phonesOnBun = false, none = 0, some = 0;
+  for (let i = 0; i < 600; i++) {
+    const cap = dd.accessoriesFor(i * 7.3, 5);
+    if (cap.includes("hat")) hatOverCap = true;
+    const bun = dd.accessoriesFor(i * 7.3, 2);
+    if (bun.includes("headphones")) phonesOnBun = true;
+    const worn = dd.accessoriesFor(i * 7.3, 0);
+    if (worn.length === 0) none++; else some++;
+  }
+  check("detail accessories: no hat over cap, no headphones on bun, mixed crowd",
+    !hatOverCap && !phonesOnBun && none > 0 && some > 300 &&
+    dd.accessoriesFor(42, 0).join() === dd.accessoriesFor(42, 0).join());
+  check("detail accessory scale: full near, gone far, monotonic, NaN-safe",
+    dd.accessoryScale(10) === 1 && dd.accessoryScale(55) === 1 &&
+    dd.accessoryScale(95) === 0 && dd.accessoryScale(200) === 0 &&
+    dd.accessoryScale(80) < dd.accessoryScale(65) &&
+    dd.accessoryScale(80) > 0 &&
+    Number.isFinite(dd.accessoryScale(Number.NaN)));
+  check("detail clutter: budget follows roads under cap, spacing seeded/bounded",
+    dd.clutterBudget(0, 900) === 0 && dd.clutterBudget(-5, 900) === 0 &&
+    dd.clutterBudget(600, 900) === 100 &&
+    dd.clutterBudget(999999, 900) === 900 &&
+    dd.clutterBudget(Number.NaN, 900) === 0 &&
+    dd.manholeSpacing(7) >= 42 && dd.manholeSpacing(7) <= 72 &&
+    dd.manholeSpacing(7) === dd.manholeSpacing(7));
+  // Street scale (owner screenshots, 2026-12-22): covers are
+  // 30-inch, edge always inside the curb. Leaf piles are gone
+  // entirely — they read as poop piles — in the plan, the
+  // geometry and the copy.
+  let coverOnSidewalk = false;
+  for (let i = 0; i < 800; i++) {
+    const width = 4 + (i % 40) * 0.7;
+    const off = Math.abs(dd.manholeLaneOffset(width, dd.detailRoll(i * 3.1)));
+    if (off + dd.MANHOLE_RADIUS > width / 2 - 0.5) coverOnSidewalk = true;
+  }
+  check("detail clutter scale: covers inside curb, no leaf piles anywhere",
+    dd.MANHOLE_RADIUS >= 0.34 && dd.MANHOLE_RADIUS <= 0.4 &&
+    !coverOnSidewalk &&
+    dd.manholeLaneOffset(Number.NaN, 0.9) === 0 &&
+    !("leafDriftPieces" in dd) &&
+    !game.includes("leafDrift") &&
+    !game.includes("Leaf litter") &&
+    game.includes("onAsphalt(x, z, MANHOLE_RADIUS + 0.2)") &&
+    game.includes("they read as poop piles") &&
+    !game.includes("0.55 + roll * 0.5"));
+  // Second gloss phase: facade relief aligned to the painted
+  // bay/floor grid, bounded per wall and per tile; surface
+  // gloss stronger on, shipped numbers off; shadow boost
+  // clamped; sky detail only in the layer.
+  const reliefMasonry = dd.facadeReliefPlan({
+    street: true, masonry: true, wall: "brick",
+    edgeLen: 21, bays: 10, floors: 6, facadeH: 18.6 });
+  const reliefGlass = dd.facadeReliefPlan({
+    street: true, masonry: false, wall: "glass",
+    edgeLen: 28, bays: 10, floors: 20, facadeH: 72 });
+  const reliefTower = dd.facadeReliefPlan({
+    street: true, masonry: true, wall: "stone",
+    edgeLen: 40, bays: 18, floors: 40, facadeH: 124 });
+  check("detail relief: piers/sills on masonry, bands on glass, bounded",
+    reliefMasonry.piers === 9 && reliefMasonry.dressedFloors === 6 &&
+    reliefMasonry.floorBands === 0 && reliefMasonry.dentils > 0 &&
+    reliefGlass.dressedFloors === 0 && reliefGlass.floorBands > 0 &&
+    reliefGlass.floorBands <= 18 && reliefGlass.dentils === 0 &&
+    reliefMasonry.jambFloors === 4 && reliefGlass.jambFloors === 0 &&
+    reliefTower.dressedFloors <= 9 && reliefTower.jambFloors <= 4 &&
+    reliefTower.pieces === reliefTower.piers +
+      reliefTower.dressedFloors * 18 * 2 +
+      reliefTower.jambFloors * 18 * 2 + reliefTower.dentils &&
+    reliefGlass.pieces === reliefGlass.piers +
+      reliefGlass.floorBands * 2 &&
+    dd.facadeReliefPlan({ street: false, masonry: true, wall: "brick",
+      edgeLen: 21, bays: 10, floors: 6, facadeH: 18 }).pieces === 0 &&
+    dd.facadeReliefPlan({ street: true, masonry: true, wall: "brick",
+      edgeLen: Number.NaN, bays: Number.NaN, floors: Number.NaN,
+      facadeH: Number.NaN }).pieces === 0 &&
+    dd.windowReliefHeights(0.6).sill < dd.windowReliefHeights(0.6).lintel &&
+    dd.windowReliefHeights(Number.NaN).sill > 0 &&
+    dd.windowReliefHeights(9).lintel <= 0.94);
+  const surfaceOn = dd.detailSurfacePlan(true);
+  const surfaceOff = dd.detailSurfacePlan(false);
+  check("detail surface: gloss on, shipped numbers off, shadow clamped",
+    surfaceOn.streetEnvScale > 1 && surfaceOn.streetEnvScale <= 2.5 &&
+    surfaceOn.asphaltRoughness < surfaceOff.asphaltRoughness &&
+    surfaceOn.contactBlobOpacity > surfaceOff.contactBlobOpacity &&
+    surfaceOn.contactBlobOpacity <= 0.8 &&
+    surfaceOff.streetEnvScale === 1 && surfaceOff.shadowBoost === 0 &&
+    surfaceOff.solidRoughness === 0.92 &&
+    surfaceOff.contactBlobOpacity === 0.55 &&
+    dd.detailShadowIntensity(0.72, true) > 0.72 &&
+    dd.detailShadowIntensity(0.72, true) <= 0.92 &&
+    dd.detailShadowIntensity(0.72, false) === 0.72 &&
+    dd.detailShadowIntensity(Number.NaN, true) > 0);
+  check("detail bike FP: only layer on, only bicycles, only closest zoom",
+    dd.bikeFirstPerson({ detailVisible: true, vehicleType: "bicycle", camDist: 4.5 }) &&
+    dd.bikeFirstPerson({ detailVisible: true, vehicleType: "citibike", camDist: 4.85 }) &&
+    !dd.bikeFirstPerson({ detailVisible: true, vehicleType: "bicycle", camDist: 6 }) &&
+    !dd.bikeFirstPerson({ detailVisible: false, vehicleType: "bicycle", camDist: 4.5 }) &&
+    !dd.bikeFirstPerson({ detailVisible: true, vehicleType: "scooter", camDist: 4.5 }) &&
+    !dd.bikeFirstPerson({ detailVisible: true, vehicleType: "motorcycle", camDist: 4.5 }) &&
+    !dd.bikeFirstPerson({ detailVisible: true, vehicleType: null, camDist: 4.5 }) &&
+    !dd.bikeFirstPerson({ detailVisible: true, vehicleType: "bicycle", camDist: Number.NaN }) &&
+    dd.cockpitMph(0) === 0 && dd.cockpitMph(4.47) === 10 &&
+    dd.cockpitMph(999) === 45 && dd.cockpitMph(Number.NaN) === 0 &&
+    dd.BIKE_EYE.forward > 0 && dd.BIKE_EYE.height > 1.4 && dd.BIKE_EYE.height < 1.8);
+  check("detail wiring: tagged, gated on gloss, bench A/B, snapshot, guide copy",
+    game.includes('from "./desktopDetail"') &&
+    game.includes("desktopDetailAllocated = desktopGloss") &&
+    game.includes("tagDesktopDetail") &&
+    game.includes("applyDesktopDetail()") &&
+    game.includes("detailExperiment: (on) => {") &&
+    game.includes("if (!benchMode || !desktopDetailAllocated) return false;") &&
+    game.includes("desktopDetail: (() => {") &&
+    game.includes("bikeFpActive = bikeFirstPerson({") &&
+    game.includes("facadeReliefPlan({") &&
+    game.includes("spendRelief(") &&
+    game.includes("detailRelief.build(shared.solid, true, true)") &&
+    game.includes("applyFacadeDetailLook(plan.visible)") &&
+    game.includes("skyDome.setDetail(on)") &&
+    game.includes("detailShadowIntensity(") &&
+    app.includes("facade piers, sills, lintels, window jambs, keystones and dentils") &&
+    panel.includes("reliefCap") &&
+    panel.includes("Detail layer:") &&
+    panel.includes("detailExperiment") &&
+    app.includes("detail layer") &&
+    app.includes("first-person over the bars") &&
+    app.includes("off by default like mouse capture"));
+  // Third gloss phase, owner screenshot: the bundle he clipped
+  // through is solid while drawn, sized to its drawn top, and
+  // its collision leaves with the layer. Produce crates too.
+  {
+    const bundle = dd.streetBoxCollider("bundle", 10, 20, 0.1);
+    const stacked = dd.streetBoxCollider("bundle", 10, 20, 0.1, true);
+    const crate = dd.streetBoxCollider("crate", 0, 0, 0);
+    const planter = dd.streetBoxCollider("planter", 0, 0, 0);
+    const center = dd.resolveStreetBox(10, 20, 0.38, bundle, 1, 0);
+    const near = dd.resolveStreetBox(10.3, 20, 0.38, bundle);
+    const outside = dd.resolveStreetBox(30, 20, 0.38, bundle);
+    const nan = dd.resolveStreetBox(Number.NaN, 20, 0.38, bundle);
+    const produce = dd.produceCrateSolid(5, 5, 0);
+    const inProduce = dd.resolveStreetRect(5, 5.2, 0.38, produce);
+    const outProduce = dd.resolveStreetRect(9, 5, 0.38, produce);
+    check("detail street boxes: drawn size is solid size, resolver frees the centre",
+      bundle.r >= 0.38 && bundle.r <= 0.46 && bundle.h >= 0.44 && bundle.h <= 0.55 &&
+      stacked.h > bundle.h && stacked.h <= 0.9 &&
+      crate.r >= 0.26 && crate.r <= 0.34 && crate.h <= 0.5 &&
+      planter.h >= 0.55 && planter.h <= 0.7 &&
+      center.pushed && Math.hypot(center.x - 10, center.z - 20) >= bundle.r + 0.38 - 0.001 &&
+      near.pushed && Math.hypot(near.x - 10, near.z - 20) >= bundle.r + 0.38 - 0.001 &&
+      !outside.pushed && outside.x === 30 &&
+      !nan.pushed &&
+      produce.hw >= 1 && produce.top >= 0.7 && produce.top <= 0.9 &&
+      inProduce.pushed && Math.abs(inProduce.z - 5) >= produce.hd + 0.38 - 0.001 &&
+      !outProduce.pushed &&
+      dd.streetBoxCollider("bundle", Number.NaN, Number.NaN, Number.NaN).x === 0);
+  }
+  check("detail street boxes wiring: solid only while visible, every body answers",
+    game.includes("detailColliders: StreetBoxCollider[]") &&
+    game.includes("desktopDetailVisible ? gridItems(tile.detailColliderGrid") &&
+    game.includes('streetBoxCollider("bundle"') &&
+    game.includes('streetBoxCollider("crate"') &&
+    game.includes('streetBoxCollider("planter"') &&
+    game.includes("resolveStreetBox(pos.x, pos.z, 0.38, c,") &&
+    game.includes("detailCollidersNear(tile, circle.x, circle.z)") &&
+    game.includes("detailCollidersNear(tile, ped.x + ped.escX") &&
+    game.includes("detailCollidersNear(tile, rx, rz)") &&
+    game.includes("neighborhoodSolids.push(produceCrateSolid(") &&
+    game.includes("neighborhoodSolids = [];") &&
+    game.includes("...neighborhoodSolids,") &&
+    game.includes("streetBoxesSolid: desktopDetailVisible ? streetBoxes : 0") &&
+    panel.includes("boxes ${dd.streetBoxesSolid") &&
+    app.includes("bundles, crates and planters you walk around, not through") &&
+    !game.includes("No colliders: clutter is read, not argued"));
+  // Fourth gloss phase (owner gate 2026-12-22): asphalt scars
+  // and masonry ground-floor depth, spending leftovers and a
+  // separate relief spend so earlier phases keep their draw.
+  // Plus the sidewalk dot texture restored moderate, on the
+  // sidewalk canvas only.
+  {
+    const texturesSrc = readFileSync(
+      new URL("../client/src/textures.ts", import.meta.url), "utf8");
+    const sidewalkFn = texturesSrc.slice(
+      texturesSrc.indexOf("export function sidewalkTexture"),
+      texturesSrc.indexOf("export function plazaTexture"));
+    const acCount = Array.from({ length: 400 }, (_, i) =>
+      dd.windowAcUnit(i * 7 + 3, 2)).filter(Boolean).length;
+    check("detail phase4: scars bounded, AC sparse, plinth allowlisted, dots sidewalk-only",
+      dd.tarSeamSpacing(1) >= 26 && dd.tarSeamSpacing(1) <= 44 &&
+      dd.tarSeamSpacing(Number.NaN) >= 26 &&
+      dd.trenchPatchSize(5).width >= 1.2 &&
+      dd.trenchPatchSize(5).width <= 2.3 &&
+      dd.trenchPatchSize(5).length >= 2.6 &&
+      dd.trenchPatchSize(5).length <= 5 &&
+      acCount > 20 && acCount < 110 &&
+      !dd.windowAcUnit(3, 0) && !dd.windowAcUnit(3, Number.NaN) &&
+      dd.plinthWanted({ street: true, masonry: true, shopId: "plain", edgeLen: 12 }) &&
+      dd.plinthWanted({ street: true, masonry: true, shopId: "industrial-base", edgeLen: 12 }) &&
+      !dd.plinthWanted({ street: true, masonry: true, shopId: "retail", edgeLen: 12 }) &&
+      !dd.plinthWanted({ street: true, masonry: true, shopId: "stoop", edgeLen: 12 }) &&
+      !dd.plinthWanted({ street: false, masonry: true, shopId: "plain", edgeLen: 12 }) &&
+      !dd.plinthWanted({ street: true, masonry: false, shopId: "plain", edgeLen: 12 }) &&
+      sidewalkFn.includes("2.1 + rand() * 2.1") &&
+      game.includes("tarSeamSpacing(seed)") &&
+      game.includes("trenchPatchSize(seed") &&
+      game.includes("windowAcUnit(") &&
+      game.includes("plinthWanted({") &&
+      app.includes("window air-conditioners") &&
+      app.includes("tar seams and trench patches"));
+  }
+  // Fifth gloss phase (owner gate 2026-12-22): blinds, grates,
+  // transoms, glass roofs and quilted layers inside the existing
+  // budgets; brighter grade untouched.
+  {
+    const blindCount = Array.from({ length: 400 }, (_, i) =>
+      dd.windowBlindWanted(i * 11 + 5, 2)).filter(Boolean).length;
+    const grateCount = Array.from({ length: 400 }, (_, i) =>
+      dd.treePitGrateWanted(i * 7 + 1)).filter(Boolean).length;
+    check("detail phase5: blinds/grates sparse-seeded, transom allowlisted, wired",
+      blindCount > 40 && blindCount < 160 &&
+      !dd.windowBlindWanted(3, -1) && !dd.windowBlindWanted(3, Number.NaN) &&
+      grateCount > 200 && grateCount < 340 &&
+      dd.storefrontTransomWanted("retail") &&
+      dd.storefrontTransomWanted("lobby") &&
+      !dd.storefrontTransomWanted("stoop") &&
+      !dd.storefrontTransomWanted("plain") &&
+      game.includes("windowBlindWanted(") &&
+      game.includes("treePitGrateWanted(pit.seed)") &&
+      game.includes("storefrontTransomWanted(shopId)") &&
+      game.includes("glass roof panel") &&
+      game.includes("quilted bands") &&
+      app.includes("window air-conditioners and blinds") &&
+      app.includes("glass roofs") &&
+      app.includes("iron pit grates"));
+  }
+  // Sixth gloss phase (owner gate 2026-12-22): local tone in
+  // the grade reusing the bloom ring, static merged detail
+  // meshes, mullions/mid rails, utility paint, pit soil,
+  // car/crowd construction and interior panel frames — all
+  // on leftovers or existing parts, brighter grade untouched.
+  {
+    const ph6 = await import("../client/src/phaseH");
+    const composite6 = readFileSync(
+      new URL("../client/src/webgpuComposite.ts", import.meta.url), "utf8");
+    const mullionCount = Array.from({ length: 400 }, (_, i) =>
+      dd.windowMullionWanted(i * 13 + 7, 2)).filter(Boolean).length;
+    const paintMarks = Array.from({ length: 400 }, (_, i) =>
+      dd.utilityPaintMark(i * 17 + 3));
+    const paintCount = paintMarks.filter((p) => p !== null).length;
+    const paintColors = new Set(paintMarks.filter((p) => p !== null));
+    const lookDay = ph6.webgpuCompositeLookFor({
+      dayness: 1, golden: 0, nightness: 0, weather: "clear",
+      interior: false, sunUv: [0.5, 0.3], sunStrength: 0.4, time: 1 });
+    const lookFog = ph6.webgpuCompositeLookFor({
+      dayness: 0.8, golden: 0, nightness: 0, weather: "fog",
+      interior: false, sunUv: [0.5, 0.3], sunStrength: 0.4, time: 1 });
+    check("detail phase6: local tone bounded, mullions/paint seeded, interior gated, wired",
+      lookDay.localTone >= 0.08 && lookDay.localTone <= 0.19 &&
+      lookFog.localTone < lookDay.localTone &&
+      lookDay.exposure >= 1.06 && lookDay.shadowLift >= 0.035 &&
+      composite6.includes("params.localTone") &&
+      composite6.includes("ringAverage") &&
+      composite6.includes("look.localTone") &&
+      mullionCount > 120 && mullionCount < 260 &&
+      !dd.windowMullionWanted(3, -1) &&
+      !dd.windowMullionWanted(3, Number.NaN) &&
+      paintCount > 60 && paintCount < 180 &&
+      paintColors.size >= 4 &&
+      dd.utilityPaintMark(123) === dd.utilityPaintMark(123) &&
+      dd.interiorDetailWanted({ desktopGloss: true, roomHeight: 3.4, roomWidth: 12 }) &&
+      !dd.interiorDetailWanted({ desktopGloss: false, roomHeight: 3.4, roomWidth: 12 }) &&
+      !dd.interiorDetailWanted({ desktopGloss: true, roomHeight: 2.4, roomWidth: 12 }) &&
+      !dd.interiorDetailWanted({ desktopGloss: true, roomHeight: Number.NaN, roomWidth: 12 }) &&
+      surfaceOn.interiorPoolOpacity > surfaceOff.interiorPoolOpacity &&
+      surfaceOff.interiorPoolOpacity === 0.34 &&
+      surfaceOn.foliageEnv > surfaceOff.foliageEnv &&
+      surfaceOff.foliageEnv === 1 &&
+      game.includes("windowMullionWanted(") &&
+      game.includes("utilityPaintMark(seed") &&
+      game.includes("interiorDetailWanted({") &&
+      game.includes("tagStaticDesktopDetail(mesh)") &&
+      game.includes("matrixAutoUpdate = false") &&
+      game.includes("mirror indicator") &&
+      game.includes("diamond stitching") &&
+      game.includes("dark soil under the grate") &&
+      app.includes("window mullions") &&
+      app.includes("utility paint marks") &&
+      app.includes("framed ceiling panels"));
+  }
+  // Seventh gloss phase, final (owner gate 2026-12-22): no new
+  // budget, cap, mesh, part or collider — curtains/door pulls
+  // on relief leftovers, cracks/mulch on clutter leftovers,
+  // construction on the existing car/crowd parts, chair rails
+  // in the tagged interior trim, warm halation reusing the
+  // bloom taps. Brighter grade exposure/lift untouched.
+  {
+    const ph7 = await import("../client/src/phaseH");
+    const composite7 = readFileSync(
+      new URL("../client/src/webgpuComposite.ts", import.meta.url), "utf8");
+    const curtainCount = Array.from({ length: 400 }, (_, i) =>
+      dd.windowCurtainWanted(i * 11 + 5, 2)).filter(Boolean).length;
+    const crackCount = Array.from({ length: 400 }, (_, i) =>
+      dd.asphaltCrackWanted(i * 13 + 3)).filter(Boolean).length;
+    const mulchCount = Array.from({ length: 400 }, (_, i) =>
+      dd.treePitMulchWanted(i * 7 + 1)).filter(Boolean).length;
+    const lookDay7 = ph7.webgpuCompositeLookFor({
+      dayness: 1, golden: 0, nightness: 0, weather: "clear",
+      interior: false, sunUv: [0.5, 0.3], sunStrength: 0.4, time: 1 });
+    const lookNight7 = ph7.webgpuCompositeLookFor({
+      dayness: 0, golden: 0, nightness: 1, weather: "clear",
+      interior: false, sunUv: [0.5, 0.3], sunStrength: 0, time: 1 });
+    const lookFog7 = ph7.webgpuCompositeLookFor({
+      dayness: 0.8, golden: 0, nightness: 0, weather: "fog",
+      interior: false, sunUv: [0.5, 0.3], sunStrength: 0.4, time: 1 });
+    check("detail phase7 final: no new caps, sparse seeded garnish, halation bounded, wired",
+      glossOn.clutterCapPerTile === 1050 &&
+      glossOn.facadeReliefCapPerTile === 6800 &&
+      glossOn.carDetailMeshesPerGroup === 1 &&
+      glossOn.npcAccessoryMeshes === 3 &&
+      dd.detailPieceCeilingPerTile(glossOn) === 7850 &&
+      dd.detailPieceCeilingPerTile(lean) === 0 &&
+      curtainCount > 30 && curtainCount < 130 &&
+      !dd.windowCurtainWanted(3, -1) &&
+      !dd.windowCurtainWanted(3, Number.NaN) &&
+      crackCount > 90 && crackCount < 220 &&
+      mulchCount > 180 && mulchCount < 320 &&
+      dd.storefrontDoorPullWanted("retail") &&
+      dd.storefrontDoorPullWanted("lobby") &&
+      !dd.storefrontDoorPullWanted("theatre-base") &&
+      !dd.storefrontDoorPullWanted("stoop") &&
+      dd.interiorRevealSpacing(16) >= 3.2 &&
+      dd.interiorRevealSpacing(16) <= 5 &&
+      dd.interiorRevealSpacing(6) === 0 &&
+      dd.interiorRevealSpacing(Number.NaN) === 0 &&
+      lookDay7.halation >= 0.012 && lookDay7.halation <= 0.07 &&
+      lookNight7.halation > lookDay7.halation &&
+      lookFog7.halation < lookDay7.halation &&
+      lookDay7.exposure >= 1.06 && lookDay7.shadowLift >= 0.035 &&
+      composite7.includes("params.halation") &&
+      composite7.includes("look.halation") &&
+      composite7.includes("bloomAvg") &&
+      game.includes("windowCurtainWanted(") &&
+      game.includes("storefrontDoorPullWanted(shopId)") &&
+      game.includes("asphaltCrackWanted(seed") &&
+      game.includes("treePitMulchWanted(pit.seed)") &&
+      game.includes("interiorRevealSpacing(w)") &&
+      game.includes("detailPieceCeilingPerTile(plan)") &&
+      game.includes("charge-port door") &&
+      game.includes("chest\n      // pocket zip") &&
+      panel.includes("pieceCeiling") &&
+      app.includes("warm halation") &&
+      app.includes("window mullions and curtains") &&
+      app.includes("door pulls") &&
+      app.includes("sealed cracks") &&
+      app.includes("mulch rings") &&
+      app.includes("chair rails and wall reveals"));
+  }
+  // Crosswalk stripe flicker (owner screenshot 2026-12-22, both
+  // renderers): one owner tile per zebra and dash, lifts and
+  // units-only bias clear of the asphalt, detail scars off paint.
+  {
+    const gp = await import("../client/src/groundPaint");
+    const rect = { cx: 10, cz: 20, dx: 1, dz: 0, halfLength: 1.7, halfWidth: 6 };
+    check("paint flicker: owner tile, lift/bias separation, scars off zebra",
+      gp.CROSSWALK_LIFT >= 0.02 && gp.CROSSWALK_LIFT <= 0.026 &&
+      gp.LANE_PAINT_LIFT >= 0.016 && gp.LANE_PAINT_LIFT < gp.CROSSWALK_LIFT &&
+      gp.CROSSWALK_SEPARATION >= 0.014 &&
+      gp.crosswalkPlaneY(0.15, [0.172]) >= 0.172 + gp.CROSSWALK_SEPARATION - 1e-9 &&
+      gp.pointInPaintRect(10, 20, rect) &&
+      gp.pointInPaintRect(11.8, 20, rect, 0.2) &&
+      !gp.pointInPaintRect(13, 20, rect) &&
+      !gp.pointInPaintRect(10, 27, rect) &&
+      game.includes("if (!inCore(spot.cx, spot.cz)) continue;") &&
+      game.includes("if (!inCore((x0 + x1) / 2, (z0 + z1) / 2)) continue;") &&
+      game.includes("polygonOffsetUnits: -40") &&
+      game.includes("polygonOffsetUnits: -24") &&
+      game.includes("offZebra(x, z, MANHOLE_RADIUS + 0.1)") &&
+      game.includes("off += 0.625"));
+  }
+  check("detail crowd: single instanced path kept, accessories are parts not people",
+    game.includes("pedAccessories") &&
+    game.includes("accessoriesFor(") &&
+    !game.includes("nearPool") && !game.includes("vatMesh"));
+  // Persisted opt-ins: WebGPU and mouse capture, same rule —
+  // default off, saved "on" restores, only the toggle writes,
+  // a WebGPU fallback never erases the preference.
+  check("persistence: webgpu opt-in remembered, fallback keeps it, toggle writes it",
+    app.includes('localStorage.getItem(WEBGPU_COMPOSITE_STORAGE_KEY) === "on"') &&
+    app.includes('localStorage.setItem(WEBGPU_COMPOSITE_STORAGE_KEY, on ? "on" : "off")') &&
+    !game.includes("WEBGPU_COMPOSITE_STORAGE_KEY") &&
+    app.includes("your choice is remembered on this browser"));
+  {
+    const ph = await import("../client/src/phaseH");
+    check("webgpu recovery: hard failure retries widening, then waits; never frame-time drop",
+      ph.webgpuRetryDelayMs(0) === 4000 &&
+      ph.webgpuRetryDelayMs(1) === 12000 &&
+      ph.webgpuRetryDelayMs(2) === 30000 &&
+      ph.webgpuRetryDelayMs(3) === null &&
+      ph.webgpuRetryDelayMs(Number.NaN) === 4000 &&
+      !game.includes("dropped for frame time") &&
+      game.includes("scheduleWebGpuRetry") &&
+      !game.includes('say("WebGPU') &&
+      !game.includes("say(webgpuState.reason") &&
+      !game.includes("opt-in stays on — retrying") &&
+      game.includes("lastFallbackReason") &&
+      panel.includes("lastFailure"));
+  }
+  check("persistence: mouse capture remembered, default off, toggle writes it",
+    app.includes('localStorage.getItem("rwnyc-mouse-capture") === "on"') &&
+    app.includes('localStorage.setItem("rwnyc-mouse-capture", on ? "on" : "off")') &&
+    game.includes('localStorage.getItem("rwnyc-mouse-capture") === "on"'));
 }
 
 clearInterval(keepAlive);

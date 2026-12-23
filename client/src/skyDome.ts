@@ -166,6 +166,7 @@ const SKY_FRAG = /* glsl */ `
   uniform float sunGlowStrength;
   uniform float hazeStrength;
   uniform float timeSeconds;
+  uniform float detailStrength;
 
   void main() {
     vec3 dir = normalize( vDirection );
@@ -184,7 +185,8 @@ const SKY_FRAG = /* glsl */ `
       exp( - abs( y ) * 6.0 ) * sunGlowStrength * 0.55;
     // Sun glow proper: a wide halo and a tight aureole.
     color += sunGlowColor * ( pow( sunAmount, 10.0 ) * 0.28 +
-      pow( sunAmount, 90.0 ) * 0.7 ) * sunGlowStrength;
+      pow( sunAmount, 90.0 ) * 0.7 +
+      pow( sunAmount, 350.0 ) * 0.9 * detailStrength ) * sunGlowStrength;
 
     // The scrolling cloud layer: a plane projection of the noise
     // tile, two fields drifting against each other. Flattened and
@@ -197,10 +199,30 @@ const SKY_FRAG = /* glsl */ `
       float detail = texture2D( cloudNoise,
         cloudUv * 0.85 - vec2( timeSeconds * 0.0016, timeSeconds * 0.0006 ) ).g;
       float field = broad * 0.62 + detail * 0.38;
+      // Desktop detail layer: a third, finer octave from the
+      // tile's blue channel, scrolling against both fields, so
+      // cloud edges break into billows instead of blobs. Zero
+      // on every lean tier — the shipped sky, byte for byte.
+      if ( detailStrength > 0.5 ) {
+        float fine = texture2D( cloudNoise,
+          cloudUv * 2.1 + vec2( timeSeconds * 0.0028,
+            -timeSeconds * 0.0011 ) ).b;
+        field = field * 0.78 + fine * 0.22;
+      }
+      // Third gloss phase: a fourth, finest octave so cloud
+      // edges keep breaking up at street zoom instead of
+      // smoothing into cotton.
+      if ( detailStrength > 1.2 ) {
+        float finest = texture2D( cloudNoise,
+          cloudUv * 4.6 - vec2( timeSeconds * 0.0036,
+            timeSeconds * 0.0014 ) ).r;
+        field = field * 0.86 + finest * 0.14;
+      }
       // The fbm field clusters near 0.5, so coverage maps to a
       // threshold inside its real range, not 1-coverage.
       float threshold = 0.74 - cloudCoverage * 0.48;
-      float density = smoothstep( threshold, threshold + 0.22, field );
+      float density = smoothstep( threshold,
+        threshold + mix( 0.22, 0.15, detailStrength ), field );
       float horizonFade = smoothstep( 0.012, 0.16, y );
       cloudAlpha = density * cloudOpacity * horizonFade;
       vec3 cloudColor = mix( cloudShadeColor, cloudLitColor,
@@ -231,6 +253,9 @@ export interface SkyDome {
   textureBytes: number;
   apply: (state: AtmosphereState) => void;
   setTime: (seconds: number) => void;
+  /** Desktop detail layer sky: finer cloud octave, sharper
+   * edges, tighter sun aureole. Off is the shipped sky. */
+  setDetail: (on: boolean) => void;
   dispose: () => void;
 }
 
@@ -254,6 +279,7 @@ export function createSkyDome(compact: boolean): SkyDome {
     sunGlowStrength: { value: 1 },
     hazeStrength: { value: 0.42 },
     timeSeconds: { value: 0 },
+    detailStrength: { value: 0 },
   };
   const material = new THREE.ShaderMaterial({
     vertexShader: SKY_VERT,
@@ -289,6 +315,11 @@ export function createSkyDome(compact: boolean): SkyDome {
       if (uniforms.sunDiscStrength) uniforms.sunDiscStrength.value = state.sunDiscStrength;
       if (uniforms.sunGlowStrength) uniforms.sunGlowStrength.value = state.sunGlowStrength;
       if (uniforms.hazeStrength) uniforms.hazeStrength.value = state.hazeStrength;
+    },
+    setDetail: (on) => {
+      if (uniforms.detailStrength) {
+        uniforms.detailStrength.value = on ? 1.35 : 0;
+      }
     },
     setTime: (seconds) => {
       if (uniforms.timeSeconds) {

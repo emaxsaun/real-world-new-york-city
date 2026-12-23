@@ -7,11 +7,16 @@
 // under it, plus a small depth separation, and dashes that would enter a
 // mapped crosswalk are not drawn at all.
 
-export const LANE_PAINT_LIFT = 0.014;
-export const CROSSWALK_LIFT = 0.018;
+export const LANE_PAINT_LIFT = 0.018;
+export const CROSSWALK_LIFT = 0.022;
 /** Two zebra rectangles that really overlap (a diagonal avenue meeting a
- * cross street) keep at least this much depth between their planes. */
-export const CROSSWALK_SEPARATION = 0.011;
+ * cross street) keep at least this much depth between their planes.
+ * The lifts grew a few millimetres and the decal bias with them
+ * (2026-12-22, a zebra stripe flickering in both renderers): paint
+ * stays a decal under the shoe sole, but no longer within a
+ * depth-buffer rounding of the asphalt, a neighbouring tile's
+ * level, or the detail layer's flat scars. */
+export const CROSSWALK_SEPARATION = 0.014;
 export const CROSSWALK_HALF_LENGTH = 1.7;
 
 export interface PaintRect {
@@ -56,6 +61,16 @@ export function segmentHitsPaintRect(
     if (lo > hi) return false;
   }
   return true;
+}
+
+export function pointInPaintRect(
+  x: number, z: number, rect: PaintRect, pad = 0,
+): boolean {
+  const nx = -rect.dz, nz = rect.dx;
+  const along = (x - rect.cx) * rect.dx + (z - rect.cz) * rect.dz;
+  const across = (x - rect.cx) * nx + (z - rect.cz) * nz;
+  return Math.abs(along) <= rect.halfLength + pad &&
+    Math.abs(across) <= rect.halfWidth + pad;
 }
 
 /** Whether two oriented paint rectangles overlap, by separating axes. */
