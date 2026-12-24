@@ -106,6 +106,8 @@ streetFoodOdds,
 type MeleeState,
 } from "./combat";
 import {
+BIKE_PAINT_DEPTH_UNITS,
+BIKE_PAINT_LIFT,
 CROSSWALK_HALF_LENGTH,
 ENTRY_MAT_DEPTH,
 ENTRY_MAT_INSET,
@@ -165,7 +167,7 @@ trafficConeTiltLift,
 type TrafficConeState,
 } from "./streetFurniture";
 import {
-  bikeCrossingGaps, bikeLanePainted, bikeLaneWidthM, bikePaintPieces,
+  BIKE_LANE_RECENTER_M, bikeCrossingGaps, bikeLanePainted, bikeLaneWidthM, bikePaintPieces,
   bikePaintSurvives,
   bikeSymbolSpots, fountainLift, fountainTooClose, segment3Caps,
   segment3Facing, selectSegment3Points,
@@ -282,7 +284,10 @@ import {
   performerAudience, permitActiveAt, segment5Caps,
   type AnchorKind, type SceneMoment,
 } from "./segment5Life";
-import { cameraFeelPlan, interiorWarmthPlan } from "./segment6Look";
+import {
+  DUSK_PRESET_GROUND_DARKNESS, cameraFeelPlan, groundDarknessForElevation,
+  interiorWarmthPlan,
+} from "./segment6Look";
 import { pointerLockLook, pointerLockWanted } from "./pointerLock";
 import {
 SOFTEE_QUEUE_MAX, softeeCanServe, softeeNextCustomerDelay, softeeQueueSpot, softeeSale,
@@ -5937,6 +5942,10 @@ export function createGame(
   };
   let benchPhaseEOff = false;
   let phaseEGlow = 0;
+  // Ground darkness lags window glow (segment6Look.ts): a
+  // sunset lights the windows full while the street is still
+  // only a third dark, so dusk never wears the midnight pools.
+  let groundGlow = 0;
   const installWaterShader = (mat: THREE.MeshStandardMaterial) => {
     const plan = waterPlan(COMPACT_DEVICE);
     const vertex = waterVertexChunks();
@@ -6067,33 +6076,61 @@ export function createGame(
         uniform float uGroundWet;
         uniform float uGroundSnow;
         uniform float uGroundGlow;
+        float gwHash( vec2 p ) {
+          p = fract( mod( p, 1024.0 ) * vec2( 123.34, 456.21 ) );
+          p += dot( p, p + 45.32 );
+          return fract( p.x * p.y );
+        }
+        float gwNoise( vec2 p ) {
+          vec2 i = floor( p );
+          vec2 f = fract( p );
+          vec2 u = f * f * ( 3.0 - 2.0 * f );
+          return mix(
+            mix( gwHash( i ), gwHash( i + vec2( 1.0, 0.0 ) ), u.x ),
+            mix( gwHash( i + vec2( 0.0, 1.0 ) ),
+              gwHash( i + vec2( 1.0, 1.0 ) ), u.x ),
+            u.y );
+        }
       ` + shader.fragmentShader
         .replace("#include <color_fragment>", `#include <color_fragment>
           {
-            float gwBlotch = 0.5 + 0.5 * sin( vMapUv.x * 1.93 +
-              sin( vMapUv.y * 1.41 ) * 2.1 ) *
-              sin( vMapUv.y * 1.67 + sin( vMapUv.x * 1.13 ) * 1.7 );
+            // Irregular value noise, never sine products: the old
+            // warped-sine blotch/streak pair drew literal periodic
+            // bands down every avenue, and three owner reports
+            // (Day, Live morning, then dusk/night, 2026-12-24)
+            // read them as watery waves however far the strength
+            // was gated down. Noise has no period to catch the
+            // eye while walking; the fine glint term stays sparse
+            // and broken, and the liked glitter itself comes from
+            // aggregate normals in the env response, not from a
+            // diffuse wave painted over the street.
+            float gwBlotch = clamp(
+              0.62 * gwNoise( vMapUv * 0.42 + vec2( 17.3, 9.1 ) ) +
+              0.38 * gwNoise( vMapUv * 1.05 + vec2( 4.7, 23.9 ) ),
+              0.0, 1.0 );
             float gwCrevice = 0.0;
             #ifdef USE_AOMAP
               gwCrevice = 1.0 - texture2D( aoMap, vAoMapUv ).r;
             #endif
+            // Wet darkening keeps its average depth with almost
+            // no contrast around it, so soaked pavement darkens
+            // evenly instead of banding down the avenue.
             diffuseColor.rgb *= 1.0 - uGroundWet *
-              ( 0.52 + 0.26 * gwBlotch );
-            // Pooled sign/window warmth on wet pavement (lookPass):
-            // blotchy pools with a streaked core, strongest after
-            // dark, gone when dry. The streak term is warped
-            // incommensurate sines — broken reflections, no grid.
-            float gwStreak = pow( 0.5 + 0.5 * sin( vMapUv.x * 17.0 +
-              sin( vMapUv.y * 2.3 ) * 3.1 ) *
-              sin( vMapUv.y * 5.7 + sin( vMapUv.x * 1.9 ) * 2.2 ), 3.0 );
-            // Segment 6: pooled warmth and broken streaks turned
-            // up until a soaked avenue mirrors its signs; a dry
-            // night street keeps a floor of sign throwback so
-            // the reference read survives a dry evening too.
-            diffuseColor.rgb += ( vec3(0.24, 0.14, 0.052) *
-              gwBlotch * gwBlotch + vec3(0.2, 0.115, 0.045) * gwStreak ) *
-              max( uGroundWet, uGroundGlow * 0.22 ) *
-              ( 0.3 + 0.7 * uGroundGlow ) *
+              ( 0.505 + 0.03 * gwBlotch );
+            float gwGlint = pow(
+              gwNoise( vMapUv * 4.2 + vec2( 31.7, 12.3 ) ), 4.0 );
+            // Segment 6 pools, gated by ground darkness and cut
+            // hard at every dark hour (segment6Look.ts holds the
+            // same curve): sign warmth needs a dark street, not
+            // just lit signs, and even full night now keeps only
+            // a whisper of broad warmth — dry 0.05, soaked 0.38,
+            // where the old endpoints were 0.22 and 1.
+            float gwWarm = uGroundGlow * ( 0.05 + 0.33 * uGroundWet );
+            float gwGlintStrength =
+              uGroundGlow * ( 0.03 + 0.22 * uGroundWet );
+            diffuseColor.rgb += ( vec3(0.18, 0.105, 0.04) *
+              gwBlotch * gwBlotch * gwWarm +
+              vec3(0.16, 0.09, 0.035) * gwGlint * gwGlintStrength ) *
               (1.0 - uGroundSnow);
             float gwSnowMask = uGroundSnow *
               clamp( 0.52 + 0.34 * gwBlotch + 0.5 * gwCrevice, 0.0, 1.0 );
@@ -6103,10 +6140,16 @@ export function createGame(
           }`)
         .replace("#include <roughnessmap_fragment>",
           `#include <roughnessmap_fragment>
-          roughnessFactor = mix( roughnessFactor, 0.045, uGroundWet * 0.97 );
+          // The wet floor is a sheen at every hour, never the old
+          // 0.045 night mirror: that floor turned every aggregate
+          // normal into a water glint after dark (owner,
+          // 2026-12-24). At 0.14 soaked midnight still sparkles
+          // through the env sample; it stops mirroring as a sheet.
+          float gwRoughFloor = mix( 0.3, 0.14, uGroundGlow );
+          roughnessFactor = mix( roughnessFactor, gwRoughFloor, uGroundWet * 0.97 );
           roughnessFactor = mix( roughnessFactor, 0.62, uGroundSnow * 0.65 );`);
     };
-    mat.customProgramCacheKey = () => "rwnyc-ground-weather-v4";
+    mat.customProgramCacheKey = () => "rwnyc-ground-weather-v7";
     return mat;
   };
   // The island ground under everything answers the same weather;
@@ -6125,7 +6168,7 @@ export function createGame(
   // so a phone never pays env sampling on a lawn.
   const groundMatOf = (
     map: THREE.CanvasTexture, units: number,
-    detail: ["concrete" | "asphalt" | "stone", number] | null,
+    detail: ["concrete" | "asphalt" | "stone", number, number?] | null,
     street = false,
   ) => {
     const mat = new THREE.MeshStandardMaterial({
@@ -6147,15 +6190,22 @@ export function createGame(
     // (Phase E gate). Their own albedo carries the grain; roughness
     // stays a flat matte 1 with no env sample on any tier.
     return installGroundWeather(detail
-      ? withSurfaceDetail(mat, detail[0], detail[1], detail[1])
+      ? withSurfaceDetail(mat, detail[0], detail[1], detail[1], detail[2])
       : mat);
   };
+  // Ground relief sits far below the facade specs: at the full
+  // asphalt/concrete normal scales the aggregate field caught
+  // sun and sky as a wavy water skin across road and sidewalk
+  // alike (owner, 2026-12-24), and the first third-calmer pass
+  // (0.42–0.44) still waved at dusk and night. Roughly 0.24–0.26
+  // keeps fine grain and the liked glitter without a moving
+  // sheet of normals; walls keep their relief untouched.
   const shared = {
-    sidewalk: groundMatOf(sidewalkTexture(), 5, ["concrete", 3], true),
-    asphalt: groundMatOf(asphaltTexture(), 2, ["asphalt", 3], true),
-    plaza: groundMatOf(plazaTexture(), -3, ["stone", 3], true),
+    sidewalk: groundMatOf(sidewalkTexture(), 5, ["concrete", 3, 0.24], true),
+    asphalt: groundMatOf(asphaltTexture(), 2, ["asphalt", 3, 0.26], true),
+    plaza: groundMatOf(plazaTexture(), -3, ["stone", 3, 0.24], true),
     grass: groundMatOf(grassTexture(), 8, null),
-    land: groundMatOf(landTexture(), 12, ["concrete", 3]),
+    land: groundMatOf(landTexture(), 12, ["concrete", 3, 0.24]),
     sand: groundMatOf(sandTexture(), 3, null),
     court: groundMatOf(courtTexture(), 8, null),
     water: (() => { const t = waterTexture(); return installWaterShader(new THREE.MeshStandardMaterial({
@@ -6166,18 +6216,18 @@ export function createGame(
     paint: installGroundWeather(withSurfaceDetail(new THREE.MeshStandardMaterial({
       map: wornPaintTexture(), vertexColors: true, roughness: 0.8, metalness: 0,
       side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -24,
-    }), "concrete", 3, 3, 0.3)),
+    }), "concrete", 3, 3, 0.18)),
     // Zebras get their own decal offset, stronger than lane paint: the
     // planes themselves sit only centimetres over the asphalt bodies
     // stand on (see groundPaint.ts), so depth, not height, keeps order.
     crosswalk: installGroundWeather(withSurfaceDetail(new THREE.MeshStandardMaterial({
       map: wornPaintTexture(), vertexColors: true, roughness: 0.8, metalness: 0,
       side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -40,
-    }), "concrete", 3, 3, 0.3)),
+    }), "concrete", 3, 3, 0.18)),
     roof: installGroundWeather(withSurfaceDetail(new THREE.MeshStandardMaterial({
       map: roofTexture(), vertexColors: true, roughness: 1, metalness: 0,
       aoMapIntensity: 0.8, side: THREE.DoubleSide,
-    }), "asphalt", 3, 3, 0.5)),
+    }), "asphalt", 3, 3, 0.26)),
     fireEscape: withSurfaceDetail(new THREE.MeshStandardMaterial({
       map: fireEscapeTexture(), alphaTest: 0.32, side: THREE.DoubleSide,
       roughness: 1, metalness: 0.85, aoMapIntensity: 0.8,
@@ -6288,7 +6338,7 @@ export function createGame(
   applyDetailLook = (on: boolean) => {
     const surface = detailSurfacePlan(on);
     skyDome.setDetail(on);
-    const env = streetEnvIntensity(groundWeather.wet, phaseEGlow) *
+    const env = streetEnvIntensity(groundWeather.wet, groundGlow) *
       surface.streetEnvScale;
     shared.sidewalk.envMapIntensity = env;
     shared.asphalt.envMapIntensity = env;
@@ -34542,7 +34592,7 @@ export function createGame(
         groundWeather = next;
         groundWeatherUniforms.uGroundWet.value = next.wet;
         groundWeatherUniforms.uGroundSnow.value = next.snow;
-        const env = streetEnvIntensity(next.wet, phaseEGlow) *
+        const env = streetEnvIntensity(next.wet, groundGlow) *
           detailSurfacePlan(desktopDetailVisible).streetEnvScale;
         shared.sidewalk.envMapIntensity = env;
         shared.asphalt.envMapIntensity = env;
@@ -38096,7 +38146,303 @@ export function createGame(
   // Counts and aggregates live in the panel; these are the points.
   const livePropGroup = new THREE.Group(); scene.add(livePropGroup);
   let livePropKey = "";
+  // Bike paint lives in its own group on its own recentring
+  // cell (segment3Props.ts BIKE_LANE_RECENTER_M): capped
+  // nearest-first, it cannot share the live props' 400 m
+  // rebuild cadence or its cap boundary walks toward the
+  // player and the lane ahead clips away.
+  const bikeLaneGroup = new THREE.Group(); scene.add(bikeLaneGroup);
+  let bikeLaneKey = "";
+  let bikeLaneBuiltAt = 0;
+  let bikeLaneBuiltPos = { x: Infinity, z: Infinity };
+  const rebuildBikeLanes = (near: LiveCityData["nearby"] | null) => {
+    while (bikeLaneGroup.children.length) {
+      const child = bikeLaneGroup.children[0] as THREE.Group;
+      bikeLaneGroup.remove(child); disposeGroup(child);
+    }
+    if (!near) return;
+    const caps = segment3Caps(phone || lowPower);
+    // DOT bike lanes as worn street paint, not a green carpet:
+    // only Class I/II facilities paint at all (III is a signed
+    // shared route, L a link). The 1.55–1.9 m solid band still
+    // read as a wide pale strip down 7th Avenue (2026-12-23,
+    // after the first narrowing), so the paint is now drastic:
+    // pale teal paint like the real lanes, translucent so the
+    // asphalt shows through and blends, worn pieces missing,
+    // survivors shortened, thin white edges, yellow centre
+    // dashes and a hatched buffer
+    // read, broken at crosswalks/crossing streets/driveways,
+    // sparse dim symbols. This paint is built fresh from the
+    // live nearby feed each rebuild — it is not in the cached
+    // tile payload, so no tile-version bump can stale it.
+    // One merged draw; cap spent nearest (segment3Props.ts).
+    {
+      const reach = caps.radiusM + 220;
+      const roadsNear = [...tiles.values()].flatMap((t) => t.segments)
+        .filter((s) => s.ay < 2.5 && s.by < 2.5 &&
+          Math.hypot((s.ax + s.bx) / 2 - pos.x, (s.az + s.bz) / 2 - pos.z) < reach + 160);
+      const crossingGaps: BikePaintGap[] = [...tiles.values()]
+        .flatMap((t) => t.data.props ?? [])
+        .filter((q) => q.kind === "crossing" &&
+          Math.hypot(q.x - pos.x, q.z - pos.z) < reach + 40)
+        .map((q) => ({ x: q.x, z: q.z, radiusM: 3.6 }));
+      interface Candidate {
+        piece: BikePaintPiece; half: number; ay: number; by: number;
+        dist: number; route: number; order: number;
+      }
+      const candidates: Candidate[] = [];
+      (near.bikeRoutes?.nearest ?? []).forEach((route, routeIdx) => {
+        if (!bikeLanePainted(route.facilityClass)) return;
+        const half = bikeLaneWidthM(route.facilityClass) / 2;
+        const xs = route.points.map((p) => p[0]);
+        const zs = route.points.map((p) => p[1]);
+        const gaps = [
+          ...crossingGaps.filter((g) =>
+            g.x > Math.min(...xs) - 8 && g.x < Math.max(...xs) + 8 &&
+            g.z > Math.min(...zs) - 8 && g.z < Math.max(...zs) + 8),
+          ...bikeCrossingGaps(route.points, roadsNear),
+        ];
+        bikePaintPieces(route.points, gaps).forEach((piece, order) => {
+          // Worn-out pieces paint nothing: asphalt shows.
+          if (!bikePaintSurvives(piece.wear)) return;
+          const dist = Math.hypot(piece.mx - pos.x, piece.mz - pos.z);
+          if (dist > reach || buildingAt(piece.mx, piece.mz)) return;
+          const aSurf = validSurface(piece.ax, piece.az, 0);
+          const bSurf = validSurface(piece.bx, piece.bz, 0);
+          if (!aSurf || !bSurf || Math.abs(aSurf.y - bSurf.y) > 1.2) return;
+          candidates.push({
+            piece, half, ay: aSurf.y, by: bSurf.y,
+            dist, route: routeIdx, order,
+          });
+        });
+      });
+      // Nearest first, and DOT lines that overlap the same lane
+      // (split rows, two-way records) never stack into a wider
+      // stripe than the street wears.
+      candidates.sort((a, b) => a.dist - b.dist || a.route - b.route || a.order - b.order);
+      const accepted: Candidate[] = [];
+      const acceptedCells = new Map<string, Candidate[]>();
+      for (const cand of candidates) {
+        if (accepted.length >= caps.bikeRouteSegments) break;
+        const cx = Math.floor(cand.piece.mx / 3), cz = Math.floor(cand.piece.mz / 3);
+        let doubled = false;
+        for (let gx = cx - 1; gx <= cx + 1 && !doubled; gx++) {
+          for (let gz = cz - 1; gz <= cz + 1 && !doubled; gz++) {
+            for (const other of acceptedCells.get(`${gx},${gz}`) ?? []) {
+              if (Math.hypot(other.piece.mx - cand.piece.mx,
+                    other.piece.mz - cand.piece.mz) < 2.6 &&
+                  Math.abs(other.piece.dx * cand.piece.dx +
+                    other.piece.dz * cand.piece.dz) > 0.85) {
+                doubled = true; break;
+              }
+            }
+          }
+        }
+        if (doubled) continue;
+        accepted.push(cand);
+        const key = `${cx},${cz}`;
+        acceptedCells.set(key, [...(acceptedCells.get(key) ?? []), cand]);
+      }
+      const positions: number[] = [];
+      const colors: number[] = [];
+      const quad = (
+        corners: [number, number, number][], color: THREE.Color,
+      ) => {
+        const [p, q, r, s] = corners as [
+          [number, number, number], [number, number, number],
+          [number, number, number], [number, number, number]];
+        positions.push(...p, ...q, ...r, ...p, ...r, ...s);
+        for (let v = 0; v < 6; v++) colors.push(color.r, color.g, color.b);
+      };
+      // Real NYC protected lanes (owner's reference photos,
+      // 2026-12-23): pale teal-green paint, thin white edge
+      // lines, yellow centre dashes, a hatched buffer against
+      // the parked cars. The subtlety is in the wear and the
+      // translucency — asphalt texture through the paint,
+      // pieces missing, markings dim — not in hiding the lane.
+      const freshPaint = C(0x4a7a68);
+      const wornPaint = C(0x5d7268);
+      const edgePaint = C(0xb8bcb4);
+      const dashPaint = C(0xc7a83c);
+      const symbolPaint = C(0xd8d5c4);
+      // The paint plane is sampled across the piece's whole
+      // footprint, not just its centreline endpoints: an
+      // overlapping asphalt ribbon a level or two higher at
+      // the lane's edge or middle used to cover the paint as
+      // the view steepened walking forward (groundPaint.ts
+      // BIKE_PAINT_LIFT). Lane dashes and zebras already read
+      // the highest ground under them; the bike lane does too.
+      const surfY = (x: number, z: number) =>
+        validSurface(x, z, 0)?.y ?? -Infinity;
+      for (const { piece, half, order } of accepted) {
+        const nx = -piece.dz, nz = piece.dx;
+        const green = freshPaint.clone().lerp(wornPaint,
+          0.3 + piece.wear * 0.6);
+        // Survivors are remnants: narrowed by their wear and
+        // shortened at both ends, so even an unbroken run of
+        // pieces never joins into a solid strip.
+        const w = half * (1 - piece.wear * 0.35);
+        const inset = 0.3 + piece.wear * 0.7;
+        const ax = piece.ax + piece.dx * inset;
+        const az = piece.az + piece.dz * inset;
+        const bx = piece.bx - piece.dx * inset;
+        const bz = piece.bz - piece.dz * inset;
+        const acrossY = (x: number, z: number, reach: number) => Math.max(
+          surfY(x, z),
+          surfY(x - nx * reach, z - nz * reach),
+          surfY(x + nx * reach, z + nz * reach));
+        let aGround = acrossY(ax, az, w + 0.07);
+        let bGround = acrossY(bx, bz, w + 0.07);
+        const midGround = Math.max(
+          acrossY(piece.mx, piece.mz, w + 0.07),
+          surfY(piece.mx + nx * (w + 0.62), piece.mz + nz * (w + 0.62)));
+        if (Math.abs(aGround - bGround) < 0.05) {
+          aGround = Math.max(aGround, midGround);
+          bGround = Math.max(bGround, midGround);
+        }
+        if (!Number.isFinite(aGround) || !Number.isFinite(bGround)) continue;
+        const ay = aGround + BIKE_PAINT_LIFT;
+        const by = bGround + BIKE_PAINT_LIFT;
+        quad([
+          [ax - nx * w, ay, az - nz * w],
+          [ax + nx * w, ay, az + nz * w],
+          [bx + nx * w, by, bz + nz * w],
+          [bx - nx * w, by, bz - nz * w],
+        ], green);
+        // Thin white edge lines, dimmed by the same wear.
+        const edge = edgePaint.clone().lerp(wornPaint, piece.wear * 0.6);
+        for (const side of [-1, 1]) {
+          const inner = side * w, outer = side * (w + 0.07);
+          quad([
+            [ax + nx * inner, ay + 0.001, az + nz * inner],
+            [ax + nx * outer, ay + 0.001, az + nz * outer],
+            [bx + nx * outer, by + 0.001, bz + nz * outer],
+            [bx + nx * inner, by + 0.001, bz + nz * inner],
+          ], edge);
+        }
+        // Yellow centre dash every few pieces, as striped.
+        if (order % 3 === 0) {
+          const dash = dashPaint.clone().lerp(wornPaint, piece.wear * 0.5);
+          const cx0 = piece.mx - piece.dx * 0.6, cz0 = piece.mz - piece.dz * 0.6;
+          const cx1 = piece.mx + piece.dx * 0.6, cz1 = piece.mz + piece.dz * 0.6;
+          const y = (ay + by) / 2 + 0.0015;
+          quad([
+            [cx0 - nx * 0.06, y, cz0 - nz * 0.06],
+            [cx0 + nx * 0.06, y, cz0 + nz * 0.06],
+            [cx1 + nx * 0.06, y, cz1 + nz * 0.06],
+            [cx1 - nx * 0.06, y, cz1 - nz * 0.06],
+          ], dash);
+        }
+        // Hatched buffer: one diagonal white tick per piece in
+        // the strip outside the traffic-side edge line.
+        {
+          const y = (ay + by) / 2 + 0.0005;
+          const pt = (along: number, side: number): [number, number, number] => [
+            piece.mx + piece.dx * along + nx * side, y,
+            piece.mz + piece.dz * along + nz * side];
+          quad([
+            pt(-1.5, w + 0.12), pt(-1.38, w + 0.12),
+            pt(0.1, w + 0.62), pt(-0.02, w + 0.62),
+          ], edge);
+        }
+      }
+      // Sparse bicycle-and-arrow symbols on unbroken paint.
+      const byRoute = new Map<number, Candidate[]>();
+      for (const cand of accepted) {
+        byRoute.set(cand.route, [...(byRoute.get(cand.route) ?? []), cand]);
+      }
+      let symbols = 0;
+      for (const routePieces of byRoute.values()) {
+        if (symbols >= 44) break;
+        const ordered = [...routePieces].sort((a, b) => a.order - b.order);
+        for (const spot of bikeSymbolSpots(ordered.map((c) => c.piece))) {
+          if (symbols >= 44) break;
+          const nx = -spot.dz, nz = spot.dx;
+          const ground = Math.max(
+            surfY(spot.x, spot.z),
+            surfY(spot.x - nx * 0.45, spot.z - nz * 0.45),
+            surfY(spot.x + nx * 0.45, spot.z + nz * 0.45),
+            surfY(spot.x - spot.dx * 1.2, spot.z - spot.dz * 1.2),
+            surfY(spot.x + spot.dx * 1.8, spot.z + spot.dz * 1.8));
+          if (!Number.isFinite(ground)) continue;
+          const y = ground + BIKE_PAINT_LIFT + 0.0015;
+          const pt = (along: number, side: number): [number, number, number] => [
+            spot.x + spot.dx * along + nx * side, y,
+            spot.z + spot.dz * along + nz * side];
+          const stroke = (
+            a: [number, number], b: [number, number], width: number,
+          ) => {
+            const dx = b[0] - a[0], dz = b[1] - a[1];
+            const len = Math.hypot(dx, dz) || 1;
+            const px = -dz / len * width / 2, pz = dx / len * width / 2;
+            quad([
+              pt(a[0] - px, a[1] - pz), pt(a[0] + px, a[1] + pz),
+              pt(b[0] + px, b[1] + pz), pt(b[0] - px, b[1] - pz),
+            ], symbolPaint);
+          };
+          // Two wheel rings, frame, seat and bars: the pictogram
+          // DOT stencils in the lane, flattened to the asphalt.
+          for (const wheel of [-0.58, 0.58]) {
+            for (let k = 0; k < 8; k++) {
+              const a0 = k / 8 * Math.PI * 2, a1 = (k + 1) / 8 * Math.PI * 2;
+              stroke(
+                [wheel + Math.cos(a0) * 0.3, Math.sin(a0) * 0.3],
+                [wheel + Math.cos(a1) * 0.3, Math.sin(a1) * 0.3], 0.07);
+            }
+          }
+          stroke([-0.58, 0], [-0.08, 0.34], 0.07);
+          stroke([-0.08, 0.34], [0.42, 0.3], 0.07);
+          stroke([0.42, 0.3], [0.58, 0], 0.07);
+          stroke([-0.08, 0.34], [0.02, 0], 0.07);
+          stroke([0.02, 0], [0.42, 0.3], 0.07);
+          stroke([-0.2, 0.42], [0.04, 0.42], 0.08);
+          stroke([0.34, 0.44], [0.52, 0.44], 0.08);
+          // Direction arrow ahead of the bicycle.
+          stroke([1.05, 0], [1.75, 0], 0.13);
+          stroke([1.75, 0], [1.42, 0.3], 0.13);
+          stroke([1.75, 0], [1.42, -0.3], 0.13);
+          symbols++;
+        }
+      }
+      if (positions.length) {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+        geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+        geo.computeVertexNormals();
+        const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+          vertexColors: true, roughness: 0.95, metalness: 0,
+          // Translucent: the asphalt shows through the paint,
+          // so the lane can never read as a solid carpet.
+          transparent: true, opacity: 0.5, depthWrite: false,
+          // Units only, like the rest of the paint stack: the
+          // slope-scaled factor shrank as the view steepened
+          // and the lane clipped away walking forward.
+          polygonOffset: true, polygonOffsetFactor: 0,
+          polygonOffsetUnits: BIKE_PAINT_DEPTH_UNITS,
+        }));
+        mesh.receiveShadow = true;
+        mesh.renderOrder = 1;
+        bikeLaneGroup.add(mesh);
+      }
+    }
+  };
   const updateLiveProps = () => {
+    const near = liveCity?.nearby;
+    const bikeKey = `${liveCity?.fetchedAt ?? "none"}|` +
+      `${Math.round(pos.x / BIKE_LANE_RECENTER_M)}:${Math.round(pos.z / BIKE_LANE_RECENTER_M)}`;
+    bikeLaneGroup.visible = !interiorState && transitState?.kind !== "station";
+    // Throttled: super-speed flight crosses a 60 m cell every
+    // frame, and the rebuild is real work. A teleport far from
+    // the last build bypasses the throttle; a walk never waits
+    // long enough for the cap boundary to reach it.
+    if (bikeKey !== bikeLaneKey &&
+        (performance.now() - bikeLaneBuiltAt > 2500 ||
+          Math.hypot(pos.x - bikeLaneBuiltPos.x, pos.z - bikeLaneBuiltPos.z) > 180)) {
+      bikeLaneKey = bikeKey;
+      bikeLaneBuiltAt = performance.now();
+      bikeLaneBuiltPos = { x: pos.x, z: pos.z };
+      rebuildBikeLanes(near ?? null);
+    }
     const key = `${liveCity?.fetchedAt ?? "none"}|${Math.round(pos.x / 400)}:${Math.round(pos.z / 400)}`;
     livePropGroup.visible = !interiorState && transitState?.kind !== "station";
     if (key === livePropKey) return;
@@ -38105,7 +38451,6 @@ export function createGame(
       const child = livePropGroup.children[0] as THREE.Group;
       livePropGroup.remove(child); disposeGroup(child); // sign canvases leaked on every live refetch
     }
-    const near = liveCity?.nearby;
     liveSolids = [];
     // Live furniture can arrive after the cars. Reconciliation runs once
     // in the traffic update, where parked, traffic and dynamic bodies
@@ -38278,235 +38623,6 @@ export function createGame(
           }
         }
         if (!batch.empty) livePropGroup.add(batch.build(shared.solid, true, true));
-      }
-      // DOT bike lanes as worn street paint, not a green carpet:
-      // only Class I/II facilities paint at all (III is a signed
-      // shared route, L a link). The 1.55–1.9 m solid band still
-      // read as a wide pale strip down 7th Avenue (2026-12-23,
-      // after the first narrowing), so the paint is now drastic:
-      // pale teal paint like the real lanes, translucent so the
-      // asphalt shows through and blends, worn pieces missing,
-      // survivors shortened, thin white edges, yellow centre
-      // dashes and a hatched buffer
-      // read, broken at crosswalks/crossing streets/driveways,
-      // sparse dim symbols. This paint is built fresh from the
-      // live nearby feed each rebuild — it is not in the cached
-      // tile payload, so no tile-version bump can stale it.
-      // One merged draw; cap spent nearest (segment3Props.ts).
-      {
-        const reach = caps.radiusM + 220;
-        const roadsNear = [...tiles.values()].flatMap((t) => t.segments)
-          .filter((s) => s.ay < 2.5 && s.by < 2.5 &&
-            Math.hypot((s.ax + s.bx) / 2 - pos.x, (s.az + s.bz) / 2 - pos.z) < reach + 160);
-        const crossingGaps: BikePaintGap[] = [...tiles.values()]
-          .flatMap((t) => t.data.props ?? [])
-          .filter((q) => q.kind === "crossing" &&
-            Math.hypot(q.x - pos.x, q.z - pos.z) < reach + 40)
-          .map((q) => ({ x: q.x, z: q.z, radiusM: 3.6 }));
-        interface Candidate {
-          piece: BikePaintPiece; half: number; ay: number; by: number;
-          dist: number; route: number; order: number;
-        }
-        const candidates: Candidate[] = [];
-        (near.bikeRoutes?.nearest ?? []).forEach((route, routeIdx) => {
-          if (!bikeLanePainted(route.facilityClass)) return;
-          const half = bikeLaneWidthM(route.facilityClass) / 2;
-          const xs = route.points.map((p) => p[0]);
-          const zs = route.points.map((p) => p[1]);
-          const gaps = [
-            ...crossingGaps.filter((g) =>
-              g.x > Math.min(...xs) - 8 && g.x < Math.max(...xs) + 8 &&
-              g.z > Math.min(...zs) - 8 && g.z < Math.max(...zs) + 8),
-            ...bikeCrossingGaps(route.points, roadsNear),
-          ];
-          bikePaintPieces(route.points, gaps).forEach((piece, order) => {
-            // Worn-out pieces paint nothing: asphalt shows.
-            if (!bikePaintSurvives(piece.wear)) return;
-            const dist = Math.hypot(piece.mx - pos.x, piece.mz - pos.z);
-            if (dist > reach || buildingAt(piece.mx, piece.mz)) return;
-            const aSurf = validSurface(piece.ax, piece.az, 0);
-            const bSurf = validSurface(piece.bx, piece.bz, 0);
-            if (!aSurf || !bSurf || Math.abs(aSurf.y - bSurf.y) > 1.2) return;
-            candidates.push({
-              piece, half, ay: aSurf.y, by: bSurf.y,
-              dist, route: routeIdx, order,
-            });
-          });
-        });
-        // Nearest first, and DOT lines that overlap the same lane
-        // (split rows, two-way records) never stack into a wider
-        // stripe than the street wears.
-        candidates.sort((a, b) => a.dist - b.dist || a.route - b.route || a.order - b.order);
-        const accepted: Candidate[] = [];
-        const acceptedCells = new Map<string, Candidate[]>();
-        for (const cand of candidates) {
-          if (accepted.length >= caps.bikeRouteSegments) break;
-          const cx = Math.floor(cand.piece.mx / 3), cz = Math.floor(cand.piece.mz / 3);
-          let doubled = false;
-          for (let gx = cx - 1; gx <= cx + 1 && !doubled; gx++) {
-            for (let gz = cz - 1; gz <= cz + 1 && !doubled; gz++) {
-              for (const other of acceptedCells.get(`${gx},${gz}`) ?? []) {
-                if (Math.hypot(other.piece.mx - cand.piece.mx,
-                      other.piece.mz - cand.piece.mz) < 2.6 &&
-                    Math.abs(other.piece.dx * cand.piece.dx +
-                      other.piece.dz * cand.piece.dz) > 0.85) {
-                  doubled = true; break;
-                }
-              }
-            }
-          }
-          if (doubled) continue;
-          accepted.push(cand);
-          const key = `${cx},${cz}`;
-          acceptedCells.set(key, [...(acceptedCells.get(key) ?? []), cand]);
-        }
-        const positions: number[] = [];
-        const colors: number[] = [];
-        const quad = (
-          corners: [number, number, number][], color: THREE.Color,
-        ) => {
-          const [p, q, r, s] = corners as [
-            [number, number, number], [number, number, number],
-            [number, number, number], [number, number, number]];
-          positions.push(...p, ...q, ...r, ...p, ...r, ...s);
-          for (let v = 0; v < 6; v++) colors.push(color.r, color.g, color.b);
-        };
-        // Real NYC protected lanes (owner's reference photos,
-        // 2026-12-23): pale teal-green paint, thin white edge
-        // lines, yellow centre dashes, a hatched buffer against
-        // the parked cars. The subtlety is in the wear and the
-        // translucency — asphalt texture through the paint,
-        // pieces missing, markings dim — not in hiding the lane.
-        const freshPaint = C(0x4a7a68);
-        const wornPaint = C(0x5d7268);
-        const edgePaint = C(0xb8bcb4);
-        const dashPaint = C(0xc7a83c);
-        const symbolPaint = C(0xd8d5c4);
-        for (const { piece, half, ay, by, order } of accepted) {
-          const nx = -piece.dz, nz = piece.dx;
-          const green = freshPaint.clone().lerp(wornPaint,
-            0.3 + piece.wear * 0.6);
-          // Survivors are remnants: narrowed by their wear and
-          // shortened at both ends, so even an unbroken run of
-          // pieces never joins into a solid strip.
-          const w = half * (1 - piece.wear * 0.35);
-          const inset = 0.3 + piece.wear * 0.7;
-          const ax = piece.ax + piece.dx * inset;
-          const az = piece.az + piece.dz * inset;
-          const bx = piece.bx - piece.dx * inset;
-          const bz = piece.bz - piece.dz * inset;
-          quad([
-            [ax - nx * w, ay + 0.015, az - nz * w],
-            [ax + nx * w, ay + 0.015, az + nz * w],
-            [bx + nx * w, by + 0.015, bz + nz * w],
-            [bx - nx * w, by + 0.015, bz - nz * w],
-          ], green);
-          // Thin white edge lines, dimmed by the same wear.
-          const edge = edgePaint.clone().lerp(wornPaint, piece.wear * 0.6);
-          for (const side of [-1, 1]) {
-            const inner = side * w, outer = side * (w + 0.07);
-            quad([
-              [ax + nx * inner, ay + 0.018, az + nz * inner],
-              [ax + nx * outer, ay + 0.018, az + nz * outer],
-              [bx + nx * outer, by + 0.018, bz + nz * outer],
-              [bx + nx * inner, by + 0.018, bz + nz * inner],
-            ], edge);
-          }
-          // Yellow centre dash every few pieces, as striped.
-          if (order % 3 === 0) {
-            const dash = dashPaint.clone().lerp(wornPaint, piece.wear * 0.5);
-            const cx0 = piece.mx - piece.dx * 0.6, cz0 = piece.mz - piece.dz * 0.6;
-            const cx1 = piece.mx + piece.dx * 0.6, cz1 = piece.mz + piece.dz * 0.6;
-            const y = (ay + by) / 2 + 0.02;
-            quad([
-              [cx0 - nx * 0.06, y, cz0 - nz * 0.06],
-              [cx0 + nx * 0.06, y, cz0 + nz * 0.06],
-              [cx1 + nx * 0.06, y, cz1 + nz * 0.06],
-              [cx1 - nx * 0.06, y, cz1 - nz * 0.06],
-            ], dash);
-          }
-          // Hatched buffer: one diagonal white tick per piece in
-          // the strip outside the traffic-side edge line.
-          {
-            const y = (ay + by) / 2 + 0.017;
-            const pt = (along: number, side: number): [number, number, number] => [
-              piece.mx + piece.dx * along + nx * side, y,
-              piece.mz + piece.dz * along + nz * side];
-            quad([
-              pt(-1.5, w + 0.12), pt(-1.38, w + 0.12),
-              pt(0.1, w + 0.62), pt(-0.02, w + 0.62),
-            ], edge);
-          }
-        }
-        // Sparse bicycle-and-arrow symbols on unbroken paint.
-        const byRoute = new Map<number, Candidate[]>();
-        for (const cand of accepted) {
-          byRoute.set(cand.route, [...(byRoute.get(cand.route) ?? []), cand]);
-        }
-        let symbols = 0;
-        for (const routePieces of byRoute.values()) {
-          if (symbols >= 44) break;
-          const ordered = [...routePieces].sort((a, b) => a.order - b.order);
-          for (const spot of bikeSymbolSpots(ordered.map((c) => c.piece))) {
-            if (symbols >= 44) break;
-            const surf = validSurface(spot.x, spot.z, 0);
-            if (!surf) continue;
-            const y = surf.y + 0.021;
-            const nx = -spot.dz, nz = spot.dx;
-            const pt = (along: number, side: number): [number, number, number] => [
-              spot.x + spot.dx * along + nx * side, y,
-              spot.z + spot.dz * along + nz * side];
-            const stroke = (
-              a: [number, number], b: [number, number], width: number,
-            ) => {
-              const dx = b[0] - a[0], dz = b[1] - a[1];
-              const len = Math.hypot(dx, dz) || 1;
-              const px = -dz / len * width / 2, pz = dx / len * width / 2;
-              quad([
-                pt(a[0] - px, a[1] - pz), pt(a[0] + px, a[1] + pz),
-                pt(b[0] + px, b[1] + pz), pt(b[0] - px, b[1] - pz),
-              ], symbolPaint);
-            };
-            // Two wheel rings, frame, seat and bars: the pictogram
-            // DOT stencils in the lane, flattened to the asphalt.
-            for (const wheel of [-0.58, 0.58]) {
-              for (let k = 0; k < 8; k++) {
-                const a0 = k / 8 * Math.PI * 2, a1 = (k + 1) / 8 * Math.PI * 2;
-                stroke(
-                  [wheel + Math.cos(a0) * 0.3, Math.sin(a0) * 0.3],
-                  [wheel + Math.cos(a1) * 0.3, Math.sin(a1) * 0.3], 0.07);
-              }
-            }
-            stroke([-0.58, 0], [-0.08, 0.34], 0.07);
-            stroke([-0.08, 0.34], [0.42, 0.3], 0.07);
-            stroke([0.42, 0.3], [0.58, 0], 0.07);
-            stroke([-0.08, 0.34], [0.02, 0], 0.07);
-            stroke([0.02, 0], [0.42, 0.3], 0.07);
-            stroke([-0.2, 0.42], [0.04, 0.42], 0.08);
-            stroke([0.34, 0.44], [0.52, 0.44], 0.08);
-            // Direction arrow ahead of the bicycle.
-            stroke([1.05, 0], [1.75, 0], 0.13);
-            stroke([1.75, 0], [1.42, 0.3], 0.13);
-            stroke([1.75, 0], [1.42, -0.3], 0.13);
-            symbols++;
-          }
-        }
-        if (positions.length) {
-          const geo = new THREE.BufferGeometry();
-          geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-          geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-          geo.computeVertexNormals();
-          const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
-            vertexColors: true, roughness: 0.95, metalness: 0,
-            // Translucent: the asphalt shows through the paint,
-            // so the lane can never read as a solid carpet.
-            transparent: true, opacity: 0.5, depthWrite: false,
-            polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
-          }));
-          mesh.receiveShadow = true;
-          mesh.renderOrder = 1;
-          livePropGroup.add(mesh);
-        }
       }
     }
     const signed = [
@@ -46729,7 +46845,10 @@ export function createGame(
   applyResize();
 
   // --- light modes, applied to every built tile and remembered for new ones ----
-  const applyMaterials = (next: LightMode, lampsOn: boolean, windowGlow = 1) => {
+  const applyMaterials = (
+    next: LightMode, lampsOn: boolean, windowGlow = 0,
+    groundDarkness = windowGlow,
+  ) => {
     // A light-mode flip swaps facade/shop materials directly;
     // finishing any fade first keeps it from stranding clones
     // on meshes the flip just re-dressed.
@@ -46737,15 +46856,19 @@ export function createGame(
     mode = next;
     shadowDirty = true;
     refreshEntranceLight();
-    // Pooled spill follows the same glow curve as the windows that
-    // throw it; one shared opacity for every tile's decals.
+    // Pooled spill, the ground shader and the street sheen
+    // follow the ground's own darkness, which lags the window
+    // glow: at sunset the windows burn full over a street that
+    // is still only a third dark, and feeding the ground the
+    // window number painted midnight's warm pools and mirror
+    // floor over the Dusk preset (owner, 2026-12-24). Full
+    // night passes 1 for both, into the calmer dark curve.
     shared.spillDecal.opacity = lampsOn
-      ? spillOpacityFor(windowGlow, groundWeather.wet) : 0;
-    groundWeatherUniforms.uGroundGlow.value = windowGlow;
-    // Night sheen follows the same glow curve as the windows, so
-    // dusk deepens the street reflection even on a dry evening.
+      ? spillOpacityFor(groundDarkness, groundWeather.wet) : 0;
+    groundGlow = groundDarkness;
+    groundWeatherUniforms.uGroundGlow.value = groundDarkness;
     {
-      const env = streetEnvIntensity(groundWeather.wet, windowGlow) *
+      const env = streetEnvIntensity(groundWeather.wet, groundDarkness) *
         detailSurfacePlan(desktopDetailVisible).streetEnvScale;
       shared.sidewalk.envMapIntensity = env;
       shared.asphalt.envMapIntensity = env;
@@ -46787,7 +46910,8 @@ export function createGame(
     liveElevation = elevation;
     const lit = elevation < 7;
     const glow = THREE.MathUtils.clamp((8 - elevation) / 10, 0, 1);
-    applyMaterials(lit ? "dusk" : "day", lit, Math.max(0.08, glow));
+    const groundDarkness = groundDarknessForElevation(elevation);
+    applyMaterials(lit ? "dusk" : "day", lit, Math.max(0.08, glow), groundDarkness);
     // Phase A: sky, height fog, exposure and the reflection bucket
     // all read the same sun and weather (atmosphere.ts). Golden hour
     // is the real solar elevation by construction, and agrees with
@@ -46841,7 +46965,7 @@ export function createGame(
     groundMat.color.copy(lerp(0xa8aeb8, 0xb4b9c2, dayness));
     riverMat.color.copy(lerp(0x33455e, 0x8fb0c4, dayness));
     shared.lampHeads.emissiveIntensity = 0.15 + glow * 3.8;
-    shared.lampPool.opacity = lampPoolOpacityFor(glow, groundWeather.wet);
+    shared.lampPool.opacity = lampPoolOpacityFor(groundDarkness, groundWeather.wet);
     phaseEGlow = glow;
     phaseEUniforms.glow.value = glow;
     setCarLampGlow(glow, benchPhaseEOff ? 0 : 1);
@@ -46868,7 +46992,15 @@ export function createGame(
       return;
     }
     sceneHour = MODE_SCENE_HOUR[next];
-    applyMaterials(next, next === "dusk", 1);
+    // The preset's own glow: Day is unlit, and Dusk is a
+    // sunset — windows and lamps full, ground only a third
+    // dark. Passing 1 for both presets left the ground at
+    // full night glow under the Day sun (the warm wavy pools
+    // over McDonald Avenue), and passing 1 for the Dusk
+    // ground kept the same waves at sunset (owner,
+    // 2026-12-24, both reports).
+    applyMaterials(next, next === "dusk", next === "dusk" ? 1 : 0,
+      next === "dusk" ? DUSK_PRESET_GROUND_DARKNESS : 0);
     // The presets keep their tuned light, but the sky now stands
     // where the real sun stands at that hour: Day is a clear
     // afternoon, Dusk a clear sunset, in whatever season the city is
@@ -46904,7 +47036,7 @@ export function createGame(
       fill.intensity = 0.27;
       groundMat.color.set(0x9aa0ab); riverMat.color.set(0x5d748c);
       shared.lampHeads.emissiveIntensity = 3.9;
-      shared.lampPool.opacity = lampPoolOpacityFor(1, groundWeather.wet);
+      shared.lampPool.opacity = lampPoolOpacityFor(DUSK_PRESET_GROUND_DARKNESS, groundWeather.wet);
       phaseEGlow = 1;
       phaseEUniforms.glow.value = 1;
       setCarLampGlow(1, benchPhaseEOff ? 0 : 1);

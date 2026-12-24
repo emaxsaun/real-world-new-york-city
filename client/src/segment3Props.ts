@@ -143,6 +143,16 @@ export function bikeLaneWidthM(facilityClass: string | null): number {
   }
 }
 
+/** How far the player walks before the bike paint recentres.
+ * The paint is capped nearest-first for the phone budget, and
+ * it used to rebuild only with the rest of the live props on a
+ * 400 m cell — so the cap's boundary stood still while the
+ * player walked toward it and the lane ahead clipped away
+ * (owner, 2026-12-24). The paint now rebuilds on its own
+ * small cell; the boundary always recedes ahead of the walk,
+ * and the heavier props keep their 400 m cadence. */
+export const BIKE_LANE_RECENTER_M = 60;
+
 /** Whether a paint piece survives its own wear. Most of a real
  * lane is asphalt showing through worn green, so pieces past
  * the wear threshold are simply not painted: the lane stays

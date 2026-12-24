@@ -472,10 +472,14 @@ export function groundWeatherTargets(input: {
   /** Atmosphere weather word: wet streets outlast the shower. */
   weather: "clear" | "cloudy" | "wet" | "fog";
 }): GroundWeather {
+  // Fog dampens pavement; it does not soak it. The old 0.38 fog
+  // wetness plus the night mirror floor turned a dry Live late
+  // morning into wavy water everywhere (owner, 2026-12-24), so
+  // fog and snowmelt sit at a damp whisper and only rain soaks.
   const wet = input.falling === "rain" ? 1
     : input.weather === "wet" ? 0.72
-    : input.weather === "fog" ? 0.38
-    : input.groundSnow ? 0.18 : 0;
+    : input.weather === "fog" ? 0.24
+    : input.groundSnow ? 0.12 : 0;
   const snow = input.groundSnow ? 1 : input.falling === "snow" ? 0.55 : 0;
   return { wet: clamp01(wet), snow: clamp01(snow) };
 }

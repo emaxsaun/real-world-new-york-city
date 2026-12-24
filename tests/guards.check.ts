@@ -4746,7 +4746,8 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     groundWeatherTargets({ falling: "rain", groundSnow: false, weather: "wet" }).wet === 1 &&
     groundWeatherTargets({ falling: null, groundSnow: true, weather: "clear" }).snow === 1 &&
     groundWeatherTargets({ falling: null, groundSnow: false, weather: "clear" }).wet === 0 &&
-    groundWeatherTargets({ falling: null, groundSnow: false, weather: "fog" }).wet > 0 &&
+    groundWeatherTargets({ falling: null, groundSnow: false, weather: "fog" }).wet > 0.15 &&
+    groundWeatherTargets({ falling: null, groundSnow: false, weather: "fog" }).wet < 0.3 &&
     groundWeatherTargets({ falling: "snow", groundSnow: false, weather: "wet" }).snow > 0);
   let soaked = { wet: 0, snow: 0 };
   let dried = { wet: 1, snow: 1 };
@@ -4760,7 +4761,8 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     advanceGroundWeather({ wet: Number.NaN, snow: 2 }, { wet: 1, snow: 0 }, Number.NaN).wet >= 0 &&
     advanceGroundWeather({ wet: 0.4, snow: 0.4 }, { wet: 1, snow: 1 }, 0).wet === 0.4);
   check("ground weather: street reflection rises with wetness only",
-    streetEnvIntensity(0) > 0.12 && streetEnvIntensity(0) < 0.25 && streetEnvIntensity(1) > 0.8 &&
+    streetEnvIntensity(0) > 0.12 && streetEnvIntensity(0) < 0.25 &&
+    streetEnvIntensity(1) > 0.45 && streetEnvIntensity(1) < 0.6 &&
     streetEnvIntensity(Number.NaN) === streetEnvIntensity(0));
   const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
   const textures = readFileSync(new URL("../client/src/textures.ts", import.meta.url), "utf8");
@@ -4786,7 +4788,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   check("phase B: one wet/snow uniform pair drives the ground",
     game.includes("uGroundWet") && game.includes("uGroundSnow") &&
     game.includes("advanceGroundWeather(groundWeather, target, dt)") &&
-    game.includes("streetEnvIntensity(next.wet, phaseEGlow)"));
+    game.includes("streetEnvIntensity(next.wet, groundGlow)"));
   check("phase B: glass reflects harder at dusk and emits per family",
     textures.includes('envMapIntensity: (mode === "dusk" ? 1.2 : 0.9)') &&
     game.includes('windowEmissiveScale(facadeDef(id).wall === "glass")'));
@@ -6464,8 +6466,9 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   const surfaceOn = dd.detailSurfacePlan(true);
   const surfaceOff = dd.detailSurfacePlan(false);
   check("detail surface: gloss on, shipped numbers off, shadow clamped",
-    surfaceOn.streetEnvScale > 1 && surfaceOn.streetEnvScale <= 2.5 &&
+    surfaceOn.streetEnvScale > 1 && surfaceOn.streetEnvScale <= 1.25 &&
     surfaceOn.asphaltRoughness < surfaceOff.asphaltRoughness &&
+    surfaceOn.asphaltRoughness >= 0.62 &&
     surfaceOn.contactBlobOpacity > surfaceOff.contactBlobOpacity &&
     surfaceOn.contactBlobOpacity <= 0.8 &&
     surfaceOff.streetEnvScale === 1 && surfaceOff.shadowBoost === 0 &&
@@ -6747,6 +6750,9 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     check("paint flicker: owner tile, lift/bias separation, scars off zebra",
       gp.CROSSWALK_LIFT >= 0.02 && gp.CROSSWALK_LIFT <= 0.026 &&
       gp.LANE_PAINT_LIFT >= 0.016 && gp.LANE_PAINT_LIFT < gp.CROSSWALK_LIFT &&
+      gp.BIKE_PAINT_LIFT > gp.LANE_PAINT_LIFT &&
+      gp.BIKE_PAINT_LIFT < gp.CROSSWALK_LIFT &&
+      gp.BIKE_PAINT_DEPTH_UNITS < -24 && gp.BIKE_PAINT_DEPTH_UNITS > -40 &&
       gp.CROSSWALK_SEPARATION >= 0.014 &&
       gp.crosswalkPlaneY(0.15, [0.172]) >= 0.172 + gp.CROSSWALK_SEPARATION - 1e-9 &&
       gp.pointInPaintRect(10, 20, rect) &&
@@ -6804,17 +6810,20 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     streetSheenIntensity(0, 0) > 0.12 && streetSheenIntensity(0, 0) < 0.25 &&
     streetSheenIntensity(0, 1) > streetSheenIntensity(0, 0) &&
     streetSheenIntensity(1, 1) > streetSheenIntensity(1, 0) &&
-    streetSheenIntensity(1, 1) > 1.8 && streetSheenIntensity(1, 1) <= 2.1 &&
-    streetSheenIntensity(0, 1) > 0.4 && streetSheenIntensity(1, 0) > 0.8 &&
+    // Calmer dark endpoints (owner watery waves at dusk/night,
+    // 2026-12-24): soaked midnight env under 1, not the old 1.98.
+    streetSheenIntensity(1, 1) > 0.85 && streetSheenIntensity(1, 1) <= 1.05 &&
+    streetSheenIntensity(0, 1) > 0.3 && streetSheenIntensity(0, 1) < 0.45 &&
+    streetSheenIntensity(1, 0) > 0.45 && streetSheenIntensity(1, 0) < 0.6 &&
     streetSheenIntensity(Number.NaN, Number.NaN) === streetSheenIntensity(0, 0) &&
     streetEnvIntensity(1, 1) === streetSheenIntensity(1, 1));
   check("look: spill and lamp pools deepen wet, vanish unlit, stay bounded",
     spillOpacityFor(0, 1) === 0 &&
     spillOpacityFor(1, 1) > spillOpacityFor(1, 0) &&
-    spillOpacityFor(1, 1) <= 1 && spillOpacityFor(Number.NaN, 1) === 0 &&
+    spillOpacityFor(1, 1) <= 0.82 && spillOpacityFor(Number.NaN, 1) === 0 &&
+    spillOpacityFor(0.3, 1) < 0.3 && spillOpacityFor(1, 0) < 0.6 &&
     lampPoolOpacityFor(1, 1) > lampPoolOpacityFor(1, 0) &&
-    lampPoolOpacityFor(1, 1) <= 0.98 && lampPoolOpacityFor(1, 1) > 0.9 &&
-    spillOpacityFor(1, 0) >= 0.9);
+    lampPoolOpacityFor(1, 1) <= 0.74 && lampPoolOpacityFor(0.3, 1) < 0.4);
   check("look: warm windows and storefronts sit above the old scales",
     windowEmissiveScale(true) >= 1.9 && windowEmissiveScale(false) >= 1.6 &&
     STOREFRONT_EMISSIVE_SCALE >= 1.8 &&
@@ -6828,8 +6837,8 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   check("look: no new dynamic light or reflection target for the slice",
     !game.includes("new THREE.PointLight") &&
     !game.includes("new THREE.SpotLight") &&
-    game.includes("spillOpacityFor(windowGlow, groundWeather.wet)") &&
-    game.includes("lampPoolOpacityFor(glow, groundWeather.wet)"));
+    game.includes("spillOpacityFor(groundDarkness, groundWeather.wet)") &&
+    game.includes("lampPoolOpacityFor(groundDarkness, groundWeather.wet)"));
   check("look: dry day reads too — sky, spill reach, ground glow wired",
     (() => {
       const day = atmosphereState({ elevationDeg: 22, azimuthRad: 3.6,
@@ -6838,7 +6847,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
         (day.zenith & 255) > ((day.zenith >> 16) & 255) * 2 &&
         spillForShop("theatre-base").alpha >= 0.65 &&
         spillForShop("restaurant").widthM >= 6 &&
-        game.includes("groundWeatherUniforms.uGroundGlow.value = windowGlow") &&
+        game.includes("groundWeatherUniforms.uGroundGlow.value = groundDarkness") &&
         game.includes("uGroundGlow") &&
         game.includes("Math.max(0.55, windowGlow)");
     })());
@@ -6916,6 +6925,16 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
       game.includes("bikeSymbolSpots(ordered.map") &&
       game.includes("bikePaintSurvives(piece.wear)") &&
       game.includes("opacity: 0.5, depthWrite: false") &&
+      // Clipping while walking forward (owner, 2026-12-24):
+      // sampled footprint plane, units-only bias between lane
+      // paint and zebra, and a recentring cell far under the
+      // live props' 400 m so the cap boundary recedes.
+      props.BIKE_LANE_RECENTER_M >= 40 && props.BIKE_LANE_RECENTER_M <= 100 &&
+      game.includes("BIKE_PAINT_DEPTH_UNITS") &&
+      game.includes("polygonOffsetFactor: 0,") &&
+      game.includes("acrossY(piece.mx, piece.mz") &&
+      game.includes("rebuildBikeLanes(near ?? null)") &&
+      game.includes("pos.x / BIKE_LANE_RECENTER_M") &&
       game.includes("0x4a7a68") && game.includes("0xc7a83c") &&
       !game.includes("0x2e7d4f") && !game.includes("0x9db8a4") &&
       !game.includes("0x40684c") && !game.includes("0x5c6a5c"));
@@ -7119,14 +7138,50 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   const nearby = readFileSync(new URL("../server/src/nearby.ts", import.meta.url), "utf8");
   const wetNight = seg6.streetReflectionPlan(1, 1);
   const dryDay = seg6.streetReflectionPlan(0, 0);
-  check("segment6: wet street mirrors, dry noon stays a street",
-    wetNight.envIntensity > 1.8 && wetNight.envIntensity <= 2.1 &&
+  // Wavy-water corrections (2026-12-24, three reports): glitter
+  // stays as fine aggregate sparkle; daylight loses the night
+  // pools, dusk ground darkness lags window glow, and — after
+  // waves still showed at dusk and night — the dark endpoints
+  // themselves cut hard (dry pool 0.05, soaked 0.38, env 0.94,
+  // roughness floor 0.14) with irregular noise replacing every
+  // sine term in the ground shader.
+  check("segment6: dark street keeps glitter, not watery sine waves",
+    wetNight.envIntensity > 0.85 && wetNight.envIntensity <= 1.05 &&
     dryDay.envIntensity < 0.3 &&
     seg6.streetReflectionPlan(0, 1).envIntensity > dryDay.envIntensity &&
-    wetNight.roughnessFloor <= 0.05 &&
-    wetNight.poolStrength > seg6.streetReflectionPlan(1, 0).poolStrength &&
+    wetNight.roughnessFloor >= 0.12 && wetNight.roughnessFloor <= 0.16 &&
+    seg6.streetReflectionPlan(1, 0).roughnessFloor >= 0.28 &&
+    seg6.streetReflectionPlan(1, 0).poolStrength === 0 &&
+    Math.abs(seg6.streetReflectionPlan(0, 1).poolStrength - 0.05) < 1e-9 &&
+    Math.abs(wetNight.poolStrength - 0.38) < 1e-9 &&
+    Math.abs(wetNight.streakStrength - 0.25) < 1e-9 &&
     seg6.streetReflectionPlan(Number.NaN, Number.NaN).envIntensity === dryDay.envIntensity &&
-    game.includes("rwnyc-ground-weather-v4"));
+    // Dusk is a sunset, not a midnight (owner, 2026-12-24):
+    // ground darkness lags window glow, so the preset and a
+    // real horizon sun sit near a third dark.
+    seg6.groundDarknessForElevation(24) === 0 &&
+    seg6.groundDarknessForElevation(0) > 0.15 &&
+    seg6.groundDarknessForElevation(0) < 0.45 &&
+    seg6.groundDarknessForElevation(-8) === 1 &&
+    seg6.groundDarknessForElevation(-20) === 1 &&
+    seg6.groundDarknessForElevation(Number.NaN) === 0 &&
+    seg6.DUSK_PRESET_GROUND_DARKNESS > 0.15 &&
+    seg6.DUSK_PRESET_GROUND_DARKNESS < 0.5 &&
+    seg6.streetReflectionPlan(0, seg6.DUSK_PRESET_GROUND_DARKNESS).poolStrength <
+      seg6.streetReflectionPlan(0, 1).poolStrength / 2 &&
+    seg6.streetReflectionPlan(1, seg6.DUSK_PRESET_GROUND_DARKNESS).poolStrength < 0.15 &&
+    seg6.streetReflectionPlan(1, seg6.DUSK_PRESET_GROUND_DARKNESS).roughnessFloor > 0.22 &&
+    game.includes("rwnyc-ground-weather-v7") &&
+    game.includes("groundDarknessForElevation(elevation)") &&
+    game.includes("DUSK_PRESET_GROUND_DARKNESS") &&
+    game.includes("float gwWarm = uGroundGlow * ( 0.05 + 0.33 * uGroundWet )") &&
+    game.includes("float gwRoughFloor = mix( 0.3, 0.14, uGroundGlow )") &&
+    game.includes('( 0.505 + 0.03 * gwBlotch )') &&
+    game.includes("gwNoise( vMapUv * 0.42") &&
+    !game.includes("sin( vMapUv") &&
+    game.includes('next === "dusk" ? DUSK_PRESET_GROUND_DARKNESS : 0') &&
+    game.includes('["asphalt", 3, 0.26]') &&
+    game.includes('["concrete", 3, 0.24]'));
   const shop = seg6.storefrontDepthPlan();
   check("segment6: storefront depth painted in existing canvases",
     shop.emissiveScale >= 1.8 && shop.envDusk > shop.envDay &&

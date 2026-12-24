@@ -41,11 +41,15 @@ export function streetSheenIntensity(wet: number, night = 0): number {
 
 /** Pooled spill opacity: the decals already on the sidewalk pool
  * harder after dark, and wet pavement spreads the pool instead of
- * swallowing it. One shared opacity, no per-tile work. */
+ * swallowing it. One shared opacity, no per-tile work. The old
+ * 0.58 floor meant a sunset at a third ground-darkness still wore
+ * near-midnight spill; with the shader pools it was half of the
+ * watery-wave read at dusk and night (owner, 2026-12-24), so the
+ * curve now starts at zero and tops out well under the old cap. */
 export function spillOpacityFor(glow: number, wet: number): number {
   const g = clamp01(glow);
   if (g <= 0) return 0;
-  return Math.min(1, Math.max(0.58, g * (0.98 + clamp01(wet) * 0.42)));
+  return Math.min(0.82, g * (0.52 + clamp01(wet) * 0.3));
 }
 
 /** Facade window emissive scale at full glow. Curtain glass throws
@@ -61,10 +65,13 @@ export function windowEmissiveScale(glassWall: boolean): number {
 export const STOREFRONT_EMISSIVE_SCALE = storefrontDepthPlan().emissiveScale;
 
 /** Streetlamp pool opacity by glow and wetness: pools deepen on
- * wet pavement the way the spill does. */
+ * wet pavement the way the spill does. No high floor: at the Dusk
+ * preset's third-dark ground the old 0.62 base already pooled at
+ * 0.71, broad warm discs down the avenue before the street was
+ * dark (owner, 2026-12-24). */
 export function lampPoolOpacityFor(glow: number, wet: number): number {
   const g = clamp01(glow);
-  return Math.min(0.98, 0.62 + g * 0.3 + clamp01(wet) * g * 0.1);
+  return Math.min(0.74, 0.16 + g * 0.46 + clamp01(wet) * g * 0.12);
 }
 
 /** Seasonal wreath draw calls. The old build hung a group of ~13

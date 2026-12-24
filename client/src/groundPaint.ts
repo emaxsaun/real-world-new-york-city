@@ -9,6 +9,20 @@
 
 export const LANE_PAINT_LIFT = 0.018;
 export const CROSSWALK_LIFT = 0.022;
+/** DOT bike-lane paint sits in the same stack: over the lane
+ * dashes, under the zebra, and biased with units only. It used
+ * a slope-scaled factor (-2) and a 15 mm lift over the surface
+ * at its centreline endpoints, so at a grazing angle the bias
+ * held it over asphalt ribbons drawn higher than its own plane
+ * and, walking forward into a steeper view, the bias shrank
+ * and the lane clipped away piece by piece (owner, 2026-12-24,
+ * both renderers — WebGPU presents this same WebGL frame).
+ * The plane is now sampled across the piece's whole footprint
+ * in game.ts and the bias is the stable units term the rest
+ * of the paint stack uses, between lane paint (-24) and the
+ * zebra (-40). */
+export const BIKE_PAINT_LIFT = 0.02;
+export const BIKE_PAINT_DEPTH_UNITS = -32;
 /** Two zebra rectangles that really overlap (a diagonal avenue meeting a
  * cross street) keep at least this much depth between their planes.
  * The lifts grew a few millimetres and the decal bias with them

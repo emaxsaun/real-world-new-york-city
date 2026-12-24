@@ -24,9 +24,10 @@ export interface StreetReflectionPlan {
   envIntensity: number;
   /** Roughness floor the wet shader mixes toward. */
   roughnessFloor: number;
-  /** Warm pooled-sign strength in the ground shader. */
+  /** Warm pooled-sign factor in the ground shader: 0 in daylight,
+   * 0.05 on a dry night street, 0.38 soaked after dark. */
   poolStrength: number;
-  /** Broken streak strength in the ground shader. */
+  /** Broken glint-patch factor, gated with the pools. */
   streakStrength: number;
   /** How hard wetness darkens the albedo. */
   darken: number;
@@ -40,15 +41,59 @@ export interface StreetReflectionPlan {
  * night street still throws them back, while dry noon stays a
  * street and not a lake. Monotonic in wetness and night, bounded
  * so a phone env sample never blows the asphalt white.
+ *
+ * Owner correction (2026-12-24, McDonald Avenue Day preset and
+ * 7th Avenue Live late morning): the glitter and light
+ * reflection are liked and stay, but the ground read as wavy
+ * water everywhere in daylight. The warm sign pools were gated
+ * by wetness alone, so a wet or foggy noon wore night pools,
+ * and the wet roughness floor was the night mirror floor at
+ * every hour. Pools now need darkness, and the daytime wet
+ * floor is a broad sheen rather than a mirror.
+ *
+ * Second owner correction later that day: after the daylight
+ * and dusk-timing fixes, the watery waves still showed at dusk
+ * and night. Preserving the old full-night endpoints was the
+ * mistake — the broad pool/streak terms, near-mirror roughness
+ * and env intensity were themselves too strong once the street
+ * went dark. All three now cut hard at every dark hour (dry
+ * night pool 0.22 → 0.05, soaked night 1 → 0.38, wet-night env
+ * 1.98 → 0.94, roughness floor 0.045 → 0.14). The liked glitter
+ * survives as fine aggregate sparkle in the normal/env response,
+ * not as broad sine waves painted across the avenue.
  */
+/**
+ * How dark the ground itself is, as opposed to how lit the
+ * windows are. The two were one number, so the Dusk preset —
+ * a sunset with a 20° sun still raking the avenue — wore the
+ * full-midnight ground: warm pools at their dry-night floor,
+ * the night env intensity and, when any wetness lingered, the
+ * lowest roughness floor. The owner read it as waves still on
+ * the street at dusk (2026-12-24) after the daylight half of
+ * the same bug was fixed. Windows and lamps still come on
+ * early and full; the ground only reaches the (now much calmer)
+ * night endpoints once the sun is properly down, so a sunset
+ * keeps its glitter without the water.
+ */
+export function groundDarknessForElevation(elevationDeg: number): number {
+  if (!Number.isFinite(elevationDeg)) return 0;
+  const t = clamp01((4 - elevationDeg) / 12);
+  return t * t * (3 - 2 * t);
+}
+
+/** The Dusk preset is a sunset, not a midnight: its ground
+ * darkness sits where the real sun at the horizon puts it,
+ * while its windows and lamps burn at full glow. */
+export const DUSK_PRESET_GROUND_DARKNESS = 0.3;
+
 export function streetReflectionPlan(wet: number, night = 0): StreetReflectionPlan {
   const w = clamp01(wet);
   const n = clamp01(night);
   return {
-    envIntensity: 0.2 + n * 0.38 + w * (0.85 + n * 0.55),
-    roughnessFloor: 0.045,
-    poolStrength: 0.24 + n * 0.1,
-    streakStrength: 0.2 + n * 0.09,
+    envIntensity: 0.18 + n * 0.18 + w * (0.34 + n * 0.24),
+    roughnessFloor: 0.3 - n * 0.16,
+    poolStrength: n * (0.05 + 0.33 * w),
+    streakStrength: n * (0.03 + 0.22 * w),
     darken: 0.52,
   };
 }

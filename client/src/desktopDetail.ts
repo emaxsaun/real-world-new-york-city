@@ -469,6 +469,10 @@ export function windowReliefHeights(winH: number): {
 // that models instead of tints; off restores the shipped
 // numbers exactly. The multipliers are bounded so wet asphalt
 // stays asphalt and a contact blob stays a shadow, not a hole.
+// The street lean is deliberately small since the 2026-12-24
+// watery-wave reports: at 1.5x env and 0.54 roughness the layer
+// re-amplified exactly the broad dark-ground sheen the base
+// curve had just calmed.
 
 export interface DetailSurfacePlan {
   /** Multiplier on the street env intensity (weather owns the
@@ -498,8 +502,8 @@ export interface DetailSurfacePlan {
 export function detailSurfacePlan(on: boolean): DetailSurfacePlan {
   return on
     ? {
-        streetEnvScale: 1.5, sidewalkRoughness: 0.58,
-        asphaltRoughness: 0.54, solidRoughness: 0.72,
+        streetEnvScale: 1.18, sidewalkRoughness: 0.68,
+        asphaltRoughness: 0.66, solidRoughness: 0.72,
         trimRoughness: 0.72, awningRoughness: 0.6,
         fireEscapeEnv: 1, contactBlobOpacity: 0.78,
         shadowBoost: 0.18,
