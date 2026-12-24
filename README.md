@@ -178,7 +178,7 @@ respawn somewhere else in the city with everything reset.
   room for the Dynamic Island, home indicator and Guide close button.
 - **Look up at the city** — drag past level at a tower base and the camera sinks toward the pavement while your gaze rises street-to-rooftop, on phone and desktop.
 - **Facades from the city's own filings** — for buildings over six stories, DOB NOW Safety Façade Inspection (FISP / Local Law 11) filings drive the procedural skin: glass curtain, brick, terra cotta, stone, concrete, stucco or metal, era-true colour and mullions, joined by tax lot across all five boroughs, with PLUTO and Wikimedia Commons trait fallback. Posted LL84/LL33 energy grades, permitted sidewalk sheds and scaffolds, and LPC landmark names/dates join the same lot record; lobby plaques show the filed facade and cycle. A citywide audit of NYC's 3,000+ open datasets classified what is visibly used, what is information, and what is deferred — including aggregate payroll titles/salary bands for fictional NPC jobs, never real names.
-- **Desktop WebGPU gloss** — on a PC or Mac you can opt in (City
+- **WebGPU gloss** — you can opt in (City
   Guide → Controls, off by default like mouse capture, remembered per
   browser) to a richer cinematic grade — bloom and halation tuned by time of
   day (softer and glowier after dark, sky kept blue at noon), local tone — plus a detail layer: facade relief with jambs, keystones, curtains
@@ -187,9 +187,11 @@ respawn somewhere else in the city with everything reset.
   grates, detailed cars and crowd layers, a first-person bike cockpit
   when you zoom all the way in, solid street boxes and crates, and
   moderate sidewalk texture on sidewalks only. The city still renders
-  in WebGL; WebGPU presents the finished frame. Phones and tablets —
-  including iPad Pro — stay lean and never allocate it, and slow
-  frames never turn your opt-in off.
+  in WebGL; WebGPU presents the finished frame. On phones and tablets
+  the opt-in is the composite grade only, inside the same lean scene
+  budgets — verified on an iPhone 15 Pro Max and a 9th-generation iPad —
+  while the detail layer stays PC/Mac. Slow frames never turn your
+  opt-in off.
 
 It is a living city, and it is still growing. OpenStreetMap has gaps, a tile can arrive
 late, and a real block can occasionally expose a bug that a hundred other
@@ -209,8 +211,9 @@ the data or the systems improve, every neighborhood improves with them.
 - **Camera:** drag to look — including up, street-to-rooftop at a tower base — wheel/trackpad or +/− to zoom. On desktop,
   optional mouse capture lets a click lock the cursor for look control;
   Esc releases the cursor first, then closes panels or pauses.
-- **Desktop gloss:** City Guide → Controls → WebGPU composite
-  (PC/Mac only, off by default, remembered per browser).
+- **WebGPU gloss:** City Guide → Controls → WebGPU composite
+  (off by default, remembered per browser; detail layer on PC/Mac,
+  lean composite grade on phone/tablet).
 - **Pause:** PAUSE button or Esc. On phone, opening a panel pauses the
   world under a translucent sheet so the city stays visible but still;
   desktop panels do not auto-pause.
@@ -269,17 +272,19 @@ server/   Bun HTTP server, action API, OSM tile pipeline, live feeds
   shaped cars and bikes, furred animals, glass and marble interiors,
   contact shadows and a desktop-only lens pass — while phone, tablet
   and budget devices keep exact performance budgets and never allocate
-  the desktop effects. Interior floor layers carry a depth-bias ladder
+  the desktop detail effects (their WebGPU opt-in is grade only).
+  Interior floor layers carry a depth-bias ladder
   so rugs, marble and plank finishes hold at grazing camera angles.
 - **Second polish, measured.** Sky/atmosphere, surfaces/local light,
   lean grade and earned resolution, sculpted characters, vehicles and
   water, LOD/memory ceilings, tile fade-in and kind-aware interior
   light were added phase by phase with device gates. Street crowds use
   one stable rendering path so Times Square stays full instead of
-  swapping bodies in plain sight. A later desktop-only gloss arc
-  added an opt-in WebGPU composite grade and detail layer in seven
-  gated phases; WebGL remains the baseline renderer and no migration
-  is claimed. Crosswalk paint is owned by one tile per zebra so
+  swapping bodies in plain sight. A later gloss arc added an opt-in
+  WebGPU composite grade and a PC/Mac detail layer in seven gated
+  phases, then a lean grade-only opt-in for phones and tablets;
+  WebGL remains the baseline renderer and no migration is claimed.
+  Crosswalk paint is owned by one tile per zebra so
   stripes do not flicker in either renderer.
 - **Hardening pass.** External code audits were reviewed finding by finding; the real issues were ported into the
   current code rather than applied as a stale patch, then regression-
@@ -359,6 +364,13 @@ Next, eventually:
   still to come, and the free tier remains a testing shape, not the final home.
 - Expanding beyond NYC to anywhere with a valid address.
 
+## Segments 1–6: open data, jobs, events, look/feel
+
+- NYC Open Data (data.cityofnewyork.us) swept citywide: public art, monuments, drinking fountains, bus shelters, hydrants, bike lanes, cooling towers, BIN elevators/boilers.
+- NPC municipal jobs from aggregate payroll proportions/bands (no names), venue staff/queues by hour.
+- Permit events/film, dog runs, skateparks, pools, playgrounds, Dining Out, seasonal dressing reversible.
+- Look/feel push inside/out, painted bloom, mobile WebGPU opt-in default off.
+
 ## Credits
 
 Map data © OpenStreetMap contributors, available under the Open Database
@@ -370,9 +382,3 @@ under their respective Creative Commons licenses — full credits in
 from Quaternius Universal Base Characters (CC0). Chain storefronts are drawn locally
 from brand colours and wordmarks; trademarks belong to their owners.
 This is a non-commercial fan-made city.
-## Segments 1–6: open data, jobs, events, look/feel
-
-- NYC Open Data (data.cityofnewyork.us) swept citywide: public art, monuments, drinking fountains, bus shelters, hydrants, bike lanes, cooling towers, BIN elevators/boilers.
-- NPC municipal jobs from aggregate payroll proportions/bands (no names), venue staff/queues by hour.
-- Permit events/film, dog runs, skateparks, pools, playgrounds, Dining Out, seasonal dressing reversible.
-- Look/feel push inside/out, painted bloom, mobile WebGPU opt-in default off.
