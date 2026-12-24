@@ -27,9 +27,10 @@ function Fill({
 }
 
 /** Exactly one screen, always: dynamic viewport height so a phone browser's
- * collapsing URL bar never eats the controls, and on a Home Screen
- * launch the true screen height main.tsx publishes as --rw-app-height
- * (the stale first dvh left a blue bar in initial portrait).
+ * collapsing URL bar never eats the controls, and 100vh on a Home
+ * Screen launch (theme.css publishes it as --rw-app-height), which
+ * is what makes iOS grow the short initial-portrait app to the
+ * full screen instead of leaving a bar under the game.
  * Safe-area padding lives on the HUD pieces themselves (pt-safe / pb-safe). */
 export function OneScreen({
   children,

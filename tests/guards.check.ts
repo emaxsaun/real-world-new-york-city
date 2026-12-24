@@ -3717,7 +3717,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
       const theme = readFileSync(new URL("../client/src/theme.css", import.meta.url), "utf8");
       return pre > 0 && fetch > pre &&
         game.includes("sweepSharedCaches();\n  };") &&
-        main.includes("--rw-app-height") &&
+        main.includes("--rw-shell-gap") &&
         main.includes('display-mode: standalone') &&
         theme.includes("html.rw-standalone") &&
         theme.includes("var(--rw-app-height, 100dvh)");
@@ -4487,9 +4487,31 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     theme.includes("calc(env(safe-area-inset-top, 0px) + 16px)") &&
     theme.includes("calc(env(safe-area-inset-bottom, 0px) + 16px)") &&
     theme.includes("--rw-bottom-lift: max(0px, calc(env(safe-area-inset-bottom, 0px) - var(--bottom-padding, 0px)))") &&
-    theme.includes(".game-shell .bottom-5 { bottom: calc(20px + var(--rw-bottom-lift)); }") &&
-    theme.includes(".game-shell .bottom-\\[168px\\] { bottom: calc(168px + var(--rw-bottom-lift)); }") &&
-    (app.match(/calc\(\$\{cardBottom\}px \+ var\(--rw-bottom-lift\)\)/g) ?? []).length === 2);
+    theme.includes(".game-shell .bottom-5 { bottom: calc(20px + var(--rw-bottom-lift) + var(--rw-shell-gap, 0px)); }") &&
+    theme.includes(".game-shell .bottom-\\[168px\\] { bottom: calc(168px + var(--rw-bottom-lift) + var(--rw-shell-gap, 0px)); }") &&
+    (app.match(/calc\(\$\{cardBottom\}px \+ var\(--rw-bottom-lift\) \+ var\(--rw-shell-gap, 0px\)\)/g) ?? []).length === 2);
+  // Home Screen portrait regression (2026-12-23): iOS launches
+  // the app one status bar short (873 of 932pt) with an
+  // unpaintable strip below the page. A root at 100dvh stays
+  // short; a root pinned to screen.height in pixels with a
+  // fixed body never grew, killed the rotate workaround and
+  // cut the bottom buttons off at the visible edge. The root
+  // is 100vh in standalone/fullscreen so iOS grows the app to
+  // the full screen, and --rw-shell-gap lifts the thumbs above
+  // the visible bottom until it does. No pixel app height, no
+  // fixed html/body may return.
+  const main = readFileSync(new URL("../client/src/main.tsx", import.meta.url), "utf8");
+  check("home screen portrait: 100vh root grows, thumbs never cut off",
+    theme.includes("@media (display-mode: standalone), (display-mode: fullscreen)") &&
+    theme.includes("html, body { height: 100vh; }") &&
+    theme.includes(":root { --rw-app-height: 100vh; }") &&
+    theme.includes("html.rw-standalone, html.rw-standalone body {\n  height: 100vh;") &&
+    !theme.includes("html.rw-standalone, html.rw-standalone body {\n  position: fixed;") &&
+    !main.includes('setProperty(\n      "--rw-app-height"') &&
+    main.includes('"(display-mode: fullscreen)"') &&
+    main.includes("screenSide - window.innerHeight") &&
+    main.includes('"--rw-shell-gap"') &&
+    theme.includes("--rw-shell-gap: 0px;"));
 }
 
 // --- Phase 0 bench harness: bookmarks, arithmetic, tiers ------------------

@@ -3262,7 +3262,7 @@ function GameScreen({
             Enter would take, and a count. Tap the count for the full list,
             x to collapse it to a chip. Tab still cycles the bar's action. */}
         {bottomSlot === "transit" && hud?.transit && (
-          <div className={`pointer-events-none absolute inset-x-0 z-20 flex justify-center px-3 ${driving ? "bottom-[168px]" : compactHud ? "" : "bottom-3"}`} style={!driving && compactHud ? { bottom: `calc(${cardBottom}px + var(--rw-bottom-lift))` } : undefined}>
+          <div className={`pointer-events-none absolute inset-x-0 z-20 flex justify-center px-3 ${driving ? "bottom-[168px]" : compactHud ? "" : "bottom-3"}`} style={!driving && compactHud ? { bottom: `calc(${cardBottom}px + var(--rw-bottom-lift) + var(--rw-shell-gap, 0px))` } : undefined}>
             {cardMode === "chip" ? (
               <button
                 type="button"
@@ -3340,7 +3340,7 @@ function GameScreen({
 
         {/* A car within reach */}
         {bottomSlot === "vehicle" && hud?.nearCar && (
-          <div className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center px-4 ${compactHud ? "" : "bottom-3"}`} style={compactHud ? { bottom: `calc(${cardBottom}px + var(--rw-bottom-lift))` } : undefined}>
+          <div className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center px-4 ${compactHud ? "" : "bottom-3"}`} style={compactHud ? { bottom: `calc(${cardBottom}px + var(--rw-bottom-lift) + var(--rw-shell-gap, 0px))` } : undefined}>
             <button
               type="button"
               onPointerDown={(e) => {

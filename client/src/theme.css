@@ -56,6 +56,11 @@
      and the Home Screen there is no host bar, so the full inset
      lifts them. */
   --rw-bottom-lift: max(0px, calc(env(safe-area-inset-bottom, 0px) - var(--bottom-padding, 0px)));
+  /* The unpaintable strip below a short Home Screen launch
+     (main.tsx publishes it; 0 everywhere else and once iOS has
+     grown the app to the full screen). Bottom controls lift by
+     it too, so they are never cut off at the visible bottom. */
+  --rw-shell-gap: 0px;
 }
 
 /* The shell fills the dynamic viewport exactly, in Safari, on the
@@ -74,16 +79,29 @@
 html, body {
   background: #0b0e1a;
   overscroll-behavior: none;
+  height: 100dvh;
 }
-/* Standalone (Home Screen) only: pin the document to the true
- * screen height main.tsx publishes, so the initial portrait
- * launch fills the display instead of leaving the blue bar the
- * stale first dvh measured (2026-12-23). */
+/* Home Screen (standalone/fullscreen) only: the root is 100vh,
+ * never 100dvh and never a pixel height. iOS launches the app
+ * one status bar short in portrait (873 of 932pt on the owner's
+ * 15 Pro Max) with an unpaintable strip below the page; a root
+ * at 100dvh matches the short viewport and stays short until a
+ * rotation, and a root pinned to screen.height in pixels (the
+ * 2026-12-23 attempt, with a fixed body) never grew at all —
+ * the strip stayed, rotation stopped rescuing it, and the
+ * bottom buttons were cut off at the visible edge. A root at
+ * 100vh is taller than the short app, and iOS grows the app to
+ * the full screen within about a second, firing resize; fixed
+ * elements and the canvas follow. The shell sizes from the
+ * same unit via --rw-app-height, and --rw-shell-gap keeps the
+ * thumbs above the visible bottom until the grow lands. */
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  html, body { height: 100vh; }
+  :root { --rw-app-height: 100vh; }
+}
+html.rw-standalone { --rw-app-height: 100vh; }
 html.rw-standalone, html.rw-standalone body {
-  position: fixed;
-  inset: 0;
-  width: 100%;
-  height: var(--rw-app-height, 100dvh);
+  height: 100vh;
   overflow: hidden;
 }
 body { margin: 0; }
@@ -173,19 +191,22 @@ body { margin: 0; }
   top: calc(var(--twsa-safe-area-inset-top, 0px) + 12px);
 }
 .hud-bottom-frame {
-  padding-bottom: calc(var(--twsa-safe-area-inset-bottom, 0px) + 12px);
+  padding-bottom: calc(var(--twsa-safe-area-inset-bottom, 0px) + 12px + var(--rw-shell-gap, 0px));
 }
 
 /* Bottom-anchored HUD keeps its exact learned offsets, lifted as one
    stack by the home-indicator inset on the direct site / Home
    Screen (--rw-bottom-lift is 0 in the pane, where the shell already
-   ends above the host bar). Every row moves together, so PAUSE,
-   PUNCH/KICK and the card above the thumbs keep their spacing. */
-.game-shell .bottom-3 { bottom: calc(12px + var(--rw-bottom-lift)); }
-.game-shell .bottom-5 { bottom: calc(20px + var(--rw-bottom-lift)); }
-.game-shell .bottom-\[100px\] { bottom: calc(100px + var(--rw-bottom-lift)); }
-.game-shell .bottom-\[116px\] { bottom: calc(116px + var(--rw-bottom-lift)); }
-.game-shell .bottom-\[168px\] { bottom: calc(168px + var(--rw-bottom-lift)); }
+   ends above the host bar) and by --rw-shell-gap while a Home
+   Screen launch is still one status bar short, so no button is
+   ever cut off at the visible bottom. Every row moves together,
+   so PAUSE, PUNCH/KICK and the card above the thumbs keep their
+   spacing in both states. */
+.game-shell .bottom-3 { bottom: calc(12px + var(--rw-bottom-lift) + var(--rw-shell-gap, 0px)); }
+.game-shell .bottom-5 { bottom: calc(20px + var(--rw-bottom-lift) + var(--rw-shell-gap, 0px)); }
+.game-shell .bottom-\[100px\] { bottom: calc(100px + var(--rw-bottom-lift) + var(--rw-shell-gap, 0px)); }
+.game-shell .bottom-\[116px\] { bottom: calc(116px + var(--rw-bottom-lift) + var(--rw-shell-gap, 0px)); }
+.game-shell .bottom-\[168px\] { bottom: calc(168px + var(--rw-bottom-lift) + var(--rw-shell-gap, 0px)); }
 
 /* The phone title-screen City Guide is a full-screen sheet, so its
    own padding carries the safe areas: the close button and section
