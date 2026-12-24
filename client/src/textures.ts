@@ -408,82 +408,131 @@ export function surfaceDetailStats(): { pairs: number; bytes: number } {
 // Windows: the detail you actually stand in front of
 // ---------------------------------------------------------------------------
 
-const LIT_WARM = ["#ffd9a0", "#ffc06a", "#fff1cf", "#ffb86b", "#ffe3b3", "#ffbe78"];
-const LIT_COOL = ["#cfe6ff", "#e8f3ff", "#b9d6f2", "#dbe9f5"];
+// Lit interiors read warm amber, never paper-white: the near-white
+// stops the old palette carried blew out under the emissive scale
+// and the WebGPU grade into the white checkerboard the owner
+// photographed on 875 Third Avenue at dusk (2026-12-23). Cool
+// office light stays, dimmer and bluer, as the minority it is.
+const LIT_WARM = ["#ffc978", "#ffb35c", "#ffd9a0", "#ffab4a", "#ffcf8a", "#ffb86b"];
+const LIT_COOL = ["#9fc0dd", "#b7cfe6", "#8fb0d0", "#a8c4de"];
 
 /** One pane of glass: a lit interior with blinds and furniture silhouettes,
  * or a reflective dark pane with a sky sheen. Lit panes also land on the
- * emissive canvas, so at dusk the windows glow and the walls do not. */
+ * emissive canvas, so at dusk the windows glow and the walls do not.
+ * Curtain glass (`curtain`) is its own drawing citywide, every era:
+ * a lit office is one small warm pane inside a dark reflective bay,
+ * not the whole bay lit; unlit panes stay blue-black and regular,
+ * mirroring sky between thick beams rather than checkerboarding
+ * pale blinds and sun-struck slabs (2026-12-23 recognition pass). */
 function drawGlass(
   g: CanvasRenderingContext2D, e: CanvasRenderingContext2D | null,
   x: number, y: number, w: number, h: number,
   mode: LightMode, litRatio: number, warm: number, rand: () => number,
   tint: string,
+  opts?: { curtain?: boolean },
 ) {
+  const curtain = opts?.curtain === true;
   if (mode === "dusk" && rand() < litRatio) {
     const palette = rand() < warm ? LIT_WARM : LIT_COOL;
-    const color = palette[Math.floor(rand() * palette.length)] ?? "#ffd9a0";
-    const grad = g.createLinearGradient(x, y, x, y + h);
-    grad.addColorStop(0, shade(color, 1.05));
-    grad.addColorStop(1, shade(color, 0.78));
+    const color = palette[Math.floor(rand() * palette.length)] ?? "#ffc978";
+    // The lit sub-pane: on a curtain wall only part of the bay is
+    // lit — one office's glass inside the dark bay around it — so
+    // dusk reads as scattered small warm panes on a dark slab.
+    // Punched windows light whole, as a room behind a sash does.
+    let lx = x, ly = y, lw = w, lh = h;
+    if (curtain) {
+      const base = g.createLinearGradient(x, y, x + w * 0.7, y + h);
+      base.addColorStop(0, shade(tint, 1.2));
+      base.addColorStop(0.5, shade(tint, 0.82));
+      base.addColorStop(1, shade(tint, 0.55));
+      g.fillStyle = base;
+      g.fillRect(x, y, w, h);
+      lw = w * (0.52 + rand() * 0.34);
+      lh = h * (0.58 + rand() * 0.32);
+      lx = x + rand() * (w - lw);
+      ly = y + rand() * (h - lh) * 0.75;
+    }
+    const grad = g.createLinearGradient(lx, ly, lx, ly + lh);
+    grad.addColorStop(0, shade(color, 1.02));
+    grad.addColorStop(1, shade(color, 0.74));
     g.fillStyle = grad;
-    g.fillRect(x, y, w, h);
+    g.fillRect(lx, ly, lw, lh);
     // Blinds drawn partway, a desk or a sofa against the glass
     if (rand() < 0.55) {
-      const bh = h * (0.15 + rand() * 0.45);
+      const bh = lh * (0.15 + rand() * 0.45);
       g.fillStyle = "rgba(90,70,55,0.55)";
-      g.fillRect(x, y, w, bh);
+      g.fillRect(lx, ly, lw, bh);
       g.fillStyle = "rgba(60,45,35,0.35)";
-      for (let ly = y + 4; ly < y + bh; ly += 5) g.fillRect(x, ly, w, 1.4);
+      for (let by = ly + 4; by < ly + bh; by += 5) g.fillRect(lx, by, lw, 1.4);
     }
     if (rand() < 0.6) {
       g.fillStyle = "rgba(70,48,30,0.5)";
-      const fw = w * (0.3 + rand() * 0.5);
-      g.fillRect(x + rand() * (w - fw), y + h * (0.72 + rand() * 0.12), fw, h * 0.3);
+      const fw = lw * (0.3 + rand() * 0.5);
+      g.fillRect(lx + rand() * (lw - fw), ly + lh * (0.72 + rand() * 0.12), fw, lh * 0.3);
     }
     // Ceiling lights in a row, and now and then somebody still at work
     if (rand() < 0.7) {
-      g.fillStyle = "rgba(255,252,238,0.95)";
+      g.fillStyle = curtain ? "rgba(255,238,208,0.8)" : "rgba(255,252,238,0.95)";
       const lights = 2 + Math.floor(rand() * 3);
       for (let l = 0; l < lights; l++) {
-        g.fillRect(x + (w / lights) * l + w * 0.06, y + h * 0.05, w / lights - w * 0.12, Math.max(2, h * 0.035));
+        g.fillRect(lx + (lw / lights) * l + lw * 0.06, ly + lh * 0.05, lw / lights - lw * 0.12, Math.max(2, lh * 0.035));
       }
     }
     if (rand() < 0.22) {
-      const px = x + w * (0.2 + rand() * 0.6);
+      const px = lx + lw * (0.2 + rand() * 0.6);
       g.fillStyle = "rgba(52,38,30,0.75)";
       g.beginPath();
-      g.arc(px, y + h * 0.62, Math.max(2.5, w * 0.07), 0, Math.PI * 2);
+      g.arc(px, ly + lh * 0.62, Math.max(2.5, lw * 0.07), 0, Math.PI * 2);
       g.fill();
-      g.fillRect(px - w * 0.08, y + h * 0.68, w * 0.16, h * 0.32);
+      g.fillRect(px - lw * 0.08, ly + lh * 0.68, lw * 0.16, lh * 0.32);
     }
     if (rand() < 0.35) {
       // A plant on the sill, a shelf of boxes — the room is somebody's
       g.fillStyle = "rgba(46,70,44,0.65)";
-      const px = x + w * (0.1 + rand() * 0.7);
+      const px = lx + lw * (0.1 + rand() * 0.7);
       for (let l = 0; l < 7; l++) {
         g.beginPath();
-        g.ellipse(px + (rand() - 0.5) * w * 0.2, y + h * (0.78 + rand() * 0.12), w * 0.05, h * 0.07, rand(), 0, Math.PI * 2);
+        g.ellipse(px + (rand() - 0.5) * lw * 0.2, ly + lh * (0.78 + rand() * 0.12), lw * 0.05, lh * 0.07, rand(), 0, Math.PI * 2);
         g.fill();
       }
     }
     if (e) {
       // Halo first, core over it: the spill survives the pixel
-      // ratio earning its way sharp (paintEmissiveBloom).
-      paintEmissiveBloom(e, color, x, y, w, h);
-      e.fillStyle = color;
-      e.fillRect(x, y, w, h);
+      // ratio earning its way sharp (paintEmissiveBloom). A
+      // curtain pane's core is painted down so the shared
+      // emissive scale lands warm amber, not blown white.
+      paintEmissiveBloom(e, color, lx, ly, lw, lh);
+      e.fillStyle = curtain ? shade(color, 0.76) : color;
+      e.fillRect(lx, ly, lw, lh);
     }
     return;
   }
   // No two panes reflect the same sky: each gets its own brightness, and
-  // many carry the dark slab of the building across the street.
-  const vary = 0.78 + rand() * 0.55;
+  // many carry the dark slab of the building across the street. A
+  // curtain wall varies far less pane to pane — the real skin is a
+  // regular grid of near-identical blue-black mirrors, and the wide
+  // old spread is what checkerboarded it in daylight.
+  const tn = parseInt(tint.slice(1), 16);
+  const tintLum = Number.isFinite(tn)
+    ? (0.3 * ((tn >> 16) & 255) + 0.55 * ((tn >> 8) & 255) +
+      0.15 * (tn & 255)) / 255
+    : 0.2;
+  const vary = curtain ? 0.9 + rand() * 0.26 : 0.78 + rand() * 0.55;
   const grad = g.createLinearGradient(x, y, x + w * 0.7, y + h);
   if (mode === "dusk") {
-    grad.addColorStop(0, shade(tint, 1.5 * vary));
-    grad.addColorStop(0.45, shade(tint, vary));
-    grad.addColorStop(1, shade(tint, 0.62 * vary));
+    // Unlit curtain glass after dark is a near-black slab; only
+    // the sparse lit panes carry the floor.
+    grad.addColorStop(0, shade(tint, (curtain ? 1.22 : 1.5) * vary));
+    grad.addColorStop(0.45, shade(tint, (curtain ? 0.84 : 1) * vary));
+    grad.addColorStop(1, shade(tint, (curtain ? 0.54 : 0.62) * vary));
+  } else if (curtain) {
+    // Reflective blue-black by day: sky-bright at the top of the
+    // pane, deepening to the tint's own dark at the sill, with a
+    // blue sky wash over dark glass (bronze keeps its warmth —
+    // the wash fades as the tint lightens or warms).
+    grad.addColorStop(0, shade(tint, 2.5 * vary));
+    grad.addColorStop(0.5, shade(tint, 1.62 * vary));
+    grad.addColorStop(1, shade(tint, 0.98 * vary));
   } else {
     grad.addColorStop(0, shade(tint, 2.6 * vary));
     grad.addColorStop(0.5, shade(tint, 1.7 * vary));
@@ -491,33 +540,41 @@ function drawGlass(
   }
   g.fillStyle = grad;
   g.fillRect(x, y, w, h);
-  if (rand() < 0.55) {
+  if (curtain && mode === "day") {
+    const wash = Math.min(0.34, Math.max(0.07, 0.4 - tintLum * 0.55));
+    const sky = g.createLinearGradient(x, y, x, y + h);
+    sky.addColorStop(0, `rgba(74,128,190,${wash})`);
+    sky.addColorStop(0.55, `rgba(52,92,148,${wash * 0.45})`);
+    sky.addColorStop(1, "rgba(30,52,92,0.04)");
+    g.fillStyle = sky;
+    g.fillRect(x, y, w, h);
+  }
+  if (rand() < (curtain ? 0.36 : 0.55)) {
     // A light reflective curtain mirrors sky first and the tower
-    // across the street second; the old flat 0.42 slab on over half
-    // the panes checkerboarded 875 Third back toward navy.
-    const tn = parseInt(tint.slice(1), 16);
-    const tintLum = (0.3 * ((tn >> 16) & 255) + 0.55 * ((tn >> 8) & 255) +
-      0.15 * (tn & 255)) / 255;
-    g.fillStyle = mode === "dusk" ? "rgba(10,14,26,0.5)"
-      : `rgba(38,48,68,${tintLum > 0.45 ? 0.2 : 0.42})`;
+    // across the street second; on dark glass the reflected slab
+    // is most of what the pane shows.
+    g.fillStyle = mode === "dusk" ? `rgba(10,14,26,${curtain ? 0.4 : 0.5})`
+      : `rgba(38,48,68,${tintLum > 0.45 ? 0.16 : curtain ? 0.3 : 0.42})`;
     const bw = w * (0.35 + rand() * 0.55);
     const bx = x + rand() * (w - bw * 0.6);
     const top = y + h * rand() * 0.45;
     g.fillRect(bx, top, bw, y + h - top);
     // The reflected tower's own lit windows, tiny and soft
-    g.fillStyle = mode === "dusk" ? "rgba(255,214,150,0.5)" : "rgba(200,220,245,0.35)";
-    for (let i = 0; i < 14; i++) {
+    g.fillStyle = mode === "dusk" ? "rgba(255,214,150,0.42)" : "rgba(200,220,245,0.28)";
+    for (let i = 0; i < (curtain ? 8 : 14); i++) {
       g.fillRect(bx + rand() * bw * 0.92, top + rand() * (y + h - top) * 0.92, Math.max(1.5, w * 0.035), Math.max(2, h * 0.045));
     }
   }
-  if (rand() < 0.18) {
+  if (rand() < (curtain ? 0.07 : 0.18)) {
     // One pane catching the sun outright
-    g.fillStyle = mode === "dusk" ? "rgba(255,190,140,0.28)" : "rgba(235,245,255,0.5)";
+    g.fillStyle = mode === "dusk"
+      ? `rgba(255,190,140,${curtain ? 0.16 : 0.28})`
+      : `rgba(235,245,255,${curtain ? 0.32 : 0.5})`;
     g.fillRect(x, y, w, h);
   }
   // A diagonal sky sheen, stronger on some panes than others
   if (rand() < 0.7) {
-    g.fillStyle = `rgba(210,230,255,${(mode === "dusk" ? 0.05 : 0.1) + rand() * 0.12})`;
+    g.fillStyle = `rgba(210,230,255,${(mode === "dusk" ? 0.04 : curtain ? 0.07 : 0.1) + rand() * (curtain ? 0.07 : 0.12)})`;
     g.beginPath();
     const sx = x + rand() * w * 0.6;
     g.moveTo(sx, y + h);
@@ -527,9 +584,12 @@ function drawGlass(
     g.closePath();
     g.fill();
   }
-  if (rand() < 0.3) {
-    // Closed blinds behind dark glass
-    g.fillStyle = mode === "dusk" ? "rgba(150,145,135,0.35)" : "rgba(200,198,190,0.55)";
+  if (rand() < (curtain ? 0.12 : 0.3)) {
+    // Closed blinds behind dark glass — rare and dim on a curtain
+    // wall, where pale blind slabs were half the checkerboard.
+    g.fillStyle = mode === "dusk"
+      ? `rgba(150,145,135,${curtain ? 0.2 : 0.35})`
+      : `rgba(200,198,190,${curtain ? 0.28 : 0.55})`;
     g.fillRect(x + 2, y + 2, w - 4, h * (0.4 + rand() * 0.55));
   }
 }
@@ -556,6 +616,14 @@ export interface FacadeDef {
   windows: "punched" | "curtain" | "ribbon" | "sparse";
   winW: number;
   winH: number;
+  /** Guard-visible skin numbers (the style table below fills them):
+   * frame/glass colour, dusk lit ratio and warmth, curtain beam
+   * weight — the recognition bounds the guards assert citywide. */
+  frame?: string;
+  glass?: string;
+  lit?: number;
+  warm?: number;
+  mullion?: number;
 }
 
 interface Style extends FacadeDef {
@@ -565,11 +633,12 @@ interface Style extends FacadeDef {
   warm: number;
   ac: number;
   piers?: boolean;
-  /** Curtain mullion weight in canvas px (default 10): the reflective
-   * 1980s curtain walls carry thin dark mullions, not the heavy bands
-   * the first FISP pass drew on every glass tower (875 Third Avenue
-   * read navy with slab bands; the building is light sky-reflective
-   * glass, 2026-12-23). */
+  /** Curtain beam/mullion weight in canvas px (default 10): every
+   * glass era carries a real beam grid — heaviest and blackest on
+   * the black/dark/bronze towers, a step lighter on the reflective
+   * stock, never the hairline the first curtain drawing used. The
+   * weight is the building's own skin, chosen by colour evidence
+   * and era, never one table for all. */
   mullion?: number;
   /** Spandrel is glass too (all-glass curtain), not a dark panel band. */
   spandrelGlass?: boolean;
@@ -577,24 +646,44 @@ interface Style extends FacadeDef {
 }
 
 const STYLES: Style[] = [
-  { id: "glass-dark", bays: 5, floors: 4, bayW: 2.8, floorH: 3.6, base: "#2c3648", masonry: false, wall: "glass", windows: "curtain", frame: "#161c28", glass: "#24314a", winW: 0.94, winH: 0.86, lit: 0.48, warm: 0.45, ac: 0, mullion: 7, seed: 1101 },
-  // The reflective blue curtain wall of the 1980s office stock (875
-  // Third Avenue, 1982, GLASS;METAL curtain wall is the type specimen):
-  // light sky-blue glass, thin dark mullions, glass spandrels, bright
-  // sky reflection. FISP records the material family, not the colour,
-  // so era and class carry the tint citywide — never one address.
-  { id: "glass-light", bays: 6, floors: 4, bayW: 2.4, floorH: 3.6, base: "#7fb2d9", masonry: false, wall: "glass", windows: "curtain", frame: "#2c3644", glass: "#82aecb", winW: 0.96, winH: 0.9, lit: 0.46, warm: 0.32, ac: 0, mullion: 4, spandrelGlass: true, seed: 24242 },
-  { id: "glass-teal", bays: 6, floors: 4, bayW: 2.2, floorH: 3.4, base: "#2e8a96", masonry: false, wall: "glass", windows: "curtain", frame: "#1e3438", glass: "#3f7a82", winW: 0.94, winH: 0.88, lit: 0.52, warm: 0.35, ac: 0, mullion: 5, spandrelGlass: true, seed: 2202 },
-  { id: "glass-bronze", bays: 5, floors: 4, bayW: 2.6, floorH: 3.5, base: "#3a302a", masonry: false, wall: "glass", windows: "curtain", frame: "#1e1712", glass: "#33291f", winW: 0.92, winH: 0.82, lit: 0.44, warm: 0.7, ac: 0, mullion: 7, seed: 3303 },
+  // Every glass era, one recognition rule (2026-12-23, owner
+  // photographs of 875 Third at live/day/dusk vs the real tower):
+  // sparser, warmer, smaller lit panes after dark; a thick regular
+  // beam grid; reflective blue-black glass by day. The dark skins
+  // carry it furthest, the reflective skins keep their colour —
+  // but no era lights a quarter of its bays white any more, and
+  // none is drawn with hairline mullions. Narrower bay modules
+  // (1.4-2.0 m) are the real curtain rhythm the beams repeat at;
+  // bay counts rose with them so each facade canvas keeps the
+  // pixel size it had — no new texture memory on a phone.
+  { id: "glass-dark", bays: 7, floors: 4, bayW: 2.0, floorH: 3.6, base: "#1e2838", masonry: false, wall: "glass", windows: "curtain", frame: "#0a0e16", glass: "#1a2a44", winW: 0.87, winH: 0.7, lit: 0.09, warm: 0.78, ac: 0, mullion: 13, seed: 1101 },
+  // The black-glass tower: black beams at a narrow rhythm, a black
+  // spandrel band every floor, glass that stays near-black and
+  // mirrors the sky as blue-black sheen (875 Third Avenue, 1982,
+  // is the type specimen the owner photographed 2026-12-23; the
+  // same skin stands all over the 1970s-90s office stock, and
+  // nothing here is special-cased to that address). Very few lit
+  // panes, warm and small: at dusk the real building is a dark
+  // slab with scattered lights, never a white checkerboard.
+  { id: "glass-black", bays: 8, floors: 4, bayW: 1.4, floorH: 3.7, base: "#0d1219", masonry: false, wall: "glass", windows: "curtain", frame: "#030509", glass: "#16263c", winW: 0.8, winH: 0.66, lit: 0.07, warm: 0.8, ac: 0, mullion: 16, seed: 875875 },
+  // The reflective blue curtain wall of part of the 1980s office
+  // stock: sky-blue glass deepened toward blue-black, dark beams,
+  // glass spandrels, bright sky reflection. It is one skin of
+  // that era, not the era itself — the same years built black
+  // glass in quantity (glass-black above), and a mapped or filed
+  // colour outranks any era table (2026-12-23 correction).
+  { id: "glass-light", bays: 8, floors: 4, bayW: 1.9, floorH: 3.6, base: "#6d9ec2", masonry: false, wall: "glass", windows: "curtain", frame: "#1c2733", glass: "#6f9fc4", winW: 0.88, winH: 0.75, lit: 0.11, warm: 0.68, ac: 0, mullion: 9, spandrelGlass: true, seed: 24242 },
+  { id: "glass-teal", bays: 7, floors: 4, bayW: 1.8, floorH: 3.4, base: "#276b74", masonry: false, wall: "glass", windows: "curtain", frame: "#12262a", glass: "#2f6a72", winW: 0.89, winH: 0.72, lit: 0.12, warm: 0.66, ac: 0, mullion: 10, spandrelGlass: true, seed: 2202 },
+  { id: "glass-bronze", bays: 7, floors: 4, bayW: 2.0, floorH: 3.5, base: "#332a24", masonry: false, wall: "glass", windows: "curtain", frame: "#120d09", glass: "#2e2620", winW: 0.87, winH: 0.68, lit: 0.1, warm: 0.85, ac: 0, mullion: 13, seed: 3303 },
   { id: "limestone", bays: 6, floors: 4, bayW: 2.2, floorH: 3.4, base: "#cda888", masonry: true, wall: "stone", windows: "punched", frame: "#3d3830", glass: "#232c3e", winW: 0.46, winH: 0.62, lit: 0.46, warm: 0.65, ac: 0.12, seed: 4404 },
   { id: "deco", bays: 7, floors: 4, bayW: 1.9, floorH: 3.3, base: "#a99a84", masonry: true, wall: "stone", windows: "punched", frame: "#2e2a24", glass: "#1f2739", winW: 0.5, winH: 0.66, lit: 0.5, warm: 0.6, ac: 0.08, piers: true, seed: 5505 },
   { id: "brick-red", bays: 6, floors: 4, bayW: 2.1, floorH: 3.1, base: "#9e4a30", masonry: true, wall: "brick", windows: "punched", frame: "#33261e", glass: "#222a3c", winW: 0.44, winH: 0.6, lit: 0.52, warm: 0.85, ac: 0.3, seed: 6606 },
   { id: "brick-brown", bays: 7, floors: 4, bayW: 1.8, floorH: 3.0, base: "#63463a", masonry: true, wall: "brick", windows: "punched", frame: "#2a1f19", glass: "#202839", winW: 0.46, winH: 0.6, lit: 0.56, warm: 0.9, ac: 0.38, seed: 7707 },
   { id: "brick-buff", bays: 6, floors: 4, bayW: 2.3, floorH: 3.3, base: "#c08a4e", masonry: true, wall: "brick", windows: "punched", frame: "#3a2f22", glass: "#242e40", winW: 0.46, winH: 0.62, lit: 0.5, warm: 0.75, ac: 0.22, seed: 8808 },
-  { id: "concrete", bays: 6, floors: 4, bayW: 2.4, floorH: 3.5, base: "#9a978f", masonry: true, wall: "concrete", windows: "ribbon", frame: "#33322e", glass: "#222d40", winW: 0.96, winH: 0.46, lit: 0.42, warm: 0.4, ac: 0, seed: 9909 },
+  { id: "concrete", bays: 6, floors: 4, bayW: 2.4, floorH: 3.5, base: "#9a978f", masonry: true, wall: "concrete", windows: "ribbon", frame: "#33322e", glass: "#222d40", winW: 0.96, winH: 0.46, lit: 0.2, warm: 0.65, ac: 0, seed: 9909 },
   { id: "panel", bays: 6, floors: 4, bayW: 2.3, floorH: 3.4, base: "#c9cbc6", masonry: true, wall: "panel", windows: "punched", frame: "#3a3d42", glass: "#263248", winW: 0.62, winH: 0.58, lit: 0.46, warm: 0.45, ac: 0.05, seed: 10101 },
   { id: "hotel", bays: 8, floors: 4, bayW: 1.7, floorH: 3.0, base: "#a08b74", masonry: true, wall: "stone", windows: "punched", frame: "#38302a", glass: "#252d3e", winW: 0.52, winH: 0.58, lit: 0.66, warm: 0.95, ac: 0.5, seed: 11111 },
-  { id: "glass-silver", bays: 6, floors: 4, bayW: 2.4, floorH: 3.6, base: "#8296ad", masonry: false, wall: "glass", windows: "curtain", frame: "#2a3444", glass: "#6d84a0", winW: 0.95, winH: 0.88, lit: 0.5, warm: 0.3, ac: 0, mullion: 5, spandrelGlass: true, seed: 13131 },
+  { id: "glass-silver", bays: 8, floors: 4, bayW: 1.9, floorH: 3.6, base: "#71869e", masonry: false, wall: "glass", windows: "curtain", frame: "#1e2836", glass: "#5d748e", winW: 0.88, winH: 0.73, lit: 0.11, warm: 0.65, ac: 0, mullion: 10, spandrelGlass: true, seed: 13131 },
   { id: "brick-ironspot", bays: 7, floors: 4, bayW: 1.9, floorH: 3.1, base: "#4c3a34", masonry: true, wall: "brick", windows: "punched", frame: "#241b17", glass: "#1f2739", winW: 0.44, winH: 0.62, lit: 0.54, warm: 0.9, ac: 0.34, seed: 14141 },
   { id: "terracotta", bays: 6, floors: 4, bayW: 2.1, floorH: 3.4, base: "#c98a5e", masonry: true, wall: "stone", windows: "punched", frame: "#3d2f24", glass: "#232c3e", winW: 0.5, winH: 0.66, lit: 0.48, warm: 0.7, ac: 0.14, piers: true, seed: 15151 },
   { id: "granite", bays: 6, floors: 4, bayW: 2.5, floorH: 3.7, base: "#6d6a72", masonry: true, wall: "panel", windows: "punched", frame: "#26242c", glass: "#212b42", winW: 0.58, winH: 0.62, lit: 0.44, warm: 0.4, ac: 0, seed: 16161 },
@@ -833,7 +922,8 @@ function facadeCanvases(s: Style, mode: LightMode): [HTMLCanvasElement, HTMLCanv
       g.fillStyle = shade(s.base, 0.42);
       g.fillRect(0, y - 6, w, wh + 14);
       for (let b = 0; b < s.bays; b++) {
-        drawGlass(g, e, b * bayPx + 5, y, bayPx - 10, wh, mode, s.lit, s.warm, rand, s.glass);
+        drawGlass(g, e, b * bayPx + 5, y, bayPx - 10, wh, mode, s.lit, s.warm, rand, s.glass,
+          { curtain: true });
         g.fillStyle = s.frame;
         g.fillRect(b * bayPx - 4, y - 6, 8, wh + 14);
         g.fillRect(b * bayPx + bayPx / 2 - 2, y, 4, wh);
@@ -845,33 +935,54 @@ function facadeCanvases(s: Style, mode: LightMode): [HTMLCanvasElement, HTMLCanv
     for (let b = 0; b < s.bays; b++) {
       const bx = b * bayPx;
       if (s.windows === "curtain") {
-        const x = bx + 6;
-        const ww = bayPx - 12;
-        const y = fy + 8;
-        const wh = floorPx * s.winH;
-        drawGlass(g, e, x, y, ww, wh, mode, s.lit, s.warm, rand, s.glass);
-        // Spandrel below the vision glass: a dark panel on the older
-        // curtain walls, glass itself on the reflective stock — the
-        // heavy dark band between floors was half of why 875 Third
-        // read as a navy slab instead of a light glass tower.
-        if (s.spandrelGlass) {
-          drawGlass(g, null, x, y + wh + 4, ww, Math.max(4, floorPx - wh - 10),
-            mode, 0, s.warm, rand, shade(s.glass, 0.82));
-        } else {
-          g.fillStyle = shade(s.base, 0.72 + rand() * 0.2);
-          g.fillRect(x, y + wh + 6, ww, floorPx - wh - 14);
-        }
-        g.fillStyle = "rgba(255,255,255,0.1)";
-        g.fillRect(x, y + wh + 6, ww, 3);
-        // Mullions, at the weight the era built them
+        // The beam grid is the building: thick regular verticals
+        // on every bay line, a horizontal beam at each floor line
+        // and at the sill, a centre mullion in every bay, and the
+        // vision glass inset inside that grid — smaller panes,
+        // same rhythm on every floor and every glass era, heaviest
+        // on the black/dark/bronze towers (2026-12-23).
         const mw = s.mullion ?? 10;
+        const x = bx + mw / 2 + 3;
+        const ww = Math.max(12, bayPx - mw - 6);
+        const y = fy + mw * 0.5 + 4;
+        const wh = floorPx * s.winH;
+        drawGlass(g, e, x, y, ww, wh, mode, s.lit, s.warm, rand, s.glass,
+          { curtain: true });
+        // Spandrel below the vision glass: a dark panel band on
+        // the black/bronze/dark curtain walls (the black beam
+        // rhythm of 875 Third), glass itself on the reflective
+        // stock. Near-uniform tone — a band, not a checkerboard.
+        const spY = y + wh + mw * 0.45;
+        const spH = Math.max(4, fy + floorPx - mw * 0.3 - spY);
+        if (s.spandrelGlass) {
+          drawGlass(g, null, x, spY, ww, spH,
+            mode, 0, s.warm, rand, s.glass, { curtain: true });
+          g.fillStyle = "rgba(6,10,18,0.24)";
+          g.fillRect(x, spY, ww, spH);
+        } else {
+          g.fillStyle = shade(s.base, 0.82 + rand() * 0.1);
+          g.fillRect(x, spY, ww, spH);
+        }
+        // Beams over glass, so no pane ever bleeds across the grid.
         g.fillStyle = s.frame;
-        g.fillRect(bx - mw / 2, fy, mw, floorPx);
-        g.fillRect(bx, fy - mw * 0.4, bayPx, mw * 0.8);
-        g.fillRect(x + ww / 2 - mw * 0.2, y, mw * 0.4, wh);
+        g.fillRect(bx - mw / 2, fy, mw, floorPx); // vertical beam
+        g.fillRect(bx, fy - mw * 0.3, bayPx, mw * 0.6); // floor beam
+        g.fillRect(bx, y + wh, bayPx, mw * 0.45); // sill beam
+        g.fillRect(x + ww / 2 - mw * 0.25, y, mw * 0.5, wh + mw * 0.45);
+        // The beam's lit edge: black metal still catches sky on
+        // one arris, which is what makes the grid read in daylight.
+        g.fillStyle = "rgba(190,214,240,0.16)";
+        g.fillRect(bx + mw / 2 - 2, fy, 2, floorPx);
+        g.fillRect(bx, fy + mw * 0.3 - 2, bayPx, 2);
         if (e) {
+          // Emissive stops at the grid: halo and core alike are
+          // masked by beams, mullion and spandrel, so a lit pane
+          // stays the small warm rectangle it was painted as.
           e.fillStyle = "#000";
-          e.fillRect(x + ww / 2 - 2, y, 4, wh);
+          e.fillRect(bx - mw / 2, fy, mw, floorPx);
+          e.fillRect(bx, fy - mw * 0.3, bayPx, mw * 0.6);
+          e.fillRect(bx, y + wh, bayPx, mw * 0.45 + spH + mw * 0.3);
+          e.fillRect(x + ww / 2 - mw * 0.25, y, mw * 0.5, wh);
         }
       } else if (s.windows === "sparse") {
         // A theatre's mostly-blank brick: recessed panels, the odd small window

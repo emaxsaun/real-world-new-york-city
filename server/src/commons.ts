@@ -171,7 +171,10 @@ async function wikidata(ids: string[], props: string, signal?: AbortSignal, fetc
 interface Candidate { file: string; method: CommonsEvidence["method"]; category?: string; distance?: number }
 interface Traits { material?: string; style?: string; colour?: string }
 const COLOURS: Record<string,string> = { red:"#7c4034", brown:"#6b4a38", white:"#ddd8cc",
-  gray:"#8b8d90", grey:"#8b8d90", black:"#33363b", beige:"#c9b797", tan:"#b99b78", green:"#4d6656" };
+  gray:"#8b8d90", grey:"#8b8d90", black:"#101216", beige:"#c9b797", tan:"#b99b78", green:"#2e6b62",
+  bronze:"#5a4230", silver:"#aab6c2", teal:"#2e7a82", blue:"#5b84ad" };
+const COLOUR_WORDS: Record<string,string> = { black:"#101216", bronze:"#5a4230",
+  silver:"#aab6c2", teal:"#2e7a82" };
 
 /** Traits the file's own Commons categories state, and only those:
  * "Brick buildings in…", "Art Deco architecture…", "Brownstone row
@@ -203,6 +206,11 @@ export function commonsCategoryTraits(categories: string[]): Traits {
     [/glass/, "glass"], [/stone/, "stone"], [/wooden|wood[- ]frame/, "wood"],
   ] as [RegExp, string][]).find(([re]) => has(re))?.[1];
   if (material) out.material = material;
+  // A category that names the glass colour ("black glass
+  // buildings") is facade evidence of the same weight as a
+  // mapped colour tag; it decides the curtain skin citywide.
+  for (const [word, hex] of Object.entries(COLOUR_WORDS))
+    if (has(new RegExp(`${word} (glass|facade|façade|curtain)`))) out.colour = hex;
   if (has(/red brick/)) out.colour = COLOURS.red;
   else if (has(/brownstone/)) out.colour = COLOURS.brown;
   else if (has(/white brick/)) out.colour = COLOURS.white;

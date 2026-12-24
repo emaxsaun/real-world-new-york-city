@@ -3581,7 +3581,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     style("OTHER", "OTHER", "O4", 1960, 60) === null &&
     fispFacadeStyle({ m: "" }, { cls: "O4", year: 1960, height: 60, kind: "yes", r: 0.3 }) === null &&
     // Window ratio follows the material: curtain vs punched stone.
-    facadeDef("glass-dark").winW > 0.9 && facadeDef("limestone").winW < 0.55 &&
+    facadeDef("glass-dark").winW > 0.85 && facadeDef("limestone").winW < 0.55 &&
     facadeDef("brick-red").wall === "brick" && facadeDef("glass-dark").wall === "glass");
   check("the filing joins by BBL, latest cycle wins, address is the fallback",
     JSON.stringify(fisp.parseBbl("1012927502")) ===
@@ -3614,7 +3614,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
       === "glass and metal curtain wall" &&
     // The tile pull asks only for eligible blocks and ships the filing.
     actions.includes("enrichWithFisp(world.buildings, matchedLots, signal, deps)") &&
-    actions.includes("const TILE_VERSION = 24") &&
+    actions.includes("const TILE_VERSION = 25") &&
     game.includes('source: "fisp" as const'));
 }
 
@@ -3640,23 +3640,88 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     return (0.3 * ((n >> 16) & 255) + 0.55 * ((n >> 8) & 255) +
       0.15 * (n & 255)) / 255;
   };
-  check("1980s filed glass is reflective light at every seed",
-    // 875 Third's own filing shape (1982 office curtain wall): the
-    // v23 table still held a seeded dark slot and the tower part
-    // (OSM way 145038501, seed 0.9601, tagged colour=black) landed
-    // in it, so the look-up shot was unchanged. No dark slot now,
-    // the mapped black tag cannot tint the era style, and the
-    // light style itself is actually light.
-    seeds.every((r) => glassAt(1982, r) !== "glass-dark") &&
-    seeds.map((r) => glassAt(1982, r)).filter((s) => s === "glass-light").length >= 4 &&
-    glassAt(1982, 0.9601) === "glass-light" &&
-    seeds.every((r) => glassAt(1958, r) === "glass-bronze") &&
-    seeds.map((r) => glassAt(2015, r)).filter((s) => s === "glass-dark").length <= 1 &&
-    lum(facadeDef("glass-light").base) > 0.55 &&
-    lum(facadeDef("glass-light").base) > lum(facadeDef("glass-dark").base) * 2 &&
-    game.includes("ignoreMappedColour: reflectiveEra") &&
-    game.includes('"glass-light"') &&
-    !game.includes('return "glass-dark"'));
+  check("recorded colour is the glass skin; every era is a mix",
+    // 875 Third Avenue corrected (2026-12-23): the real tower is
+    // black beams and black glass, its tower part is tagged
+    // colour=black, and the previous guard asserted the opposite.
+    // Colour evidence now wins at any year/seed, the 1980s table
+    // holds black/dark beside light/silver, and curtain lit ratios
+    // stay low enough that dusk is a dark slab, not a checkerboard.
+    seeds.every((r) => fispFacadeStyle({ m: "GLASS; METAL", w: "CURTAIN WALL" },
+      { cls: "O4", year: 1982, height: 119, kind: "office", r, colour: "black" })?.styleId === "glass-black") &&
+    seeds.every((r) => fispFacadeStyle({ m: "GLASS; METAL", w: "CURTAIN WALL" },
+      { cls: "O4", year: 1982, height: 119, kind: "office", r, colour: "#101216" })?.styleId === "glass-black") &&
+    fispFacadeStyle({ m: "GLASS; METAL", w: "CURTAIN WALL" },
+      { cls: "O4", year: 1962, height: 119, kind: "office", r: 0.5, colour: "bronze" })?.styleId === "glass-bronze" &&
+    seeds.map((r) => glassAt(1982, r)).includes("glass-black") &&
+    seeds.map((r) => glassAt(1982, r)).includes("glass-light") &&
+    seeds.map((r) => glassAt(1975, r)).includes("glass-black") &&
+    seeds.map((r) => glassAt(1958, r)).includes("glass-bronze") &&
+    seeds.map((r) => glassAt(2015, r)).filter((x) => x === "glass-black").length <= 1 &&
+    lum(facadeDef("glass-black").base) < 0.12 &&
+    lum(facadeDef("glass-black").glass ?? "#000") < 0.16 &&
+    facadeDef("glass-black").lit <= 0.16 &&
+    facadeDef("glass-light").lit <= 0.26 &&
+    facadeDef("glass-dark").lit <= 0.22 &&
+    facadeDef("glass-black").bayW < facadeDef("glass-light").bayW &&
+    game.includes("colour: b.colour ?? cm?.colour ?? null") &&
+    game.includes("EIGHT SEVENTY FIVE") &&
+    !game.includes("reflectiveEra") &&
+    actions.includes("BUILDING_PLACE_KINDS") &&
+    actions.includes('"school", "college", "university", "kindergarten"'));
+  check("every glass era is a dark slab with sparse warm panes and thick beams",
+    // Recognition pass (2026-12-23): owner live/day/dusk shots of
+    // 875 Third still lit too many panes too white and too large,
+    // beams too thin/irregular, day glass not blue-black enough.
+    // The fix is the curtain drawing and every glass skin, never
+    // an 875 special case: lit ratios sparse, warmth high, beam
+    // weight real, frames near-black, glass blue-dominant (bronze
+    // keeps its warm tint), bay modules at curtain rhythm.
+    (() => {
+      const textures = readFileSync(
+        new URL("../client/src/textures.ts", import.meta.url), "utf8");
+      const channel = (hex: string, shift: number) =>
+        (parseInt(hex.slice(1), 16) >> shift) & 255;
+      const glassIds = ["glass-black", "glass-dark", "glass-bronze",
+        "glass-light", "glass-teal", "glass-silver"];
+      return glassIds.every((id) => {
+        const def = facadeDef(id);
+        return (def.lit ?? 1) <= 0.12 && (def.warm ?? 0) >= 0.65 &&
+          (def.mullion ?? 0) >= 9 && def.bayW <= 2.0 &&
+          lum(def.frame ?? "#fff") < 0.2 &&
+          (id === "glass-bronze" ||
+            channel(def.glass ?? "#000", 0) > channel(def.glass ?? "#000", 16));
+      }) &&
+      (facadeDef("glass-black").lit ?? 1) <= 0.08 &&
+      (facadeDef("glass-black").warm ?? 0) >= 0.75 &&
+      (facadeDef("glass-black").mullion ?? 0) >= 14 &&
+      (facadeDef("glass-dark").mullion ?? 0) >= 12 &&
+      (facadeDef("glass-bronze").mullion ?? 0) >= 12 &&
+      // Smaller lit panes and beam-masked emissive are drawn, and
+      // the day wash is blue over dark glass.
+      textures.includes("lw = w * (0.52 + rand() * 0.34)") &&
+      textures.includes("Emissive stops at the grid") &&
+      textures.includes("rgba(74,128,190,") &&
+      textures.includes("{ curtain: true }");
+    })());
+  check("named buildings are enterable by footprint, class and name",
+    game.includes('for (const kind of ["school","college","university","kindergarten",') &&
+    game.includes('W: "school", M: "place_of_worship", I: "hospital", J: "theatre"') &&
+    game.includes("shopCoversSpecial") &&
+    game.includes('school: "School · main hall · lockers · classrooms"'));
+  check("far phone teleport sheds the old city before fetching",
+    (() => {
+      const pre = game.indexOf("sheds the old neighborhood BEFORE");
+      const fetch = game.indexOf("data = await options.fetchTile(t.tx, t.tz)");
+      const main = readFileSync(new URL("../client/src/main.tsx", import.meta.url), "utf8");
+      const theme = readFileSync(new URL("../client/src/theme.css", import.meta.url), "utf8");
+      return pre > 0 && fetch > pre &&
+        game.includes("sweepSharedCaches();\n  };") &&
+        main.includes("--rw-app-height") &&
+        main.includes('display-mode: standalone') &&
+        theme.includes("html.rw-standalone") &&
+        theme.includes("var(--rw-app-height, 100dvh)");
+    })());
   check("the posted energy grade follows the LL84 score",
     lot.energyGrade(93) === "A" && lot.energyGrade(85) === "A" &&
     lot.energyGrade(84) === "B" && lot.energyGrade(70) === "B" &&
@@ -4399,7 +4464,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   check("ios viewport: shell fills dvh, page dark, no white block",
     theme.includes("color-scheme: dark") && theme.includes("--bg: #0b0e1a") &&
     !theme.includes("--bg: #f2f2f7") &&
-    theme.includes("height: calc(100dvh - var(--header-height, 0px) - var(--bottom-padding, 0px)) !important") &&
+    theme.includes("height: calc(var(--rw-app-height, 100dvh) - var(--header-height, 0px) - var(--bottom-padding, 0px)) !important") &&
     theme.includes("padding-bottom: var(--bottom-padding, 0px)") &&
     theme.includes("[data-generated-space-root]") && theme.includes("overflow: hidden") &&
     html.includes('<meta name="color-scheme" content="dark" />') &&
@@ -5851,7 +5916,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   check("phaseF plan: lean and desktop numbers are the shipped gate numbers",
     leanPlan.tier === "lean" && leanPlan.maxTiles === 4 &&
     leanPlan.loadRadius === 275 && leanPlan.tileBudget === 2350 &&
-    leanPlan.parsedCacheCap === 4 && leanPlan.signCap === 32 &&
+    leanPlan.parsedCacheCap === 3 && leanPlan.signCap === 26 && leanPlan.heldCeilingMB === 205 &&
     glossPlan.maxTiles === 9 && glossPlan.loadRadius === 540 &&
     glossPlan.tileBudget === 6400 && glossPlan.parsedCacheCap === 12);
   check("phaseF plan: lean-reduced comes back lighter, corner ground kept",
@@ -7134,7 +7199,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     game.includes("fountainLift(fountainSpots.length)") &&
     game.includes("if (inCore(a.cx, a.cz)) fountain(a.cx,a.cz"));
   check("painted bloom: stable WebGL spill, WebGPU grade untouched",
-    textures.includes("paintEmissiveBloom(e, color, x, y, w, h)") &&
+    textures.includes("paintEmissiveBloom(e, color, lx, ly, lw, lh)") &&
     textures.includes("paintEmissiveBloom(e, s.glow, gx, gy, gw, gh)") &&
     textures.includes("the glow is stable from first frame to") &&
     // The earned-resolution climb that made load softness

@@ -382,3 +382,9 @@ under their respective Creative Commons licenses — full credits in
 from Quaternius Universal Base Characters (CC0). Chain storefronts are drawn locally
 from brand colours and wordmarks; trademarks belong to their owners.
 This is a non-commercial fan-made city.
+
+## Facade recognition, enterable named buildings, mobile fixes
+
+- Recorded colour outranks era citywide; black/dark glass towers with thick beams, sparse warm lit panes, reflective blue-black day glass.
+- Named schools/hotels/civic/worship buildings enterable.
+- Mobile Home Screen reload peak-shaving and full-display portrait blue-bar fix.

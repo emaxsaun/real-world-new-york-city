@@ -75,21 +75,37 @@ html, body {
   background: #0b0e1a;
   overscroll-behavior: none;
 }
+/* Standalone (Home Screen) only: pin the document to the true
+ * screen height main.tsx publishes, so the initial portrait
+ * launch fills the display instead of leaving the blue bar the
+ * stale first dvh measured (2026-12-23). */
+html.rw-standalone, html.rw-standalone body {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: var(--rw-app-height, 100dvh);
+  overflow: hidden;
+}
 body { margin: 0; }
+#root {
+  height: var(--rw-app-height, 100dvh);
+  overflow: hidden;
+  background: #0b0e1a;
+}
 [data-generated-space-root] {
   overflow: hidden;
   background: #0b0e1a;
 }
 .hatch-space-root[data-hatch-space-root] {
   box-sizing: border-box;
-  height: 100dvh;
-  min-height: 100dvh;
+  height: var(--rw-app-height, 100dvh);
+  min-height: var(--rw-app-height, 100dvh);
   padding-top: var(--header-height, 0px);
   padding-bottom: var(--bottom-padding, 0px);
   background: #0b0e1a;
 }
 [data-hatch-one-screen] {
-  height: calc(100dvh - var(--header-height, 0px) - var(--bottom-padding, 0px)) !important;
+  height: calc(var(--rw-app-height, 100dvh) - var(--header-height, 0px) - var(--bottom-padding, 0px)) !important;
 }
 
 /* Phone tap targets: at least 32px tall. */

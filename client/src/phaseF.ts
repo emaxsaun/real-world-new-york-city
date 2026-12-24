@@ -105,22 +105,28 @@ export function memoryPlan(input: {
   if (input.lowPower) {
     return {
       tier: "software", maxTiles: 4, loadRadius: 275, tileBudget: 2350,
-      heldCeilingMB: 240, fallbackBytesPerCost: 42_000,
-      parsedCacheCap: 4, signCap: 32, aerialGroundCap: 4,
+      heldCeilingMB: 205, fallbackBytesPerCost: 42_000,
+      parsedCacheCap: 3, signCap: 26, aerialGroundCap: 4,
     };
   }
   if (input.phone && input.leanReduced) {
     return {
       tier: "lean-reduced", maxTiles: 4, loadRadius: 240, tileBudget: 1750,
-      heldCeilingMB: 190, fallbackBytesPerCost: 42_000,
-      parsedCacheCap: 3, signCap: 24, aerialGroundCap: 3,
+      heldCeilingMB: 160, fallbackBytesPerCost: 42_000,
+      parsedCacheCap: 2, signCap: 20, aerialGroundCap: 3,
     };
   }
   if (input.phone) {
     return {
+      // Held bytes count texture+geometry only; JS objects,
+      // canvases, framebuffers and the composite live outside the
+      // measure, and the Home Screen reloads of 2026-12-23
+      // (Times Square <-> Chinatown, WebGPU on and off) say the
+      // old 240 ceiling left iOS too little of the rest. 205
+      // keeps four tiles and the 275 m reach; far scenery waits.
       tier: "lean", maxTiles: 4, loadRadius: 275, tileBudget: 2350,
-      heldCeilingMB: 240, fallbackBytesPerCost: 42_000,
-      parsedCacheCap: 4, signCap: 32, aerialGroundCap: 4,
+      heldCeilingMB: 205, fallbackBytesPerCost: 42_000,
+      parsedCacheCap: 3, signCap: 26, aerialGroundCap: 4,
     };
   }
   if (input.coarse) {

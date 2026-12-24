@@ -120,7 +120,7 @@ function regionTiles(): { tx: number; tz: number }[] {
  * margin elevation needs, bridge pylons no longer extruded as office
  * buildings across their own decks, pier/boardwalk ways at grade, and the
  * unnamed footway connectors that land bridge walkways. */
-const TILE_VERSION = 24; // v24 re-pull so no degraded v23 tile (a FISP/PLUTO feed that failed mid-pull) keeps dressing 1980s glass from the old tables; v23 lot record joined by BBL: LL84 energy grade (the posted LL33 letter), permitted sidewalk shed/scaffold standing today, LPC individual landmark name; v22 FISP facade filings joined by tax lot (the wall materials the city's inspectors recorded, over six stories); v21 opening_hours arrives whole (a 64-character trait cut French Roast to "22:0" and dropped later rules citywide); v20 aerodrome/apron/industrial/terminal ground areas claim their land (JFK, St. George read as harbor); v19 an open dry ring whose closing chord misses the tile core keeps its ground (a big park relation's mid-park tiles), open water still drops whole; v18 Commons evidence as traits only, no photograph ever mapped onto a facade
+const TILE_VERSION = 25; // v25 re-pull: named buildings mapped only by building=* (school, hotel, retail, civic) ship as enterable places, and a part's recorded colour/material reaches its outline (875 Third's black tower part); v24 re-pull so no degraded v23 tile (a FISP/PLUTO feed that failed mid-pull) keeps dressing 1980s glass from the old tables; v23 lot record joined by BBL: LL84 energy grade (the posted LL33 letter), permitted sidewalk shed/scaffold standing today, LPC individual landmark name; v22 FISP facade filings joined by tax lot (the wall materials the city's inspectors recorded, over six stories); v21 opening_hours arrives whole (a 64-character trait cut French Roast to "22:0" and dropped later rules citywide); v20 aerodrome/apron/industrial/terminal ground areas claim their land (JFK, St. George read as harbor); v19 an open dry ring whose closing chord misses the tile core keeps its ground (a big park relation's mid-park tiles), open water still drops whole; v18 Commons evidence as traits only, no photograph ever mapped onto a facade
 /** Where the player steps in: the Broadway pedestrian plaza. */
 const SPAWN = { lat: 40.7587, lon: -73.98535 };
 const SPAWN_TILE = { tx: 0, tz: 0 };
@@ -1684,12 +1684,30 @@ function poiSubtype(tags: Record<string, string>): string | null {
     tags.information ?? tags["shop:type"] ?? tags["amenity:type"] ?? tags.craft ?? tags.office;
   return raw?.trim().toLowerCase().slice(0, 48) || null;
 }
+/** Building values that are themselves a named, enterable place.
+ * A school mapped building=school with a name and no amenity tag
+ * used to ship as a named footprint with no place and no door
+ * (Stephen Gaynor, 2026-12-23); the same hole swallowed named
+ * hotels, retail, civic and worship buildings citywide. Generic
+ * residential/office values stay out: homes and offices have
+ * their own door systems, and a tenant list is not a place. */
+const BUILDING_PLACE_KINDS = new Set([
+  "school", "college", "university", "kindergarten", "hotel", "hostel",
+  "retail", "supermarket", "department_store", "mall", "commercial",
+  "hospital", "library", "museum", "theatre", "cinema", "church",
+  "chapel", "mosque", "synagogue", "temple", "cathedral", "public",
+  "civic", "train_station", "stadium", "sports_centre", "gymnasium",
+  "fire_station", "police", "courthouse", "townhall", "post_office",
+  "warehouse", "industrial", "parking", "garage", "construction",
+]);
 function poiKind(tags: Record<string, string>): string | null {
   const strongAmenity = new Set(["restaurant","fast_food","cafe","bar","pub","pharmacy","bank","hospital","clinic","doctors","dentist","library","theatre","cinema","place_of_worship","school","college","university","kindergarten","post_office","fuel","police","fire_station","townhall","courthouse","community_centre","social_facility","nightclub","arts_centre","marketplace","veterinary"]);
   if (tags.shop && !(tags.amenity && strongAmenity.has(tags.amenity))) return tags.shop;
   if (tags.healthcare && !tags.amenity) return tags.healthcare;
   const key = POI_KEYS.find((k) => tags[k]);
-  return key ? tags[key] ?? null : null;
+  if (key) return tags[key] ?? null;
+  const building = (tags.building ?? "").trim().toLowerCase();
+  return BUILDING_PLACE_KINDS.has(building) ? building : null;
 }
 const POI_SKIP = new Set([
   "parking",
@@ -2429,6 +2447,31 @@ function transform(tx: number, tz: number, rawElements: RawElement[]) {
     }
   }
 
+  // A part and its outline are one building wearing one skin:
+  // 875 Third Avenue's tower part is tagged colour=black while
+  // its outline records nothing, and dressing the two from
+  // different evidence split the tower from its base. Recorded
+  // colour/material therefore crosses between a part and the
+  // outline whose footprint holds its centre, whichever side
+  // recorded it; a part outside every outline keeps its own.
+  {
+    const outlines = buildingCandidates.filter((c) => !c.building.part);
+    for (const cand of buildingCandidates) {
+      if (!cand.building.part) continue;
+      const host = outlines.find((o) => inPolygon(cand.cx, cand.cz, o.pts));
+      if (!host) continue;
+      if (!host.building.colour && cand.building.colour)
+        host.building.colour = cand.building.colour;
+      if (!host.building.material && cand.building.material)
+        host.building.material = cand.building.material;
+      if (!cand.building.colour && host.building.colour)
+        cand.building.colour = host.building.colour;
+      if (!cand.building.material && host.building.material)
+        cand.building.material = host.building.material;
+      if (!cand.building.cls && host.building.cls) cand.building.cls = host.building.cls;
+      if (!cand.building.year && host.building.year) cand.building.year = host.building.year;
+    }
+  }
   enrichWithOverture(places, tx, tz);
   const [spawnX = 0, spawnZ = 0] = project(SPAWN);
   if (droppedOpenDry.length) {

@@ -77,7 +77,10 @@ const chipButton =
  * what is being pulled from where. */
 function TitleBackdrop({ children }: { children: ReactNode }) {
   return (
-    <div className="absolute inset-0 overflow-hidden bg-[#10142b] text-[#eef1ff]">
+    // Fixed, not absolute: the painted backdrop runs to the
+    // physical bottom edge, so no blank bar stands under the
+    // title on a Home Screen launch (2026-12-23).
+    <div className="fixed inset-0 overflow-hidden bg-[#10142b] text-[#eef1ff]">
       <img src={keyArt} alt="" className="absolute inset-0 h-full w-full object-cover object-[50%_68%]" />
       <div className="absolute inset-0 bg-gradient-to-b from-[#0b0f24]/78 via-transparent to-[#0b0f24]/88" />
       <div className="relative flex h-full flex-col items-center px-5 pt-[max(1.4rem,env(safe-area-inset-top))] pb-[calc(0.6rem+var(--rw-bottom-lift))] sm:pb-[calc(1.2rem+var(--rw-bottom-lift))]">

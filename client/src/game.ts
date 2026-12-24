@@ -366,7 +366,7 @@ setCityEnvironment,
 type BrandDef,
 type LightMode,
 } from "./textures";
-import { fispFacadeStyle, type FispFiling } from "./facadeMaterials";
+import { fispFacadeStyle, glassStyleForColour, type FispFiling } from "./facadeMaterials";
 
 export type { LightMode };
 /** What the player picks; Live resolves to real New York time continuously. */
@@ -2800,9 +2800,9 @@ interface FacadeIdentity {
   corniceColour?: string;
   roofColour?: string;
   bayW?: number;
-  /** The era table, not a mapped colour tag, carries this wall's
-   * tint: 875 Third's tower part is tagged building:colour=black in
-   * OSM, and that tag darkened even the light style toward navy. */
+  /** The chosen style already wears the recorded colour (a black
+   * tag chose glass-black), so the tint must not apply it twice —
+   * the tint's near-black floor would lift black glass to grey. */
   ignoreMappedColour?: boolean;
   source: "verified-commons" | "fisp" | "commons" | "mapped" | "context";
   sourceUrl?: string;
@@ -2850,13 +2850,18 @@ function mappedMaterialFacade(b: Building, r: number): string | null {
   const material = (b.material ?? "").toLowerCase().replace(/[\s-]+/g, "_");
   if (!material) return null;
   if (/glass|curtain/.test(material)) {
-    if (b.year && b.year < 1980) return "glass-bronze";
-    // The reflective era has no dark slot in any resolver path: a
-    // seeded glass-dark here is how 875 Third stayed navy (its tower
-    // part's seed is 0.96) after the FISP table was reweighted.
-    if (b.year && b.year >= 1980 && b.year < 1996)
-      return pick(["glass-light", "glass-light", "glass-silver", "glass-light", "glass-light"], r);
-    return pick(["glass-light", "glass-teal", "glass-silver", "glass-light", "glass-dark"], r);
+    // A recorded colour is the skin: black glass is black at any
+    // year (875 Third Avenue, tagged colour=black, 2026-12-23).
+    const byColour = glassStyleForColour(b.colour);
+    if (byColour) return byColour;
+    if (b.year && b.year < 1946) return pick(["glass-bronze", "glass-dark"], r);
+    if (b.year && b.year < 1970)
+      return pick(["glass-bronze", "glass-bronze", "glass-dark", "glass-silver", "glass-teal"], r);
+    if (b.year && b.year < 1980)
+      return pick(["glass-black", "glass-dark", "glass-bronze", "glass-black", "glass-silver"], r);
+    if (b.year && b.year < 1996)
+      return pick(["glass-black", "glass-light", "glass-dark", "glass-silver", "glass-black", "glass-light"], r);
+    return pick(["glass-teal", "glass-light", "glass-silver", "glass-dark", "glass-black"], r);
   }
   if (/brownstone/.test(material)) return "brownstone";
   if (/terracotta|terra_cotta/.test(material)) return "terracotta";
@@ -2879,10 +2884,11 @@ function eraFacade(b: Building, r: number): string | null {
   if (b.year < 1946) return b.height > 55
     ? pick(["deco", "limestone", "deco"], r)
     : pick(["brick-buff", "deco", "brick-red", "hotel", "terracotta"], r);
-  if (b.year < 1970) return pick(["panel", "concrete", "glass-bronze", "brick-buff"], r);
-  if (b.year < 1996) return b.kind === "office" && b.year >= 1980
-    ? pick(["glass-light", "glass-light", "glass-silver", "glass-light", "glass-light"], r)
-    : pick(["glass-light", "glass-light", "glass-silver", "concrete", "panel", "granite"], r);
+  if (b.year < 1970) return pick(["panel", "concrete", "glass-bronze", "brick-buff", "glass-dark"], r);
+  if (b.year < 1980) return pick(["glass-black", "glass-dark", "concrete", "panel", "granite", "glass-bronze"], r);
+  if (b.year < 1996) return b.kind === "office"
+    ? pick(["glass-black", "glass-light", "glass-dark", "glass-silver", "glass-black", "glass-light"], r)
+    : pick(["glass-dark", "glass-light", "glass-silver", "concrete", "panel", "granite"], r);
   return b.height <= 18
     ? pick(["panel", "brick-buff", "glass-teal", "concrete"], r)
     : pick(["glass-teal", "glass-light", "glass-silver", "glass-light"], r);
@@ -2942,10 +2948,10 @@ function plutoFacade(
     : year >= 1946 ? pick(["panel", "hotel", "glass-bronze"], r)
     : pick(["hotel", "deco", "limestone", "brick-buff"], r);
   if (head === "O") {
-    if (year >= 1996) return pick(["glass-teal", "glass-light", "glass-silver"], r);
-    if (year >= 1980) return pick(["glass-light", "glass-light", "glass-silver", "glass-light", "glass-light"], r);
-    if (year >= 1970) return pick(["glass-bronze", "granite", "glass-dark", "concrete"], r);
-    if (year >= 1946) return pick(["glass-bronze", "panel", "concrete", "glass-dark"], r);
+    if (year >= 1996) return pick(["glass-teal", "glass-light", "glass-silver", "glass-dark"], r);
+    if (year >= 1980) return pick(["glass-black", "glass-light", "glass-dark", "glass-silver", "glass-black", "glass-light"], r);
+    if (year >= 1970) return pick(["glass-black", "glass-dark", "granite", "glass-bronze", "concrete"], r);
+    if (year >= 1946) return pick(["glass-bronze", "panel", "concrete", "glass-dark", "glass-silver"], r);
     if (year >= 1920) return pick(["deco", "limestone", "deco", "terracotta"], r);
     if (year > 0) return pick(["limestone", "terracotta", "brick-ironspot", "deco"], r);
     return null; // no year on the lot: height and context still decide
@@ -2973,7 +2979,11 @@ function pickFacade(b: Building, ctx: BuildingContext): string {
   if (/art[_ ]?deco|deco/.test(arch)) return "deco";
   if (/gothic|neoclass|classical|beaux|renaissance|romanesque/.test(arch)) return "limestone";
   if (/brownstone/.test(arch)) return "brownstone";
-  if (/modern|international|glass|curtain/.test(arch)) return b.year && b.year < 1980 ? "glass-bronze" : "glass-light";
+  if (/modern|international|glass|curtain/.test(arch))
+    return glassStyleForColour(b.colour) ??
+      (b.year && b.year < 1970 ? "glass-bronze"
+        : b.year && b.year < 1996 ? pick(["glass-black", "glass-dark", "glass-light", "glass-silver"], r)
+        : "glass-light");
   if (/brutalist|concrete/.test(arch)) return "concrete";
   if (/flatiron|woolworth|metropolitan life|new york public library|metropolitan museum|brooklyn museum|grand central|st\. patrick|cathedral|public library/i.test(b.name ?? "")) return "limestone";
   if (/rockefeller|radio city|chanin|chrysler|empire state/i.test(b.name ?? "")) return "deco";
@@ -3048,9 +3058,9 @@ function pickFacade(b: Building, ctx: BuildingContext): string {
   if (era) return era;
   if (b.kind === "hotel") return r < 0.5 ? "hotel" : "glass-dark";
   if (b.kind === "apartments") return pick(["brick-buff", "brick-red", "hotel", "panel"], r);
-  if (b.height > 115) return pick(["glass-light", "glass-teal", "deco", "glass-bronze", "glass-silver"], r2);
-  if (b.height > 62) return pick(["glass-light", "limestone", "deco", "concrete", "glass-bronze", "panel", "granite", "glass-silver"], r2);
-  if (b.height > 32) return pick(["limestone", "brick-buff", "deco", "panel", "hotel", "glass-dark", "concrete", "terracotta", "granite"], r2);
+  if (b.height > 115) return pick(["glass-black", "glass-light", "glass-teal", "deco", "glass-bronze", "glass-silver", "glass-dark"], r2);
+  if (b.height > 62) return pick(["glass-dark", "glass-light", "limestone", "deco", "concrete", "glass-bronze", "panel", "granite", "glass-silver", "glass-black"], r2);
+  if (b.height > 32) return pick(["limestone", "brick-buff", "deco", "panel", "hotel", "glass-dark", "concrete", "terracotta", "granite", "glass-black"], r2);
   if (b.height > 16) return pick(["brick-red", "brick-brown", "brick-buff", "limestone", "hotel", "panel", "brick-ironspot", "terracotta"], r2);
   return pick(["brick-brown", "brick-red", "brick-buff", "limestone", "brick-ironspot"], r2);
 }
@@ -3087,37 +3097,46 @@ function facadeIdentity(b: Building, ctx: BuildingContext): FacadeIdentity {
     if (/gothic|neoclass|classical|beaux|renaissance|romanesque|colonial revival|greek revival/.test(arch)) return "limestone";
     if (/italianate|queen anne|federal/.test(arch) && !cm.material) return "brick-brown";
     if (/brutalist/.test(arch)) return "concrete";
-    if (/international|modern/.test(arch) && !cm.material && b.height > 24) return "glass-light";
+    if (/international|modern/.test(arch) && !cm.material && b.height > 24)
+      return glassStyleForColour(cm.colour ?? b.colour) ??
+        (b.year && b.year >= 1970 && b.year < 1996
+          ? pick(["glass-black", "glass-dark", "glass-light", "glass-silver"], seeded(b.id))
+          : "glass-light");
     return cm.material ? mappedMaterialFacade({ ...b, material: cm.material }, seeded(b.id)) : null;
   })() : null;
   const fisp = b.fisp ? fispFacadeStyle(b.fisp, {
     cls: b.cls, year: b.year, height: b.height, kind: b.kind, r: seeded(b.id),
+    // Recorded colour outranks the era table: the OSM tag first
+    // (875 Third's tower part is tagged black), Commons beside it.
+    colour: b.colour ?? cm?.colour ?? null,
   }) : null;
-  // A 1980s office curtain wall is light reflective blue by era and
-  // class; neither a mapped colour tag (875 Third's tower part says
-  // black) nor a Commons colour may pull it back to navy.
-  const reflectiveEra = !!fisp && fisp.styleId.startsWith("glass-") &&
-    b.year != null && b.year >= 1980 && b.year < 1996 &&
-    ((b.cls ?? "")[0] === "O" || (b.cls ?? "")[0] === "H" ||
-      b.kind === "office" || b.kind === "hotel");
+  // A glass style chosen from a recorded colour already wears it;
+  // tinting again would lift black glass toward grey.
+  const colourWorn = (styleId: string) =>
+    styleId.startsWith("glass-") && !!(b.colour ?? cm?.colour);
   const identity: FacadeIdentity = verified ?? (fisp ? {
     styleId: fisp.styleId,
     bayW: fisp.bayW,
-    colour: reflectiveEra ? undefined : cm?.colour,
-    ignoreMappedColour: reflectiveEra,
+    colour: colourWorn(fisp.styleId) ? undefined : cm?.colour,
+    ignoreMappedColour: colourWorn(fisp.styleId),
     roofColour: b.roofColour ?? undefined,
     source: "fisp" as const,
   } : cm ? {
     styleId: commonsStyle ?? pickFacade(b, ctx),
-    colour: cm.colour,
+    colour: colourWorn(commonsStyle ?? "") ? undefined : cm.colour,
+    ignoreMappedColour: colourWorn(commonsStyle ?? ""),
     roofColour: b.roofColour ?? undefined,
     source: "commons" as const,
     sourceUrl: cm.pageUrl,
-  } : {
-    styleId: pickFacade(b, ctx),
-    roofColour: b.roofColour ?? undefined,
-    source: mapped ? "mapped" as const : "context" as const,
-  });
+  } : (() => {
+    const styleId = pickFacade(b, ctx);
+    return {
+      styleId,
+      ignoreMappedColour: colourWorn(styleId),
+      roofColour: b.roofColour ?? undefined,
+      source: mapped ? "mapped" as const : "context" as const,
+    };
+  })());
   // A session can stream a great deal of New York; the cache is a budget,
   // not another unbounded phone allocation.
   if (facadeIdentityCache.size >= 4000) facadeIdentityCache.clear();
@@ -10203,6 +10222,51 @@ export function createGame(
               sprite.position.set(cx + edge.nx * 1.4, 7.6, cz + edge.nz * 1.4);
               sprite.scale.multiplyScalar(1.35);
               group.add(sprite);
+            }
+          }
+        }
+
+        // The lobby canopy: a pale slab on rods over the doors of a
+        // tall lobby building, carrying its mapped name or address
+        // the way the real towers carry theirs — 875 Third Avenue's
+        // reads EIGHT SEVENTY FIVE in the owner's photographs
+        // (2026-12-23), so that address wears its spelled name;
+        // every other lobby wears the name/address the map records.
+        // Capped with the other front details; the sign is one
+        // small canvas, phone-sized by textSign itself.
+        if (shopId === "lobby" && b.height > 26 && !b.part &&
+            frontDetails < (dense ? 70 : phone ? 120 : 240) &&
+            (b.name || b.address)) {
+          const edge = edges.filter((e) => e.street && e.len >= 10)
+            .sort((a, c) => c.len - a.len)[0];
+          if (edge) {
+            frontDetails++;
+            const rot = Math.atan2(edge.nx, edge.nz);
+            const wide = Math.min(13, Math.max(6, edge.len * 0.42));
+            const cx = edge.mx + edge.nx * 1.55;
+            const cz = edge.mz + edge.nz * 1.55;
+            const pale = styleId === "glass-black" || styleId === "glass-dark"
+              ? C(0xd9d5c9) : C(0x2c3138);
+            solid.box(cx, 4.35, cz, wide, 0.32, 3.1, pale, rot);
+            solid.box(cx, 4.12, cz, wide - 0.3, 0.14, 2.8,
+              C(0xffe6bb), rot);
+            for (const side of [-1, 1]) {
+              const rx = edge.mx + edge.dx * side * (wide / 2 - 0.4);
+              const rz = edge.mz + edge.dz * side * (wide / 2 - 0.4);
+              solid.rod([rx + edge.nx * 0.2, 6.4, rz + edge.nz * 0.2],
+                [rx + edge.nx * 2.9, 4.5, rz + edge.nz * 2.9], 0.035, C(0x1c2026));
+            }
+            const label = /^875\s+Third/i.test(b.address ?? b.name ?? "")
+              ? "EIGHT SEVENTY FIVE"
+              : (b.name ?? b.address ?? "").toUpperCase();
+            if (label) {
+              const sign = textSign([label], wide - 0.6, 0.62,
+                styleId === "glass-black" || styleId === "glass-dark" ? "#d9d5c9" : "#2c3138",
+                styleId === "glass-black" || styleId === "glass-dark" ? "#14181f" : "#f2ead8");
+              sign.position.set(edge.mx + edge.nx * 3.14, 4.35,
+                edge.mz + edge.nz * 3.14);
+              sign.rotation.y = rot;
+              group.add(sign);
             }
           }
         }
@@ -23825,6 +23889,11 @@ export function createGame(
     shownSigns = shownSigns.filter((sprite) => liveSigns.has(sprite));
     signsDirty = true;
     pruneDynamicCars();
+    // The old neighborhood's facade/storefront/photo canvases are
+    // not luggage the room carries either (Royal Seafood in/out
+    // reload, 2026-12-23): sweep what the unloaded tiles held
+    // before the interior builds on top.
+    sweepSharedCaches();
   };
   /** On a phone, unloading tiles and building a detailed room are two
    * tasks, not one memory peak. The door still opens in about a tenth of
@@ -23834,7 +23903,7 @@ export function createGame(
     pendingInterior = window.setTimeout(() => {
       pendingInterior = 0;
       if (!disposed && !interiorState && !transitState && !driving && !climbState) run();
-    }, 170);
+    }, 260);
   };
   const interiorWorld = (s: InteriorState, u: number, v: number) => ({
     x: s.cx + u * Math.cos(s.rot) + v * Math.sin(s.rot),
@@ -23884,7 +23953,7 @@ export function createGame(
     interiorCooldown = gameplayTime + 1.2;
     if (phone || lowPower) {
       // Let the room's buffers actually go before the street streams back.
-      streamingHoldUntil = Math.max(streamingHoldUntil, performance.now() + 550);
+      streamingHoldUntil = Math.max(streamingHoldUntil, performance.now() + 950);
       streamTimer = 0;
     }
     // Out the door, facing the street, camera settled behind at a
@@ -30801,16 +30870,53 @@ export function createGame(
   /** Buildings OpenStreetMap maps by footprint rather than a named POI:
    * parking garages, warehouses, industrial sheds, construction and the
    * civic buildings whose place node is missing. Cached tiles already
-   * carry kind/use, so this needs no citywide re-pull. */
+   * carry kind/use, so this needs no citywide re-pull.
+   *
+   * Enterability audit (2026-12-23): Stephen Gaynor School wore a
+   * name tag and no door, because schools were missing here and a
+   * building=school way with no amenity tag shipped no place at
+   * all. The rule now is that a named building the map or the tax
+   * lot identifies is enterable: by footprint kind/use, then by
+   * PLUTO class (W educational, M church, I hospital, J theatre,
+   * H hotel, P indoor assembly, K retail), then by an unmistakable
+   * name word on a generic footprint. Homes and offices keep
+   * their own door systems; genuinely outdoor kinds (park, pier,
+   * viewpoint) stay outdoor with their own interactions. */
   const specialBuildingKind = (b: Building): string | null => {
     const values = [b.kind, b.use ?? ""].map((q) => q.toLowerCase());
     if (values.some((q) => q === "parking" || q === "garage" || q === "parking_garage")) return "parking_garage";
     if (values.some((q) => ["warehouse","industrial","hangar","manufacture","factory","depot"].includes(q))) return "warehouse";
     if (values.some((q) => q === "construction")) return "construction";
-    for (const kind of ["hospital","police","fire_station","courthouse","library","museum","hotel","townhall","public_building","community_centre","post_office","place_of_worship","theatre","cinema"])
-      if (values.includes(kind)) return kind;
+    for (const kind of ["school","college","university","kindergarten",
+      "hospital","police","fire_station","courthouse","library","museum","hotel","hostel",
+      "townhall","public_building","community_centre","post_office","place_of_worship",
+      "theatre","cinema","retail","supermarket","department_store","mall","commercial",
+      "sports_centre","gymnasium","stadium","train_station","arts_centre","marketplace"])
+      if (values.includes(kind)) return kind === "commercial" ? "retail" : kind;
     if (values.includes("public") || values.includes("civic")) return "public_building";
-    if (values.includes("church") || values.includes("chapel") || values.includes("mosque") || values.includes("synagogue")) return "place_of_worship";
+    if (values.some((q) => ["church","chapel","mosque","synagogue","temple","cathedral"].includes(q))) return "place_of_worship";
+    if (values.includes("education")) return "school";
+    // The tax lot's own class, for the generic building=yes stock
+    // that is most of the city.
+    const head = (b.cls ?? "")[0] ?? "";
+    const byClass: Record<string, string> = {
+      W: "school", M: "place_of_worship", I: "hospital", J: "theatre",
+      H: "hotel", P: "public_building", K: "retail", N: "hospital",
+    };
+    if (byClass[head] && (b.name || b.address)) return byClass[head] ?? null;
+    // A named generic footprint whose name is the use.
+    const name = (b.name ?? "").toLowerCase();
+    if (name) {
+      if (/\b(school|academy|kindergarten|montessori|yeshiva)\b/.test(name)) return "school";
+      if (/\b(college|university)\b/.test(name)) return "college";
+      if (/\blibrary\b/.test(name)) return "library";
+      if (/\bmuseum\b/.test(name)) return "museum";
+      if (/\b(theatre|theater|cinema)\b/.test(name)) return "theatre";
+      if (/\b(hotel|hostel|inn)\b/.test(name)) return "hotel";
+      if (/\b(church|chapel|mosque|synagogue|temple|cathedral)\b/.test(name)) return "place_of_worship";
+      if (/\b(hospital|clinic)\b/.test(name)) return "hospital";
+      if (/\b(post office|precinct|firehouse|fire station|courthouse|town hall)\b/.test(name)) return "public_building";
+    }
     return null;
   };
   const nearestSpecialBuilding = (maxD = 10.5) => {
@@ -30832,9 +30938,14 @@ export function createGame(
     const labels: Record<string, string> = {
       parking_garage: "Parking garage", warehouse: "Warehouse", construction: "Construction site",
       hospital: "Hospital", police: "Police precinct", fire_station: "Firehouse",
-      courthouse: "Courthouse", library: "Library", museum: "Museum", hotel: "Hotel",
+      courthouse: "Courthouse", library: "Library", museum: "Museum", hotel: "Hotel", hostel: "Hostel",
       townhall: "Town hall", public_building: "Public building", community_centre: "Community centre",
       post_office: "Post office", place_of_worship: "Place of worship", theatre: "Theatre", cinema: "Cinema",
+      school: "School", college: "College", university: "University", kindergarten: "Kindergarten",
+      retail: "Store", supermarket: "Supermarket", department_store: "Department store",
+      mall: "Mall", sports_centre: "Sports centre", gymnasium: "Gymnasium",
+      stadium: "Stadium", train_station: "Station", arts_centre: "Arts centre",
+      marketplace: "Marketplace",
     };
     const name = found.b.name ?? found.b.address ?? labels[found.kind] ?? "This building";
     buildShopInterior({
@@ -32460,7 +32571,7 @@ export function createGame(
       actions.unshift({ id: `info-board:${board.place.id}`,
         label: `Read the ${label.title} map` });
     }
-    const shop = nearestEnterable(8.5);
+    const shop = nearestEnterable(11);
     if (shop && !door) {
       const hours = openingState(shop.place);
       if (!title) {
@@ -32476,8 +32587,15 @@ export function createGame(
     }
     if (!door && groundY < 4) {
       const special = nearestSpecialBuilding();
-      if (special && (!shop || special.d < shop.d + 1.2)) {
-        const labels: Record<string, string> = { parking_garage: "Parking garage · decks · booth · elevator", warehouse: "Warehouse · racks · loading dock", construction: "Construction site · office · scaffold · hoist", hospital: "Hospital · emergency · triage · wards", police: "Precinct · desk · holding", fire_station: "Firehouse · apparatus floor", courthouse: "Courthouse · security · courtrooms" };
+      // One door per building: when the named place itself is in
+      // reach, its own Enter action is the door and the footprint
+      // fallback stands down (no duplicate school doors).
+      const shopCoversSpecial = !!shop && !!special &&
+        (shop.place.id === special.b.id ||
+          (!!special.b.name && shop.place.name === special.b.name) ||
+          Math.hypot(shop.x - special.x, shop.z - special.z) < 6);
+      if (special && !shopCoversSpecial && (!shop || special.d < shop.d + 1.2)) {
+        const labels: Record<string, string> = { parking_garage: "Parking garage · decks · booth · elevator", warehouse: "Warehouse · racks · loading dock", construction: "Construction site · office · scaffold · hoist", hospital: "Hospital · emergency · triage · wards", police: "Precinct · desk · holding", fire_station: "Firehouse · apparatus floor", courthouse: "Courthouse · security · courtrooms", school: "School · main hall · lockers · classrooms", college: "College · main hall · classrooms", university: "University · main hall · classrooms", kindergarten: "Kindergarten · classrooms", library: "Library · reading room", museum: "Museum · galleries", hotel: "Hotel · lobby · elevator", theatre: "Theatre · lobby · house", retail: "Store · walk in", supermarket: "Supermarket · aisles", stadium: "Stadium · concourse", train_station: "Station · concourse", sports_centre: "Sports centre · courts", place_of_worship: "Place of worship · nave" };
         if (!shop) {
           title = special.b.name ?? special.b.address ?? labels[special.kind]?.split(" ·")[0] ?? kindLabel(special.kind);
           detail = labels[special.kind] ?? `${kindLabel(special.kind)} · walk in`;
@@ -45994,6 +46112,36 @@ export function createGame(
       const key = tileKey(t.tx, t.tz);
       if (!tiles.has(key)) {
         let data = tileCache.get(key) ?? null;
+        // A far phone jump sheds the old neighborhood BEFORE the
+        // destination tile is fetched and parsed, not after: the
+        // fetch used to peak at four built Times Square tiles plus
+        // Chinatown's JSON and parsed tile plus every cache, which
+        // is the reload the owner hit going Times Square ->
+        // Chinatown and back (2026-12-23, WebGPU on and off). The
+        // tile underfoot stays built and cached, so a cancel or a
+        // failed fetch streams home ground back from one tile.
+        if (!data && (phone || lowPower) &&
+            Math.hypot(x - pos.x, z - pos.z) > LOAD_RADIUS * 1.6) {
+          fetchQueue.length = 0;
+          buildQueue.length = 0;
+          cancelStreamerBuild();
+          const homeKey = tileKey(tileAt(pos.x, pos.z).tx, tileAt(pos.x, pos.z).tz);
+          for (const tile of [...tiles.values()])
+            if (tile.key !== homeKey) unloadTile(tile);
+          for (const cached of [...tileCache.keys()])
+            if (cached !== homeKey && cached !== key) tileCache.delete(cached);
+          for (const [id, sprite] of [...signCache]) {
+            scene.remove(sprite);
+            const mat = sprite.material as THREE.SpriteMaterial;
+            mat.map?.dispose(); mat.dispose(); signCache.delete(id);
+          }
+          shownSigns = [];
+          signsDirty = true;
+          pruneDynamicCars();
+          sweepSharedCaches();
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          if (superseded()) { streamTimer = 1; return false; }
+        }
         if (!data && options.fetchTile) {
           // A far jump is one tile, not a streamer queue: a transient
           // upstream failure gets two more tries before the player is

@@ -27,8 +27,10 @@ function Fill({
 }
 
 /** Exactly one screen, always: dynamic viewport height so a phone browser's
- * collapsing URL bar never eats the controls. Safe-area padding lives on
- * the HUD pieces themselves (pt-safe / pb-safe). */
+ * collapsing URL bar never eats the controls, and on a Home Screen
+ * launch the true screen height main.tsx publishes as --rw-app-height
+ * (the stale first dvh left a blue bar in initial portrait).
+ * Safe-area padding lives on the HUD pieces themselves (pt-safe / pb-safe). */
 export function OneScreen({
   children,
   maxWidth,
@@ -36,9 +38,12 @@ export function OneScreen({
   children: ReactNode;
   maxWidth?: string;
 }) {
-  const style: CSSProperties = maxWidth ? { maxWidth } : {};
+  const style: CSSProperties = {
+    height: "var(--rw-app-height, 100dvh)",
+    ...(maxWidth ? { maxWidth } : {}),
+  };
   return (
-    <div className="mx-auto flex h-dvh w-full flex-col overflow-hidden" style={style}>
+    <div className="mx-auto flex w-full flex-col overflow-hidden" style={style}>
       {children}
     </div>
   );

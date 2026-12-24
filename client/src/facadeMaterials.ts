@@ -41,6 +41,42 @@ export interface FacadeMaterialContext {
   kind: string;
   /** The building's own seed, 0..1: which brick of its family. */
   r: number;
+  /** Recorded wall colour when a source states one: the OSM
+   * building:colour tag, a Commons/Wikidata colour, or a colour
+   * word in the filing's own description. Colour is evidence and
+   * outranks every era table below — ignoring 875 Third Avenue's
+   * mapped black is how a black-glass tower was dressed light
+   * reflective blue (2026-12-23). */
+  colour?: string | null;
+}
+
+/** The glass skin a recorded colour describes, or null when the
+ * colour says nothing a curtain wall can wear. Shared by the FISP
+ * resolver and the mapped-material path so a black tag means the
+ * same building in both. Hex values are read by luminance and hue;
+ * plain colour words by name. */
+export function glassStyleForColour(colour: string | null | undefined): string | null {
+  const c = (colour ?? "").trim().toLowerCase();
+  if (!c) return null;
+  if (/^(black|near[- ]?black|charcoal|jet|onyx)$/.test(c)) return "glass-black";
+  if (/^(bronze|brown|dark ?brown|copper)$/.test(c)) return "glass-bronze";
+  if (/^(teal|green|dark ?green|emerald)$/.test(c)) return "glass-teal";
+  if (/^(silver|grey|gray|light ?grey|light ?gray|white|off[- ]?white)$/.test(c)) return "glass-silver";
+  if (/^(light ?blue|sky ?blue|pale ?blue|blue|azure)$/.test(c)) return "glass-light";
+  if (/^(dark ?blue|navy|dark ?grey|dark ?gray|slate)$/.test(c)) return "glass-dark";
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(c)?.[1];
+  if (!hex) return null;
+  const full = hex.length === 3 ? hex.split("").map((ch) => ch + ch).join("") : hex;
+  const n = parseInt(full, 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  const lum = (0.3 * r + 0.55 * g + 0.15 * b) / 255;
+  if (lum < 0.14) return "glass-black";
+  if (r > g + 18 && g > b + 8) return "glass-bronze"; // warm dark metal glass
+  if (g > r + 14 && g >= b - 6) return "glass-teal";
+  if (lum < 0.34) return "glass-dark";
+  if (b > r + 16 && lum > 0.5) return "glass-light";
+  if (lum > 0.42) return "glass-silver";
+  return "glass-dark";
 }
 
 export interface FacadeMaterialStyle {
@@ -94,27 +130,42 @@ export function fispFacadeStyle(
     ["apartments", "residential"].includes(ctx.kind);
   const officeLike = head === "O" || head === "H" || ctx.kind === "office" || ctx.kind === "hotel";
 
-  // The filing records glass, not its colour, so era and class carry
-  // the tint. The first pass seeded post-1980 glass half near-navy
-  // dark, and 875 Third Avenue (1982 office, GLASS;METAL curtain
-  // wall) read as a dark slab against its real light reflective blue
-  // glass with thin mullions (2026-12-23). The v23 reweight still
-  // left a seeded dark slot, and 875's visible tower part (OSM way
-  // 145038501, seed 0.96) landed in it — the look-up shot came back
-  // unchanged. The 1980s office stock is the reflective era, full
-  // stop: no dark slot at any seed, light blue carrying it with
-  // silver the minority. 1996 onward mixes teal, silver and light
-  // with dark as the minority it is on the skyline; pre-1980 stays
-  // bronze. Residential glass runs lighter and narrower-bayed.
+  // The filing records glass, not its colour, so colour evidence
+  // first and era second. The era tables used to claim the whole
+  // 1980s office stock was light reflective blue and actively
+  // ignored 875 Third Avenue's mapped black; the owner's
+  // photographs (2026-12-23) show black beams and black glass,
+  // and the same skin stands across the 1970s-90s stock. Every
+  // glass era is a mix, seeded per building, with black/dark
+  // carrying the share it carries on the skyline:
+  //   pre-1946 curtain (rare): bronze and dark;
+  //   1946-69: bronze first (Seagram), dark, silver, teal-green
+  //     (Lever/UN) as minorities;
+  //   1970-79: black and dark lead, bronze and silver behind;
+  //   1980-95: black, dark, light reflective and silver share
+  //     the stock, teal the minority;
+  //   1996+: teal/light/silver lead, dark and black minorities.
+  // Residential glass runs lighter and narrower-bayed.
+  const filedColour = otherHas("BLACK") ? "black"
+    : otherHas("BRONZE") ? "bronze"
+    : otherHas("TEAL", "GREEN") ? "teal"
+    : otherHas("SILVER") ? "silver" : null;
+  const colourStyle = glassStyleForColour(ctx.colour) ??
+    glassStyleForColour(filedColour);
   const glassStyle = (): FacadeMaterialStyle => ({
-    styleId: year > 0 && year < 1980 ? "glass-bronze"
-      : year >= 1980 && year < 1996
-        ? officeLike
-          ? pick(["glass-light", "glass-light", "glass-silver", "glass-light", "glass-light"], ctx.r)
-          : pick(["glass-light", "glass-light", "glass-silver", "glass-teal", "glass-light"], ctx.r)
-        : year >= 1996
-          ? pick(["glass-teal", "glass-light", "glass-silver", "glass-light", "glass-dark"], ctx.r)
-          : pick(["glass-light", "glass-silver", "glass-teal", "glass-dark"], ctx.r),
+    styleId: colourStyle ?? (year > 0 && year < 1946
+      ? pick(["glass-bronze", "glass-bronze", "glass-dark"], ctx.r)
+      : year >= 1946 && year < 1970
+        ? pick(["glass-bronze", "glass-bronze", "glass-dark", "glass-silver", "glass-teal"], ctx.r)
+        : year >= 1970 && year < 1980
+          ? pick(["glass-black", "glass-dark", "glass-bronze", "glass-black", "glass-silver"], ctx.r)
+          : year >= 1980 && year < 1996
+            ? officeLike
+              ? pick(["glass-black", "glass-light", "glass-dark", "glass-silver", "glass-black", "glass-light"], ctx.r)
+              : pick(["glass-light", "glass-silver", "glass-dark", "glass-teal", "glass-black"], ctx.r)
+            : year >= 1996
+              ? pick(["glass-teal", "glass-light", "glass-silver", "glass-light", "glass-dark", "glass-black"], ctx.r)
+              : pick(["glass-dark", "glass-light", "glass-silver", "glass-black", "glass-teal"], ctx.r)),
     // A residential curtain is punched into narrower bays than an
     // office floor plate; the window ratio stays curtain either way.
     bayW: residential && !officeLike ? 2.0 : undefined,
