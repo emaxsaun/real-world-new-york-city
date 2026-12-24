@@ -390,7 +390,13 @@ export async function getBuildingRecord(x: number, z: number,
   // each starting their own.
   const key = buildingCacheKey(x, z, hint);
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < 6 * 60 * 60_000) return hit.value;
+  if (hit && Date.now() - hit.at < 6 * 60 * 60_000) {
+    // Recency: the buildings being read stay resident; eviction
+    // below takes the ones nobody has asked about lately.
+    cache.delete(key);
+    cache.set(key, hit);
+    return hit.value;
+  }
   return buildingFlight(key, () => loadBuildingRecord(x, z, hint, key));
 }
 
@@ -777,9 +783,22 @@ async function loadBuildingRecord(x: number, z: number,
     acris,
     sources,
   };
-  // A cached record may carry a lobby photograph now, so the cache is
-  // smaller than it was: a hundred buildings, not four hundred.
+  // A cached record may carry a lobby photograph now (up to
+  // ~600 KB of base64), so the cache is bounded by bytes as well
+  // as count: a hundred buildings or 16 MiB, whichever comes
+  // first, oldest out. On a 512 MiB free instance a hundred
+  // photographs was a memory line item nobody had budgeted.
+  cache.delete(key);
   cache.set(key, { at: Date.now(), value });
-  while (cache.size > 100) cache.delete(cache.keys().next().value as string);
+  const recordBytes = (v: BuildingRecord) => 4096 + (v.photo?.dataUri.length ?? 0);
+  let heldBytes = 0;
+  for (const entry of cache.values()) heldBytes += recordBytes(entry.value);
+  while (cache.size > 100 || heldBytes > 16 * 1024 * 1024) {
+    const oldest = cache.keys().next().value as string | undefined;
+    if (oldest === undefined || oldest === key) break;
+    const evicted = cache.get(oldest);
+    cache.delete(oldest);
+    if (evicted) heldBytes -= recordBytes(evicted.value);
+  }
   return value;
 }

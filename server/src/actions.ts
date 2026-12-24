@@ -31,6 +31,7 @@ import { eq, sql } from "drizzle-orm";
 import {
 assembleRings,
 coerceProgress,
+createFeedCache,
 createSerialCache,
 createPullSlot,
 createSingleFlight,
@@ -52,7 +53,7 @@ import { knownPlace, nearestKnownPlaces, type KnownPlace } from "./places";
 import * as schema from "./schema";
 import { getLiveCityData, lookupSanitation } from "./live";
 import { getBuildingRecord } from "./building";
-import { OVERTURE, OVERTURE_RELEASE } from "./overture";
+import { loadOverture, OVERTURE_RELEASE, type OvertureTiles } from "./overture";
 import { enrichWithCommons, parseWikiTags, type CommonsEvidence, type WikiTags } from "./commons";
 import {
   fetchFispFilings, fispAddressKey, fispLotKey, parseBbl,
@@ -63,7 +64,9 @@ import {
   type EnergyGrade, type LandmarkSite, type LotWorks,
 } from "./lotData";
 import { rideQuote } from "./rides";
-import { dropTileAnswer } from "./tileAnswers";
+import {
+  cacheTilePayload, cachedTilePayload, dropTileAnswer, tileAnswerGeneration,
+} from "./tileAnswers";
 
 const WORLD_REFRESH = "world";
 
@@ -415,13 +418,19 @@ export const Actions = {
     response: worldResponse,
     async handler(ctx) {
       const db = ctx.db<typeof schema>();
-      const tile = await ensureTile(ctx, SPAWN_TILE.tx, SPAWN_TILE.tz).catch(() => null);
-      const found = await db.select().from(schema.discoveries)
-        .where(eq(schema.discoveries.playerId, ctx.playerId));
+      // Three independent reads, one wait: on a free shared-CPU host
+      // the serial chain taxed every cold open for no ordering the
+      // answer needs. Only the landmark column is ever read.
+      const [tile, found, status] = await Promise.all([
+        ensureTile(ctx, SPAWN_TILE.tx, SPAWN_TILE.tz).catch(() => null),
+        db.select({ landmark: schema.discoveries.landmark }).from(schema.discoveries)
+          .where(eq(schema.discoveries.playerId, ctx.playerId)),
+        refreshStatus(ctx, WORLD_REFRESH),
+      ]);
       return {
         world: tile,
         discoveries: found.map((d) => d.landmark),
-        status: await refreshStatus(ctx, WORLD_REFRESH),
+        status,
       };
     },
   }),
@@ -608,6 +617,19 @@ export const Actions = {
     }),
     response: liveCitySchema,
     async handler(_ctx, args) {
+      // The assembled, sanitized, rescued answer is cached briefly
+      // per neighbourhood + sanitation cell: every player in the
+      // cell asks the same question every three minutes, and
+      // re-walking the largest response the server builds (feed
+      // assembly, bad-number sweep, schema rescue) for each of
+      // them is pure shared-CPU tax on a free host. 45 s is under
+      // every component feed's own TTL, and fetchedAt stays the
+      // honest assembly time.
+      const key = args.sx != null && args.sz != null
+        ? `live:${Math.round(args.x / 600)}:${Math.round(args.z / 600)}:${args.sx}:${args.sz}`
+        : `live:${args.x}:${args.z}`;
+      const answer = await liveAnswerCache<z.infer<typeof liveCitySchema>>(
+        key, 45_000, async () => {
       // One NaN — or one wrong-typed record — in one feed absents that
       // row or section, never the whole city.
       const data = sanitizeLiveCity(await getLiveCityData(args.x, args.z, args.sx, args.sz));
@@ -621,6 +643,9 @@ export const Actions = {
         { fetchedAt: new Date().toISOString(),
           season: typeof data.season === "string" ? data.season : "" },
       ) as z.infer<typeof liveCitySchema>;
+        });
+      if (!answer) throw new Error("The live city did not answer.");
+      return answer;
     },
   }),
 
@@ -743,6 +768,8 @@ interface TileRow {
  * to make a player wait at a border. One live pull per tile no matter how
  * many players walk toward it at once. */
 const tileFlight = createSingleFlight<TileRow | null>();
+/** Assembled live-city answers, 45 s per cell (see getLiveCity). */
+const liveAnswerCache = createFeedCache();
 /** At most four player-triggered heavy pulls at once: a
  * recipe bump makes every stored tile stale, and N players x M tiles
  * against free IP-rate-limited services can throttle the server for
@@ -785,12 +812,20 @@ async function ensureTileOnce(
   ctx: Ctx, tx: number, tz: number, deps: TileFetchDeps,
 ): Promise<TileRow | null> {
   const db = ctx.db<typeof schema>();
+  // The hot streets answer from RAM (tileAnswers.ts): the payload
+  // is immutable between saves, and saveTile drops the cached copy
+  // in the same breath as the gzip answer, so this can never serve
+  // a tile the store has replaced. The recipe check rides along —
+  // a payload cached by an older recipe is not current city.
+  const held = cachedTilePayload(tx, tz);
+  if (held && held.payload.startsWith(`{"v":${TILE_VERSION},`)) return held;
+  const answerGen = tileAnswerGeneration(tx, tz);
   const [row] = await db
     .select()
     .from(schema.worldSnapshots)
     .where(eq(schema.worldSnapshots.areaId, tileId(tx, tz)));
   if (row && row.payload.startsWith(`{"v":${TILE_VERSION},`)) {
-    return {
+    const current: TileRow = {
       areaId: row.areaId,
       tx,
       tz,
@@ -799,6 +834,8 @@ async function ensureTileOnce(
       osmTimestamp: row.osmTimestamp,
       fetchedAt: row.fetchedAt.toISOString(),
     };
+    cacheTilePayload(current, answerGen);
+    return current;
   }
   // An older recipe is re-pulled on approach. Version 12 cannot be repaired
   // from one stored tile alone: a shop whose host building's centroid sits
@@ -841,23 +878,38 @@ async function ensureTileOnce(
     // Answer with the committed tile instead.
     const [committed] = await db.select().from(schema.worldSnapshots)
       .where(eq(schema.worldSnapshots.areaId, tileId(tx, tz)));
-    if (committed) return {
-      areaId: committed.areaId, tx, tz, payload: committed.payload,
-      source: committed.source, osmTimestamp: committed.osmTimestamp,
-      fetchedAt: committed.fetchedAt.toISOString(),
-    };
+    if (committed) {
+      const current: TileRow = {
+        areaId: committed.areaId, tx, tz, payload: committed.payload,
+        source: committed.source, osmTimestamp: committed.osmTimestamp,
+        fetchedAt: committed.fetchedAt.toISOString(),
+      };
+      cacheTilePayload(current, tileAnswerGeneration(tx, tz));
+      return current;
+    }
   } else {
     await saveTile(ctx, tx, tz, snapshot);
   }
-  return {
+  const fresh: TileRow = {
     areaId: tileId(tx, tz),
     tx,
     tz,
     payload: snapshot.payload,
     source: snapshot.source,
     osmTimestamp: snapshot.osmTimestamp,
-    fetchedAt: new Date().toISOString(),
+    // The stored row's own timestamp, degraded backdating included,
+    // so the cached answer and a later database read agree.
+    fetchedAt: new Date(
+      snapshot.degraded ? Date.now() - 21 * 60 * 60 * 1000 : Date.now(),
+    ).toISOString(),
   };
+  // Only the writer that committed may warm the cache, under the
+  // generation its own save just minted (saveTile dropped the old
+  // answer, retiring every earlier generation).
+  if (tileWriteCurrent(tx, tz, gen)) {
+    cacheTilePayload(fresh, tileAnswerGeneration(tx, tz));
+  }
+  return fresh;
 }
 
 async function saveTile(ctx: Ctx, tx: number, tz: number, snapshot: Snapshot) {
@@ -1175,6 +1227,11 @@ async function fetchTile(tx: number, tz: number, signal: AbortSignal, deps: Tile
   // stands on OSM alone, exactly as v15 did.
   let degraded = false;
   const plutoLots = fetchPlutoLots(core, signal, deps).catch(() => { degraded = true; return []; });
+  // The Overture pack unpacks once per process, beside the OSM
+  // pull rather than after it; later pulls read the resolved
+  // record. A runtime that cannot unpack enriches nothing and
+  // the tile stands on OSM alone, as it did before the extract.
+  const overture = loadOverture();
   let elements: RawElement[] | null = null;
   let source = "osm-api";
   let osmTimestamp: string | null = null;
@@ -1205,6 +1262,7 @@ async function fetchTile(tx: number, tz: number, signal: AbortSignal, deps: Tile
     }
   }
   const world = transform(tx, tz, elements);
+  enrichWithOverture(world.places, tx, tz, await overture);
   const matchedLots = enrichWithPluto(world.buildings, await plutoLots);
   // Commons first where a strict image exists, PLUTO as fallback. Bounded
   // and fail-soft inside; a Commons outage never blocks a tile.
@@ -1952,11 +2010,13 @@ function overtureNorm(s: string): string {
 function enrichWithOverture(
   places: { name: string; kind: string; sub: string | null; brand: string | null; traits: string[]; x: number; z: number }[],
   tx: number, tz: number,
+  overture: OvertureTiles | null,
 ): void {
+  if (!overture) return;
   type Row = { x: number; z: number; kind: string; sub: string; name: string; brand: string };
   const rows: Row[] = [];
   for (let ix = tx - 1; ix <= tx + 1; ix++) for (let iz = tz - 1; iz <= tz + 1; iz++) {
-    const packed = OVERTURE[`${ix},${iz}`];
+    const packed = overture[`${ix},${iz}`];
     if (!packed) continue;
     const ox = TILE_OFFSET + ix * TILE_SIZE, oz = TILE_OFFSET + iz * TILE_SIZE;
     for (const line of packed.split("\n")) {
@@ -1966,13 +2026,39 @@ function enrichWithOverture(
     }
   }
   if (!rows.length) return;
+  // A place only ever matches a row within 75 m, so rows are
+  // bucketed on a 75 m grid and each place reads its own cell and
+  // the eight around it. The full scan was places x nine tiles of
+  // rows — over a million distance checks a dense tile pull, on
+  // the same shared CPU that serves the streets. Candidates are
+  // visited in their original row order, so a tied score still
+  // keeps the row it always kept: the answer is identical, only
+  // the wasted checks are gone.
+  const CELL = 75;
+  const buckets = new Map<string, number[]>();
+  rows.forEach((r, i) => {
+    const key = `${Math.floor(r.x / CELL)},${Math.floor(r.z / CELL)}`;
+    const list = buckets.get(key);
+    if (list) list.push(i);
+    else buckets.set(key, [i]);
+  });
   for (const p of places) {
     if (!OVERTURE_GENERIC.has(p.kind) && !OVERTURE_REFINEMENTS[p.kind] && p.sub && p.brand) continue;
     const n = overtureNorm(p.name);
     if (n.length < 2) continue;
     const tokens = new Set(n.split(" "));
     let best: Row | null = null, bestScore = 0, bestRaw = 0, bestDistance = Infinity;
-    for (const r of rows) {
+    const gx = Math.floor(p.x / CELL), gz = Math.floor(p.z / CELL);
+    const candidateIdx: number[] = [];
+    for (let ix = gx - 1; ix <= gx + 1; ix++) {
+      for (let iz = gz - 1; iz <= gz + 1; iz++) {
+        const list = buckets.get(`${ix},${iz}`);
+        if (list) candidateIdx.push(...list);
+      }
+    }
+    candidateIdx.sort((a, b) => a - b);
+    for (const ri of candidateIdx) {
+      const r = rows[ri] as Row;
       const d = Math.hypot(r.x - p.x, r.z - p.z);
       if (d > 75) continue;
       let score = 0;
@@ -2135,6 +2221,21 @@ function transform(tx: number, tz: number, rawElements: RawElement[]) {
   /** Places from the whole wide pull, before host ownership is decided.
    * `host` is set only when the place is the building way itself. */
   const placeCandidates: { place: TilePlace; host: number | null }[] = [];
+  // The duplicate-place checks below ask "same name within a few
+  // metres" for every named element; scanning every candidate so
+  // far made a dense tile quadratic in its places. Same-name
+  // candidates are the only ones that can answer yes, so they are
+  // indexed by name as they arrive — identical verdicts, no scan.
+  const placesByName = new Map<string, TilePlace[]>();
+  const addPlaceCandidate = (host: number | null, place: TilePlace) => {
+    placeCandidates.push({ host, place });
+    const list = placesByName.get(place.name);
+    if (list) list.push(place);
+    else placesByName.set(place.name, [place]);
+  };
+  const duplicatePlace = (name: string, x: number, z: number, within: number) =>
+    (placesByName.get(name) ?? []).some(
+      (q) => Math.hypot(q.x - x, q.z - z) < within);
   const props: { id: number; kind: string; x: number; z: number; desc: string | null }[] = [];
   const areas: { kind: string; name: string | null; sub: string | null; pts: number[] }[] = [];
 
@@ -2262,8 +2363,8 @@ function transform(tx: number, tz: number, rawElements: RawElement[]) {
       if (owned) buildings.push(building);
       const wayKind = poiKind(t);
       if (t.name && wayKind && !POI_SKIP.has(wayKind) && inBounds(cx, cz, wide) &&
-          !placeCandidates.some(({ place: p }) => p.name === t.name && Math.hypot(p.x - cx, p.z - cz) < 24)) {
-        placeCandidates.push({ host: hostIndex, place: { id: e.id, name: t.name, kind: wayKind, sub: poiSubtype(t), address: osmAddress(t), brand: t.brand ?? t.operator ?? null, localName: osmLocalName(t), traits: osmTraits(t), x: cx, z: cz } });
+          !duplicatePlace(t.name, cx, cz, 24)) {
+        addPlaceCandidate(hostIndex, { id: e.id, name: t.name, kind: wayKind, sub: poiSubtype(t), address: osmAddress(t), brand: t.brand ?? t.operator ?? null, localName: osmLocalName(t), traits: osmTraits(t), x: cx, z: cz });
       }
     } else if (e.kind === "way" && areaKind(t) && e.pts.length >= 4) {
       // An open way is not a polygon: Sutherland-Hodgman would close
@@ -2362,12 +2463,12 @@ function transform(tx: number, tz: number, rawElements: RawElement[]) {
       // not buildings still deserve their name and their landmark hunt.
       const [x, z] = centroid(e.pts.map(project));
       if (!inBounds(x, z, wide)) continue;
-      if (placeCandidates.some(({ place: q }) => q.name === t.name && Math.hypot(q.x - x, q.z - z) < 30)) continue;
-      placeCandidates.push({ host: null, place: {
+      if (duplicatePlace(t.name, x, z, 30)) continue;
+      addPlaceCandidate(null, {
         id: e.id, name: t.name,
         kind: t.tourism ?? t.historic ?? t.man_made ?? t.leisure ?? "landmark", sub: poiSubtype(t), address: osmAddress(t), brand: t.brand ?? t.operator ?? null, localName: osmLocalName(t), traits: osmTraits(t),
         x: Math.round(x * 10) / 10, z: Math.round(z * 10) / 10,
-      } });
+      });
     } else if (e.kind === "node" && e.pts[0] && propKind(t)) {
       const [x = 0, z = 0] = project(e.pts[0]);
       if (!inBounds(x, z, core)) continue;
@@ -2390,8 +2491,8 @@ function transform(tx: number, tz: number, rawElements: RawElement[]) {
       // OSM sometimes maps the same business twice a few meters apart.
       // Dedupe over the wide pull, so a duplicate pair straddling a seam
       // resolves to the same one point in both tiles' transforms.
-      if (placeCandidates.some(({ place: p }) => p.name === t.name && Math.hypot(p.x - x, p.z - z) < 18)) continue;
-      placeCandidates.push({ host: null, place: { id: e.id, name: t.name, kind, sub: poiSubtype(t), address: osmAddress(t), brand: t.brand ?? t.operator ?? null, localName: osmLocalName(t), traits: osmTraits(t), x, z } });
+      if (duplicatePlace(t.name, x, z, 18)) continue;
+      addPlaceCandidate(null, { id: e.id, name: t.name, kind, sub: poiSubtype(t), address: osmAddress(t), brand: t.brand ?? t.operator ?? null, localName: osmLocalName(t), traits: osmTraits(t), x, z });
     }
   }
 
@@ -2472,7 +2573,6 @@ function transform(tx: number, tz: number, rawElements: RawElement[]) {
       if (!cand.building.year && host.building.year) cand.building.year = host.building.year;
     }
   }
-  enrichWithOverture(places, tx, tz);
   const [spawnX = 0, spawnZ = 0] = project(SPAWN);
   if (droppedOpenDry.length) {
     console.warn(`[tile ${tx},${tz}] dropped ${droppedOpenDry.length} open dry area(s): ${droppedOpenDry.slice(0, 6).join("; ")}${keptOpenDry.length ? `; kept ${keptOpenDry.length} whose chord misses the core: ${keptOpenDry.slice(0, 6).join("; ")}` : ""}`);

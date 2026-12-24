@@ -91,7 +91,23 @@ export function ringSelfIntersects(pts: [number, number][]): boolean {
   }
   return false;
 }
+/** Sanitized tiles by identity: the same parsed tile is sanitized
+ * for its aerial massing, again for the full build, and again on
+ * every rebuild after an unload — each pass re-runs the ring
+ * self-intersection check over every footprint. The verdict for
+ * a given parsed tile never changes, so it is computed once and
+ * the WeakMap lets it go with the tile. Callers treat the result
+ * as read-only (buildTile copies before adjusting heights). */
+const sanitizedTiles = new WeakMap<WorldData, WorldData>();
 export function sanitizeTileData(data: WorldData): WorldData {
+  const held = sanitizedTiles.get(data);
+  if (held) return held;
+  const clean = sanitizeTileDataOnce(data);
+  sanitizedTiles.set(data, clean);
+  sanitizedTiles.set(clean, clean);
+  return clean;
+}
+function sanitizeTileDataOnce(data: WorldData): WorldData {
   const buildings = (data.buildings ?? []).flatMap((b) => {
     const pts = cleanRing(b.pts);
     if (!pts || !(polygonArea(pts) >= 1) ||

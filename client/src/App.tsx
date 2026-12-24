@@ -42,6 +42,7 @@ import { activeStickySection, bottomHudSlot, guideSectionDoor, missionArrowDeg, 
 import { benchEnabledFromUrl } from "./bench";
 import { WEBGPU_COMPOSITE_STORAGE_KEY, webgpuSpikeEnabledFromUrl } from "./phaseH";
 import { BenchPanel } from "./BenchPanel";
+import { readStoredTile, writeStoredTile } from "./tileStore";
 import { minuteDataFreshness } from "./segment6Look";
 
 /** Age + stale naming for minute data (Segment 6 panel audit):
@@ -752,17 +753,27 @@ function GameScreen({
   });
   const [sanitationAt, setSanitationAt] = useState(() =>
     sanitationCellOf(world.spawn.x, world.spawn.z));
+  // The live bundle is the heaviest answer the server builds
+  // (dozens of feeds), and nothing on the title screen reads it:
+  // it used to fire beside getWorld and compete with the first
+  // tiles for a free host's shared CPU. It loads when play
+  // starts, or when the City Guide — its other reader — opens
+  // from the title. Weather still lands asynchronously, as it
+  // always did; it just no longer queues ahead of the streets.
+  const liveWanted = started || panel === "info";
   const liveQuery = useQuery({
     queryKey: ["live-city", Math.round(liveAt.x / 600), Math.round(liveAt.z / 600)],
     queryFn: () => api.getLiveCity({ x: liveAt.x, z: liveAt.z, sx: sanitationAt.x, sz: sanitationAt.z }),
     refetchInterval: 180_000,
     retry: 1,
+    enabled: liveWanted,
   });
   const sanitationQuery = useQuery({
     queryKey: ["sanitation", sanitationAt.x, sanitationAt.z],
     queryFn: () => api.getSanitation({ x: sanitationAt.x, z: sanitationAt.z }),
     staleTime: 20 * 60_000,
     retry: 1,
+    enabled: liveWanted,
   });
   useEffect(() => {
     const t = window.setInterval(() => {
@@ -847,11 +858,36 @@ function GameScreen({
     if (inFlight) return inFlight;
     const request = (async (): Promise<WorldData | null> => {
       try {
-        const { tile } = await api.getTile({ tx, tz });
-        // Null is outside the mapped region only; a failed pull throws
-        // below, so callers can tell geography from a transient.
-        if (!tile) { tileFetchRetryAt.current.set(key, Date.now() + 300_000); return null; }
-        const parsed = JSON.parse(tile.payload) as WorldData;
+        // The device's own copy first (tileStore.ts): same recipe
+        // version as this session's spawn tile, stored within six
+        // hours, or it does not answer. Raced against a short
+        // deadline so a wedged store can never hold the streamer;
+        // a manual re-pull (fresh) always goes to the server and
+        // rewrites the stored copy. On the hosted copies this is
+        // the difference between streaming new ground and
+        // re-downloading the same streets from a free instance
+        // after every reload.
+        let parsed: WorldData | null = null;
+        if (!fresh) {
+          const stored = await Promise.race([
+            readStoredTile(tx, tz, world.v).catch(() => null),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 700)),
+          ]);
+          if (stored) {
+            // A corrupt stored copy is a cache miss, never a
+            // failed tile: the network answer below replaces it.
+            try { parsed = JSON.parse(stored.payload) as WorldData; }
+            catch { parsed = null; }
+          }
+        }
+        if (parsed == null) {
+          const { tile } = await api.getTile({ tx, tz });
+          // Null is outside the mapped region only; a failed pull throws
+          // below, so callers can tell geography from a transient.
+          if (!tile) { tileFetchRetryAt.current.set(key, Date.now() + 300_000); return null; }
+          void writeStoredTile(tx, tz, world.v, tile.payload).catch(() => undefined);
+          parsed = JSON.parse(tile.payload) as WorldData;
+        }
         tileFetchRetryAt.current.delete(key);
         tileFetchStrikes.current.delete(key);
         // Retention by distance to the player, with every tile the

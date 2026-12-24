@@ -4,7 +4,7 @@ A browser-based 3D game world of New York City built from live real-world
 map data. Walk real streets past real buildings and businesses, ride the
 actual subway and buses, drive the BQE, enter any address and spawn there.
 
-**Play it:** https://real-world-new-york-city.onrender.com/ / https://real-world-new-york-city.fly.dev/ (experimental)
+**Play it:** https://real-world-new-york-city.onrender.com/
 
 > First load can take a bit — free hosting wakes up slowly, and the city
 > pulls live map data as you explore.
@@ -388,3 +388,6 @@ This is a non-commercial fan-made city.
 - Recorded colour outranks era citywide; black/dark glass towers with thick beams, sparse warm lit panes, reflective blue-black day glass.
 - Named schools/hotels/civic/worship buildings enterable.
 - Mobile Home Screen reload peak-shaving and full-display portrait blue-bar fix.
+
+## Performance pass
+RAM tile cache, packed Overture, shared global feeds, on-device tile store, deferred live bundle. Render and Fly.io test links.

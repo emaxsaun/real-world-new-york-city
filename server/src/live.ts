@@ -235,11 +235,22 @@ export async function getLiveCityData(
     return { feet: Number(row.v), observedAt: `${row.t} GMT`, station: "The Battery (NOAA 8518750)" };
   });
 
-  const citiPromise = cached(`citibike:${areaKey}`, 60_000, async () => {
+  // The GBFS files are the whole system — thousands of stations —
+  // however small the neighbourhood asking. They are pulled once
+  // a minute for the whole server and derived per area below;
+  // keying the download by area re-fetched and re-parsed both
+  // files for every 600 m cell a player crossed.
+  const citiRaw = cached("citibike:gbfs", 60_000, async () => {
     const [info, status] = await Promise.all([
       fetchJson<GbfsInfo>("https://gbfs.citibikenyc.com/gbfs/en/station_information.json"),
       fetchJson<GbfsStatus>("https://gbfs.citibikenyc.com/gbfs/en/station_status.json"),
     ]);
+    return { info, status };
+  });
+  const citiPromise = cached(`citibike:${areaKey}`, 60_000, async () => {
+    const raw = await citiRaw;
+    if (!raw) throw new Error("Citi Bike GBFS did not answer");
+    const { info, status } = raw;
     const byId = new Map(status.data.stations.map((s) => [s.station_id, s]));
     const docks = info.data.stations.flatMap((station) => {
       const sx = (station.lon - ORIGIN.lon) * METERS_PER_LON;
@@ -439,7 +450,9 @@ export async function getLiveCityData(
     weatherPromise, tidePromise, citiPromise, constructionPromise,
     eventsPromise, filmPromise, sportsPromise, alertsPromise, nearbyPromise, sanitationPromise,
   ]);
-  if (nearby) nearby.sanitation = sanitation ?? null;
+  // Never mutate the cached bundle: it is shared by every player
+  // in the cell, and the sanitation slot belongs to this caller's
+  // own 25 m cell. A shallow copy carries the slot instead.
 
   return {
     fetchedAt: new Date().toISOString(),
@@ -452,7 +465,7 @@ export async function getLiveCityData(
     filmShoots: filmShoots ?? [],
     sports: sports ?? [],
     transitAlerts: transitAlerts ?? [],
-    nearby: nearby ?? { rats: null, calls311: null, foodGrades: [], trees: null,
+    nearby: nearby ? { ...nearby, sanitation: sanitation ?? null } : { rats: null, calls311: null, foodGrades: [], trees: null,
       trafficSpeeds: null, collisions: null, counter: null, harbor: null,
       ferryRidership: null, meters: null, cityAtWork: null, floodNet: [], pavement: null,
       resurfacing: [], linkNyc: null, markets: [], gardens: null, diningOut: null,

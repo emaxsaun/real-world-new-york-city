@@ -7239,5 +7239,120 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     app.includes("Off by default like mouse capture, on desktop and mobile alike"));
 }
 
+
+// --- 2026-12-24 performance pass (Render/Fly free CPU) ---------------------
+{
+  const ta = await import("../server/src/tileAnswers");
+  ta.clearTileAnswers();
+  const row = (tx: number, tz: number, bytes: number) => ({
+    areaId: `tile:${tx},${tz}`, tx, tz,
+    payload: `{"v":25,${"x".repeat(Math.max(0, bytes - 8))}}`,
+    source: "osm-api", osmTimestamp: null, fetchedAt: new Date().toISOString(),
+  });
+  const gen = ta.tileAnswerGeneration(61, 61);
+  check("tile payload cache: held, generation-fenced, dropped with the gzip answer",
+    ta.cacheTilePayload(row(61, 61, 100), gen, 1000) &&
+    ta.cachedTilePayload(61, 61)?.tx === 61 &&
+    !ta.cacheTilePayload(row(62, 61, 100), gen + 99, 1000) &&
+    ta.cachedTilePayload(62, 61) === null &&
+    (ta.dropTileAnswer(61, 61), ta.cachedTilePayload(61, 61) === null) &&
+    !ta.cacheTilePayload(row(61, 61, 100), gen, 1000));
+  ta.clearTileAnswers();
+  // LRU by bytes: touching the oldest keeps it; the untouched
+  // middle tile leaves when the cap is crossed.
+  ta.cacheTilePayload(row(63, 61, 400), ta.tileAnswerGeneration(63, 61), 1000);
+  ta.cacheTilePayload(row(64, 61, 400), ta.tileAnswerGeneration(64, 61), 1000);
+  ta.cachedTilePayload(63, 61);
+  ta.cacheTilePayload(row(65, 61, 400), ta.tileAnswerGeneration(65, 61), 1000);
+  check("tile payload cache: byte cap evicts least-recently-used, never the new tile",
+    ta.cachedTilePayload(63, 61) !== null &&
+    ta.cachedTilePayload(64, 61) === null &&
+    ta.cachedTilePayload(65, 61) !== null &&
+    ta.tilePayloadCacheSize().bytes <= 1000 &&
+    !ta.cacheTilePayload(row(66, 61, 5000), ta.tileAnswerGeneration(66, 61), 1000));
+  ta.clearTileAnswers();
+
+  const overture = await import("../server/src/overture");
+  const tiles = await overture.loadOverture();
+  const placeCount = tiles
+    ? Object.values(tiles).reduce((n, v) => n + v.split("\n").length, 0)
+    : 0;
+  check("overture pack: exact round trip, one decompression",
+    tiles !== null &&
+    Object.keys(tiles).length === overture.OVERTURE_TILES &&
+    placeCount === overture.OVERTURE_COUNT &&
+    (await overture.loadOverture()) === tiles);
+
+  const store = await import("../client/src/tileStore");
+  const now = Date.now();
+  const entry = {
+    key: "3,-2", tx: 3, tz: -2, v: 25,
+    payload: '{"v":25,"buildings":[]}', storedAt: now - 60_000, bytes: 24,
+  };
+  check("device tile store: version, age and label fences",
+    store.storedTileUsable(entry, 3, -2, 25, now) &&
+    !store.storedTileUsable(entry, 3, -2, 26, now) &&
+    !store.storedTileUsable(entry, 4, -2, 25, now) &&
+    !store.storedTileUsable({ ...entry, storedAt: now - store.TILE_STORE_TTL_MS - 1 }, 3, -2, 25, now) &&
+    !store.storedTileUsable({ ...entry, payload: '{"v":24}' }, 3, -2, 25, now) &&
+    !store.storedTileUsable(null, 3, -2, 25, now) &&
+    !store.storedTileUsable(entry, 3, -2, undefined, now));
+  check("device tile store: evictions oldest first, keeper survives",
+    JSON.stringify(store.tileStoreEvictions([
+      { key: "a", storedAt: 1, bytes: 600 },
+      { key: "b", storedAt: 2, bytes: 600 },
+      { key: "keep", storedAt: 0, bytes: 600 },
+    ], "keep", 1000)) === JSON.stringify(["a", "b"]) &&
+    store.tileStoreEvictions([{ key: "a", storedAt: 1, bytes: 10 }], "a", 1000).length === 0);
+
+  const dirtyTile = {
+    v: 25, areaId: "tile:0,0", tx: 0, tz: 0, label: "x",
+    center: { lat: 0, lon: 0 }, spawn: { x: 0, z: 0 },
+    bounds: { minX: 0, maxX: 600, minZ: 0, maxZ: 600 },
+    buildings: [{ id: 1, height: 10, pts: [0, 0, 10, 0, 10, 10, 0, 10], holes: [] }],
+    roads: [], places: [], props: [], areas: [],
+  } as unknown as WorldData;
+  check("sanitize: one verdict per parsed tile, reused by identity",
+    sanitizeTileData(dirtyTile) === sanitizeTileData(dirtyTile) &&
+    sanitizeTileData(sanitizeTileData(dirtyTile)) === sanitizeTileData(dirtyTile));
+
+  // Global feeds are pulled once for every cell: stub the wire,
+  // ask two neighbourhoods, and count dataset pulls.
+  const nearby = await import("../server/src/nearby");
+  const pulls = new Map<string, number>();
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown) => {
+    const url = String(input);
+    const id = /\/resource\/([a-z0-9-]+)\.json/.exec(url)?.[1] ?? url;
+    pulls.set(id, (pulls.get(id) ?? 0) + 1);
+    return { ok: true, json: async () => [] };
+  }) as typeof fetch;
+  try {
+    await nearby.getNearbyFeeds(0, 0, "2026-12-24", (n) => `2026-12-${24 - n}`);
+    await nearby.getNearbyFeeds(6000, -6000, "2026-12-24", (n) => `2026-12-${24 - n}`);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  check("nearby: global feeds shared across cells, local feeds stay local",
+    pulls.get("i4gi-tjb9") === 1 && // DOT speeds, 5,000 rows
+    pulls.get("6up2-gnw8") === 1 && // counter sensors
+    pulls.get("5uug-f49n") === 1 && // harbor
+    pulls.get("6eng-46dm") === 1 && // ferry ridership
+    pulls.get("aq7i-eu5q") === 1 && // FloodNet
+    pulls.get("xnfm-u3k5") === 1 && // resurfacing
+    pulls.get("2xir-kwzz") === 1 && // beach
+    pulls.get("wg9x-4ke6") === 1 && // school locations
+    pulls.get("p937-wjvj") === 2); // rat inspections are the cell's own
+
+  const buses = await import("../client/src/buses");
+  const transit = await import("../client/src/transit");
+  check("transit decode: whole network, raw tuples released",
+    buses.BUS_ROUTES.length === 345 &&
+    buses.BUS_ROUTES.reduce((n, r) =>
+      n + r.directions.reduce((m, d) => m + d.stops.length, 0), 0) === 22194 &&
+    transit.SUBWAY_LINES.length === 29 &&
+    Object.keys(transit.SUBWAY_STATIONS).length === 496);
+}
+
 clearInterval(keepAlive);
 console.log(`guards.check: ${checks} checks passed`);

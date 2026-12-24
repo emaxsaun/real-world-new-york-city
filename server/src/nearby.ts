@@ -9,7 +9,7 @@
 // an allowlist of street-life complaint types, never people in
 // distress; collisions are counts, never a spectacle.
 
-import { USER_AGENT } from "./guards";
+import { createFeedCache, USER_AGENT } from "./guards";
 import { nycOpenDataResourceUrl } from "./nycOpenData";
 
 const ORIGIN = { lat: 40.758, lon: -73.9855 };
@@ -158,8 +158,17 @@ interface CityAtWork { fiscalYear: number; people: number;
    * for fictional NPC jobs, never a person. No name column is ever
    * selected. */
   titles: { title: string; people: number; avgSalary: number | null }[] }
-let cityAtWorkCache: { at: number; value: CityAtWork } | null = null;
-let schoolLocationsCache: { at: number; rows: Row[] } | null = null;
+/** Feeds whose answer does not depend on where the player stands.
+ * The neighbourhood bundle is cached per 600 m cell, so walking
+ * into a new cell used to re-pull every one of these whole — DOT
+ * traffic speeds alone are 5,000 rows with a polyline string each,
+ * parsed again for every cell, on the free shared CPU that also
+ * serves the tiles. They are pulled once, shared by every cell,
+ * single-flighted, and derived per cell exactly as before; TTLs
+ * are at or under the old per-cell bundle's 20 minutes, so no
+ * section is ever staler than it was — speeds, the one minute
+ * feed here, are fresher. */
+const globalFeed = createFeedCache();
 
 const STREET_311 = new Set([
   "Noise - Residential", "Noise - Street/Sidewalk", "Noise - Commercial",
@@ -292,9 +301,10 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
   });
 
   const speedsPromise = soft(async () => {
-    const rows = await socrata("i4gi-tjb9", {
+    const rows = await globalFeed<Row[]>("dot-speeds", 5 * 60_000, () => socrata("i4gi-tjb9", {
       "$limit": "5000", "$select": "speed,data_as_of,link_name,borough,link_points",
-    });
+    }));
+    if (!rows) return null;
     const links = rows.flatMap((row) => {
       const speed = num(row, "speed") ?? 0;
       const first = (text(row, "link_points") ?? "").split(" ")[0]?.split(",").map(Number);
@@ -328,9 +338,10 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
   });
 
   const countsPromise = soft(async () => {
-    const sensors = await socrata("6up2-gnw8", {
+    const sensors = await globalFeed<Row[]>("dot-counters", 20 * 60_000, () => socrata("6up2-gnw8", {
       "$limit": "2000", "$select": "id,name,lat,lon,travelmodes,lastdata",
-    });
+    }));
+    if (!sensors) return null;
     const near = sensors.flatMap((s) => {
       const la = num(s, "lat"), lo = num(s, "lon");
       if (la == null || lo == null || !text(s, "id")) return [];
@@ -359,7 +370,9 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
   });
 
   const harborPromise = soft(async () => {
-    const rows = await socrata("5uug-f49n", { "$limit": "1", "$order": "sample_date DESC" });
+    const rows = await globalFeed<Row[]>("harbor", 20 * 60_000,
+      () => socrata("5uug-f49n", { "$limit": "1", "$order": "sample_date DESC" }));
+    if (!rows) return null;
     const r = rows[0];
     if (!r) return null;
     return {
@@ -372,9 +385,10 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
   });
 
   const ferryPromise = soft(async () => {
-    const rows = await socrata("6eng-46dm", {
+    const rows = await globalFeed<Row[]>("ferry-ridership", 20 * 60_000, () => socrata("6eng-46dm", {
       "$limit": "1", "$order": "date DESC", "$where": "whitehall_terminal IS NOT NULL",
-    });
+    }));
+    if (!rows) return null;
     const r = rows[0];
     if (!r) return null;
     return {
@@ -401,13 +415,15 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
   // or alive ones that can stand in a game without naming a person.
   // Payroll is aggregate only, by agency, with no name column ever
   // selected: the city at work as a headcount, not a roster.
-  const cityAtWorkPromise = soft(async () => {
-    if (cityAtWorkCache && Date.now() - cityAtWorkCache.at < 12 * 3600_000) return cityAtWorkCache.value;
+  // Aggregate payroll is the whole city's, not the cell's: one
+  // shared pull per half day, single-flighted (the manual cache
+  // let parallel cells each run the full agency+title sweep).
+  const cityAtWorkPromise = globalFeed<CityAtWork>("city-at-work", 12 * 3600_000, async () => {
     const years = await socrata("k397-673e", {
       "$select": "max(fiscal_year) as y", "$limit": "1",
     });
     const year = num(years[0] ?? {}, "y");
-    if (!year) return null;
+    if (!year) throw new Error("payroll answered without a fiscal year");
     // The newest fiscal year can arrive before its agency names do
     // (2026 did, read 2026-12-16); fall back a year rather than show zero.
     let fiscalYear = Math.round(year);
@@ -451,15 +467,15 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
       agencies: agencies.filter((a) => /SANITATION|POLICE|FIRE|PARKS|TRANSPORTATION|ENVIRONMENTAL|LIBRAR|HEALTH|BUILDINGS|DEPT OF ED PEDAGOGICAL/i.test(a.name)).slice(0, 10),
       titles,
     };
-    cityAtWorkCache = { at: Date.now(), value };
     return value;
   });
 
   const floodPromise = soft(async () => {
-    const rows = await socrata("aq7i-eu5q", {
+    const rows = await globalFeed<Row[]>("floodnet", 20 * 60_000, () => socrata("aq7i-eu5q", {
       "$limit": "6", "$order": "flood_start_time DESC",
       "$select": "sensor_name,flood_start_time,max_depth_inches,duration_mins",
-    });
+    }));
+    if (!rows) return null;
     return rows.map((r) => ({
       sensor: text(r, "sensor_name") ?? "FloodNet sensor",
       started: text(r, "flood_start_time"),
@@ -487,11 +503,12 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
   });
 
   const resurfacingPromise = soft(async () => {
-    const rows = await socrata("xnfm-u3k5", {
+    const rows = await globalFeed<Row[]>(`resurfacing:${today}`, 20 * 60_000, () => socrata("xnfm-u3k5", {
       "$limit": "40", "$order": "date DESC",
       "$where": `date >= '${daysAgo(21)}T00:00:00'`,
       "$select": "date,onstreetname,fromstreetname,tostreetname,worktype,shifttype,location_wkt,boroughname",
-    });
+    }));
+    if (!rows) return null;
     // location_wkt is State Plane feet, not lat/lon, so no honest
     // distance: the latest scheduled work, named and dated.
     return rows.slice(0, 6).map((r) => ({ date: (text(r, "date") ?? "").slice(0, 10),
@@ -625,10 +642,11 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
   });
 
   const beachPromise = soft(async () => {
-    const rows = await socrata("2xir-kwzz", {
+    const rows = await globalFeed<Row[]>("beach", 20 * 60_000, () => socrata("2xir-kwzz", {
       "$limit": "5", "$order": "sample_date DESC",
       "$select": "beach_name,sample_date,enterococci_results,units_or_notes",
-    });
+    }));
+    if (!rows) return null;
     return rows.map((r) => ({ beach: text(r, "beach_name") ?? "Beach",
       date: (text(r, "sample_date") ?? "").slice(0, 10),
       enterococci: num(r, "enterococci_results"), units: text(r, "units_or_notes") }));
@@ -675,7 +693,8 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
           "apprstartd,apprenddat,the_geom",
           ...dayFields.flatMap((d) => [`appr${d}ope`, `appr${d}clo`])].join(","),
       }),
-      socrata("uiay-nctu", { "$limit": "1", "$select": "max(apprenddat) as latest_end" }),
+      globalFeed<Row[]>("open-streets-latest", 60 * 60_000,
+        () => socrata("uiay-nctu", { "$limit": "1", "$select": "max(apprenddat) as latest_end" })),
     ]);
     const seenStreets = new Set<string>();
     const current = rows.filter((r) => {
@@ -703,7 +722,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
     }).sort((a, b) => a.distM - b.distM).slice(0, 8);
     return {
       current,
-      latestEnd: (text(maxRows[0] ?? {}, "latest_end") ?? "").slice(0, 10) || null,
+      latestEnd: (text(maxRows?.[0] ?? {}, "latest_end") ?? "").slice(0, 10) || null,
     };
   });
 
@@ -944,14 +963,16 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
     Promise.resolve(null);
 
   const schoolsPromise = soft(async () => {
-    if (!schoolLocationsCache || Date.now() - schoolLocationsCache.at > 12 * 3600_000) {
-      const rows = await socrata("wg9x-4ke6", {
+    // Every school location in the city, pulled once per half day
+    // and shared by all cells (parallel cells used to duplicate
+    // the 5,000-row pull before either finished).
+    const locations = await globalFeed<Row[]>("school-locations", 12 * 3600_000,
+      () => socrata("wg9x-4ke6", {
         "$limit": "5000",
         "$select": "location_code,location_name,location_type_description,location_category_description,grades_final_text,primary_building_code,primary_address_line_1,latitude,longitude",
-      });
-      schoolLocationsCache = { at: Date.now(), rows };
-    }
-    const near = schoolLocationsCache.rows.flatMap((r) => {
+      }));
+    if (!locations) return [];
+    const near = locations.flatMap((r) => {
       const la = num(r, "latitude"), lo = num(r, "longitude");
       const code = text(r, "location_code"), name = text(r, "location_name");
       if (la == null || lo == null || !code || !name) return [];
@@ -963,8 +984,10 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
     const buildings = [...new Set(near.map((n) => text(n.r, "primary_building_code")).filter(Boolean) as string[])].slice(0, 14);
     const inList = buildings.map((b) => `'${b.replace(/'/g, "")}'`).join(",");
     const [enrollMax, roomsMax] = await Promise.all([
-      soft(() => socrata("gkd7-3vk7", { "$select": "max(data_as_of) as m", "$limit": "1" })),
-      soft(() => socrata("wavz-fkw8", { "$select": "max(data_as_of) as m", "$limit": "1" })),
+      globalFeed<Row[]>("school-enroll-asof", 60 * 60_000,
+        () => socrata("gkd7-3vk7", { "$select": "max(data_as_of) as m", "$limit": "1" })),
+      globalFeed<Row[]>("school-rooms-asof", 60 * 60_000,
+        () => socrata("wavz-fkw8", { "$select": "max(data_as_of) as m", "$limit": "1" })),
     ]);
     const enrollAsOf = text(enrollMax?.[0] ?? {}, "m");
     const roomsAsOf = text(roomsMax?.[0] ?? {}, "m");

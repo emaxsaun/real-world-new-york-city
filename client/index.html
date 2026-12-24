@@ -4,6 +4,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
     <meta name="color-scheme" content="dark" />
+    <!-- The Archivo webfont (theme.css) is the one third-party
+         fetch on the critical path; warm its connections while
+         the bundle downloads. -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <!-- Dark from the first paint: Safari tints its toolbars from the
          page background, and a white one was the white block under
          the title and gameplay (2026-12-22). -->
