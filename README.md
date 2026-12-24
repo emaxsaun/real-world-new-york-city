@@ -4,7 +4,7 @@ A browser-based 3D game world of New York City built from live real-world
 map data. Walk real streets past real buildings and businesses, ride the
 actual subway and buses, drive the BQE, enter any address and spawn there.
 
-**Play it:** https://real-world-new-york-city.onrender.com/
+**Play it:** https://real-world-new-york-city.onrender.com/ / https://real-world-new-york-city.fly.dev/ (experimental)
 
 > First load can take a bit — free hosting wakes up slowly, and the city
 > pulls live map data as you explore.
