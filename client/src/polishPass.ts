@@ -17,22 +17,30 @@
 // because a render target skips them, so the city keeps the exact
 // exposure every light mode was tuned for.
 //
-// The second sitting, after the player put our Central Park and Pinky
-// beside the reference screenshots, learned what that look actually
-// is: not more blur. It is sharp, bright and grounded — ambient
-// occlusion where buildings meet sidewalks and under every crown and
-// counter, colour ACES has not been allowed to drain, detail sharpened
-// back after the lens, and depth of field kept on a much shorter leash
-// (the first lens blurred the sky itself into grey lumps). So: a
-// half-size depth-only occlusion pass, a gentler focus curve that
-// never touches the sky, contrast-clamped sharpening in the sharp
-// zone, and a modest saturation grade before the tone map.
+// What the lens no longer does, and why (2026-12-26): a second
+// sitting had added depth-buffer ambient occlusion, contrast-clamped
+// sharpening and a saturation/contrast grade. Those three were the
+// striping. The occlusion pass reconstructed normals and hemisphere
+// taps from depth alone; on a flat ceiling or wall seen at a grazing
+// angle its bias lost to the depth gradient, taps counted occluded
+// in iso-depth bands, and the surface striped in contour lines —
+// horizontal on Fred's ceiling, vertical on the wall beside it.
+// Sharpening crispened each band's edge, and the grade pushed the
+// additive feet ring from a faint light to saturated blue. All of it
+// vanished the moment the governor killed the lens, which is how the
+// bug hid behind streaming: the timer only ran once streaming
+// finished, so the flip read as a load settle. Keeping the lens for
+// the session (game.ts) without fixing its shader kept the bug for
+// the session too — his retest screenshot proved it. So the stages
+// are gone, not gentler: in focus, the lens frame is the plain frame
+// at settled sharpness, and only the parts he asked to keep remain —
+// distant buildings soft like bloom, bright things spilling a
+// little light — from the first frame, with nothing left to flip.
 //
 // Phones, tablets, budget Android and software renderers never build
 // any of this — the mobile gate is a hard-won thing and a lens is not
-// worth an iPad reload. A desktop whose frames run slow loses the
-// lens first, before density or pixels, and does not get it back
-// mid-session.
+// worth an iPad reload. The iPhone pane, which never allocates it,
+// never reproduced the striping; that was the tell.
 
 import * as THREE from "three";
 
@@ -50,8 +58,6 @@ export interface PolishFocus {
   sharp: number;
   /** 0 keeps the bloom and vignette but no depth blur (a flight). */
   strength: number;
-  /** Ambient occlusion weight, 0..1. A flight has no corners. */
-  ao?: number;
 }
 
 export interface PolishPass {
@@ -78,16 +84,6 @@ export function depthBlurAmount(distance: number, focus: number, sharp: number, 
     ? Math.min(1, (nearEdge - distance) / Math.max(0.3, nearEdge - focus * 0.16)) * 0.6
     : 0;
   return Math.max(far, near) * Math.min(1, strength);
-}
-
-/** How much sharpening a distance earns. The sky earns none: it is a
- * soft painting stretched over the whole horizon, and sharpening it
- * was half of the pixelated clouds — the lens was crispening texel
- * steps and gradient banding into visible blocks. Buildings and
- * leaves keep their bite; the sky stays air. */
-export function sharpenAmount(distance: number, blurAmount: number): number {
-  if (!Number.isFinite(distance) || distance > 800) return 0;
-  return Math.max(0, Math.min(1, 1 - blurAmount));
 }
 
 const VERT = /* glsl */ `
@@ -140,76 +136,10 @@ const BLUR_FRAG = /* glsl */ `
   }
 `;
 
-// Ambient occlusion from the depth buffer alone, at half size: sixteen
-// taps in a hemisphere over the reconstructed normal, a two-thirds of
-// a metre radius — building feet, cornices, the shade a crown holds
-// over its own trunk, counters against walls, a car sitting in its
-// shadow instead of on a decal. Conservative on purpose: capped
-// darkening, a range check so a lamp post cannot halo the tower behind
-// it, and a fade that hands the far city back to the fog.
-const AO_FRAG = /* glsl */ `
-  varying vec2 vUv;
-  uniform vec2 texel;
-  uniform float aspect;
-  uniform float tanHalfFov;
-  uniform float aoWeight;
-  ${DEPTH}
-  vec3 viewPos(vec2 uv) {
-    float d = viewDistance(uv);
-    vec2 ndc = uv * 2.0 - 1.0;
-    return vec3(ndc.x * aspect * tanHalfFov * d, ndc.y * tanHalfFov * d, -d);
-  }
-  void main() {
-    vec3 P = viewPos(vUv);
-    float d = -P.z;
-    // Reach down the block: the reference look grounds the far
-    // building feet and crowns too, not just the subject's corner.
-    float fade = (1.0 - smoothstep(56.0, 112.0, d)) * aoWeight;
-    if (fade <= 0.003 || d > 300.0) { gl_FragColor = vec4(1.0); return; }
-    // The nearer neighbour on each axis, so a silhouette edge does not
-    // invent a normal facing down the street.
-    vec3 Pr = viewPos(vUv + vec2(texel.x * 2.0, 0.0));
-    vec3 Pl = viewPos(vUv - vec2(texel.x * 2.0, 0.0));
-    vec3 Pu = viewPos(vUv + vec2(0.0, texel.y * 2.0));
-    vec3 Pd = viewPos(vUv - vec2(0.0, texel.y * 2.0));
-    vec3 dX = abs(Pr.z - P.z) < abs(P.z - Pl.z) ? Pr - P : P - Pl;
-    vec3 dY = abs(Pu.z - P.z) < abs(P.z - Pd.z) ? Pu - P : P - Pd;
-    vec3 N = normalize(cross(dX, dY));
-    if (N.z < 0.0) N = -N;
-    vec3 T = normalize(abs(N.y) < 0.9 ? cross(vec3(0.0, 1.0, 0.0), N) : cross(vec3(1.0, 0.0, 0.0), N));
-    vec3 B = cross(N, T);
-    // Interleaved gradient noise: the tap pattern turns per pixel, so
-    // sixteen taps read as grain the half-size bilinear then settles,
-    // never as banding.
-    float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-    float radius = 0.68;
-    float bias = 0.025 + d * 0.0035;
-    float occluded = 0.0;
-    for (int i = 0; i < 16; i++) {
-      float f = (float(i) + 0.5) / 16.0;
-      float a = noise * 6.2831853 + float(i) * 2.3999632;
-      float cosT = 1.0 - f * 0.86;
-      float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
-      vec3 dir = T * (cos(a) * sinT) + B * (sin(a) * sinT) + N * cosT;
-      vec3 S = P + N * 0.02 + dir * radius * (0.22 + 0.78 * f * f + noise * 0.12);
-      if (S.z >= -0.1) continue;
-      vec2 ndc = vec2(S.x / (aspect * tanHalfFov * -S.z), S.y / (tanHalfFov * -S.z));
-      vec2 suv = ndc * 0.5 + 0.5;
-      if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) continue;
-      float sceneD = viewDistance(suv);
-      float range = 1.0 - smoothstep(0.0, 1.0, abs(d - sceneD) / (radius * 2.4));
-      occluded += (sceneD < -S.z - bias ? 1.0 : 0.0) * range;
-    }
-    float ao = 1.0 - (occluded / 16.0) * 0.72 * fade;
-    gl_FragColor = vec4(vec3(clamp(ao, 0.62, 1.0)), 1.0);
-  }
-`;
 const COMPOSITE_FRAG = /* glsl */ `
   varying vec2 vUv;
   uniform sampler2D tColor;
   uniform sampler2D tBlur;
-  uniform sampler2D tAo;
-  uniform vec2 texel;
   uniform float focus;
   uniform float sharp;
   uniform float strength;
@@ -244,6 +174,10 @@ const COMPOSITE_FRAG = /* glsl */ `
     return mix(c * 12.92, 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055,
       step(vec3(0.0031308), c));
   }
+  // Interleaved gradient noise, the dither's dice.
+  float ign(vec2 p) {
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+  }
 
   void main() {
     vec3 sharpColor = texture2D(tColor, vUv).rgb;
@@ -256,53 +190,29 @@ const COMPOSITE_FRAG = /* glsl */ `
       ? min(1.0, (nearEdge - d) / max(0.3, nearEdge - focus * 0.16)) * 0.6
       : 0.0;
     float amount = d > 800.0 ? 0.0 : max(far, near) * min(1.0, strength);
-    // Sharpening only where the lens is in focus, clamped to the
-    // neighbourhood so a sign edge gains bite without a halo. The
-    // reference look is crisp first and soft second; a half-float
-    // target and ACES between them eat exactly this much detail.
-    vec3 n0 = texture2D(tColor, vUv + vec2(texel.x, 0.0)).rgb;
-    vec3 n1 = texture2D(tColor, vUv - vec2(texel.x, 0.0)).rgb;
-    vec3 n2 = texture2D(tColor, vUv + vec2(0.0, texel.y)).rgb;
-    vec3 n3 = texture2D(tColor, vUv - vec2(0.0, texel.y)).rgb;
-    vec3 lo = min(min(n0, n1), min(n2, n3));
-    vec3 hi = max(max(n0, n1), max(n2, n3));
-    vec3 crisp = clamp(
-      sharpColor + (sharpColor - (n0 + n1 + n2 + n3) * 0.25) * 0.52,
-      min(lo, sharpColor) - 0.02, max(hi, sharpColor) + 0.02);
-    // Never sharpen the sky (see sharpenAmount): a soft painting over
-    // the horizon, crispened, is pixelated clouds.
-    float sharpen = d > 800.0 ? 0.0 : 1.0 - amount;
-    vec3 color = mix(mix(sharpColor, crisp, sharpen), soft, amount);
-    // The occlusion, settled with its neighbours so half-size grain
-    // never crawls across a facade.
-    float ao = texture2D(tAo, vUv).r * 0.5
-      + (texture2D(tAo, vUv + vec2(texel.x * 2.0, 0.0)).r
-       + texture2D(tAo, vUv - vec2(texel.x * 2.0, 0.0)).r
-       + texture2D(tAo, vUv + vec2(0.0, texel.y * 2.0)).r
-       + texture2D(tAo, vUv - vec2(0.0, texel.y * 2.0)).r) * 0.125;
-    color *= ao;
+    // In focus this is the plain frame, texel for texel: no
+    // sharpening to crispen a gradient step, no occlusion multiply
+    // to contour-band a flat wall, no saturation or contrast grade
+    // to push a faint additive ring blue. Only distance earns the
+    // soft copy, and the sky earns none of it.
+    vec3 color = mix(sharpColor, soft, amount);
     // Bloom off the blur that already exists: only what is genuinely
     // bright in linear light — a marquee, a lamp, lit shop glass, sun
-    // on glass — spills, and only a little. Daylight sky stays sky.
+    // on glass — spills, and only a little. Daylight sky stays sky,
+    // and a faint ring at the feet is far under the threshold.
     float lum = dot(soft, vec3(0.2126, 0.7152, 0.0722));
-    color += soft * smoothstep(0.62, 1.4, lum) * 0.27;
+    color += soft * smoothstep(0.62, 1.4, lum) * 0.23;
     // The corners of a lens, barely: enough to seat the subject,
     // never enough to darken a street sign the player is reading.
     vec2 centred = (vUv - 0.5) * vec2(aspect, 1.0);
     color *= 1.0 - 0.1 * smoothstep(0.55, 1.08, length(centred));
-    // The grade, before the tone map: ACES drains saturation as it
-    // rolls off highlights, which is half of why a sunny street
-    // photographed grey. Put back what the curve takes, and a breath
-    // of warmth in the light — never enough to move a lit window or a
-    // taxi off its colour.
-    float grey = dot(color, vec3(0.2126, 0.7152, 0.0722));
-    color = mix(vec3(grey), color, 1.18) * vec3(1.025, 1.0, 0.98);
-    // A breath of contrast around middle grey, before ACES: pale
-    // sidewalks stay pale, shade keeps its depth, nothing clips.
-    color = color * (1.0 + 0.07 * (color - 0.32));
-    // One least-significant bit of dither: sky gradients and cloud
-    // bellies band in 8-bit output, and banding read as pixels too.
-    float dither = (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+    // Triangular dither, one least-significant bit peak to peak in
+    // 8-bit output, after the sRGB encode where the quantisation
+    // actually happens: ceiling, wall and sky gradients dissolve
+    // into grain the eye averages away instead of contour bands.
+    // Two noise samples summed give the triangular distribution —
+    // a single uniform sample leaves the band edges half-visible.
+    float dither = (ign(gl_FragCoord.xy) + ign(gl_FragCoord.xy + 17.0) - 1.0) / 255.0;
     gl_FragColor = vec4(toSrgb(aces(max(color, vec3(0.0)))) + dither, 1.0);
   }
 `;
@@ -327,10 +237,6 @@ export function createPolishPass(renderer: THREE.WebGLRenderer): PolishPass | nu
       Math.max(2, Math.round(width / 2)), Math.max(2, Math.round(height / 2)),
       { type: THREE.HalfFloatType, depthBuffer: false, stencilBuffer: false },
     );
-    const aoTarget = new THREE.WebGLRenderTarget(
-      Math.max(2, Math.round(width / 2)), Math.max(2, Math.round(height / 2)),
-      { type: THREE.HalfFloatType, depthBuffer: false, stencilBuffer: false },
-    );
     const quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     const quadScene = new THREE.Scene();
     const blurMaterial = new THREE.ShaderMaterial({
@@ -346,21 +252,6 @@ export function createPolishPass(renderer: THREE.WebGLRenderer): PolishPass | nu
         cameraFar: { value: 1500 },
       },
     });
-    const aoMaterial = new THREE.ShaderMaterial({
-      vertexShader: VERT,
-      fragmentShader: AO_FRAG,
-      depthTest: false,
-      depthWrite: false,
-      uniforms: {
-        tDepth: { value: depthTexture },
-        texel: { value: new THREE.Vector2(1 / width, 1 / height) },
-        cameraNear: { value: 0.55 },
-        cameraFar: { value: 1500 },
-        aspect: { value: width / height },
-        tanHalfFov: { value: 0.55 },
-        aoWeight: { value: 1 },
-      },
-    });
     const compositeMaterial = new THREE.ShaderMaterial({
       vertexShader: VERT,
       fragmentShader: COMPOSITE_FRAG,
@@ -369,8 +260,6 @@ export function createPolishPass(renderer: THREE.WebGLRenderer): PolishPass | nu
       uniforms: {
         tColor: { value: sceneTarget.texture },
         tBlur: { value: blurTarget.texture },
-        tAo: { value: aoTarget.texture },
-        texel: { value: new THREE.Vector2(1 / width, 1 / height) },
         tDepth: { value: depthTexture },
         cameraNear: { value: 0.55 },
         cameraFar: { value: 1500 },
@@ -397,13 +286,12 @@ export function createPolishPass(renderer: THREE.WebGLRenderer): PolishPass | nu
           height = Math.max(2, now.y);
           sceneTarget.setSize(width, height);
           blurTarget.setSize(Math.max(2, Math.round(width / 2)), Math.max(2, Math.round(height / 2)));
-          aoTarget.setSize(Math.max(2, Math.round(width / 2)), Math.max(2, Math.round(height / 2)));
-          for (const material of [blurMaterial, aoMaterial, compositeMaterial]) {
-            (material.uniforms.texel?.value as THREE.Vector2 | undefined)?.set(1 / width, 1 / height);
-            if (material.uniforms.aspect) material.uniforms.aspect.value = width / height;
+          (blurMaterial.uniforms.texel?.value as THREE.Vector2 | undefined)?.set(1 / width, 1 / height);
+          if (compositeMaterial.uniforms.aspect) {
+            compositeMaterial.uniforms.aspect.value = width / height;
           }
         }
-        for (const material of [blurMaterial, aoMaterial, compositeMaterial]) {
+        for (const material of [blurMaterial, compositeMaterial]) {
           if (material.uniforms.cameraNear) material.uniforms.cameraNear.value = camera.near;
           if (material.uniforms.cameraFar) material.uniforms.cameraFar.value = camera.far;
         }
@@ -412,18 +300,11 @@ export function createPolishPass(renderer: THREE.WebGLRenderer): PolishPass | nu
         if (u.sharp) u.sharp.value = Math.max(1, focus.sharp);
         if (u.strength) u.strength.value = focus.strength;
         if (u.exposure) u.exposure.value = renderer.toneMappingExposure;
-        if (aoMaterial.uniforms.tanHalfFov) {
-          aoMaterial.uniforms.tanHalfFov.value = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
-        }
-        if (aoMaterial.uniforms.aoWeight) aoMaterial.uniforms.aoWeight.value = focus.ao ?? 1;
 
         renderer.setRenderTarget(sceneTarget);
         renderer.render(scene, camera);
         quad.material = blurMaterial;
         renderer.setRenderTarget(blurTarget);
-        renderer.render(quadScene, quadCamera);
-        quad.material = aoMaterial;
-        renderer.setRenderTarget(aoTarget);
         renderer.render(quadScene, quadCamera);
         quad.material = compositeMaterial;
         renderer.setRenderTarget(null);
@@ -434,15 +315,12 @@ export function createPolishPass(renderer: THREE.WebGLRenderer): PolishPass | nu
         renderer.setRenderTarget(null);
         sceneTarget.dispose();
         blurTarget.dispose();
-        aoTarget.dispose();
       },
       dispose: () => {
         pass.enabled = false;
         sceneTarget.dispose();
         blurTarget.dispose();
-        aoTarget.dispose();
         blurMaterial.dispose();
-        aoMaterial.dispose();
         compositeMaterial.dispose();
         quad.geometry.dispose();
       },

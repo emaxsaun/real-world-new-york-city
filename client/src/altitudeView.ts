@@ -99,11 +99,15 @@ export interface AltitudeShadowBudget {
  * budget exactly. */
 export function altitudeShadowBudget(altitude: number, compact: boolean): AltitudeShadowBudget {
   const alt = Math.max(0, altitude);
-  const half = Math.round((90 + clamp(alt - 35, 0, 320) * (compact ? 0.34 : 0.48)) / 10) * 10;
+  // Street box 136 m across, not 180: at the phone's 640 map the
+  // old texel was ~28 cm and its acne striped walls and streets
+  // at dusk (2026-12-25 retest). A tighter box and a deeper
+  // normal bias trade shadow reach nobody reads for clean faces.
+  const half = Math.round((68 + clamp(alt - 35, 0, 320) * (compact ? 0.34 : 0.48)) / 10) * 10;
   return {
     half,
-    far: 520 + (half - 90) * 1.7,
-    normalBias: Math.min(1.35, 0.55 * half / 90),
+    far: 520 + (half - 68) * 1.7,
+    normalBias: Math.min(1.6, 0.85 * half / 68),
     moveAt: compact ? 36 : 8 + clamp(alt - 35, 0, 300) * 0.18,
     snap: alt > 120 ? 16 : 8,
   };

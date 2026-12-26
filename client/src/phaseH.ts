@@ -147,7 +147,7 @@ export const WEBGPU_MIGRATION_BLOCKERS: readonly MigrationBlocker[] = [
     area: "Desktop lens (polish pass)",
     where: "polishPass.ts ShaderMaterials + render targets",
     severity: "rework",
-    note: "Blur/AO/composite are GLSL ShaderMaterials over WebGLRenderTargets. The node post-processing stack covers this shape, but the governor's drop-the-lens-first contract and its timings must be re-measured, not assumed.",
+    note: "Blur/composite are GLSL ShaderMaterials over WebGLRenderTargets. The node post-processing stack covers this shape, but the lens-stays-for-the-session contract and its timings must be re-measured, not assumed.",
   },
   {
     area: "Tile fade-in (Phase G)",

@@ -211,6 +211,99 @@ const SCREEN_KINDS = new Set([
   "clothes", "mall", "arts_centre", "nightclub",
 ]);
 
+// --- is there a wall behind it? --------------------------------------------
+// The 2026-12-24 free-fly screenshots over 7th Avenue at West 47th:
+// the TEMPO HOTEL and PALACE THEATER screens hung in open air,
+// connected to nothing. Their hosts were outlines the building pass
+// had suppressed or capped — a tower set back behind a low podium
+// keeps the podium's wall plane in the data, and the screen solver
+// mounted on that plane at tower height, where no drawn wall is.
+// Every wall-mounted thing now has to prove the wall: sample points
+// across its width and height, a hand's breadth inside the mount
+// plane, and every sample must stand inside a drawn building volume
+// whose own vertical span covers that height. A party wall drawn by
+// the neighbour counts — the wall is there whoever drew it. A hidden
+// outline, a capped podium, an elevated part floating over the
+// sample, a chamfer the mount overhangs: none of them count, and
+// the sign is not mounted rather than floated.
+
+export interface MountWallVolume {
+  pts: [number, number][];
+  holes?: [number, number][][];
+  /** Bottom of the drawn volume (elevated parts start in the air). */
+  minHeight?: number;
+  /** Top of the drawn volume. */
+  height: number;
+  /** Suppressed outline: in the data, not in the city. */
+  hidden?: boolean;
+}
+
+export interface WallMount {
+  /** Centre of the mount on its wall plane. */
+  x: number;
+  z: number;
+  /** Unit vector along the wall. */
+  dx: number;
+  dz: number;
+  /** Unit outward normal of the wall. */
+  nx: number;
+  nz: number;
+  width: number;
+  /** Centre height of the mount. */
+  y: number;
+  height: number;
+}
+
+const pointInRing = (x: number, z: number, ring: [number, number][]): boolean => {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const a = ring[i];
+    const b = ring[j];
+    if (!a || !b) continue;
+    if ((a[1] > z) !== (b[1] > z) &&
+        x < ((b[0] - a[0]) * (z - a[1])) / (b[1] - a[1]) + a[0]) {
+      inside = !inside;
+    }
+  }
+  return inside;
+};
+
+/** True when drawn building volume stands behind the whole mount.
+ * Samples run across the width (ends included, so an overhang past
+ * a corner fails) and up the height (so a screen taller than its
+ * podium fails), each a little inside the wall plane so a mount on
+ * the face of a thin part still finds its wall. */
+export function mountWallSupported(
+  volumes: MountWallVolume[],
+  mount: WallMount,
+): boolean {
+  const { x, z, dx, dz, nx, nz, width, y, height } = mount;
+  if (![x, z, dx, dz, nx, nz, width, y, height].every(Number.isFinite)) return false;
+  if (width <= 0 || height <= 0) return false;
+  const drawn = volumes.filter((v) => !v.hidden && v.pts.length >= 3);
+  if (!drawn.length) return false;
+  const across = Math.max(2, Math.min(9, Math.ceil(width / 1.6) + 1));
+  const up = Math.max(2, Math.min(5, Math.ceil(height / 1.8) + 1));
+  const inset = 0.32; // inside the wall plane, past the proud part face
+  for (let i = 0; i < across; i++) {
+    const along = across === 1 ? 0 : (i / (across - 1) - 0.5) * (width - 0.24);
+    const sx = x + dx * along - nx * inset;
+    const sz = z + dz * along - nz * inset;
+    // Volumes covering this column, whatever their height.
+    const column = drawn.filter((v) =>
+      pointInRing(sx, sz, v.pts) &&
+      !(v.holes ?? []).some((hole) => pointInRing(sx, sz, hole)));
+    if (!column.length) return false;
+    for (let j = 0; j < up; j++) {
+      const sy = up === 1 ? y : y + (j / (up - 1) - 0.5) * (height - 0.24);
+      const held = column.some((v) =>
+        sy >= (v.minHeight ?? 0) - 0.05 && sy <= v.height + 0.05);
+      if (!held) return false;
+    }
+  }
+  return true;
+}
+
 export interface TimesSquareScreenPlan { width: number; height: number; y: number }
 
 export function planTimesSquareScreen(input: {

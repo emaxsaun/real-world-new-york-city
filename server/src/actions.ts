@@ -195,6 +195,14 @@ const progressSchema = z.object({
     seconds: z.number().min(0).max(7200),
     path: z.array(z.number()).max(1600),
   })).optional(),
+  // Who he is (2026-12-24): the editable name over his head, the
+  // subtle marker toggle, what is in his fridge, and which mapped
+  // building near spawn is his home. All optional so progress saved
+  // before Fred had a name loads as Fred, marker on, fridge empty.
+  name: z.string().max(24).optional(),
+  marker: z.boolean().optional(),
+  fridge: z.record(z.string().max(60), z.number().int().min(0).max(24)).optional(),
+  homeBuildingId: z.number().int().optional(),
 });
 /** Monotonic reset fence, in its own row so deleting progress never
  * erases it (cross-tab race). */
@@ -241,6 +249,8 @@ const defaultProgress = () => ({
   achievements: [] as string[], unlocks: [] as string[],
   inventory: {} as Record<string, number>, heldItem: null as string | null,
   stats: {} as Record<string, number>,
+  name: "Fred", marker: true,
+  fridge: {} as Record<string, number>,
 });
 const sanitationSchema = z.object({ district: z.string().nullable(), section: z.string().nullable(), schedule: z.string().nullable(), refuse: z.string().nullable(), recycling: z.string().nullable(), organics: z.string().nullable(), bulk: z.string().nullable() }).nullable();
 const liveCitySchema = z.object({

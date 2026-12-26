@@ -75,6 +75,35 @@ export function coerceProgress(raw: unknown): unknown {
   p.inventory = cleanCounts(p.inventory, 999, true);
   p.stats = cleanCounts(p.stats, 100_000_000, false);
   if (typeof p.heldItem !== "string" || p.heldItem.length > 60) p.heldItem = null;
+  // Fred's identity and home (2026-12-24): a corrupt name repairs to
+  // Fred, never to nobody; the fridge keeps a fridge's worth.
+  if (p.name !== undefined) {
+    const cleaned = typeof p.name === "string"
+      ? p.name.replace(/[<>\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ")
+        .trim().slice(0, 24).trim()
+      : "";
+    p.name = cleaned || "Fred";
+  }
+  if (p.marker !== undefined && typeof p.marker !== "boolean") delete p.marker;
+  if (p.fridge !== undefined) {
+    const kept: Record<string, number> = {};
+    let total = 0;
+    if (isRecord(p.fridge)) {
+      for (const [item, n] of Object.entries(p.fridge)) {
+        if (item.length > 60 || !isFiniteNumber(n)) continue;
+        const count = Math.min(Math.max(0, Math.floor(n)), 24 - total);
+        if (count <= 0) continue;
+        kept[item] = count;
+        total += count;
+        if (total >= 24) break;
+      }
+    }
+    p.fridge = kept;
+  }
+  if (p.homeBuildingId !== undefined &&
+      !(isFiniteNumber(p.homeBuildingId) && Number.isInteger(p.homeBuildingId))) {
+    delete p.homeBuildingId;
+  }
   if (p.memory !== undefined) {
     if (!isRecord(p.memory)) delete p.memory;
     else {

@@ -4,7 +4,8 @@ A browser-based 3D game world of New York City built from live real-world
 map data. Walk real streets past real buildings and businesses, ride the
 actual subway and buses, drive the BQE, enter any address and spawn there.
 
-**Play it:** https://real-world-new-york-city.onrender.com/
+**Play it:** https://real-world-new-york-city.onrender.com/ /
+https://real-world-new-york-city.fly.dev/
 
 > First load can take a bit — free hosting wakes up slowly, and the city
 > pulls live map data as you explore.
@@ -391,3 +392,39 @@ This is a non-commercial fan-made city.
 
 ## Performance pass
 RAM tile cache, packed Overture, shared global feeds, on-device tile store, deferred live bundle. Render and Fly.io test links.
+
+## Fred moves in, weather, hours, lens fix
+
+- You are Fred: a name tag and a soft ring at his feet (toggleable, on by
+  default, so you always know who you are), name changeable for future
+  online play. Go Home lives in pause/guide — not while wanted.
+- Fred's apartment, 3A near first spawn: enter the building, you're home;
+  leave through the door, you're back on the street. Fridge in the kitchen,
+  bed you actually lie on, free rest at home. Hotel rest is a private room
+  with a sliding door and always costs money. Fountain drinking, fridge,
+  sleep — physically performed, never bubble-only, and sleep does not
+  change the date.
+- Weather joins Season in the City Guide: Live, Clear, Cloudy, Rain,
+  Storm, Snow, Fog (Live by default, remembered per browser), and
+  Season's first option is Live too. Rain brings the umbrellas out — and
+  you can take one, folded, held by the handle like a sword.
+- Opening hours actually gate, in every time mode: schools, museums,
+  libraries, theatres and offices are closed at night, forcing a door is
+  a break-in with consequences, and forced venues are dark and empty
+  inside — though the basketball at Madison Square Garden still shoots.
+  Grand Central, Penn, hospitals and hotels stay open.
+- Playgrounds work: swings you sit on and slide chutes you ride, no
+  health lost. Sanitation workers can be knocked off the truck and fought
+  (no replacement pops in), knocked-off riders fight back, thrown bags,
+  cones and boxes stop at buses and signs, and rats, pigeons and
+  squirrels scatter instead of clipping through vehicles. The pizza rat
+  drags its slice from its teeth and can actually be found at night.
+- Consequences tightened: Reset everything, Go Home and teleport are
+  disabled while wanted — lose the heat first, or travel physically and
+  keep the police. Bicycle, scooter and motorcycle steering calmed to
+  car-like control.
+- WebGL lens fix: the desktop polish lens no longer stripes ceilings,
+  walls and facades or turns Fred's ring blue while the city streams,
+  and it no longer flips off when streaming finishes. Settled sharpness
+  up close, soft bloom on distant buildings, from the first second —
+  web quality not reduced, phones untouched.

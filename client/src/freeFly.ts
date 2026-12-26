@@ -75,7 +75,7 @@ export function freeFlyCaps(compact: boolean): FreeFlyCaps {
 }
 
 /** Grounded in fly mode is a walk, not a taxi: feet on a roof or the
- * street move at foot pace until Space / UP lifts them again. */
+ * street move at foot pace until Space lifts them again. */
 export const FREE_FLY_GROUND_SPEED = 4.2;
 export const FREE_FLY_GROUND_FAST = 7;
 

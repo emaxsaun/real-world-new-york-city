@@ -183,10 +183,14 @@ function sampleField(kind: SurfaceKind, u: number, v: number): FieldSample {
         tileableNoise(u, v, 24, 311) * 0.5;
       const streak = tileableNoise(u, 0.25, 32, 313) *
         tileableNoise(u, v, 4, 317);
+      // Joints are a whisper, not a grid: at full depth the
+      // formwork lines printed across every concrete face in
+      // the city — the odd lines inside and out (2026-12-25
+      // retest). Grain carries the surface now.
       return {
-        height: 0.38 + joint * (0.42 + grain * 0.12) - tie * 0.07,
+        height: 0.44 + joint * (0.16 + grain * 0.12) - tie * 0.03,
         roughDelta: (grain - 0.5) * 0.04 + streak * 0.02,
-        aoExtra: (1 - joint) * 0.38 + tie * 0.1 + streak * 0.05,
+        aoExtra: (1 - joint) * 0.13 + tie * 0.04 + streak * 0.05,
       };
     }
     case "asphalt": {
@@ -494,13 +498,19 @@ export function advanceGroundWeather(
   const step = (from: number, to: number, rate: number) => {
     const a = clamp01(from), b = clamp01(to);
     const k = 1 - Math.exp(-rate * dt);
-    return clamp01(a + (b - a) * k);
+    const next = clamp01(a + (b - a) * k);
+    // Land exactly: an exponential tail held the ground visibly
+    // white for minutes after winter was switched away
+    // (2026-12-25 retest) because it never quite reached bare.
+    return Math.abs(next - b) < 0.02 ? b : next;
   };
   return {
-    // Streets soak in about half a minute, dry slower; snow settles
-    // slower still and melts slowest of all.
-    wet: step(state.wet, target.wet, target.wet > state.wet ? 0.09 : 0.035),
-    snow: step(state.snow, target.snow, target.snow > state.snow ? 0.05 : 0.02),
+    // Streets soak in about half a minute and dry in about one;
+    // snow settles over a minute and melts in well under one —
+    // a season the player switched away from is gone, not a
+    // bright white floor that outstays it.
+    wet: step(state.wet, target.wet, target.wet > state.wet ? 0.09 : 0.06),
+    snow: step(state.snow, target.snow, target.snow > state.snow ? 0.05 : 0.09),
   };
 }
 

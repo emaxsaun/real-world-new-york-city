@@ -9,10 +9,11 @@
 // now mid-afternoon and Dusk early evening, so the fixed modes land
 // inside ordinary retail, museum, bank and ticket-booth hours, while
 // Live stays the real New York clock. Places with no mapped (or
-// unparseable) hours are open in Day/Dusk — exploration is never
-// blocked by missing data — and in Live they keep realistic hours for
-// their kind, so a bank is not open at 3 AM just because nobody mapped
-// its hours. Every displayed time is 12-hour AM/PM.
+// unparseable) hours keep realistic hours for their kind at the
+// scene hour in every mode — the Dusk preset and a manual 6:42 PM
+// must agree, or a school is open by switcher and locked by clock
+// (2026-12-26) — so a bank is not open at 3 AM just because
+// nobody mapped its hours. Every displayed time is 12-hour AM/PM.
 
 /** Scene clock per fixed mode, in hours. Day 3:30 PM: TKTS, retail,
  * museums, banks and offices are open, lunch-split kitchens are the
@@ -294,10 +295,11 @@ export function typicalDayState(raw: string, clock: OpeningClock): OpeningState 
   return openDays >= 3 ? "open" : "closed";
 }
 
-/** Realistic hours by kind for Live mode when nothing is mapped.
+/** Realistic hours by kind when nothing is mapped, judged at the
+ * scene hour in every mode (Day/Dusk on their typical weekday, so
+ * the preset and a manual clock at the same hour agree).
  * [open, close] in hours (close may pass 24 for after midnight),
- * plus the weekdays it applies to (0 = Mon). Day/Dusk never use
- * these: unknown is open there. */
+ * plus the weekdays it applies to (0 = Mon). */
 const DEFAULT_HOURS: Record<string, { span: [number, number]; days?: number[] }> = {
   hotel: { span: [0, 24] }, hostel: { span: [0, 24] },
   hospital: { span: [0, 24] }, police: { span: [0, 24] },
@@ -324,7 +326,19 @@ const DEFAULT_HOURS: Record<string, { span: [number, number]; days?: number[] }>
   clinic: { span: [8, 18], days: [0, 1, 2, 3, 4, 5] },
   veterinary: { span: [8, 20] },
   school: { span: [7.5, 16], days: [0, 1, 2, 3, 4] },
+  kindergarten: { span: [7.5, 16], days: [0, 1, 2, 3, 4] },
+  college: { span: [7, 22], days: [0, 1, 2, 3, 4, 5] },
+  university: { span: [7, 22], days: [0, 1, 2, 3, 4, 5] },
   office: { span: [9, 18], days: [0, 1, 2, 3, 4] },
+  townhall: { span: [9, 17], days: [0, 1, 2, 3, 4] },
+  mall: { span: [10, 21] }, department_store: { span: [10, 21] },
+  retail: { span: [10, 20] }, stadium: { span: [10, 23] },
+  sports_centre: { span: [6, 23] }, gymnasium: { span: [6, 23] },
+  warehouse: { span: [6, 22], days: [0, 1, 2, 3, 4, 5] },
+  train_station: { span: [0, 24] },
+  observatory: { span: [9, 24] }, attraction: { span: [9, 20] },
+  aquarium: { span: [9, 17] }, zoo: { span: [9, 17] },
+  planetarium: { span: [9, 17] },
   public_building: { span: [9, 17], days: [0, 1, 2, 3, 4] },
   courthouse: { span: [9, 17], days: [0, 1, 2, 3, 4] },
   place_of_worship: { span: [7, 20] }, community_centre: { span: [9, 21] },
@@ -351,7 +365,7 @@ export function defaultHoursForKind(kind: string): { span: [number, number]; day
   return { ...found, label };
 }
 
-/** Live-mode state for a place with no usable mapped hours. */
+/** State for a place with no usable mapped hours, at any scene clock. */
 export function defaultHoursState(kind: string, clock: OpeningClock): { state: "open" | "closed"; label: string } {
   const { span, days, label } = defaultHoursForKind(kind);
   const [a, b] = span;

@@ -82,7 +82,8 @@ import {
 } from "../client/src/surfaceDetail";
 import {
   COMPACT_BACKING_PIXEL_CEILING, EARN_MIN_GAIN, EARN_SECONDS,
-  EARNED_PIXEL_RATIO_MAX, earnedPixelRatioCeiling,
+  EARNED_PIXEL_RATIO_MAX, STRONG_COMPACT_BACKING_PIXEL_CEILING,
+  compactBackingCeiling, compactStartPixelRatio, earnedPixelRatioCeiling,
   earnedResolutionEligible, leanGradeBackground, leanGradeFor,
   leanGradeWanted, leanReducedSignals, nextEarnedPixelRatio,
 } from "../client/src/leanGrade";
@@ -557,8 +558,8 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   const street = altitudeShadowBudget(0, false);
   const tram = altitudeShadowBudget(75, false);
   const flight = altitudeShadowBudget(400, false);
-  check("street shadow budget unchanged",
-    street.half === 90 && street.far === 520 && street.normalBias === 0.55 && street.moveAt === 8);
+  check("street shadow budget tightened against acne banding",
+    street.half === 70 && Math.abs(street.far - 523.4) < 0.01 && Math.abs(street.normalBias - 0.875) < 0.001 && street.moveAt === 8);
   check("tram and flight shadow boxes widen over the ground",
     tram.half > street.half && flight.half > tram.half &&
     flight.far > 700 && flight.normalBias > street.normalBias);
@@ -2313,10 +2314,10 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     fol.seasonalCanopy("summer").coreTint === 0xffffff &&
     fol.seasonalCanopy("winter").coreTint !== 0xffffff &&
     fol.seasonalCanopy("autumn").coreTint !== fol.seasonalCanopy("winter").coreTint);
-  check("the lens never sharpens the sky into pixelated clouds",
-    pp.sharpenAmount(1100, 0) === 0 && pp.sharpenAmount(900, 0) === 0 &&
-    pp.sharpenAmount(20, 0) === 1 && pp.sharpenAmount(20, 0.66) < 0.4 &&
-    pp.sharpenAmount(Number.NaN, 0) === 0);
+  // The sharpening stage is gone, not gentler: it crispened the
+  // occlusion pass's contour bands on flat walls (2026-12-26).
+  check("the lens has no sharpening stage left to crispen a band",
+    !("sharpenAmount" in pp));
 }
 
 {
@@ -3712,7 +3713,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   check("far phone teleport sheds the old city before fetching",
     (() => {
       const pre = game.indexOf("sheds the old neighborhood BEFORE");
-      const fetch = game.indexOf("data = await options.fetchTile(t.tx, t.tz)");
+      const fetch = game.indexOf("options.fetchTile(t.tx, t.tz),");
       const main = readFileSync(new URL("../client/src/main.tsx", import.meta.url), "utf8");
       const theme = readFileSync(new URL("../client/src/theme.css", import.meta.url), "utf8");
       return pre > 0 && fetch > pre &&
@@ -3820,7 +3821,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
   check("the altar and every pew are solid rectangles with real seats",
     game.includes("solidRect(0,-6,2.3,0.68);") &&
-    game.includes("solidRect(x,z+0.02,3.05,0.48);") &&
+    game.includes("solidRect(x,z+0.02,3.05,0.48,1.24);") &&
     game.includes('addRoomSeat(g,"pew"') &&
     !game.includes("solid(x,-2.5+r*1.6,1.5)") &&
     game.includes("peopleSpots=[[-3.4,-4.6,0.4]"));
@@ -3930,7 +3931,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   check("a phone guide never covers the title doors that close it",
     app.includes("!started && compactHud") &&
     app.includes("noticeTop + 148") &&
-    app.includes("pb-[calc(0.6rem+var(--rw-bottom-lift))] sm:pb-[calc(1.2rem+var(--rw-bottom-lift))]") &&
+    app.includes("pb-[calc(0.6rem+var(--bottom-padding,0px)+var(--rw-bottom-lift))]") &&
     app.includes('mt-2 text-center text-[10.5px] leading-relaxed text-[#aab4d4] sm:mt-3.5'));
   // Optional capture, off by default, layered Esc (2026-12-21):
   // first Esc frees the cursor only, second closes or pauses; a
@@ -4757,7 +4758,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   }
   check("ground weather: easing is bounded, monotonic and NaN-safe",
     soaked.wet > 0.5 && soaked.wet <= 1 && soaked.snow > 0.3 && soaked.snow <= 1 &&
-    dried.wet < 0.5 && dried.wet >= 0 &&
+    dried.wet < 0.5 && dried.wet >= 0 && dried.snow === 0 &&
     advanceGroundWeather({ wet: Number.NaN, snow: 2 }, { wet: 1, snow: 0 }, Number.NaN).wet >= 0 &&
     advanceGroundWeather({ wet: 0.4, snow: 0.4 }, { wet: 1, snow: 1 }, 0).wet === 0.4);
   check("ground weather: street reflection rises with wetness only",
@@ -4844,10 +4845,42 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     earnedPixelRatioCeiling({ start: 0.7, area: Number.NaN, devicePixelRatio: Number.NaN, eligible: true }) >= 0.7 &&
     earnedPixelRatioCeiling({ start: 1.25, area: 2_000_000, devicePixelRatio: 2, eligible: true }) === 1.25);
   check("earned resolution: steps climb and stop at the ceiling",
-    nextEarnedPixelRatio(1, 1.35) === 1.15 &&
+    nextEarnedPixelRatio(1.15, 1.35) === 1.35 &&
     nextEarnedPixelRatio(1.3, 1.35) === 1.35 &&
     nextEarnedPixelRatio(1.35, 1.35) === 1.35 &&
-    EARN_SECONDS >= 5 && EARN_SECONDS <= 15);
+    EARN_SECONDS >= 2 && EARN_SECONDS <= 5);
+  // 2026-12-26, fifth striping report: the lines cleared exactly
+  // when Fred's ring turned blue-to-light, a load-dependent
+  // 86 s after entering — the earned step landing after earning
+  // waited for streaming AND refresh-rate frames. Compact WebGL
+  // now starts AT the settled ceiling inside the same backing
+  // budget; lean-reduced, budget and WebGPU opt-in keep their
+  // protected starts and earn in seconds.
+  check("settled start: phone starts at ceiling, protected starts unmoved",
+    compactStartPixelRatio({ area: 932 * 430, devicePixelRatio: 3,
+      backingCeiling: COMPACT_BACKING_PIXEL_CEILING,
+      leanReduced: false, budgetDevice: false, webgpuOptIn: false }) ===
+      EARNED_PIXEL_RATIO_MAX &&
+    932 * 430 * EARNED_PIXEL_RATIO_MAX * EARNED_PIXEL_RATIO_MAX <=
+      COMPACT_BACKING_PIXEL_CEILING &&
+    compactStartPixelRatio({ area: 820 * 1180, devicePixelRatio: 2,
+      backingCeiling: COMPACT_BACKING_PIXEL_CEILING,
+      leanReduced: false, budgetDevice: false, webgpuOptIn: false }) === 1.04 &&
+    compactStartPixelRatio({ area: 1297 * 837, devicePixelRatio: 2,
+      backingCeiling: STRONG_COMPACT_BACKING_PIXEL_CEILING,
+      leanReduced: false, budgetDevice: false, webgpuOptIn: false }) >= 1.19 &&
+    compactStartPixelRatio({ area: 932 * 430, devicePixelRatio: 3,
+      backingCeiling: COMPACT_BACKING_PIXEL_CEILING,
+      leanReduced: true, budgetDevice: false, webgpuOptIn: false }) === 1 &&
+    compactStartPixelRatio({ area: 800 * 360, devicePixelRatio: 2,
+      backingCeiling: COMPACT_BACKING_PIXEL_CEILING,
+      leanReduced: false, budgetDevice: true, webgpuOptIn: false }) === 1.15 &&
+    compactStartPixelRatio({ area: 932 * 430, devicePixelRatio: 3,
+      backingCeiling: COMPACT_BACKING_PIXEL_CEILING,
+      leanReduced: false, budgetDevice: false, webgpuOptIn: true }) === 1.15 &&
+    Number.isFinite(compactStartPixelRatio({ area: Number.NaN,
+      devicePixelRatio: Number.NaN, backingCeiling: Number.NaN,
+      leanReduced: false, budgetDevice: false, webgpuOptIn: false })));
   check("earned resolution: lean-reduced signals never earn",
     leanReducedSignals({ deviceMemoryGB: null, hardwareConcurrency: 6, reloadedUnderPressure: true }) &&
     leanReducedSignals({ deviceMemoryGB: 2, hardwareConcurrency: 8, reloadedUnderPressure: false }) &&
@@ -4863,18 +4896,60 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     game.includes("pointer-events:none") &&
     game.includes("gradeOverlay.remove()") &&
     game.includes("refreshGradeOverlay(); // the lean vignette/wash follows the same sun"));
-  check("phase C: governor order is lens, earned pixels, grade, then the old ladder",
-    game.indexOf("polish.disable();\n          refreshGradeOverlay();") <
-      game.indexOf("pixelRatio > pixelRatioStart + 0.001") &&
+  // 2026-12-26, sixth report: the flip was the lens dying.
+  // qualityTimer only accumulates once streaming finishes, so
+  // lens-first made bloom/DOF vanish and Fred's ring turn
+  // blue-to-light seconds after "Streaming… 1 to go" cleared,
+  // on the web/desktop path compact earning never touches
+  // (his iPhone pane never reproduced it). The lens now stays
+  // for the session once presented, and the governor may not
+  // shed pixels, shadows or load radius under it: web quality
+  // does not step down mid-session, so entry look is settled
+  // look and streaming completion changes nothing visual.
+  check("phase C: lens retained for the session, no quality step-down under it",
+    !game.includes("polish.disable()") &&
+    !game.includes("lensPixelFloor") &&
+    game.includes("!polish?.enabled && pixelRatio > 0.85") &&
+    game.includes("!polish?.enabled && sun.castShadow") &&
+    game.includes("!polish?.enabled && LOAD_RADIUS > 300") &&
     game.indexOf("pixelRatio > pixelRatioStart + 0.001") <
       game.indexOf("gradeGovernorOff = true") &&
     game.indexOf("gradeGovernorOff = true") <
       game.indexOf("(phone || lowPower) && pixelRatio > 0.9"));
-  check("phase C: earning needs settled refresh-rate frames and revokes on degrade",
-    game.includes("frameEma < 17.4") && game.includes("streamingCount() === 0") &&
+  {
+    const polishSrc = readFileSync(
+      new URL("../client/src/polishPass.ts", import.meta.url), "utf8");
+    // Keeping the lens for the session kept its shader's bug for
+    // the session (his ceiling screenshot, 2026-12-26): the depth
+    // occlusion contour-banded flat ceilings/walls at grazing
+    // angles, sharpening crispened the bands, and the saturation/
+    // contrast grade pushed the feet ring saturated blue. Those
+    // stages are removed outright; bloom, depth softness and a
+    // triangular dither are the whole lens, so the in-focus frame
+    // is the plain settled frame and nothing can flip.
+    check("lens fixed, not just kept: no occlusion/sharpen/grade stages",
+      polishSrc.includes("smoothstep(0.62, 1.4, lum) * 0.23") &&
+      polishSrc.includes("mix(sharpColor, soft, amount)") &&
+      polishSrc.includes("ign(gl_FragCoord.xy) + ign(gl_FragCoord.xy + 17.0) - 1.0) / 255.0") &&
+      !polishSrc.includes("AO_FRAG") &&
+      !polishSrc.includes("tAo") &&
+      !polishSrc.includes("aoTarget") &&
+      !polishSrc.includes("aoWeight") &&
+      !polishSrc.includes("occluded +=") &&
+      !polishSrc.includes("vec3 crisp") &&
+      !polishSrc.includes("mix(vec3(grey)") &&
+      !polishSrc.includes("0.04 * (color - 0.32)"));
+  }
+  check("phase C: earning needs refresh-rate frames, not finished streaming",
+    game.includes("frameEma < 17.4") &&
     game.includes("earnTimer > EARN_SECONDS") &&
     game.includes("earnedRevoked = true;") &&
-    game.includes("(!benchMode || benchResolutionOverride === true)"));
+    game.includes("(!benchMode || benchResolutionOverride === true)") &&
+    // The 86 s striping window: earning waited for the streamer.
+    // Refresh-rate frames during streaming are the proof now.
+    !game.includes("transitState?.kind !== \"tram\" &&\n          streamingCount() === 0 &&\n          (!benchMode") &&
+    game.includes("compactStartPixelRatio({") &&
+    game.includes("webgpuOptIn: options.webgpu === true")); 
   check("phase C: AA is recorded MSAA, no FXAA pass was added",
     game.includes("antialiasActual = gl.getContextAttributes()?.antialias") &&
     !game.includes("FXAAShader") && !game.includes("SMAAPass") &&
@@ -5453,12 +5528,12 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     })());
   check("pop-in fix: density admission recycles unseen, shrink spares visible",
     game.includes("Admission is a spawn, not a resurrection") &&
-    game.includes("!npcInView(q.x, q.z, 340) && !sectorRecentlySeen(q.x, q.z)") &&
+    game.includes("!npcInView(q.x, q.z, 420) && !sectorRecentlySeen(q.x, q.z)") &&
     game.includes("npcInView(ped.rx, ped.rz, 340) ||"));
   check("phaseE water: dusk sparkle is irregular glints, not a dot grid",
     !pe.waterFragmentChunks(pe.waterPlan(true)).color.includes("sin(sp.x * 1.9") &&
     pe.waterFragmentChunks(pe.waterPlan(true)).color.includes("warp") &&
-    pe.waterPlan(true).sparkle <= 0.1);
+    pe.waterPlan(true).sparkle <= 0.13 && pe.waterPlan(true).chop >= 0.15);
   check("surfaces: grass/sand/court wear no concrete detail, brick softened",
     game.includes('grass: groundMatOf(grassTexture(), 8, null)') &&
     game.includes('sand: groundMatOf(sandTexture(), 3, null)') &&
@@ -5484,7 +5559,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
       return tex.includes("N.Y.C. SEWER") && tex.includes('"ACIP"') &&
         !tex.includes('g.arc(150, 360, 12') &&
         tex.includes("0.035 + rand() * 0.055") &&
-        sd.includes("tie * 0.07") && sd.includes("tie * 0.1");
+        sd.includes("tie * 0.03") && sd.includes("tie * 0.04");
     })());
   check("bike grip: palm heel on inner grip, elbows open and flared",
     (["scooter", "motorcycle", "bicycle", "citibike"] as const).every((kind) => {
@@ -5635,7 +5710,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     dwell[0]?.lod === "near" && dwell[1]?.lod === "far");
   check("times square turn: sector memory guards spawn, recycle, density",
     game.includes("sectorRecentlySeen(q.x, q.z)") &&
-    game.includes("crowdClock - (ped.lastSeenAt ?? -1e9) < 16 && dist <= 340") &&
+    game.includes("crowdClock - (ped.lastSeenAt ?? -1e9) < 25 && dist <= 420") &&
     game.includes("sectorRecentlySeen(ped.x, ped.z)") &&
     game.includes("markViewedSectors()") &&
     game.includes("markSeenPeds(dt)"));
@@ -5916,9 +5991,9 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   // density-hidden or draw-ringed away, and nothing spawns in
   // view at any distance.
   check("pop fix: spawn/recycle/density/draw ring unseen-only",
-    game.includes("!npcInView(q.x, q.z, 340) && !sectorRecentlySeen(q.x, q.z)") &&
+    game.includes("!npcInView(q.x, q.z, 420) && !sectorRecentlySeen(q.x, q.z)") &&
     !game.includes("Math.hypot(q.x - cx, q.z - cz) > 170") &&
-    game.includes("dist < 55 || npcInView(ped.x, ped.z, 340)") &&
+    game.includes("dist < 80 || npcInView(ped.x, ped.z, 420)") &&
     game.includes("streamingCount() === 0 && teleportInFlight === 0") &&
     !game.includes("ped.rz - pos.z) < 175") &&
     game.includes("Math.hypot(x - px, z - pz) > 340") &&
@@ -6299,7 +6374,11 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     compositeSrc.includes("skyLike") &&
     compositeSrc.includes("params.dayness") &&
     compositeSrc.includes("softness") &&
-    compositeSrc.includes("params.nightness * 15.0"));
+    // 2026-12-25: the outer ring pulled in and a mid ring added
+    // so night bloom smears instead of stamping repeated copies
+    // of windows and signs; night still blooms widest.
+    compositeSrc.includes("params.nightness * 10.0") &&
+    compositeSrc.includes("midR"));
   check("webgpu look wiring: shader grades, game feeds atmosphere, default off",
     compositeSrc.includes("params.clarity") &&
     compositeSrc.includes("params.bloom") &&
@@ -6650,7 +6729,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
       mullionCount > 120 && mullionCount < 260 &&
       !dd.windowMullionWanted(3, -1) &&
       !dd.windowMullionWanted(3, Number.NaN) &&
-      paintCount > 60 && paintCount < 180 &&
+      paintCount > 5 && paintCount < 70 &&
       paintColors.size >= 4 &&
       dd.utilityPaintMark(123) === dd.utilityPaintMark(123) &&
       dd.interiorDetailWanted({ desktopGloss: true, roomHeight: 3.4, roomWidth: 12 }) &&
@@ -7205,10 +7284,10 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   const sprint = seg6.cameraFeelPlan({ speed: 9, driving: false, enclosed: false, reduced: false });
   const drive = seg6.cameraFeelPlan({ speed: 24, driving: true, enclosed: false, reduced: false });
   const still = seg6.cameraFeelPlan({ speed: 0, driving: false, enclosed: false, reduced: false });
-  check("segment6: camera feel bounded, enclosed and reduced untouched",
-    sprint.fovAdd > 0 && sprint.fovAdd <= 3.5 && sprint.lookAheadM > 0 &&
-    drive.fovAdd > sprint.fovAdd && drive.fovAdd <= 6 &&
-    still.fovAdd === 0 && still.distanceScale < 1 &&
+  check("segment6: camera feel retired neutral at every speed",
+    sprint.fovAdd === 0 && sprint.lookAheadM === 0 && sprint.distanceScale === 1 &&
+    drive.fovAdd === 0 && drive.lookAheadM === 0 && drive.distanceScale === 1 &&
+    still.fovAdd === 0 && still.distanceScale === 1 &&
     seg6.cameraFeelPlan({ speed: 24, driving: true, enclosed: true, reduced: false }).fovAdd === 0 &&
     seg6.cameraFeelPlan({ speed: 24, driving: true, enclosed: false, reduced: true }).distanceScale === 1 &&
     game.includes("cameraFeelPlan({") && game.includes("feel.lookAheadM"));
@@ -7409,5 +7488,476 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     Object.keys(transit.SUBWAY_STATIONS).length === 496);
 }
 
+
+// --- 2026-12-24 Fred, home, floating signs, camera gather -----------
+{
+  const home = await import("../client/src/playerHome");
+  check("the character is Fred until renamed, and a name is cleaned, never trusted",
+    home.sanitizePlayerName(undefined) === "Fred" &&
+    home.sanitizePlayerName("  ") === "Fred" &&
+    home.sanitizePlayerName("  Ada   Lovelace ") === "Ada Lovelace" &&
+    home.sanitizePlayerName("<b>Fred</b>") === "b Fred /b" &&
+    home.sanitizePlayerName("x".repeat(40)).length === 24 &&
+    home.possessiveName("Fred") === "Fred's" &&
+    home.possessiveName("James") === "James'");
+  let fridge: Record<string, number> = {};
+  fridge = home.fridgeStore(fridge, "hot-dog") ?? fridge;
+  fridge = home.fridgeStore(fridge, "hot-dog") ?? fridge;
+  fridge = home.fridgeStore(fridge, "coffee") ?? fridge;
+  check("the fridge really holds things, counts them, and gives them back",
+    home.fridgeCount(fridge) === 3 && fridge["hot-dog"] === 2 &&
+    home.fridgeTake(fridge, "pizza") === null &&
+    home.fridgeCount(home.fridgeTake(fridge, "coffee") ?? {}) === 2);
+  let full: Record<string, number> = {};
+  for (let i = 0; i < home.FRIDGE_CAPACITY; i++) full = home.fridgeStore(full, "soda") ?? full;
+  check("a full fridge refuses honestly and cleaning repairs any save",
+    home.fridgeStore(full, "soda") === null &&
+    home.fridgeCount(home.cleanFridge({ soda: 99, junk: -2, coffee: 1.5 })) === 24 &&
+    home.fridgeCount(home.cleanFridge("nope")) === 0);
+  const cand = (id: number, dist: number, explicit = false, named = false) =>
+    ({ id, dist, height: 30, area: 600, explicit, named });
+  check("home is the near residential building, and a saved home never moves",
+    home.choosePlayerHome([cand(1, 80), cand(2, 160, true)], undefined) === 2 &&
+    home.choosePlayerHome([cand(1, 80), cand(2, 160, true)], 1) === 1 &&
+    home.choosePlayerHome([cand(3, 900, true)], undefined) === null &&
+    home.choosePlayerHome([{ id: 4, dist: 40, height: 4, area: 600, explicit: true, named: false }], undefined) === null);
+  check("his unit is a real floor of the building, clamped to it",
+    home.playerHomeUnit(12).floor === 4 && home.playerHomeUnit(2).floor === 2 &&
+    home.playerHomeUnit(1).floor === 1 && home.playerHomeUnit(12).index === 0);
+  // 2026-12-25 playtest batch, wiring checks: rest recharges
+  // without moving the date, the marker defaults on but subtle
+  // and hides in flight, home is a portal, the fridge stands in
+  // the kitchen run, and no NPC state glides without legs.
+  {
+    const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+    const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+    const composite = readFileSync(new URL("../client/src/webgpuComposite.ts", import.meta.url), "utf8");
+    const foot = readFileSync(new URL("../client/src/footwork.ts", import.meta.url), "utf8");
+    check("rest recharges on the same day and clock, staged not teleported",
+      !game.includes("sleepWake") && !game.includes("onSleep") &&
+      game.includes("same day, same clock") && game.includes("fromU") &&
+      game.includes("sitU") && !app.includes("onSleep"));
+    check("marker defaults on, softer than address pills, hidden flying",
+      game.includes("marker: next.marker !== false") &&
+      game.includes("rgba(10,12,22,0.34)") && game.includes("markerRingTexture") &&
+      game.includes("freeFlyState && !freeFlyState.grounded"));
+    check("home portal from Go, door and lobby; fridge inside the kitchen",
+      game.includes("goHome: () =>") && app.includes("gameRef.current?.goHome()") &&
+      game.includes("direct && home.players") &&
+      game.includes("fridgeZ = z + len / 2 - 0.46") &&
+      game.includes("Leave · back to the street"));
+    check("interior walls/ceiling carry no concrete formwork lines; Go home only in pause",
+      game.includes("batch.build(shared.interiorSolid") &&
+      game.includes("0xe6e0d2); // a pale ceiling") &&
+      (app.match(/goHome\(\)/g) ?? []).length === 1);
+    check("run is a touch faster, walk unchanged",
+      foot.includes("RUN_SPEED = 9.3") && foot.includes("WALK_SPEED = 4.3"));
+    check("camera release has no bounce: lead and FOV settle with the feet",
+      game.includes("Math.min(1, sp / WALK_SPEED)") &&
+      game.includes("driving ? 5.5 : 14"));
+    check("WebGPU bloom smears instead of stamping echoes",
+      composite.includes("midR") && composite.includes("0.0625") &&
+      composite.includes("mix(0.56, 0.38, dusk)"));
+    check("knocked-off riders and reacting bodies keep their legs",
+      game.includes("animatePersonWalk(e.g, e.t * 11.5, 1)") &&
+      game.includes("gaitLegs()") && game.includes("actualSpeed * 4.3"));
+    check("boxes kick over, umbrella folds, swings and slide register",
+      game.includes("box.kick = {") && game.includes("Folded, like a sword") &&
+      game.includes("playEquipment.swings.push") &&
+      game.includes('actions.unshift(...rides.map') &&
+      game.includes("nearPlayEquipment"));
+    check("performers spaced and stable, seated heights kept, bar settled",
+      game.includes("stages.some((o) => Math.hypot(o.x - cand.x, o.z - cand.z) < 30)") &&
+      game.includes("userData.seatY") && game.includes("settledRoom") &&
+      !game.includes("${tileInstalls}:${tileUnloads}`;\n    // Cats"));
+    check("trash bags pick up and throw like everything else",
+      game.includes('"trash-bag": { label: "trash bag"') &&
+      game.includes("found.bag.taken = true") &&
+      game.includes("takenTrashBags"));
+    check("sanitation worker can be hit off the back step",
+      game.includes("knocking a sanitation worker off his truck") &&
+      game.includes("scene.attach(crew)"));
+    check("pizza rat drags the slice from its teeth, crust trailing",
+      game.includes("slice.position.set(0.24, 0.01, 0.12)"));
+    check("cars burst curb trash bags instead of clipping them",
+      game.includes("b.burst = true") && game.includes("Trash bag. It bursts"));
+    check("interior bloom refuses neutral tile and tag ghosts",
+      composite.includes("params.interior * 0.2") &&
+      composite.includes("max(params.dayness, params.interior * 0.9)"));
+    check("counter appliances recess clear of the sideboard face",
+      game.includes("inward.x * 0.2") && game.includes("near-coplanar faces"));
+    check("hotel and hospital rest share the staged no-date sleep",
+      game.includes("Room booked") && game.includes("On the treatment bed") &&
+      (game.match(/startSleep\(bed/g) ?? []).length >= 3);
+    check("hotel bed is in a private room, corridor crowd kept out",
+      game.includes("205 · YOUR ROOM") && game.includes("privateRect") &&
+      game.includes("your room, door ajar"));
+    check("utility paint is weathered, short and rare",
+      game.includes("0.04, 0.01, 0.62, C(paint)"));
+    check("water tower tank is solid to flight",
+      game.includes("colliders.push({ x, z, r: 1.95, y: deck, h: 4.95 })"));
+    check("swimming is prone freestyle, treading when still",
+      game.includes("prone freestyle when moving") &&
+      game.includes("player.root.rotation.set(-0.08 + swimK * 1.4"));
+    check("bike lane paint only on a real street carriageway",
+      game.includes("Lane paint belongs on a street") &&
+      game.includes("c.dist > seg.width / 2 - 0.2"));
+    check("umbrella grip sits in the palm, fingers curled",
+      game.includes("heldMesh.position.set(0.05, -0.49, 0.03)") &&
+      game.includes("fingers curl around it"));
+    check("subway exit signs hang clear of the header beam",
+      game.includes("exitSign.position.set(0, topY + 2.35, -56.2)") &&
+      game.includes("streetSign.position.set(0, M + 2.7, -40)"));
+  }
+
+  const { stepFootVelocity } = await import("../client/src/footwork");
+  const start = stepFootVelocity({ x: 0, z: 0 }, { x: 0, z: 3 }, 1 / 60);
+  check("a move start gathers instead of stepping to full speed",
+    start.z > 0 && start.z < 1.2);
+  let v = { x: 0, z: 3 };
+  for (let i = 0; i < 90; i++) v = stepFootVelocity(v, { x: 0, z: 0 }, 1 / 60);
+  check("a stop settles to exact rest, no creep", v.x === 0 && v.z === 0);
+  const turn = stepFootVelocity({ x: 0, z: 3 }, { x: 3, z: 0 }, 1 / 60);
+  check("a direction change swings through an arc, never snaps sideways",
+    turn.z > 2 && turn.x > 0 && turn.x < 1.2);
+  const coarse = stepFootVelocity({ x: 0, z: 0 }, { x: 0, z: 3 }, 1 / 20);
+  let fine = { x: 0, z: 0 };
+  for (let i = 0; i < 3; i++) fine = stepFootVelocity(fine, { x: 0, z: 3 }, 1 / 60);
+  check("gather is frame-rate independent", Math.abs(coarse.z - fine.z) < 0.05);
+
+  const { mountWallSupported } = await import("../client/src/fronts");
+  const wall = [{ pts: [[-10, 0], [10, 0], [10, 12], [-10, 12]] as [number, number][], height: 40 }];
+  const mount = { x: 0, z: 0, dx: 1, dz: 0, nx: 0, nz: -1, width: 8, y: 15, height: 6 };
+  check("a sign on a real drawn wall is supported",
+    mountWallSupported(wall, mount) === true);
+  check("a sign on a hidden outline floats, and is refused",
+    mountWallSupported([{ ...wall[0]!, hidden: true }], mount) === false);
+  check("a sign above a capped podium floats, and is refused",
+    mountWallSupported([{ ...wall[0]!, height: 6 }], mount) === false);
+  check("a sign below an elevated part floats, and is refused",
+    mountWallSupported([{ ...wall[0]!, minHeight: 24 }], mount) === false);
+  check("a party wall drawn by the neighbour still carries the sign",
+    mountWallSupported([
+      { pts: [[-10, 0], [0, 0], [0, 12], [-10, 12]] as [number, number][], height: 40 },
+      { pts: [[0, 0], [10, 0], [10, 12], [0, 12]] as [number, number][], height: 40 },
+    ], mount) === true);
+  check("a sign wider than its wall overhangs, and is refused",
+    mountWallSupported(wall, { ...mount, width: 30 }) === false);
+
+  const { coerceProgress } = await import("../server/src/guards");
+  const repaired = coerceProgress({
+    name: "  <Ada>  ", marker: "yes", fridge: { soda: 99, bad: -1 },
+    homeBuildingId: 12345.6,
+  }) as Record<string, unknown>;
+  check("a save repairs name, marker, fridge and home id",
+    repaired.name === "Ada" && !("marker" in repaired) &&
+    (repaired.fridge as Record<string, number>).soda === 24 &&
+    !("homeBuildingId" in repaired));
+  const kept = coerceProgress({ name: "Fred", marker: false, fridge: { coffee: 2 }, homeBuildingId: 777 }) as Record<string, unknown>;
+  check("a good save keeps identity, fridge and home exactly",
+    kept.name === "Fred" && kept.marker === false &&
+    (kept.fridge as Record<string, number>).coffee === 2 && kept.homeBuildingId === 777);
+}
+
+// --- 2026-12-25 retest-fix batch ---------------------------------------
+{
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  check("retest: canopy discs registered and solid",
+    game.includes("segment5Canopies.push") && game.includes("seasonCanopies.push") &&
+    game.includes("allCanopies()") && game.includes("head bonk") &&
+    game.includes("landed on the canopy"));
+  check("retest: trash bags physical vs cars and kickable",
+    game.includes("curbBag") && game.includes("Kicked the trash bag over") &&
+    game.includes("tile.parked.some") && game.includes("pushOutOfCircles(x, z"));
+  check("retest: swim phase integrated, legs smoothed, water flows",
+    game.includes("swimPhase += dt") && game.includes("walkSmooth") &&
+    game.includes("riverTex.offset.set") &&
+    !game.includes("gameplayTime * (2.6 + swimK"));
+  check("retest: exit light clear of sign, hotel door slides",
+    game.includes("[0.3, 0.52, 0.74, 0.92]") &&
+    game.includes("hotelDoor") && game.includes("door.slider.position.z"));
+  check("retest: sanitation truck never teleports or respawns crew",
+    game.includes("truckNear") && game.includes("crewOff = true") &&
+    game.includes("${st?.collecting ?? false}`;"));
+  check("retest: home first, no public-record line, season snaps",
+    game.includes("actions.unshift(homeAction)") &&
+    game.includes("landingUpArmed"));
+}
+// Trevor campus side from address/geography, pizza slice flat,
+// Weather picker (2026-12-25 late reports).
+{
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  check("campus side derives from address, never x > 600",
+    game.includes("const eastCampus = addrSide ?? place.x > 1900;") &&
+    !game.includes("const eastCampus = place.x > 600;"));
+  check("pizza slice is a flat extruded triangle, tip to rat",
+    game.includes("new THREE.ExtrudeGeometry(tri") &&
+    game.includes("cheese.rotation.x = Math.PI / 2; // shape plane lies flat, tip +z") &&
+    !game.includes("ConeGeometry(0.17, 0.42, 3)"));
+  check("weather modes live/clear/cloudy/rain/storm/snow/fog persist",
+    game.includes('export type WeatherMode = "live" | "clear" | "cloudy" | "rain" | "storm" | "snow" | "fog";') &&
+    game.includes('localStorage.setItem("rw-weather-mode", next)') &&
+    app.includes('title="Weather"') && app.includes("setWeatherMode(mode)"));
+  check("fixed rain falls, fixed snow covers, clear restores",
+    game.includes('if (weatherMode === "rain" || weatherMode === "storm")') &&
+    game.includes('if (weatherMode === "snow")') &&
+    game.includes('if (weatherMode !== "live")\n      return { theme, groundSnow: false, falling: null };'));
+}
+
+// 2026-12-25 full retest fix build.
+{
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const tex = readFileSync(new URL("../client/src/textures.ts", import.meta.url), "utf8");
+  check("playground ride owns body: no gravity/collision/damage",
+    game.includes("if (playgroundRide) vy = 0; // the ride owns height") &&
+    game.includes("!roofRide && !playgroundRide) collideGameplay()") &&
+    game.includes("ride.phase += dt * 1.55") &&
+    game.includes("safeLanding();\n        }\n        return true;"));
+  check("mapped playground equipment not doubled or suppressed",
+    game.includes("const mappedHere =") &&
+    !game.includes("Math.hypot(o.x - q.x, o.z - q.z) < 14"));
+  check("thrown things hit transit buses, roof and sign panels",
+    game.includes("buses.some((b) => hitCar({") &&
+    game.includes("c.bus ? 3.45") &&
+    game.includes("base: 2.04") &&
+    game.includes("segment5Solids.some((d) => hitRect(d, d.y + (d.base ?? 0), d.y + d.top))"));
+  check("swim prone face-down, tread upright",
+    game.includes("player.root.rotation.set(-0.08 + swimK * 1.4, facing, roll") &&
+    !game.includes("-(0.5 + swimK * 0.82)"));
+  check("held umbrella flipped to handle grip",
+    game.includes('heldMesh.rotation.z = progress.heldItem === "umbrella" ? Math.PI : 0'));
+  check("pizza rat drags slice from teeth",
+    game.includes("slice.position.set(0.24, 0.01, 0.12); slice.rotation.y = -0.35;"));
+  check("ring peak halved, wallpaper stripe gone entirely",
+    tex.includes('grad.addColorStop(0.76, "rgba(255,255,255,0.42)")') &&
+    !tex.includes("g.globalAlpha = 0.02; g.fillRect(x, 0, 12, 512)"));
+  check("hotel sliding door opens for sleep staging, bed rests on mattress",
+    game.includes("Math.hypot(s.u - door.x, s.v - door.z) < 1.9 || !!sleepState") &&
+    game.includes("(st.bedY + 0.055) * lie"));
+  check("theatre first seat columns solid, aisles open",
+    game.includes("solidRect(-2.625,z,2.1,0.55);solidRect(2.625,z,2.1,0.55)"));
+  check("dining canopy vetoed by post in cone",
+    game.includes("const postInCone =") && game.includes("!postInCone"));
+  check("counter flicker class: strips proud, appliances never clamp into overlap",
+    game.includes("z+0.63,0.06,0.92,0.04") &&
+    game.includes("if (Math.abs(au - au0) > 0.05 || Math.abs(av - av0) > 0.05) return;"));
+  check("fly landing cancels on Space only, never UP",
+    game.includes("const spaceUp = keys.has(\"Space\");") &&
+    game.includes("s.landing && spaceUp && s.landingUpArmed") &&
+    !game.includes("Space or UP press"));
+  check("teleport fetch bounded, search shows elapsed, defer newest wins",
+    game.includes("new Promise<null>((r) => setTimeout(() => r(null), 25_000))") &&
+    app.includes("Looking… ${searchSecs}s") &&
+    game.includes("if (pendingInterior) window.clearTimeout(pendingInterior);"));
+  check("sanitation follows scene weekday, truck window in guide",
+    game.includes("const today = (sceneMoment().weekday + 1) % 7;") &&
+    app.includes("truck works the block 5–11am on collection day"));
+  check("knocked-off riders stay attackable",
+    game.includes("const ejectedHit = ejected") &&
+    game.includes("assaulting a knocked-off rider"));
+  check("reset and go home gated while wanted",
+    app.includes("Reset everything — not while you're wanted") &&
+    app.includes("Not while you're wanted — lose the heat first") &&
+    game.includes('say("Not while you\'re wanted — lose the heat first, then home will answer."'));
+}
+// 2026-12-26 retest fix build.
+{
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const tex = readFileSync(new URL("../client/src/textures.ts", import.meta.url), "utf8");
+  const { steeringRadius, steeringYawRate, steerSmoothingRate } =
+    await import("../client/src/steering");
+  // Cars and buses keep their shipped geometry exactly.
+  check("car steering unchanged by two-wheeler tuning",
+    Math.abs(Math.abs(steeringYawRate("car", 5, 1)) -
+      (5 / 2.75) * Math.tan(0.58 / (1 + 5 * 0.078))) < 1e-9 &&
+    Math.abs(Math.abs(steeringYawRate("bus", 5, 1)) -
+      (5 / 6.1) * Math.tan(0.46 / (1 + 5 * 0.11))) < 1e-9);
+  // Two-wheelers: calmer than the old 2.28 rad/s at 5 m/s, radius
+  // grows with speed, nimble at low speed, gentle at street speed.
+  check("two-wheeler turning calm, tight, speed-sensitive",
+    Math.abs(steeringYawRate("scooter", 5, 1)) < 1.15 &&
+    Math.abs(steeringYawRate("motorcycle", 10, 1)) < 1.25 &&
+    Math.abs(steeringYawRate("bicycle", 3, 1)) < 1.1 &&
+    steeringRadius("bicycle", 3) < steeringRadius("car", 3) &&
+    steeringRadius("scooter", 10) > steeringRadius("scooter", 5) &&
+    steeringRadius("motorcycle", 20) > steeringRadius("motorcycle", 10) &&
+    steeringRadius("motorcycle", 20) > 12 &&
+    steerSmoothingRate("scooter", 1, 0) < steerSmoothingRate("car", 1, 0) &&
+    steerSmoothingRate("scooter", 0, 1) > steerSmoothingRate("scooter", 1, 0) &&
+    game.includes("steeringYawRate(steerKind, vf, steer, pull)"));
+  check("ceiling/wall striping: no grain map on merged interiors, faint speckle",
+    !/interiorSolid: new THREE\.MeshStandardMaterial\(\{\s*map:/.test(game) &&
+    tex.includes("speckle(g, rand, 256, 256, 700, 0.018, 2.2)") &&
+    tex.includes("speckle(g, rand, 512, 512, 250, 0.018, 2.4)"));
+  check("two mapped slides, both rideable, neither through a pole",
+    game.includes("[[cz - 5, 0xf2b705], [cz - 1.6, 0x2e8f86]]") &&
+    game.includes("playEquipment.slides.push({ x: cx + 2.2, z: sz, rot: Math.PI / 2 })"));
+  check("swing seat solid walking, rider seated on the arc",
+    game.includes("pushRect(sx, sz, q.rot, 0.34, 0.2)") &&
+    game.includes("pos.y = 0.46 + (1 - Math.cos(a)) * 1.85") &&
+    game.includes("pos.y = Math.max(0.1, ride.y0 - along * ride.drop)"));
+  check("permit sign panel stops thrown things, segment-5 panel full width",
+    game.includes("eventColliders.some((c) =>") &&
+    game.includes("base:1.55,top:2.85") &&
+    game.includes("segment5Solid(x, z, rot, 2.1, 0.08, 2.55, y, 1.45)") &&
+    game.includes("pos.y + headroomM(crouchBlend) <= (d.base ?? 0) + 0.05"));
+  check("swim depth at surface prone, head/shoulders out treading",
+    game.includes("player.root.position.y += -0.3 + swimK * 1.2") &&
+    game.includes("eggbeater"));
+  check("small animals scatter from vehicles, never clip",
+    game.includes("const animalThreat =") &&
+    game.includes("const animalDart =") &&
+    game.includes("Pizza rat darts clear, slice and all") &&
+    game.includes("Pigeons burst up off the hood line") &&
+    game.includes("for (const r of rats) {\n      if (r.station"));
+  check("pizza rat: nearest night street rat carries the slice",
+    game.includes("const pizzaIndex = night && candidates.length") &&
+    game.includes("q.dist < (candidates[best]?.dist ?? Infinity)") &&
+    game.includes("const cap = (night ? (phone || lowPower ? 9 : 12) : 2) + (trashBags.length ? 4 : 0)") &&
+    game.includes("Math.round(pos.x / 140)") &&
+    game.includes("slice.position.set(0.24, 0.01, 0.12); slice.rotation.y = -0.35;"));
+  const { defaultHoursState } = await import("../client/src/openingHours");
+  const at = (hour: number, weekday = 2) =>
+    ({ hour, weekday, month: 12, day: 23, holiday: false });
+  check("school and sibling venue defaults close at night, open in hours",
+    defaultHoursState("school", at(22.23)).state === "closed" &&
+    defaultHoursState("school", at(15.5)).state === "open" &&
+    defaultHoursState("school", at(12, 5)).state === "closed" &&
+    defaultHoursState("kindergarten", at(22.23)).state === "closed" &&
+    defaultHoursState("college", at(22.23)).state === "closed" &&
+    defaultHoursState("university", at(12)).state === "open" &&
+    defaultHoursState("museum", at(22)).state === "closed" &&
+    defaultHoursState("library", at(22)).state === "closed" &&
+    defaultHoursState("theatre", at(20)).state === "open" &&
+    defaultHoursState("theatre", at(23.5)).state === "closed" &&
+    defaultHoursState("office", at(22)).state === "closed" &&
+    defaultHoursState("townhall", at(22)).state === "closed" &&
+    defaultHoursState("mall", at(21.5)).state === "closed" &&
+    defaultHoursState("retail", at(20.5)).state === "closed" &&
+    defaultHoursState("stadium", at(23.5)).state === "closed" &&
+    defaultHoursState("sports_centre", at(23.5)).state === "closed" &&
+    defaultHoursState("warehouse", at(22.5)).state === "closed" &&
+    defaultHoursState("train_station", at(3)).state === "open" &&
+    defaultHoursState("observatory", at(23)).state === "open" &&
+    defaultHoursState("observatory", at(3)).state === "closed" &&
+    defaultHoursState("hospital", at(3)).state === "open" &&
+    defaultHoursState("hotel", at(3)).state === "open");
+  check("special, office and landmark doors gate entry on hours",
+    game.includes("const specialBuildingPlace =") &&
+    game.includes("const hours = openingState(place);\n    if (hours.state === \"closed\" && !force)") &&
+    game.includes("special-breakin:${special.b.id}") &&
+    game.includes("const hours = officeHours(found.b.name") &&
+    game.includes("office-breakin:${office.b.id}") &&
+    game.includes("const landmarkHours =") &&
+    game.includes("interior-breakin:${door.d.id}") &&
+    game.includes("if (closed && !force)") &&
+    game.includes("buildShopInterior(place, found.x, found.z, found.nx, found.nz,\n      false, hours.state === \"closed\")"));
+  check("closed interiors stay dark and empty upstairs and in the kitchen",
+    game.includes("if (!parent.closed) obstacles.push(...interiorPeople(g, [\"hotel\",\"hostel\"]") &&
+    game.includes("closed: parent.closed") &&
+    game.includes("if (!parent.closed) obstacles.push(...interiorPeople(g,\n      [[-2.6, -d / 2 + 2.6, Math.PI]") &&
+    game.includes("if (!closed) obstacles.push(...interiorPeople(g, door.kind === \"msg\""));
+  check("thrown things answer every NPC family, encampment included",
+    game.includes("Venue staff, queues, couriers and service workers: melee") &&
+    game.includes("const segment5 = [...segment5People, ...segment5Audience].find") &&
+    game.includes("for (const crowd of [fairPeople, eventPeople])") &&
+    game.includes("const softee = (iceCreamTruck?.customers ?? []).find") &&
+    game.includes("knocking a sanitation worker off his truck") &&
+    game.includes("const runDog = segment5Dogs.find") &&
+    game.includes("const rat = rats.find") &&
+    game.includes("const animal = animals.find") &&
+    game.includes("rect(-0.7, 0.7, -1.3, 1.4)") &&
+    game.includes("scatterNeighborProps(n, p.vx / sp, p.vz / sp, 0.35)") &&
+    game.includes("hurtNeighbor(n, def.damage, p.vx / sp, p.vz / sp, \"throwing things at a neighbor\")"));
+  // 2026-12-26 01:23 retest batch.
+  check("striping is gradient banding: dithered interior materials, no wallpaper stripe",
+    game.includes("dithering: true,") &&
+    game.includes("map: detailTexture(), dithering: true") &&
+    game.includes("map: tex, roughness: 0.9, dithering: true") &&
+    !tex.includes("g.globalAlpha = 0.02; g.fillRect(x, 0, 12, 512)"));
+  // 2026-12-26 01:46 retest: striping everywhere in WebGL (street
+  // too, every hour), pigeons jump. Grazing moire starved of
+  // anisotropy, a sky PMREM reflected off indoor plaster, and a
+  // big iPad pane starting at ratio ~0.98 with no way to earn.
+  check("striping: full anisotropy on albedo and detail maps, no sky env indoors",
+    tex.includes("tex.anisotropy = BUDGET_DEVICE ? 4 : 16;") &&
+    !tex.includes("COMPACT_DEVICE ? 4 : 8") &&
+    game.includes("aoMapIntensity: 0.6, envMapIntensity: 0,") &&
+    !/interiorSolid: new THREE\.MeshStandardMaterial\(\{[^}]*envMap:/.test(game));
+  check("striping: strong compact ceiling larger, baseline ceiling unmoved",
+    compactBackingCeiling({ hardwareConcurrency: 10, leanReduced: false }) ===
+      STRONG_COMPACT_BACKING_PIXEL_CEILING &&
+    compactBackingCeiling({ hardwareConcurrency: 8, leanReduced: false }) ===
+      STRONG_COMPACT_BACKING_PIXEL_CEILING &&
+    compactBackingCeiling({ hardwareConcurrency: 6, leanReduced: false }) ===
+      COMPACT_BACKING_PIXEL_CEILING &&
+    compactBackingCeiling({ hardwareConcurrency: 10, leanReduced: true }) ===
+      COMPACT_BACKING_PIXEL_CEILING &&
+    compactBackingCeiling({ hardwareConcurrency: null, leanReduced: false }) ===
+      COMPACT_BACKING_PIXEL_CEILING &&
+    earnedPixelRatioCeiling({ start: 1.2, area: 1297 * 837,
+      devicePixelRatio: 2, eligible: true,
+      backingCeiling: STRONG_COMPACT_BACKING_PIXEL_CEILING }) >= 1.19);
+  // 2026-12-26: ring invisible until first move — groundY stayed
+  // 0 (ring buried under the sidewalk) because the surface solve
+  // lived in the movement branch. Spawn solves it, idle standing
+  // re-solves it, so entry/teleport show the ring before moving.
+  // 2026-12-26 art direction: settled sharpness PLUS the soft
+  // distant-building bloom he liked pre-settle, from entry.
+  // Distance mip bias on building skins only, near detail clear.
+  check("distant softness: building skins soften by distance, near stays clear",
+    tex.includes("export function withDistantSoftness") &&
+    tex.includes("0.55 * smoothstep( 60.0, 280.0, vFogDepth )") &&
+    tex.includes("texture2D( map, vMapUv, rwSoftBiasMap )") &&
+    tex.includes("texture2D( emissiveMap, vEmissiveMapUv, rwSoftBiasEmissive )") &&
+    tex.includes("withDistantSoftness(withSurfaceDetail(new THREE.MeshStandardMaterial({\n    map: facadeTex,") &&
+    game.includes("massing: withDistantSoftness("));
+  check("ring visible at spawn: ground solved before first move",
+    game.includes("groundY = validSurface(pos.x, pos.z, 0)?.y ?? 0;") &&
+    game.includes("const idleSurface = validSurface(pos.x, pos.z, groundY);") &&
+    game.includes("pos.x === prevX && pos.z === prevZ")); 
+  check("bed legs/ankles clear the mattress both beds",
+    game.includes("(st.bedY + 0.055) * lie") &&
+    game.includes("thigh - 0.07 * lie") &&
+    game.includes("knee + 0.02 * lie"));
+  check("swing rider and seat share one phase, same side of the arc",
+    game.includes("const reach = -Math.sin(a) * 1.85;") &&
+    !game.includes("const reach = Math.sin(a) * 1.85;"));
+  check("slide exit lands clear of the chute end",
+    game.includes("const along = u * u * 3.85;") &&
+    game.includes("pos.x += Math.sin(ride.rot) * 1.15;"));
+  check("rats commit to one dart, contact push cannot flip sides",
+    game.includes("One committed dart per scare") &&
+    game.includes("r.fleeT = 0.9;") &&
+    game.includes("const push = (clear - threat.dist) * (threat.vehicle ? 0.75 : 1);") &&
+    !game.includes("r.x += fz * side * clear * 0.55;"));
+  check("pigeon scatter reverted to the old quick burst, squirrel and rat speeds down",
+    game.includes("Math.min(d,12*dt)") &&
+    game.includes("Math.sin(flown*Math.PI)*4.2+0.25") &&
+    game.includes("a.flyT=2.4;") &&
+    !game.includes("Math.pow(flown,0.55)") &&
+    game.includes('a.kind==="squirrel"?(scared?5.6:2.8)') &&
+    game.includes("scared ? 4.8 + Math.min(1.6, (threat?.speed ?? 0) * 0.06) : 1.9"));
+  check("Dusk preset and manual 6:42 agree: kind defaults in every mode",
+    !game.includes('if (timeMode === "day" || timeMode === "dusk") {\n      return { state: "open"') &&
+    game.includes("Missing data keeps the kind's realistic defaults in EVERY") &&
+    defaultHoursState("school", at(18.7)).state === "closed" &&
+    defaultHoursState("school", at(18.63)).state === "closed" &&
+    defaultHoursState("school", at(15.5)).state === "open" &&
+    defaultHoursState("museum", at(18.7)).state === "closed" &&
+    defaultHoursState("library", at(18.7)).state === "closed" &&
+    defaultHoursState("office", at(18.7)).state === "closed" &&
+    defaultHoursState("theatre", at(18.7)).state === "open" &&
+    defaultHoursState("restaurant", at(18.7)).state === "open");
+  check("court ball shootable during forced entry, services still gated",
+    game.indexOf("if (currentCourt()) return gardenShot") <
+      game.indexOf("if (s.kitchen || s.closed) return chaosActions(s);") &&
+    game.includes("A ball on a court is shootable however you got in"));
+  check("teleport cancels the playground ride, arrival actually moves",
+    game.includes("playgroundRide = null; sleepState = null; actAnim = null;") &&
+    game.includes("teleporting to\n    // Pinky off the swing reported arrival"));
+}
 clearInterval(keepAlive);
 console.log(`guards.check: ${checks} checks passed`);

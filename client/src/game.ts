@@ -29,7 +29,7 @@
 
 import * as THREE from "three";
 import { PHOTO_BUILDINGS, PHOTO_FACADES, PHOTO_HOST_BUILDINGS } from "./landmarks";
-import { fitPhotoFront, furnitureCoversPhotoFront, photoPixelsLookReal, planTimesSquareScreen, screenCoversPhotoFront, shutterForKind, squareTextureCrop } from "./fronts";
+import { fitPhotoFront, furnitureCoversPhotoFront, mountWallSupported, photoPixelsLookReal, planTimesSquareScreen, screenCoversPhotoFront, shutterForKind, squareTextureCrop, type MountWallVolume } from "./fronts";
 import {
 isVehicleBody,
 sameLevel,
@@ -40,7 +40,7 @@ vehicleExitOffsets,
 type SurfaceBody,
 } from "./surfaces";
 import { ISLAND_RING } from "./island";
-import { cameraAim, facingAim, pickHoop } from "./aiming";
+import { facingAim, pickHoop } from "./aiming";
 import { rampsBlock, roomFloorY, theatreAisleRamps, type RoomRamp } from "./roomStairs";
 import { TRAM_AISLE, TRAM_POLES, TRAM_RIDERS, TRAM_SEAT, seatPose } from "./seating";
 import { CITI_DOCKS } from "./citibike";
@@ -191,7 +191,7 @@ import { pigeonSpeckColor, pigeonSpecks } from "./pigeonSpecks";
 import { interiorChainGroups, replacedInteriorGroups } from "./interiorStack";
 import { interactKeyDecision, orderPickerActions, outdoorVehicleAllowed, taxiDestinationDrivable, worldPaused } from "./hudLayers";
 import { BAIL_CLEAR_M, TOPPLE_MPS, bailGraceOver, movingExitOffsets, ownVehicleHitDamage, playerExitDone, playerExitVelocity, stepPlayerExit, stepVehicleRollOut } from "./exitMomentum";
-import { CROUCH_SPEED, JUMP_BUFFER_MS, TIPTOE_SPEED, ceilingBlocksStanding, crouchEase, crouchEvasionBonus, detectionRanges, footTopSpeed, headroomM, isLowProfile, jumpPress, stepCrouchBlend, stepTiptoeBlend } from "./footwork";
+import { CROUCH_SPEED, JUMP_BUFFER_MS, TIPTOE_SPEED, WALK_SPEED, ceilingBlocksStanding, crouchEase, crouchEvasionBonus, detectionRanges, footTopSpeed, headroomM, isLowProfile, jumpPress, stepCrouchBlend, stepFootVelocity, stepTiptoeBlend, type FootVelocity } from "./footwork";
 import { chaseStopDistance, driverlessCrashReport, peopleSweepApplies, pushOutOfCircles, vehicleHitDamage, vehicleKnockback } from "./vehiclePeople";
 import {
   characterFarPartGeometry, limbGeometry, profileGeometry,
@@ -201,11 +201,12 @@ import {
 import { createPolishPass, polishEligible } from "./polishPass";
 import {
   COMPACT_BACKING_PIXEL_CEILING, EARN_MIN_GAIN, EARN_SECONDS,
-  earnedPixelRatioCeiling, earnedResolutionEligible, leanGradeBackground,
+  compactBackingCeiling, compactStartPixelRatio, earnedPixelRatioCeiling,
+  earnedResolutionEligible, leanGradeBackground,
   leanGradeFor, leanGradeWanted, leanReducedSignals, nextEarnedPixelRatio,
 } from "./leanGrade";
 import {
-  atmosphereState, weatherKindFromText, type AtmosphereState,
+  atmosphereState, weatherKindFromText, type AtmosphereState, type WeatherKind,
 } from "./atmosphere";
 import {
   createEnvironmentRebuilder, createSkyDome, installHeightFog,
@@ -269,11 +270,13 @@ import {
 } from "./people";
 import { MODE_SCENE_HOUR, defaultHoursState, evaluateOpeningHours, formatOpeningHours, sceneOpeningClock, typicalDayState } from "./openingHours";
 import { dayOfYear, holidayName, parseSceneDate, sceneWeekday, seasonForDate, type SceneDate } from "./sceneDate";
+import { choosePlayerHome, cleanFridge, fridgeCount, fridgeStore, fridgeTake, playerHomeUnit, possessiveName, sanitizePlayerName, type PlayerHomeCandidate } from "./playerHome";
 import { findInteriorEntry } from "./interiorEntry";
 import { RECOVERY_NO_ROAD, RECOVERY_RADII, recoveryDecision, recoveryLandedMessage, recoveryLevelScore } from "./recovery";
 import { ACTION_SECONDS, SEATED_ACTIONS, serviceStaging, type VisibleAction } from "./visibleActions";
 import { heldVerb, heldVerbPhrase, type HeldVerb } from "./heldVerbs";
 import { venueWork } from "./venueWork";
+import { steerSmoothingRate, steeringYawRate, type SteeringKind } from "./steering";
 import {
   jobPhaseAt, municipalFamilies, pickMunicipalJob, segment4Caps,
   shiftLabel, shiftPhaseAt, venueFigureCount, venueWorkPlan,
@@ -296,6 +299,7 @@ import {
 ATLAS_CAPACITY,
 ATLAS_COLS,
 BRAND_UV,
+BUDGET_DEVICE,
 COMPACT_DEVICE,
 STOREFRONT_UNIT_W,
 STOREFRONT_UNITS,
@@ -316,6 +320,7 @@ sandTexture,
 courtTexture,
 landTexture,
 marqueeCabinetColor,
+markerRingTexture,
 marqueeTexture,
 matchBrand,
 materialCacheSizes,
@@ -363,6 +368,7 @@ detailTexture,
 wornPaintTexture,
 massingTexture,
 withSurfaceDetail,
+withDistantSoftness,
 surfaceDetailStats,
 MASSING_BAYS,
 MASSING_FLOORS,
@@ -611,6 +617,7 @@ export interface HudUpdate {
   /** Run held through the crouch: the speedy tiptoe is the gait. */
   tiptoe: boolean;
   season: { mode: SeasonMode; theme: string };
+  weather: { mode: WeatherMode };
   fair: { name: string; x: number; z: number; active: boolean } | null;
   /** Full permitted closures and today's built street fair, as the
    * route planner needs them: real barricades, not scenery to clip. */
@@ -627,6 +634,13 @@ export interface HudUpdate {
   opportunity: { label: string; dist: number; action: string } | null;
   /** Indoors/underground: the shell must not fetch map tiles behind walls. */
   enclosed: boolean;
+  /** A night being slept through: 0..1 black fade and the words on
+   * it, or null awake. The shell draws the fade; the game owns the
+   * lying down, the date and the waking. */
+  sleep: { fade: number; label: string } | null;
+  /** His home building as the city currently knows it, for the
+   * guide: where it is and how far, or null until its tile stands. */
+  home: { label: string; dist: number } | null;
   /** Outdoor ground a refreshed session may restore exactly, height
    * included. Interiors, transit, rides, climbs and swimming never
    * overwrite the last sidewalk or deck. */
@@ -634,6 +648,10 @@ export interface HudUpdate {
 }
 
 export type SeasonMode = "auto" | "spring" | "summer" | "autumn" | "winter" | "holiday";
+/** Sky choice under Season (2026-12-25): Live is the real weather
+ * and the default; a fixed pick dresses sky, precipitation,
+ * umbrellas and ground together until Live is chosen again. */
+export type WeatherMode = "live" | "clear" | "cloudy" | "rain" | "storm" | "snow" | "fog";
 
 export interface Landmark {
   name: string;
@@ -2746,7 +2764,7 @@ function signSprite(place: Place): THREE.Sprite {
   }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = 8;
   const sprite = new THREE.Sprite(
     new THREE.SpriteMaterial({
       map: tex, transparent: true, depthWrite: false, depthTest: false,
@@ -4461,6 +4479,15 @@ export interface PlayerProgress {
   passport?: Record<string, string>;
   /** Ghost races: route key -> best run, flat x,z about twice a second. */
   ghosts?: Record<string, { seconds: number; path: number[] }>;
+  /** Who he is: editable, default Fred, carried in progress so a
+   * later multiplayer roster reads the same record (playerHome.ts). */
+  name?: string;
+  /** The subtle ring and name tag; on unless he turns it off. */
+  marker?: boolean;
+  /** What is actually in his fridge at home, item -> count. */
+  fridge?: Record<string, number>;
+  /** The mapped building near spawn that is his home, once chosen. */
+  homeBuildingId?: number;
 }
 
 /** One building's NYC open-data public record (PLUTO, HPD, DOB, ACRIS),
@@ -4565,6 +4592,12 @@ export interface GameHandle {
   dispose: () => void;
   setLiveCity: (data: LiveCityData) => void;
   setProgress: (progress: PlayerProgress) => void;
+  /** Rename the character: tag, door plate and guide follow. */
+  setPlayerName: (name: string) => void;
+  /** The subtle feet ring and name tag, on or off. */
+  setPlayerMarker: (on: boolean) => void;
+  /** Straight into his apartment, from anywhere on foot. */
+  goHome: () => boolean;
   clearTransientEvents: () => void;
   /** Clear one notice and its timer, only if it is still the current one. */
   dismissNotice: (text: string) => void;
@@ -4573,6 +4606,7 @@ export interface GameHandle {
   throwItem: () => void;
   awardLandmark: (name: string) => void;
   setSeasonMode: (mode: SeasonMode) => void;
+  setWeatherMode: (mode: WeatherMode) => void;
   horn: () => void;
   cycleRadio: () => void;
   start: () => void;
@@ -4849,6 +4883,10 @@ interface DynamicCar extends CarBodyBase {
   bus?: boolean; busRoute?: string;
   /** The Mister Softee truck: drivable, and its window serves. */
   softee?: boolean;
+  /** A DSNY collection truck on its route: a real vehicle in the
+   * pool, solid and drivable, not street dressing (2026-12-24:
+   * empty shells the player walked through, crew included). */
+  sanitation?: boolean;
   busRiders?: { group: THREE.Group; u: number; v: number; homeU: number; homeV: number; seated: boolean; bumpT?: number; phase?: number; panic?: number }[];
   /** Seconds afloat/flooding once real water has the vehicle. */
   waterT?: number;
@@ -4983,6 +5021,14 @@ interface TileRuntime {
    * solid only while the layer is visible, so the collision
    * and the drawing arrive and leave together. */
   detailColliders: StreetBoxCollider[];
+  /** Curb bundles and crates as their own meshes: pickable,
+   * throwable, gone from the sidewalk when taken (2026-12-24). */
+  boxProps: { x: number; z: number; y: number; pivot: number;
+    kind: "bundle" | "crate"; mesh: THREE.Mesh; taken: boolean;
+    /** A kick in flight: t 0..1, from (fx,fz) along (dx,dz),
+     * toppling onto its side and spinning as it slides. */
+    kick?: { t: number; fx: number; fz: number; dx: number; dz: number;
+      spin: number; rest: number } }[];
   knockables: Knockable[];
   parked: ParkedCar[];
   parkedCars: ReturnType<typeof buildCars> | null;
@@ -5019,6 +5065,11 @@ interface TileRuntime {
   plazas: { pts: [number, number][]; y: number }[];
   benches: { x: number; z: number; dx: number; dz: number; nx: number; nz: number }[];
   courts: { x: number; z: number; hoops: { x: number; z: number }[] }[];
+  /** Mapped-playground equipment: swing seats under the baked
+   * frame and the slide top, registered so they can be ridden,
+   * not just clipped through (2026-12-25). */
+  playEquipment: { swings: { x: number; z: number; rot: number }[];
+    slides: { x: number; z: number; rot: number }[] };
   /** Open water only: rivers, harbor, lakes and ponds a person swims in. */
   waterPolys: [number, number][][];
   /** Lakes, ponds and reservoirs: drawn over park grass, honestly wet. */
@@ -5543,37 +5594,83 @@ export function createGame(
   const desktopRatio = startArea > 0
     ? Math.min(2, Math.max(1.25, Math.sqrt(5_200_000 / startArea)))
     : 1.5;
-  let pixelRatio = lowPower ? 0.7 : Math.min(window.devicePixelRatio || 1, phone ? 1.0 : coarse ? 1.25 : desktopRatio);
-  // Backing-store ceiling: an iPad landscape pane at ratio 1.25 is
-  // ~1.4 M pixels before MSAA; cap compact/coarse near 1.05 M so the
-  // framebuffer never becomes the memory bill that reloads the page.
-  if (phone || coarse) {
-    const area = Math.max(1, (container.clientWidth || 1) * (container.clientHeight || 1));
-    pixelRatio = Math.min(pixelRatio, Math.max(0.7,
-      Math.sqrt(COMPACT_BACKING_PIXEL_CEILING / area)));
-  }
-  /** Where the quality governor climbs back to when frames recover. A
-   * context loss lowers it for good; ordinary slowness must not. */
-  let pixelRatioHome = pixelRatio;
-  // Phase C earned dynamic resolution (leanGrade.ts): compact starts
-  // exactly where the mobile gate was passed — pixelRatioStart — and
-  // only sustained measured headroom earns steps toward
-  // pixelRatioCeiling, inside the same backing-store ceiling. A
-  // lean-reduced device (memory-pressure history, budget signals)
-  // never earns; desktop and software ratios are untouched.
-  const pixelRatioStart = pixelRatio;
+  // A lean-reduced compact device (memory-pressure history, budget
+  // signals) never earns and never starts sharper; a strong one
+  // (8+ cores, M-series iPad class) gets the larger backing
+  // ceiling (leanGrade.ts). The baseline iPad and phones are
+  // 6-core: their ceiling does not move.
   const leanReduced = phone && leanReducedSignals({
     deviceMemoryGB: (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? null,
     hardwareConcurrency: navigator.hardwareConcurrency ?? null,
     reloadedUnderPressure: pressureStamped || diedLastSession,
   });
-  const earnedEligible = earnedResolutionEligible({ phone, lowPower, leanReduced });
-  let pixelRatioCeiling = earnedPixelRatioCeiling({
-    start: pixelRatioStart,
+  const backingCeiling = phone
+    ? compactBackingCeiling({
+        hardwareConcurrency: navigator.hardwareConcurrency ?? null,
+        leanReduced,
+      })
+    : COMPACT_BACKING_PIXEL_CEILING;
+  // Start AT the settled sharpness, not on the way to it. The
+  // striping lived exactly in the earning window: earning waited
+  // for streaming to finish AND sustained refresh-rate frames, so
+  // on the owner's phone the city striped for a load-dependent
+  // stretch — 86 s on the timed run, shorter and longer on
+  // others — and cleared the moment the earned step landed,
+  // which is also when Fred's additive feet ring stopped reading
+  // saturated blue and went light (its colour never changes; at
+  // the starting ratio the feathered band upscales into a blue
+  // disc, at the settled ratio it resolves to a whisper). The
+  // previous start (1.15) still striped; the settled ceiling
+  // (1.35 on a phone pane) is the state that was already shipped
+  // and gate-passed inside the same backing-pixel ceiling — the
+  // ceiling, not the start ratio, is the memory bill — so
+  // starting there moves that state to the first frame and skips
+  // the realloc. The governor still sheds pixels first on a slow
+  // session. Lean-reduced keeps 1.0; budget Android and a compact
+  // WebGPU opt-in keep 1.15 and earn the rest in seconds
+  // (compactStartPixelRatio).
+  const compactStart = compactStartPixelRatio({
     area: Math.max(1, (container.clientWidth || 1) * (container.clientHeight || 1)),
     devicePixelRatio: window.devicePixelRatio || 1,
-    eligible: earnedEligible,
+    backingCeiling,
+    leanReduced,
+    budgetDevice: BUDGET_DEVICE,
+    webgpuOptIn: options.webgpu === true,
   });
+  let pixelRatio = lowPower ? 0.7 : Math.min(window.devicePixelRatio || 1,
+    phone ? compactStart : coarse ? 1.25 : desktopRatio);
+  // Backing-store ceiling: an iPad landscape pane at ratio 1.25 is
+  // ~1.4 M pixels before MSAA; cap compact/coarse near the ceiling
+  // so the framebuffer never becomes the memory bill that reloads
+  // the page.
+  if (phone || coarse) {
+    const area = Math.max(1, (container.clientWidth || 1) * (container.clientHeight || 1));
+    pixelRatio = Math.min(pixelRatio, Math.max(0.7,
+      Math.sqrt(backingCeiling / area)));
+  }
+  /** Where the quality governor climbs back to when frames recover. A
+   * context loss lowers it for good; ordinary slowness must not. */
+  let pixelRatioHome = pixelRatio;
+  // Phase C dynamic resolution (leanGrade.ts): compact starts at
+  // its settled ceiling (pixelRatioStart, above); only the budget
+  // and WebGPU-fallback starts sit below pixelRatioCeiling and
+  // earn up to it on sustained measured headroom, inside the same
+  // backing-store ceiling. The ceiling is the area bound itself,
+  // not floored at the start, so a rotation into a bigger pane
+  // hands pixels back instead of crossing the budget
+  // (applyResize). A lean-reduced device never earns; desktop and
+  // software ratios are untouched.
+  const pixelRatioStart = pixelRatio;
+  const earnedEligible = earnedResolutionEligible({ phone, lowPower, leanReduced });
+  let pixelRatioCeiling = earnedEligible
+    ? earnedPixelRatioCeiling({
+        start: 0.5,
+        area: Math.max(1, (container.clientWidth || 1) * (container.clientHeight || 1)),
+        devicePixelRatio: window.devicePixelRatio || 1,
+        eligible: true,
+        backingCeiling,
+      })
+    : pixelRatioStart;
   let earnedSteps = 0;
   let earnedRevoked = false;
   let earnTimer = 0;
@@ -5589,10 +5686,10 @@ export function createGame(
   renderer.domElement.style.cssText =
     "position:absolute;inset:0;width:100%;height:100%;touch-action:none;display:block;" +
     "user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;";
-  // The lens (polishPass.ts): depth of field on the player, a whisper
+  // The lens (polishPass.ts): depth softness on the far city, a whisper
   // of bloom, a gentle vignette — desktop with a real GPU only. Phones,
   // tablets, budget Android and software renderers never allocate it,
-  // and the governor drops it before density or pixels.
+  // and once presented it stays for the session (see the governor).
   /** The MacBook tier: a desktop with a real GPU gets the lens, dense
    * leaf cards with alpha-to-coverage edges and dappled shadows, and
    * a shadow map worth the name. Phones, tablets, budget Android and
@@ -5750,9 +5847,10 @@ export function createGame(
   // the canvas and under every HUD plate — vignette plus warm/cool
   // wash, the perceptual wins the desktop lens composite gives
   // gloss, at compositor prices and with no WebGL pass. It hides
-  // while the lens grades and returns when the governor drops the
-  // lens; the governor can kill it for the session if frames run
-  // slow, like any other luxury. Background rewrites ride
+  // while the lens grades and returns only if the lens is lost
+  // (context loss); the governor can kill the grade layer itself
+  // for the session if frames run slow, like any other luxury.
+  // Background rewrites ride
   // applyAtmosphere, never the frame loop.
   const gradeOverlay = document.createElement("div");
   gradeOverlay.setAttribute("aria-hidden", "true");
@@ -5902,22 +6000,22 @@ export function createGame(
   scene.add(hemi);
   const sun = new THREE.DirectionalLight(0xffb98a, 1.5);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(phone ? 640 : desktopGloss ? 3072 : 1536, phone ? 640 : desktopGloss ? 3072 : 1536);
+  sun.shadow.mapSize.set(phone ? 1024 : desktopGloss ? 3072 : 1536, phone ? 1024 : desktopGloss ? 3072 : 1536);
   sun.shadow.intensity = 0.55;
   // Static shadow map, refreshed as the player moves. Only static things
   // cast into it — the character and traffic carry contact shadows.
   renderer.shadowMap.autoUpdate = false;
   renderer.shadowMap.needsUpdate = true;
-  sun.shadow.camera.left = -90;
-  sun.shadow.camera.right = 90;
-  sun.shadow.camera.top = 90;
-  sun.shadow.camera.bottom = -90;
+  sun.shadow.camera.left = -68;
+  sun.shadow.camera.right = 68;
+  sun.shadow.camera.top = 68;
+  sun.shadow.camera.bottom = -68;
   sun.shadow.camera.near = 10;
   sun.shadow.camera.far = 520;
-  sun.shadow.bias = -0.00015;
+  sun.shadow.bias = -0.0004;
   // Normal bias is the real acne fix for large flat facades and streets;
   // depth bias alone left shimmering shadow noise on the center tile.
-  sun.shadow.normalBias = 0.55;
+  sun.shadow.normalBias = 0.85;
   scene.add(sun);
   scene.add(sun.target);
   const fill = new THREE.DirectionalLight(0x6f7fc0, 0.35);
@@ -6242,6 +6340,41 @@ export function createGame(
       aoMapIntensity: 0.6, envMap: cityEnvironment() ?? undefined,
       envMapIntensity: 0.38,
     }), "concrete", 3, 3, 0.32),
+    // Merged interior boxes (partitions, ceilings, cabinets, train
+    // and bus fittings) must not wear the concrete formwork joints
+    // and tie holes shared.solid carries outdoors: inside an
+    // apartment they read as odd block-grid lines on every wall
+    // and ceiling (2026-12-25, WebGL). No grain map at all now:
+    // box UVs stretch one canvas over a whole ceiling or wall
+    // face, and at the compact starting pixel ratio the fine
+    // speckle rows streaked anisotropically — strong horizontal
+    // striping across the apartment ceiling and vertical
+    // striping down its walls at fresh load, settling only as
+    // earned resolution climbed (2026-12-26 retest). Flat vertex
+    // colour under the room lights has no rows to streak; the
+    // wall skins and floor carry the room's texture.
+    // dithering: the ceiling/wall striping that survived removing
+    // every grain map is gradient banding — a smooth dusk light
+    // falloff across a flat ceiling quantizes into straight contour
+    // lines at the compact starting pixel ratio, and only looks
+    // settled once earned resolution spreads the same steps over
+    // more pixels (2026-12-26, third report; not texture
+    // compression — there is no map left here to compress).
+    // Bayer dither breaks the contours into noise the eye reads
+    // as plaster, at fresh load and settled alike.
+    // No envMap either (fourth report, same day: striping in the
+    // apartment, the Marriott lobby and on the street, WebGL
+    // only, every hour): the one sampler left on this material
+    // was the sky PMREM, and a plaster ceiling at a grazing
+    // angle is all Fresnel — it was reflecting the sky's cube-UV
+    // bands in straight lines indoors, where no sky reflection
+    // belongs anyway. The room lights carry the interior; the
+    // street half of that report is anisotropy + starting ratio
+    // (textures.ts, leanGrade.ts).
+    interiorSolid: new THREE.MeshStandardMaterial({
+      vertexColors: true, roughness: 0.86, metalness: 0, dithering: true,
+      aoMapIntensity: 0.6, envMapIntensity: 0,
+    }),
     // Alpha-to-coverage is the foliage anti-aliasing MSAA cannot do:
     // the leaf alpha itself becomes sample coverage, so edges resolve
     // instead of stair-stepping, and a low alpha test lets distant
@@ -6278,10 +6411,10 @@ export function createGame(
       aoMapIntensity: 0.75, side: THREE.DoubleSide,
     }), "stone", 6, 6, 0.4),
     // Distant buildings with their windows on, tinted per building
-    massing: withSurfaceDetail(new THREE.MeshStandardMaterial({
+    massing: withDistantSoftness(withSurfaceDetail(new THREE.MeshStandardMaterial({
       map: massingTexture(), vertexColors: true, roughness: 1, metalness: 0,
       aoMapIntensity: 0.8, side: THREE.DoubleSide,
-    }), "concrete", 4, 4, 0.45),
+    }), "concrete", 4, 4, 0.45)),
     lampHeads: new THREE.MeshStandardMaterial({
       color: 0xffe2b0, emissive: 0xffc978, emissiveIntensity: 2.4, roughness: 0.4,
     }),
@@ -6416,7 +6549,7 @@ export function createGame(
    * world state, not beside their renderer: parked placement, traffic
    * spawn and recovery all have to ask about them, and some of those run
    * before the live-prop code is reached during setup. */
-  let liveSolids: { x: number; z: number; rot: number; hw: number; hd: number }[] = [];
+  let liveSolids: { x: number; z: number; rot: number; hw: number; hd: number; top?: number; base?: number }[] = [];
   /** Produce-crate pairs the neighborhood dressing stands on
    * the sidewalk (Chinatown/Flushing): drawn always, solid
    * always. Declared with the world state because vehicle
@@ -6529,7 +6662,7 @@ export function createGame(
     if (!photoPixelsLookReal(thumbContext.getImageData(0, 0, 32, 32).data)) return null;
     const texture = new THREE.CanvasTexture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
-    texture.anisotropy = phone ? 4 : 8;
+    texture.anisotropy = phone ? 8 : 16;
     texture.needsUpdate = true;
     if (!gpuPhotoLooksReal(texture)) {
       texture.dispose();
@@ -6677,6 +6810,8 @@ export function createGame(
    * from camYaw, and W used to walk toward a wall the player was not
    * looking at — the "keyboard got out of whack" ride. */
   let viewYaw = 0;
+  /** Last frame's driven heading, for the rigid camera follow. */
+  let prevDrivingRot: number | null = null;
   let rideFrameAngle: number | null = null;
   const rotateWithRide = (angle: number) => {
     if (rideFrameAngle != null) {
@@ -6712,6 +6847,16 @@ export function createGame(
   let walkPhase = 0;
   let pedalPhase = 0;
   let speedNow = 0;
+  /** The feet's real velocity (footwork.ts stepFootVelocity). The
+   * camera orbits the body rigidly, so a velocity that steps —
+   * full speed the frame W lands, dead stop when it lifts, sideways
+   * sprint when the stick swings — is a camera jerk every time
+   * (2026-12-24). The body gathers and settles instead, and the
+   * gaze lead below reads this eased vector, never the raw facing
+   * swing of a direction change. */
+  let footVel: FootVelocity = { x: 0, z: 0 };
+  const gazeLead = { x: 0, z: 0 };
+  let roomCam: { id: string; at: number; u: number; v: number; y: number } | null = null;
   let atEdge = false;
   let shake = 0;
   let mode: LightMode = "dusk";
@@ -6759,10 +6904,27 @@ export function createGame(
   /** Weather you can feel, from the live description/alerts only — the
    * feed exposes no wind speed, so none is invented; gusts are game
    * presentation scaled by what the description actually says. */
+  let weatherMode: WeatherMode = (() => {
+    try {
+      const saved = localStorage.getItem("rw-weather-mode");
+      return (["live", "clear", "cloudy", "rain", "storm", "snow", "fog"] as const)
+        .includes(saved as WeatherMode) ? saved as WeatherMode : "live";
+    } catch { return "live"; }
+  })();
+  /** Fixed weather's atmosphere kind; null means Live decides. */
+  const weatherKindOverride = (): WeatherKind | null =>
+    weatherMode === "live" ? null
+    : weatherMode === "clear" ? "clear"
+    : weatherMode === "cloudy" ? "cloudy"
+    : weatherMode === "fog" ? "fog" : "wet";
   const weatherFeel = () => {
     // Bench rain reads as rain here too (umbrellas, pace, wind), or the
     // rainy-night bookmark would photograph dry people under falling water.
     const w = benchRain ? "rain"
+      : weatherMode === "storm" ? "thunderstorm heavy rain wind"
+      : weatherMode === "rain" ? "rain"
+      : weatherMode === "snow" ? "snow"
+      : weatherMode !== "live" ? weatherMode
       : `${liveCity?.weather?.description ?? ""} ${(liveCity?.weather?.alerts ?? []).join(" ")}`.toLowerCase();
     const storm = /thunder|storm|blizzard|hurricane|tropical/.test(w);
     const rain = /rain|drizzle|shower|thunder/.test(w);
@@ -7824,6 +7986,7 @@ export function createGame(
     const props = data.props ?? [];
     const colliders: Collider[] = [];
     const detailColliders: StreetBoxCollider[] = [];
+    const boxProps: TileRuntime["boxProps"] = [];
     /** Street tree pits the detail layer may grate (fifth gloss
      * phase): collected where the pit is drawn, spent from the
      * clutter leftovers. Empty on lean tiers. */
@@ -8337,6 +8500,7 @@ export function createGame(
     // plaza still flickered against the ribbons under it.
     const areaLevels: { minX: number; maxX: number; minZ: number; maxZ: number; y: number; pts: [number, number][]; kind: string }[] = [];
     const courtSpots: TileRuntime["courts"] = [];
+    const playEquipment: TileRuntime["playEquipment"] = { swings: [], slides: [] };
     // Parks, lawns, beaches and water at their mapped shapes: Bryant Park's
     // lawn, Prospect Park, the Rockaway sand, the Hudson at the crosstowns.
     {
@@ -8561,13 +8725,41 @@ export function createGame(
             solid.rod([cx - 5, 0, cz - 5], [cx - 5, 2.6, cz - 5], 0.08, C(0xc43a32));
             solid.rod([cx - 1, 0, cz - 5], [cx - 1, 2.6, cz - 5], 0.08, C(0xc43a32));
             solid.rod([cx - 5, 2.6, cz - 5], [cx - 1, 2.6, cz - 5], 0.07, C(0xc43a32));
-            solid.box(cx + 4, 0.8, cz - 5, 3.6, 0.18, 0.8, C(0xc8a45c), 0.4);
-            // Drawn is solid: handball wall, swing posts and the plank
-            // all stop people, cars and thrown things (West 84th).
+            // Two real slides where the plank was: platform,
+            // sloping chute with rails, legs — and both they and
+            // the swing frame register ride points, so a mapped
+            // playground is usable, not scenery (2026-12-25).
+            // The second slide is baked here, parallel and clear
+            // of every pole: the "second slide" a player used to
+            // see was the generic segment-5 set interleaved with
+            // this one, its chute through the swing post, and
+            // suppressing that duplicate left one slide where
+            // the park plainly had two (2026-12-26 retest).
+            for (const [sz, chute] of [[cz - 5, 0xf2b705], [cz - 1.6, 0x2e8f86]] as const) {
+              solid.box(cx + 2.2, 1.5, sz, 1.4, 0.12, 1.4, C(0xc43a32));
+              for (const lx of [-0.6, 0.6]) for (const lz of [-0.6, 0.6])
+                solid.rod([cx + 2.2 + lx, 0, sz + lz], [cx + 2.2 + lx, 1.5, sz + lz], 0.05, C(0x555a61));
+              solid.add(new THREE.BoxGeometry(3.6, 0.1, 0.72), C(chute),
+                new THREE.Matrix4().compose(
+                  new THREE.Vector3(cx + 4.6, 0.87, sz),
+                  new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -0.334)),
+                  new THREE.Vector3(1, 1, 1)));
+              for (const lz of [-0.38, 0.38])
+                solid.rod([cx + 2.9, 1.62, sz + lz], [cx + 6.3, 0.44, sz + lz], 0.035, C(0xd99a06));
+              solid.rod([cx + 5.9, 0, sz - 0.3], [cx + 5.9, 0.42, sz - 0.3], 0.04, C(0x555a61));
+              solid.rod([cx + 5.9, 0, sz + 0.3], [cx + 5.9, 0.42, sz + 0.3], 0.04, C(0x555a61));
+              playEquipment.slides.push({ x: cx + 2.2, z: sz, rot: Math.PI / 2 });
+              colliders.push({ x: cx + 2.2, z: sz, r: 0.85, y: 0, h: 1.6 });
+              for (let a = 0; a <= 3.2; a += 0.55)
+                colliders.push({ x: cx + 3.1 + a, z: sz, r: 0.44, y: 0, h: Math.max(0.35, 1.5 - a * 0.36) });
+            }
+            playEquipment.swings.push(
+              { x: cx - 4, z: cz - 5, rot: 0 }, { x: cx - 2, z: cz - 5, rot: 0 });
+            // Drawn is solid: handball wall and swing posts stop
+            // people, cars and thrown things (platforms and
+            // chutes registered with their slides above).
             for (let a = -2.6; a <= 2.6; a += 0.65) colliders.push({ x: cx + a, z: cz + 6, r: 0.42, y: 0, h: 3.1 });
             colliders.push({ x: cx - 5, z: cz - 5, r: 0.24, y: 0, h: 2.7 }, { x: cx - 1, z: cz - 5, r: 0.24, y: 0, h: 2.7 });
-            for (let a = -1.6; a <= 1.6; a += 0.55)
-              colliders.push({ x: cx + 4 + Math.cos(0.4) * a, z: cz - 5 - Math.sin(0.4) * a, r: 0.46, y: 0, h: 1.0 });
           }
         }
       }
@@ -10441,10 +10633,13 @@ export function createGame(
               solid.cone(x, deck + 4.15, z, 2.05, 1.5, C(0x4a3a30), 16);
               // The leg square and its bracing are the obstacle at roof
               // level; the tank hangs 2.6 m up, so no invisible cylinder
-              // wider than the legs that carry it.
+              // wider than the legs that carry it. The tank itself is
+              // solid from its deck to the cone — flight used to pass
+              // straight through it (2026-12-25).
               for (const [ox, oz] of [[-1.7, -1.7], [1.7, -1.7], [-1.7, 1.7], [1.7, 1.7], [0, 0]] as [number, number][]) {
                 colliders.push({ x: x + ox, z: z + oz, r: ox === 0 ? 1.35 : 0.55, y: b.height, h: 2.7 });
               }
+              colliders.push({ x, z, r: 1.95, y: deck, h: 4.95 });
             }
           }
         }
@@ -11763,6 +11958,35 @@ export function createGame(
       return mesh;
     };
 
+    // A mount is only as honest as the wall behind it (2026-12-24:
+    // TEMPO HOTEL and PALACE THEATER cabinets hanging in clear air
+    // over West 47th, connected to nothing). The wall an edge search
+    // names may belong to an outline the draw suppressed, a podium
+    // capped below the sign, or a tower set back from the street
+    // line — the edge is real in the data and absent in the city.
+    // Every wall-mounted sign asks the drawn volumes first; a
+    // missing sign beats a floating one, citywide.
+    const wallBehind = (
+      x: number, z: number, dx: number, dz: number, nx: number, nz: number,
+      width: number, y: number, height: number,
+    ): boolean => {
+      const near: MountWallVolume[] = [];
+      const seen = new Set<Poly>();
+      const reach = width / 2 + 2;
+      for (let gx = Math.floor((x - reach) / CELL); gx <= Math.floor((x + reach) / CELL); gx++) {
+        for (let gz = Math.floor((z - reach) / CELL); gz <= Math.floor((z + reach) / CELL); gz++) {
+          for (const poly of polyGrid.get(gridKey(gx, gz)) ?? []) {
+            if (seen.has(poly)) continue;
+            seen.add(poly);
+            if (poly.maxX < x - reach || poly.minX > x + reach ||
+                poly.maxZ < z - reach || poly.minZ > z + reach) continue;
+            near.push(poly);
+          }
+        }
+      }
+      return mountWallSupported(near, { x, z, dx, dz, nx, nz, width, y, height });
+    };
+
     // --- real landmark facades ---------------------------------------------------
     // Thirty-eight curated photographs (see landmarks.ts; St. James and
     // the Marquis keep procedural fronts), pinned to the wall OpenStreetMap
@@ -11831,6 +12055,17 @@ export function createGame(
           overhang: facade.overhang,
         });
         if (!fit) continue;
+        // The photograph hangs on drawn masonry or not at all: a
+        // front fitted to a suppressed outline or a capped podium
+        // floated in front of the setback tower behind it. The one
+        // curated overhang (Imperial) still needs wall behind the
+        // part that carries it, so the check runs on the span the
+        // street wall actually offers.
+        if (!wallBehind(
+          front.cx + front.rx * fit.along, front.cz + front.rz * fit.along,
+          front.rx, front.rz, front.nx, front.nz,
+          Math.min(fit.width, front.span), fit.y0 + fit.height / 2, fit.height,
+        )) continue;
         const x = front.cx + front.rx * fit.along + front.nx * 0.24;
         const z = front.cz + front.rz * fit.along + front.nz * 0.24;
         // Never bind a plane to a texture that has not decoded: that is
@@ -12387,7 +12622,7 @@ export function createGame(
         // little of its own glow through the emissive, and the glass
         // band picks up the city reflection
         const atlasTex = yield* storefrontAtlas(chunk.map((entry) => ({ ...entry.place, frontWidth: entry.width })));
-        const mat = withSurfaceDetail(new THREE.MeshStandardMaterial({
+        const mat = withDistantSoftness(withSurfaceDetail(new THREE.MeshStandardMaterial({
           map: atlasTex,
           emissive: 0xffffff,
           emissiveMap: atlasTex,
@@ -12398,7 +12633,7 @@ export function createGame(
           envMap: cityEnvironment() ?? undefined,
           envMapIntensity: 0.72,
           vertexColors: true,
-        }), "glass", 6, 2, 0.15);
+        }), "glass", 6, 2, 0.15));
         mat.color.set(mode === "dusk" ? 0xc6cde0 : 0xffffff);
         photoMats.push(mat);
         ownedMats.push(mat);
@@ -12697,6 +12932,12 @@ export function createGame(
           screenCoversPhotoFront(front, edge.mx + edge.nx * plan.depth / 2,
             edge.mz + edge.nz * plan.depth / 2, (plan.soffitY + plan.topY) / 2,
             plan.width, plan.topY - plan.soffitY, 0))) continue;
+      // Cabinet, ledger plate and tie rods all land on this wall;
+      // if the drawn building is not behind it, the whole marquee
+      // is a floating sign with better carpentry.
+      if (!wallBehind(edge.mx, edge.mz, edge.dx, edge.dz, edge.nx, edge.nz,
+        plan.width + 0.3, (plan.topY + plan.soffitY) / 2,
+        plan.topY - plan.soffitY + 0.3)) continue;
       marqueeHosts.add(bi);
       const rotY = Math.atan2(edge.nx, edge.nz);
       const at = (along: number, out: number): [number, number] => [
@@ -12833,6 +13074,12 @@ export function createGame(
         // building part or a neighbour's wall on the same street plane
         // must not stand a screen across a mounted photograph.
         if (photoFronts.some((front) => screenCoversPhotoFront(front, cx, cz, y, w, h))) continue;
+        // The TEMPO/PALACE floaters: the named wall belonged to a
+        // suppressed outline or a podium capped below the cabinet,
+        // so the screen hung over the sidewalk with daylight behind
+        // it. Drawn volume behind the whole cabinet, or no screen.
+        if (!wallBehind(cx, cz, edge.dx, edge.dz, edge.nx, edge.nz,
+          w + 0.35, y, h + 0.35)) continue;
         usedNames.add(place.name);
         placed.push({ x: cx, z: cz, y, w });
         // Cabinet run into the wall, face on the cabinet: the old box
@@ -12876,7 +13123,6 @@ export function createGame(
         const hz = anchor ? anchor.z : (hit as NonNullable<typeof hit>).z;
         if (done.some((d) => Math.hypot(d.x - hx, d.z - hz) < 5)) continue;
         if (modeledClearZone(hx, hz, 1)) continue;
-        done.push({ x: hx, z: hz });
         const w = Math.min(6.2, edge.len - 1);
         const along = anchor ? 0 : THREE.MathUtils.clamp(
           (hx - edge.mx) * edge.dx + (hz - edge.mz) * edge.dz,
@@ -12884,6 +13130,11 @@ export function createGame(
         );
         const cx = edge.mx + edge.dx * along;
         const cz = edge.mz + edge.dz * along;
+        // Canvas, wall bar, arms and blade sign all hang off this
+        // wall from valance to sign top; no drawn wall, no awning.
+        if (!wallBehind(cx, cz, edge.dx, edge.dz, edge.nx, edge.nz,
+          w, 2.7, 1.9)) continue;
+        done.push({ x: hx, z: hz });
         const color = pick(colors, seeded(place.id * 7));
         const corner = (side: number, outD: number, y: number): V3 => [
           cx + edge.dx * side * w / 2 + edge.nx * outD, y, cz + edge.dz * side * w / 2 + edge.nz * outD,
@@ -13032,15 +13283,20 @@ export function createGame(
         if (!edge) continue;
         const rot = Math.atan2(edge.nx, edge.nz);
         if (b.energy && gradesDrawn < 90 && b.height >= 12) {
-          gradesDrawn++;
           const along = -Math.min(edge.len / 2 - 1.2, 7);
           const px = edge.mx + edge.dx * along + edge.nx * 0.09;
           const pz = edge.mz + edge.dz * along + edge.nz * 0.09;
-          const sign = new THREE.Mesh(
-            new THREE.PlaneGeometry(0.55, 0.69), gradeMat(b.energy.grade));
-          sign.position.set(px, 1.7, pz);
-          sign.rotation.y = rot;
-          group.add(sign);
+          // Posted at the entrance means on the entrance wall, not
+          // floating where a suppressed outline used to be.
+          if (wallBehind(px - edge.nx * 0.09, pz - edge.nz * 0.09,
+              edge.dx, edge.dz, edge.nx, edge.nz, 0.55, 1.7, 0.69)) {
+            gradesDrawn++;
+            const sign = new THREE.Mesh(
+              new THREE.PlaneGeometry(0.55, 0.69), gradeMat(b.energy.grade));
+            sign.position.set(px, 1.7, pz);
+            sign.rotation.y = rot;
+            group.add(sign);
+          }
         }
         if ((!b.shed && !b.scaffold) || shedsDrawn >= 36) continue;
         shedsDrawn++;
@@ -13633,58 +13889,77 @@ export function createGame(
             // it clears the buildings, the lane and the doors.
             // s.dx/s.dz is the outward normal; along-street is
             // its perpendicular.
+            const bundleBatch = new GeoBatch();
+            const crateBatch = new GeoBatch();
             const rot = Math.atan2(s.dx, s.dz);
             const alongX = -s.dz, alongZ = s.dx;
             const stacked = detailRoll(s.seed + 9) < 0.45;
-            clutter.box(s.x, y + 0.22, s.z, 0.72, 0.44, 0.52,
+            bundleBatch.box(s.x, y + 0.22, s.z, 0.72, 0.44, 0.52,
               C(0xa8845c), rot);
-            clutter.box(s.x, y + 0.46, s.z, 0.74, 0.05, 0.54,
+            bundleBatch.box(s.x, y + 0.46, s.z, 0.74, 0.05, 0.54,
               C(0x8a6a44), rot);
             // Flap seam, tape cross and a shipping label: a
             // parcel, not a brown block.
-            clutter.box(s.x, y + 0.49, s.z, 0.74, 0.012, 0.07,
+            bundleBatch.box(s.x, y + 0.49, s.z, 0.74, 0.012, 0.07,
               C(0xc9b18a), rot);
-            clutter.box(s.x, y + 0.49, s.z, 0.07, 0.012, 0.54,
+            bundleBatch.box(s.x, y + 0.49, s.z, 0.07, 0.012, 0.54,
               C(0xc9b18a), rot);
-            clutter.box(s.x + s.dx * 0.265, y + 0.28, s.z + s.dz * 0.265,
+            bundleBatch.box(s.x + s.dx * 0.265, y + 0.28, s.z + s.dz * 0.265,
               0.24, 0.15, 0.012, C(0xe8e2d4), rot);
-            clutter.box(s.x + s.dx * 0.272, y + 0.3, s.z + s.dz * 0.272,
+            bundleBatch.box(s.x + s.dx * 0.272, y + 0.3, s.z + s.dz * 0.272,
               0.16, 0.025, 0.012, C(0x5c4a34), rot);
             for (const strap of [-0.2, 0.2]) {
-              clutter.box(s.x + alongX * strap, y + 0.24,
+              bundleBatch.box(s.x + alongX * strap, y + 0.24,
                 s.z + alongZ * strap, 0.05, 0.47, 0.55, C(0x5c4a34), rot);
             }
             if (stacked) {
               const tx = s.x + alongX * 0.06, tz = s.z + alongZ * 0.06;
-              clutter.box(tx, y + 0.64, tz, 0.46, 0.3, 0.38,
+              bundleBatch.box(tx, y + 0.64, tz, 0.46, 0.3, 0.38,
                 C(0xb89468), rot + 0.12);
-              clutter.box(tx, y + 0.8, tz, 0.48, 0.04, 0.4,
+              bundleBatch.box(tx, y + 0.8, tz, 0.48, 0.04, 0.4,
                 C(0x96754e), rot + 0.12);
-              clutter.box(tx, y + 0.825, tz, 0.48, 0.012, 0.06,
+              bundleBatch.box(tx, y + 0.825, tz, 0.48, 0.012, 0.06,
                 C(0xc9b18a), rot + 0.12);
             }
             detailColliders.push(
               streetBoxCollider("bundle", s.x, s.z, y, stacked));
+            {
+              const mesh = bundleBatch.build(shared.solid, true, true);
+              // Pivot at the parcel's centre: world-baked geometry
+              // cannot topple, and a kick should send it over
+              // (2026-12-25). Position restores the exact spot.
+              mesh.geometry.translate(-s.x, -(y + 0.25), -s.z);
+              mesh.position.set(s.x, y + 0.25, s.z);
+              tagStaticDesktopDetail(mesh);
+              group.add(mesh);
+              boxProps.push({ x: s.x, z: s.z, y, pivot: 0.25, kind: "bundle", mesh, taken: false });
+            }
             const crateX = s.x + alongX * 0.68, crateZ = s.z + alongZ * 0.68;
             const crateNearDoor = [...frontAnchors.values()].some((a) =>
               Math.hypot(a.x - crateX, a.z - crateZ) < 1.7);
             if (!insideBuilding(crateX, crateZ) && laneClear(crateX, crateZ) &&
                 !crateNearDoor) {
               const crateRot = rot + 0.2;
-              clutter.box(crateX, y + 0.19, crateZ,
+              crateBatch.box(crateX, y + 0.19, crateZ,
                 0.44, 0.38, 0.44, C(0x2c463a), crateRot);
               // Slatted bands and a rim: a crate, not a green cube.
               for (const bandY of [0.07, 0.2, 0.33]) {
-                clutter.box(crateX, y + bandY, crateZ,
+                crateBatch.box(crateX, y + bandY, crateZ,
                   0.465, 0.045, 0.465, C(0x24382e), crateRot);
               }
-              clutter.box(crateX, y + 0.415, crateZ,
+              crateBatch.box(crateX, y + 0.415, crateZ,
                 0.47, 0.05, 0.47, C(0x1e2e26), crateRot);
-              clutter.box(crateX + s.dx * 0.235, y + 0.2,
+              crateBatch.box(crateX + s.dx * 0.235, y + 0.2,
                 crateZ + s.dz * 0.235, 0.18, 0.11, 0.012,
                 C(0xd8d2c2), crateRot);
               detailColliders.push(
                 streetBoxCollider("crate", crateX, crateZ, y));
+              const mesh = crateBatch.build(shared.solid, true, true);
+              mesh.geometry.translate(-crateX, -(y + 0.21), -crateZ);
+              mesh.position.set(crateX, y + 0.21, crateZ);
+              tagStaticDesktopDetail(mesh);
+              group.add(mesh);
+              boxProps.push({ x: crateX, z: crateZ, y, pivot: 0.21, kind: "crate", mesh, taken: false });
             }
           } else {
             // A bike-share-era curb ghost: a painted-over patch
@@ -13739,12 +14014,12 @@ export function createGame(
             if (inCore(p.x, p.z) && !insideBuilding(p.x, p.z) &&
                 onAsphalt(p.x, p.z, road.width * 0.4) &&
                 offZebra(p.x, p.z, 0.3)) {
-              const y = Math.max(0.08, drawnGroundY(p.x, p.z) + 0.008);
+              const y = Math.max(0.08, drawnGroundY(p.x, p.z) + 0.014);
               // One seam across the carriageway, eased off the
               // curbs, with a paler worn twin beside it.
               clutter.box(p.x, y, p.z, road.width * 0.84, 0.012, 0.09,
                 C(0x1d1f24), rot);
-              clutter.box(p.x + p.dx * 0.16, y - 0.002, p.z + p.dz * 0.16,
+              clutter.box(p.x + p.dx * 0.16, y + 0.003, p.z + p.dz * 0.16,
                 road.width * 0.8, 0.01, 0.05, C(0x33363d), rot);
               budget--;
             }
@@ -13758,17 +14033,17 @@ export function createGame(
               if (inCore(x, z) && !insideBuilding(x, z) &&
                   onAsphalt(x, z, size.width / 2 + 0.25) &&
                   offZebra(x, z, size.length / 2)) {
-                const y = Math.max(0.08, drawnGroundY(x, z) + 0.007);
+                const y = Math.max(0.08, drawnGroundY(x, z) + 0.016 + detailRoll(seed + Math.floor(d) * 3) * 0.005);
                 clutter.box(x, y, z, size.width, 0.012, size.length,
                   C(0x23252b), rot);
                 // Sealed edges: the tar line around the patch.
                 for (const side of [-1, 1]) {
                   clutter.box(
-                    x - p.dz * side * (size.width / 2), y + 0.004,
+                    x - p.dz * side * (size.width / 2), y + 0.002,
                     z + p.dx * side * (size.width / 2),
                     0.07, 0.014, size.length, C(0x17181d), rot);
                   clutter.box(
-                    x + p.dx * side * (size.length / 2), y + 0.004,
+                    x + p.dx * side * (size.length / 2), y + 0.002,
                     z + p.dz * side * (size.length / 2),
                     size.width, 0.014, 0.07, C(0x17181d), rot);
                 }
@@ -13800,12 +14075,14 @@ export function createGame(
             const x = p.x - p.dz * laneOff, z = p.z + p.dx * laneOff;
             if (!inCore(x, z) || insideBuilding(x, z) ||
                 !onAsphalt(x, z, 1.1) || !offZebra(x, z, 1.2)) continue;
-            const y = Math.max(0.08, drawnGroundY(x, z) + 0.009);
+            const y = Math.max(0.08, drawnGroundY(x, z) + 0.015);
             const rot = Math.atan2(p.dx, p.dz);
-            clutter.box(x, y, z, 0.09, 0.01, 2.1, C(paint), rot);
-            for (const tick of [-0.7, 0, 0.7]) {
+            // Short, thin, worn: a locate tick, never a ribbon
+            // across the lane (2026-12-25 retest, Broadway).
+            clutter.box(x, y, z, 0.04, 0.01, 0.62, C(paint), rot);
+            for (const tick of [-0.22, 0.22]) {
               clutter.box(x + p.dx * tick, y, z + p.dz * tick,
-                0.42, 0.01, 0.08, C(paint), rot);
+                0.16, 0.01, 0.04, C(paint), rot);
             }
             budget--;
           }
@@ -13832,7 +14109,7 @@ export function createGame(
             const x = p.x - p.dz * laneOff, z = p.z + p.dx * laneOff;
             if (!inCore(x, z) || insideBuilding(x, z) ||
                 !onAsphalt(x, z, 1.0) || !offZebra(x, z, 1.1)) continue;
-            const y = Math.max(0.08, drawnGroundY(x, z) + 0.008);
+            const y = Math.max(0.08, drawnGroundY(x, z) + 0.013);
             const rot = Math.atan2(p.dx, p.dz);
             // Three short sealed segments, each kinked a little
             // off the last: a crack that wandered, not a stripe.
@@ -14639,13 +14916,49 @@ export function createGame(
         const elevatedEntrance = entranceChoices.length > 0 && entranceChoices.every((st) => ELEVATED_STOPS.has(st.id));
         const at = (u: number, v: number, y: number): V3 => [ex + dx * u + nx * v, y, ez + dz * u + nz * v];
         const rotY = Math.atan2(nx, nz);
-        solid.box(ex, 0.07, ez, 4.6, 0.14, 2.0, C(0x0c0d10), rotY);
-        for (let i = 0; i < 6; i++) {
-          const p = at(1.9 - i * 0.52, 0, elevatedEntrance ? 0.16 + i * 0.24 : 0.13 - i * 0.012);
-          solid.box(p[0], p[1], p[2], 0.46, 0.07, 1.8, C(0x45474a).multiplyScalar(1 - i * 0.1), rotY);
-          const nose = at(1.9 - i * 0.52 + 0.2, 0, elevatedEntrance ? 0.21 + i * 0.24 : 0.175 - i * 0.012);
-          solid.box(nose[0], nose[1], nose[2], 0.055, 0.025, 1.8,
-            C(i === 0 ? 0xc7a51d : 0x8d8f8c).multiplyScalar(1 - i * 0.1), rotY);
+        if (elevatedEntrance) {
+          solid.box(ex, 0.07, ez, 4.6, 0.14, 2.0, C(0x3a3d40), rotY);
+          for (let i = 0; i < 6; i++) {
+            const p = at(1.9 - i * 0.52, 0, 0.16 + i * 0.24);
+            solid.box(p[0], p[1], p[2], 0.46, 0.07, 1.8, C(0x45474a).multiplyScalar(1 - i * 0.1), rotY);
+            const nose = at(1.9 - i * 0.52 + 0.2, 0, 0.21 + i * 0.24);
+            solid.box(nose[0], nose[1], nose[2], 0.055, 0.025, 1.8,
+              C(i === 0 ? 0xc7a51d : 0x8d8f8c).multiplyScalar(1 - i * 0.1), rotY);
+          }
+        } else {
+          // A stairwell that really goes down (Lexington Av-53rd,
+          // 2026-12-24: a flat black platform with painted treads).
+          // The sidewalk plane cannot be cut, so the descent is
+          // framed the way the real entrances frame it: green cheek
+          // walls and railings around an opening, treads dropping
+          // away from the mouth into a dark, warm-lit throat, and
+          // feet follow the same ramp down (stairSurfaces) until
+          // the bottom step hands over to the station itself.
+          const pit = at(0, 0, 0);
+          solid.box(pit[0], 0.015, pit[2], 4.7, 0.03, 2.05, C(0x0a0b0d), rotY);
+          for (let i = 0; i < 9; i++) {
+            const u = 2.0 - i * 0.5;
+            const top = 0.52 - i * 0.058;
+            const p = at(u, 0, 0);
+            solid.box(p[0], top / 2, p[2], 0.5, top, 1.8,
+              C(0x4a4d4a).multiplyScalar(1 - i * 0.085), rotY);
+            const nose = at(u + 0.22, 0, 0);
+            solid.box(nose[0], top + 0.012, nose[2], 0.055, 0.025, 1.8,
+              C(i === 0 ? 0xc7a51d : 0x8d8f8c).multiplyScalar(1 - i * 0.085), rotY);
+          }
+          // The throat: dark end wall, warm station light spilling up.
+          const throat = at(-2.42, 0, 0);
+          solid.box(throat[0], 0.85, throat[2], 0.18, 1.7, 2.05, C(0x14161a), rotY);
+          glowSolid.box(throat[0] + dx * 0.12, 0.62, throat[2] + dz * 0.12,
+            0.06, 1.05, 1.55, C(0xffd9a0).multiplyScalar(0.55), rotY);
+          for (const v of [-1.06, 1.06]) {
+            const cheek = at(0, v, 0);
+            solid.box(cheek[0], 0.42, cheek[2], 4.9, 0.84, 0.14, C(0x1d4d33), rotY);
+            const cap = at(0, v, 0);
+            solid.box(cap[0], 0.88, cap[2], 4.9, 0.08, 0.2, C(0x2a6b47), rotY);
+          }
+          stairSurfaces.push({ x: ex, z: ez, dx: nx, dz: nz, nx: -dx, nz: -dz,
+            half: 0.92, top: 0.52, bottom: 0.05, topOut: -2.2, bottomOut: 2.2 });
         }
         for (const v of [-1.02, 1.02]) {
           solid.rod(at(-2.3, v, elevatedEntrance ? 2.45 : 1.06), at(2.3, v, 1.06), 0.045, green);
@@ -15299,12 +15612,13 @@ export function createGame(
       minZ: Math.min(...drawn.map((q) => q.minZ)), maxZ: Math.max(...drawn.map((q) => q.maxZ)),
     } : null;
     return {
-      key, tx, tz, data, group, polys, segments, roadLines, colliders, detailColliders,
+      key, tx, tz, data, group, polys, segments, roadLines, colliders, detailColliders, boxProps,
       knockables, parked, parkedCars, pedRoutes, pedSamples, trafficRoutes,
       places, facadeMeshes, shopMeshes, screenMats, photoMats, photoFronts, fronts: builtFronts, ownedMats,
       lampGlow, lampPools, spill, spillGlow, steam, landCells, dryPolys, subwayEntrances,
       trafficSignals, signalLamps, railings, plazas, benches: benchSeats,
       waterPolys, inlandPolys, shallowPolys, stairs: stairSurfaces, foliage, fireEscapes, courts: courtSpots,
+      playEquipment,
       polyGrid, segGrid, colliderGrid, detailColliderGrid, knockableGrid, parkedGrid, railingGrid, signalGrid, buildingBounds,
     };
   }
@@ -16035,6 +16349,7 @@ export function createGame(
     for (let i = dynamicCars.length - 1; i >= 0; i--) {
       const car = dynamicCars[i] as DynamicCar;
       if (car === driving) continue;
+      if (car.sanitation && !car.claimed) continue; // the route owns it
       const surplus =
         dynamicCars.length > cap &&
         dynamicCars.filter((c) => c !== driving && dist(c) > dist(car)).length === 0;
@@ -16651,6 +16966,14 @@ export function createGame(
     spawn.z = clear.z;
     pos.x = spawn.x;
     pos.z = spawn.z;
+    // Stand on the solved ground from the first frame: groundY
+    // used to stay 0 until the first step solved the surface, so
+    // Fred's feet ring (groundY + 0.045) sat buried under the
+    // ~0.23 m sidewalk and only appeared once he moved
+    // (2026-12-26). The idle solve in the frame loop keeps this
+    // true after teleports and tile arrivals too.
+    groundY = validSurface(pos.x, pos.z, 0)?.y ?? 0;
+    groundYFallback = groundY;
     // "Any car is yours to drive" should be true at the spawn corner:
     // if the tile parked nothing within reach, one cab waits at the
     // curb nearby — enterable like any other, chaos included.
@@ -17000,6 +17323,7 @@ export function createGame(
     handX?: number; handY?: number; handZ?: number;
     /** 0..1, the right arm easing into (or out of) an umbrella grip. */
     umbrellaBlend?: number;
+    umbrellaTaken?: boolean;
     /** Stopped for the player: a dog being petted, a word on the corner. */
     pauseT?: number;
     /** Holding a leash right now: density never hides them from
@@ -17012,6 +17336,8 @@ export function createGame(
      * the player just saw vanishes or materializes in plain sight. */
     lastSeenAt?: number;
     placedAt?: number;
+    /** Smoothed speed they were actually drawn moving at, m/s. */
+    drawSpeed?: number;
   }
   const PED_COUNT = lowPower ? 58 : phone ? 74 : 224;
   let pedLimit = PED_COUNT;
@@ -17169,7 +17495,7 @@ export function createGame(
       // the direction the player looked two seconds ago is a
       // person materializing on the turn back.
       const unseen = near.filter((q) =>
-        !npcInView(q.x, q.z, 340) && !sectorRecentlySeen(q.x, q.z));
+        !npcInView(q.x, q.z, 420) && !sectorRecentlySeen(q.x, q.z));
       if (unseen.length) near = unseen;
       else if (ped.route) return; // nowhere unseen to land: stay put, retry later
     }
@@ -17720,15 +18046,15 @@ export function createGame(
         // Nobody the player saw in the last few seconds is
         // recycled out of the remembered scene; they walk on
         // until memory expires or they are truly far away.
-        if (crowdClock - (ped.lastSeenAt ?? -1e9) < 16 && dist <= 340) continue;
+        if (crowdClock - (ped.lastSeenAt ?? -1e9) < 25 && dist <= 420) continue;
         // Every recycle branch is unseen-only: past 340 m and a
         // route tile unloading both used to teleport a watched
         // walker away (small, but a vanish in plain sight).
         if (!ped.route || ((dist > 185 ||
               (!tiles.has(ped.route.tileKey) && dist > 150)) &&
-            !npcInView(ped.x, ped.z, 340) &&
+            !npcInView(ped.x, ped.z, 420) &&
             !sectorRecentlySeen(ped.x, ped.z))) {
-          placePed(ped, px, pz, 60, 170);
+          placePed(ped, px, pz, 85, 190);
           moved++;
         }
       }
@@ -18081,8 +18407,6 @@ export function createGame(
       }
 
       const escSpeed = Math.hypot(ped.escVX, ped.escVZ);
-      const standing = (ped.pauseT ?? 0) > 0 || (ped.phoneT ?? 0) > 0;
-      ped.phase += dt * (standing ? 0.6 : ped.speed * 3.9 * ped.gait + escSpeed * 1.7 + ped.alarm * 1.1);
       // Clamp after every term, not before avoidance was added: lane +
       // escape + separation + player avoidance could sum past a
       // walkway railing even though each term looked safe alone.
@@ -18091,6 +18415,23 @@ export function createGame(
         : { x: ped.x + ped.avoidX + ped.escX, z: ped.z + ped.avoidZ + ped.escZ, y: ped.y };
       const x = placed.x;
       const z = placed.z;
+      // Legs answer to where the body actually went, not to the speed
+      // it meant to go (2026-12-24: people gliding like segways, legs
+      // still). Separation, player avoidance and escape offsets move
+      // the drawn body without touching route speed, and a paused
+      // person shouldered aside kept the standing pose while sliding.
+      // Measure the drawn displacement and drive phase/stride from
+      // it; a teleport-sized jump is a recycle, not a sprint.
+      const drawnStep = dt > 0 ? Math.hypot(x - ped.rx, z - ped.rz) / dt : 0;
+      const drawnSpeed = drawnStep > 9 ? 0 : Math.min(6, drawnStep);
+      ped.drawSpeed = (ped.drawSpeed ?? drawnSpeed)
+        + (drawnSpeed - (ped.drawSpeed ?? drawnSpeed)) * Math.min(1, dt * 10);
+      const actualSpeed = ped.drawSpeed;
+      const standing = ((ped.pauseT ?? 0) > 0 || (ped.phoneT ?? 0) > 0)
+        && actualSpeed < 0.3;
+      ped.phase += dt * (standing ? 0.6
+        : Math.max(actualSpeed * 4.3, Math.min(ped.speed, actualSpeed + 0.55) * 3.9) * ped.gait
+          + escSpeed * 1.7 + ped.alarm * 1.1);
       ped.rx = x;
       ped.rz = z;
       // The draw ring sits where fog and size actually hide a
@@ -18128,14 +18469,22 @@ export function createGame(
       const rz = -Math.sin(yaw);
       const fx = Math.sin(yaw);
       const fz = Math.cos(yaw);
-      const stride = (0.4 + run * 0.27) * ped.gait * ped.profile.stride * (standing ? 0.07 : 1);
+      const stride = (0.4 + run * 0.27) * ped.gait * ped.profile.stride
+        * (standing ? 0.07 : actualSpeed > 0.35
+          ? THREE.MathUtils.clamp(actualSpeed / 1.25, 0.5, 1.15)
+          : THREE.MathUtils.clamp(actualSpeed / 1.25, 0.05, 0.5));
       const hop = ped.hopT > 0 ? Math.sin(Math.min(1, ped.hopT / 0.4) * Math.PI) * 0.13 : 0;
       const bob = Math.abs(Math.cos(ped.phase)) * (0.024 + run * 0.04) * ped.gait + hop - 0.085 * react;
       const sway = Math.sin(ped.phase) * 0.035;
       const twist = Math.sin(ped.phase) * (0.07 + run * 0.06);
       // Exact deck height where they actually stand, dodges included —
       // a walker beside a roadway never sinks to the waist in it.
-      const gy = placed.y;
+      // Feet on the ground they are drawn over: escape/separation
+      // offsets cross curb heights the route height never knew,
+      // which floated walkers over the roadway (2026-12-25).
+      const groundHere = ped.y < 4 ? surfaceAt(x, z, ped.y)?.y : undefined;
+      const gy = groundHere != null && Math.abs(groundHere - placed.y) < 1.1
+        ? groundHere : placed.y;
       Object.assign(ped.pose, {
         x, y: gy, z, yaw, scale: sc, bob, hopDip: hop - 0.085 * react,
         sway, twist, lean, wobble,
@@ -18393,13 +18742,13 @@ export function createGame(
         if (!ped) break;
         if ((ped.downT ?? 0) <= 0 && (ped.hostileT ?? 0) <= 0 &&
             (ped.fleeT ?? 0) <= 0) {
-          placePed(ped, pos.x, pos.z, 60, 170);
+          placePed(ped, pos.x, pos.z, 85, 190);
           const dist = Math.hypot(ped.x - pos.x, ped.z - pos.z);
           // Unseen at any distance, and never admitted at a stale
           // close spot placePed could not move (nowhere unseen to
           // land): that was a person materializing behind the
           // player on the turn back. Admission waits a tick.
-          if (dist < 55 || npcInView(ped.x, ped.z, 340) ||
+          if (dist < 80 || npcInView(ped.x, ped.z, 420) ||
               sectorRecentlySeen(ped.x, ped.z)) break;
           ped.rx = ped.x; ped.rz = ped.z;
         }
@@ -18423,7 +18772,7 @@ export function createGame(
         if (ped && (ped.hasDog ||
             npcInView(ped.rx, ped.rz, 340) ||
             sectorRecentlySeen(ped.rx, ped.rz) ||
-            crowdClock - (ped.lastSeenAt ?? -1e9) < 16)) break;
+            crowdClock - (ped.lastSeenAt ?? -1e9) < 25)) break;
         pedLimit--;
         hidden++;
       }
@@ -18568,6 +18917,79 @@ export function createGame(
   blob.renderOrder = 3;
   scene.add(blob);
 
+  // Who he is, at a glance (2026-12-24): a very subtle ring at his
+  // feet and a light name tag in the place pills' own style, only
+  // smaller and quieter — his mother could not tell who she was in
+  // a crowd, and a full MMO nameplate would shout over the city.
+  // Toggleable in the guide, persisted in progress, and the tag
+  // repaints when the name changes.
+  // A feathered band of light (markerRingTexture), additive so it
+  // blooms instead of sitting on the pavement as a hard hoop.
+  const markerRing = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.5, 1.5),
+    new THREE.MeshBasicMaterial({
+      map: markerRingTexture(), color: 0x7dd3fc, transparent: true,
+      // A little lighter still (2026-12-25 retest): a whisper of
+      // light at the feet, never a disc he stands in.
+      opacity: 0.3, depthWrite: false, side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -26,
+    }),
+  );
+  markerRing.rotation.x = -Math.PI / 2;
+  markerRing.renderOrder = 4;
+  scene.add(markerRing);
+  let markerTag: THREE.Sprite | null = null;
+  let markerTagName = "";
+  const paintMarkerTag = (name: string) => {
+    const c = document.createElement("canvas");
+    const g = c.getContext("2d");
+    const font = "700 40px Archivo, system-ui, sans-serif";
+    if (g) g.font = font;
+    const textW = g ? Math.ceil(g.measureText(name).width) : name.length * 24;
+    c.width = textW + 78;
+    c.height = 72;
+    if (g) {
+      g.font = font;
+      // Lighter than the address pills, on purpose (2026-12-25):
+      // a whisper of a plate, a faint rim, text you can read
+      // without it shouting over the street — and dim enough
+      // that bloom has nothing solid to ghost.
+      g.beginPath();
+      g.roundRect(6, 6, c.width - 12, c.height - 12, 16);
+      g.fillStyle = "rgba(10,12,22,0.34)";
+      g.fill();
+      g.lineWidth = 2;
+      g.strokeStyle = "rgba(125,211,252,0.38)";
+      g.stroke();
+      g.fillStyle = "rgba(125,211,252,0.75)";
+      g.beginPath();
+      g.arc(32, c.height / 2, 6, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = "rgba(244,246,255,0.92)";
+      g.textBaseline = "middle";
+      g.fillText(name, 52, c.height / 2 + 1);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
+    if (!markerTag) {
+      markerTag = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: tex, transparent: true, depthWrite: false, depthTest: false, opacity: 0.8,
+      }));
+      markerTag.renderOrder = 41;
+      scene.add(markerTag);
+    } else {
+      const mat = markerTag.material as THREE.SpriteMaterial;
+      mat.map?.dispose();
+      mat.map = tex;
+      mat.needsUpdate = true;
+    }
+    const h = 0.29;
+    markerTag.scale.set((c.width / c.height) * h, h, 1);
+    markerTagName = name;
+  };
+
 
   // --- real transit: MTA GTFS subway, the M86, and the Roosevelt Island Tram --
   // Routes, shapes, stations and transfer complexes are the MTA's own GTFS
@@ -18655,7 +19077,7 @@ export function createGame(
   const transitMat = (color: number | string, roughness = 0.82) => {
     const key = `${color}:${roughness}`;
     let mat = transitMats.get(key);
-    if (!mat) { mat = new THREE.MeshStandardMaterial({ color, roughness, metalness: 0.02, map: detailTexture() }); transitMats.set(key, mat); }
+    if (!mat) { mat = new THREE.MeshStandardMaterial({ color, roughness, metalness: 0.02, map: detailTexture(), dithering: true }); transitMats.set(key, mat); }
     return mat;
   };
   const furMats = new Map<string, THREE.MeshStandardMaterial>();
@@ -18691,7 +19113,12 @@ export function createGame(
     const mesh = new THREE.Mesh(unitBox, transitMat(color));
     mesh.scale.set(sx / px, sy / py, sz / pz);
     mesh.userData.boxScale = [mesh.scale.x, mesh.scale.y, mesh.scale.z];
-    mesh.position.set(x / px, y / py, z / pz); mesh.rotation.y = ry; mesh.receiveShadow = true;
+    mesh.position.set(x / px, y / py, z / pz); mesh.rotation.y = ry;
+    // Interiors, stations and trains never receive the sun's
+    // shadow map (2026-12-25 retest): a 68-90 m outdoor shadow
+    // box sampled inside a room striped walls and ceilings with
+    // acne banding in WebGL. Indoor light is the room's own.
+    mesh.receiveShadow = false;
     parent.add(mesh); return mesh;
   };
   const unitCylinder = new THREE.CylinderGeometry(1, 1, 1, 8);
@@ -18728,7 +19155,7 @@ export function createGame(
       batch.add(unitBox, (box.material as THREE.MeshStandardMaterial).color, box.matrix);
       group.remove(box);
     }
-    group.add(batch.build(shared.solid, false, true));
+    group.add(batch.build(shared.interiorSolid, false, false));
   };
   // The handholds the player can actually take: one list drives the
   // geometry, the pole collision and the standing spots, so a grip can
@@ -18826,14 +19253,14 @@ export function createGame(
     let mat = tex.userData.owned ? undefined : texPlaneMats.get(cacheKey);
     if (!mat) {
       mat = new THREE.MeshStandardMaterial({
-        map: tex, roughness: 0.9, polygonOffset: factor !== 0,
+        map: tex, roughness: 0.9, dithering: true, polygonOffset: factor !== 0,
         polygonOffsetFactor: factor, polygonOffsetUnits: factor * 2,
       });
       if (!tex.userData.owned) texPlaneMats.set(cacheKey, mat);
     }
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(x, y, z); mesh.rotation.set(rx, ry, 0, "YXZ");
-    mesh.receiveShadow = true;
+    mesh.receiveShadow = false; // room/station planes: no sun-shadow acne (above)
     parent.add(mesh); return mesh;
   };
   // A function declaration, not a const: tile building (parking-lot and
@@ -18904,7 +19331,7 @@ export function createGame(
         g.fillText(line, (equalLines || lines.length === 1) && !bullet ? 512 : x, center + (ascent - descent) / 2);
       });
     }
-    const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = phone ? 4 : 8; tex.userData.owned = true;
+    const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = phone ? 8 : 16; tex.userData.owned = true;
     // Two front faces back to back: text reads correctly from both sides.
     const group = new THREE.Group();
     const mat = new THREE.MeshBasicMaterial({ map: tex, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
@@ -18978,6 +19405,28 @@ export function createGame(
     return group;
   };
   const animatePersonWalk = (g: THREE.Group, phase: number, amount: number) => {
+    // Legs never snap (2026-12-25 retest, park and bar alike):
+    // callers switch amount instantly (walk 0.9 -> idle 0.06 ->
+    // arrival 0) and several derive phase from a clock times a
+    // changing rate, so the raw pose teleported frame to frame
+    // and read as flickering legs. Ease both per body: amount
+    // toward its target, phase along the shortest arc, fast
+    // enough that a real gait is untouched.
+    const nowS = performance.now() / 1000;
+    const sm = g.userData.walkSmooth as
+      { amt: number; phase: number; t: number } | undefined;
+    if (!sm) {
+      g.userData.walkSmooth = { amt: amount, phase, t: nowS };
+    } else {
+      const dtS = Math.min(0.1, Math.max(0, nowS - sm.t));
+      sm.t = nowS;
+      const k = 1 - Math.exp(-dtS * 11);
+      sm.amt += (amount - sm.amt) * k;
+      let dPhase = phase - sm.phase;
+      dPhase -= Math.round(dPhase / (Math.PI * 2)) * Math.PI * 2;
+      sm.phase += dPhase * Math.min(1, dtS * 22 + 0.35);
+      amount = sm.amt; phase = sm.phase;
+    }
     const swing = Math.sin(phase) * 0.62 * amount;
     const set = (name: string, x: number, z = 0) => { const o = limbOf(g, name); if (o) { o.rotation.x = x; o.rotation.z = z; } };
     set("legL", swing, -0.05); set("legR", -swing, 0.05);
@@ -19000,7 +19449,8 @@ export function createGame(
   // catch balance, or accelerate down, settle, breathe, sit, crouch and
   // stand. This runs after role updates so their down-state bookkeeping
   // cannot pop the model over.
-  interface PersonReaction { kind:"flinch"|"stagger"|"fall"|"thanks"|"wipe"; t:number; dur:number; power:number; side:number; baseY:number }
+  interface PersonReaction { kind:"flinch"|"stagger"|"fall"|"thanks"|"wipe"; t:number; dur:number; power:number; side:number; baseY:number;
+    lastX?: number; lastZ?: number; gait?: number }
   const personReactions = new Map<THREE.Group, PersonReaction>();
   const startPersonReaction = (g:THREE.Group, kind:PersonReaction["kind"], power=1, dur?:number) => {
     if (personReactions.get(g)?.kind === "fall" && kind !== "fall") return;
@@ -19011,13 +19461,31 @@ export function createGame(
   const updatePersonReactions = (dt:number) => {
     for (const [g,r] of personReactions) {
       r.t += dt;
+      // A reaction pose must never freeze the legs of a body that
+      // is still travelling (2026-12-25 segway guys): fleeing or
+      // shoved people kept the hunched flinch legs while sliding
+      // across the crosswalk. Measure the body's own travel and
+      // blend a real gait under the reaction.
+      const travel = dt > 0 && r.lastX != null && r.lastZ != null
+        ? Math.hypot(g.position.x - r.lastX, g.position.z - r.lastZ) / dt : 0;
+      r.lastX = g.position.x; r.lastZ = g.position.z;
+      r.gait = (r.gait ?? 0) + dt * Math.min(12, travel * 3.6);
+      const gaitAmt = r.kind === "fall" ? 0 : Math.min(1, travel / 3.2);
       const limb=(name:string,x:number,z=0)=>{const o=limbOf(g,name);if(o){o.rotation.x=x;o.rotation.z=z;}};
+      const gaitLegs = () => {
+        if (gaitAmt < 0.12) return;
+        const swing = Math.sin(r.gait ?? 0) * 0.62 * gaitAmt;
+        limb("legL", swing, -0.05); limb("legR", -swing, 0.05);
+        limb("kneeL", 0.06 + Math.max(0, -Math.cos((r.gait ?? 0) - 0.35)) * 0.62 * gaitAmt);
+        limb("kneeR", 0.06 + Math.max(0, Math.cos((r.gait ?? 0) - 0.35)) * 0.62 * gaitAmt);
+      };
       if (r.t >= r.dur) { g.rotation.x=0; g.rotation.z=0; g.position.y=r.baseY; animatePersonWalk(g,0,0); personReactions.delete(g); continue; }
       if (r.kind === "flinch") {
         const u=r.t/r.dur,k=Math.sin(Math.min(1,u)*Math.PI)*r.power;
         g.rotation.x=-0.34*k; g.rotation.z=0.1*r.side*k; g.position.y=r.baseY-0.075*k;
         limb("armL",-1.05*k,-0.38*k-0.07); limb("armR",-0.82*k,0.3*k+0.07);
         limb("legL",0.22*k,-0.08); limb("legR",-0.16*k,0.08);
+        gaitLegs();
       } else if (r.kind === "thanks") {
         // Tipped, fed, helped: a real nod-bow and a raised hand
         // back, instrument or not — the corner answers (2026-12-21).
@@ -19028,6 +19496,7 @@ export function createGame(
         limb("armR",-0.2-2.15*k,0.35*k+Math.sin(r.t*9)*0.22*k);
         limb("elbowR",-0.25*k);
         limb("armL",-0.35*k,-0.15);
+        gaitLegs();
       } else if (r.kind === "wipe") {
         // Splatted: shake it off, both hands up wiping face and
         // chest in turns, head down against the smell of it.
@@ -19040,6 +19509,7 @@ export function createGame(
         limb("elbowL",-2.05*k+wipeL*0.3*k);
         limb("elbowR",-2.05*k+wipeR*0.3*k);
         limb("legL",0.14*k,-0.09); limb("legR",-0.1*k,0.09);
+        gaitLegs();
       } else if (r.kind === "stagger") {
         const u=r.t/r.dur,e=Math.pow(Math.sin(Math.min(1,u)*Math.PI),0.65)*r.power;
         g.rotation.x=(-0.2+Math.sin(r.t*12.5)*0.18)*e;
@@ -19049,6 +19519,7 @@ export function createGame(
         limb("legL",step,-0.1); limb("legR",-step,0.1);
         limb("armL",-0.7*e+Math.sin(r.t*17)*0.75*e,-0.55*e);
         limb("armR",-0.7*e-Math.sin(r.t*17)*0.75*e,0.55*e);
+        gaitLegs();
       } else {
         const fallT=0.72,getT=1.35;
         if (r.t < fallT) {
@@ -19136,7 +19607,7 @@ export function createGame(
       g.fillStyle = "rgba(40,44,52,0.8)";
       for (let y = 26; y < 250; y += 36) { g.beginPath(); g.arc(128, y, 4, 0, Math.PI * 2); g.fill(); }
     }
-    tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+    tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
     jerseyTexCache.set(id, tex);
     return tex;
   };
@@ -20229,7 +20700,22 @@ export function createGame(
   let progress: PlayerProgress = {
     health: 100, lives: 3, score: 0, cash: 80, wanted: 0,
     achievements: [], unlocks: [], inventory: {}, heldItem: null, stats: {},
+    name: "Fred", marker: true, fridge: {},
   };
+  const playerName = () => sanitizePlayerName(progress.name);
+  /** A rest in a real bed: walk to its side, sit on the edge,
+   * swing in and lie down, fade, recharge, sit up and stand.
+   * The date and clock never move — rest is not a time machine
+   * (2026-12-25). Null awake. Room-local u/v throughout; the
+   * pose and the fade read this, movement is locked by it. */
+  let sleepState: {
+    t: number; phase: "lie" | "dark" | "wake";
+    u: number; v: number; headU: number; headV: number;
+    fromU: number; fromV: number;
+    standU: number; standV: number; viaU: number; viaV: number; sitU: number; sitV: number;
+    sideU: number; sideV: number;
+    label: string; recharged: boolean; bedY: number;
+  } | null = null;
   let gameplayTime = 0;
   /** Real seconds for mission clocks, uncapped by the physics step. */
   let clockDt = 0.016;
@@ -20245,11 +20731,18 @@ export function createGame(
   let setback: string | null = null;
   let setbackT = 0;
   let setbackDetail: string | null = null;
-  let downState: { title: string; detail: string; t: number; kind: "down" | "busted" | "drowned"; respawning?: boolean } | null = null;
+  let downState: { title: string; detail: string; t: number; kind: "down" | "busted" | "drowned"; respawning?: boolean; impact?: boolean } | null = null;
+  let fallImpactT = 0;
   let swimming = false;
   let swimEnergy = 100;
+  // Integrated stroke phase and eased swim blend (2026-12-25
+  // retest): phase used to be gameplayTime times a speed-derived
+  // rate, so every speed change teleported the arms — the
+  // flicker and flail. Phase now only ever advances.
+  let swimPhase = 0;
+  let swimBlend = 0;
   type RoofVehicle = { x: number; z: number; rot: number; y?: number; suv?: boolean; vehicleType?: string;
-    bus?: boolean; police?: boolean; extracted?: boolean; route?: unknown; waterT?: number;
+    bus?: boolean; sanitation?: boolean; police?: boolean; extracted?: boolean; route?: unknown; waterT?: number;
     speed?: number; stunned?: number; honkT?: number };
   let roofRide: { vehicle: RoofVehicle; kind: "parked" | "dynamic" | "traffic" | "police"; lx: number; lz: number } | null = null;
   let footStuckT = 0;
@@ -20362,7 +20855,10 @@ export function createGame(
     cannabis: { label: "cannabis", price: 24, heal: 0, damage: 4, wanted: 0.2, color: 0x2f5a3a, edible: false },
     prints: { label: "prints", price: 8, heal: 0, damage: 4, wanted: 0.2, color: 0xe4e0d4, edible: false },
     "traffic-cone": { label: "traffic cone", price: 0, heal: 0, damage: 24, wanted: 0.45, color: 0xd96a1e, edible: false },
+    "cardboard-box": { label: "cardboard box", price: 0, heal: 0, damage: 10, wanted: 0.2, color: 0xa8845c, edible: false },
+    "crate": { label: "crate", price: 0, heal: 0, damage: 16, wanted: 0.25, color: 0x2c463a, edible: false },
     "trash-can": { label: "trash can", price: 0, heal: 0, damage: 38, wanted: 0.6, color: 0x2f5a44, edible: false },
+    "trash-bag": { label: "trash bag", price: 0, heal: 0, damage: 18, wanted: 0.35, color: 0x1c1e22, edible: false, splat: 0x2c2f26 },
     "wine-bottle": { label: "wine bottle", price: 0, heal: 0, damage: 52, wanted: 0.85, color: 0x1e3a26, edible: false, splat: 0x5c1220 },
     chair: { label: "chair", price: 0, heal: 0, damage: 44, wanted: 0.7, color: 0x5a4030, edible: false },
     "floor-lamp": { label: "floor lamp", price: 0, heal: 0, damage: 34, wanted: 0.6, color: 0x39424a, edible: false },
@@ -20418,6 +20914,8 @@ export function createGame(
     memory: progress.memory ? Object.fromEntries(Object.entries(progress.memory).map(([k, v]) => [k, { ...v }])) : undefined,
     passport: progress.passport ? { ...progress.passport } : undefined,
     ghosts: progress.ghosts ? Object.fromEntries(Object.entries(progress.ghosts).map(([k, v]) => [k, { seconds: v.seconds, path: [...v.path] }])) : undefined,
+    name: playerName(), marker: progress.marker !== false,
+    fridge: cleanFridge(progress.fridge),
   });
   const emitProgress = () => options.onProgress?.(cloneProgress());
   const say = (text: string, seconds = 3.4, at?: { x: number; z: number }) => {
@@ -20597,6 +21095,16 @@ export function createGame(
       const cone = makeTrafficCone();
       cone.position.y = TRAFFIC_CONE_ITEM_Y;
       g.add(cone);
+    } else if (id === "cardboard-box" || id === "crate") {
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.44, 0.48), mat); g.add(body);
+      const lid = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.05, 0.5), pale); lid.position.y = 0.24; g.add(lid);
+      const tape = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.02, 0.08), pale); tape.position.y = 0.27; g.add(tape);
+    } else if (id === "trash-bag") {
+      // The curb bag itself: tied, bulging, held by the knot.
+      const bag = new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 10), mat);
+      bag.scale.set(1, 1.15, 0.9); bag.position.y = -0.18; g.add(bag);
+      const tie = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.26, 8), mat);
+      tie.position.y = 0.38; g.add(tie);
     } else if (id === "trash-can") {
       const liner = new THREE.Mesh(new THREE.CylinderGeometry(0.31, 0.27, 0.88, 16, 1, true),
         new THREE.MeshStandardMaterial({ color: 0x22262a, roughness: 0.92, side: THREE.DoubleSide })); g.add(liner);
@@ -20645,10 +21153,30 @@ export function createGame(
     } else if (["ball","pool-ball","plant","toy"].includes(id)) {
       const q = new THREE.Mesh(new THREE.SphereGeometry(id === "pool-ball" ? 0.07 : 0.17, 14, 10), mat); q.position.y = id === "plant" ? 0.14 : 0; g.add(q);
       if (id === "plant") { const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.1, 0.2, 12), pale); pot.position.y = -0.12; g.add(pot); }
-    } else if (["pool-cue","umbrella","clippers","scissors","dart","toothbrush"].includes(id)) {
-      const len = id === "pool-cue" ? 1.25 : id === "umbrella" ? 0.8 : 0.28;
+    } else if (id === "umbrella") {
+      // Folded, like a sword in its scabbard (2026-12-25): the
+      // canopy wrapped tight around the shaft, strap bands, a
+      // ferrule point and the crook handle in the fist. The open
+      // cone it replaces clipped through his head; NPC umbrellas
+      // stay open over their owners.
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.98, 8), pale);
+      shaft.position.y = 0.2; g.add(shaft);
+      const wrap = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.058, 0.74, 12), mat);
+      wrap.position.y = 0.34; g.add(wrap);
+      for (const y of [0.08, 0.42]) {
+        const band = new THREE.Mesh(new THREE.TorusGeometry(y < 0.2 ? 0.052 : 0.034, 0.009, 6, 16), pale);
+        band.rotation.x = Math.PI / 2; band.position.y = y; g.add(band);
+      }
+      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.09, 8), pale);
+      tip.position.y = 0.75; g.add(tip);
+      const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.023, 0.2, 8),
+        new THREE.MeshStandardMaterial({ color: 0x2c2118, roughness: 0.85 }));
+      grip.position.y = -0.18; g.add(grip);
+      const crook = new THREE.Mesh(new THREE.TorusGeometry(0.055, 0.014, 6, 14, Math.PI), grip.material);
+      crook.position.set(0.055, -0.28, 0); crook.rotation.z = Math.PI; g.add(crook);
+    } else if (["pool-cue","clippers","scissors","dart","toothbrush"].includes(id)) {
+      const len = id === "pool-cue" ? 1.25 : 0.28;
       const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.028, len, 8), mat); rod.rotation.z = 0.7; g.add(rod);
-      if (id === "umbrella") { const top = new THREE.Mesh(new THREE.ConeGeometry(0.34, 0.18, 14), mat); top.position.set(0.28, 0.34, 0); g.add(top); }
     } else if (id.startsWith("honey-")) {
       // The warm paper bag, folded over, nuts at the mouth of it.
       const bag = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.06, 0.24, 10),
@@ -20711,11 +21239,18 @@ export function createGame(
       // offset — that was the cone floating in front of the hand.
       if (progress.heldItem === "traffic-cone") heldMesh.position.set(0.02, -0.72, 0);
       else if (progress.heldItem === "trash-can") heldMesh.position.set(0.28, -0.74, 0);
+      else if (progress.heldItem === "trash-bag") heldMesh.position.set(0.24, -0.62, 0.05);
       else if (progress.heldItem === "chair") { heldMesh.position.set(0.08, -0.91, 0.22); heldMesh.rotation.y = Math.PI; }
       else if (progress.heldItem === "floor-lamp") heldMesh.position.set(0.04, -0.43, 0);
       else if (progress.heldItem === "stool") heldMesh.position.set(0.14, -0.36, 0.02);
+      else if (progress.heldItem === "umbrella") heldMesh.position.set(0.05, -0.49, 0.03); // flipped below: grip lands in the palm (hand -0.335)
       else heldMesh.position.set(0, -0.46, 0.06);
-      heldMesh.rotation.x = progress.heldItem === "chair" ? -0.32 : bulky ? 0.05 : 0.5;
+      heldMesh.rotation.x = progress.heldItem === "chair" ? -0.32 : progress.heldItem === "umbrella" ? 0.55 : bulky ? 0.05 : 0.5;
+      // The folded umbrella flips end for end: he holds the
+      // handle like a sword grip, tip angled down and forward,
+      // shaft clear of his body. Unflipped it ran up his forearm
+      // with the tip past his shoulder (2026-12-25 retest).
+      heldMesh.rotation.z = progress.heldItem === "umbrella" ? Math.PI : 0;
       // A cone stays street size in the hand (its rim lands on the palm
       // at -0.34); shrinking it 8% was one more way it was not the
       // object that had been standing on the asphalt.
@@ -20754,7 +21289,7 @@ export function createGame(
   const pickedUpFood = (id: string) => {
     if (ITEMS[id]?.edible) progress.stats[`cartFood:${id}`] = (progress.stats[`cartFood:${id}`] ?? 0) + 1;
   };
-  const isBulkyItem = (id: string | null | undefined) => id === "traffic-cone" || id === "trash-can" || id === "chair" || id === "floor-lamp" || id === "stool";
+  const isBulkyItem = (id: string | null | undefined) => id === "traffic-cone" || id === "trash-can" || id === "chair" || id === "floor-lamp" || id === "stool" || id === "cardboard-box" || id === "crate" || id === "trash-bag";
   /** Durable things remain in the world after Use or a throw. Food and
    * drink can splat; a pan, phone, book, chair or pair of clippers may
    * not evaporate because a projectile animation ended. */
@@ -20770,6 +21305,20 @@ export function createGame(
   };
   const dropLooseProp = (item: string, x: number, z: number, tilt = 0, rot = facing) => {
     if (groundY <= 4 && buildingAt(x, z)) { x += Math.sin(rot) * -1.2; z += Math.cos(rot) * -1.2; }
+    // A dropped or landed prop rests against bodywork, never
+    // inside it (2026-12-25 retest, trash bags through cars).
+    if (groundY <= 4) {
+      const circles = [
+        ...dynamicCars.filter((c) => Math.abs(c.y - groundY) < 4).flatMap((c) => carCircles(c)),
+        ...trafficCars.filter((c) => c.route && Math.abs(c.y - groundY) < 4).flatMap((c) => carCircles(c)),
+        ...tilesNear(x, z, 25).flatMap((tile) => tile.parked
+          .filter((c) => !c.extracted).flatMap((c) => carCircles(c))),
+      ].filter((c) => Math.hypot(c.x - x, c.z - z) < c.r + 1.2);
+      if (circles.length) {
+        const clear = pushOutOfCircles(x, z, circles.map((c) => ({ ...c, r: c.r + 0.3 })), 0.05);
+        x = clear.x; z = clear.z;
+      }
+    }
     const group = itemMesh(item);
     scene.add(group);
     const p: LooseProp = { item, group, x, z, y: surfaceAt(x, z, groundY)?.y ?? groundY, rot, tilt, vx: 0, vz: 0, cool: 0 };
@@ -20778,8 +21327,17 @@ export function createGame(
     while (looseProps.length > 36) { const old = looseProps.shift(); if (old) disposeGroup(old.group); }
     return p;
   };
+  // Curb trash bags are physical: tracked per bag so one can be
+  // picked up and thrown (2026-12-25), and a taken bag stays
+  // taken across pool rebuilds.
+  interface TrashBag { x: number; z: number; y: number; r: number;
+    kind: string; group: THREE.Group | null; taken: boolean;
+    vx?: number; vz?: number; vy?: number; burst?: boolean }
+  let trashBags: TrashBag[] = [];
+  const takenTrashBags = new Set<string>();
   type StreetPickup = { item: string; d: number; loose?: LooseProp; cone?: TrafficConeState;
-    eventCone?: typeof eventCones[number]; prop?: Knockable; poop?: DogPoop };
+    eventCone?: typeof eventCones[number]; prop?: Knockable; poop?: DogPoop;
+    box?: TileRuntime["boxProps"][number]; bag?: TrashBag };
   const nearestStreetPickup = (): StreetPickup | null => {
     // No blanket height gate: loose props and cones carry their own y,
     // so a cone set down on a bridge walkway or roof can be picked back
@@ -20807,6 +21365,16 @@ export function createGame(
       if (trafficConeInReach(c, pos.x, pos.z, groundY)) {
         found.push({ item: "traffic-cone", d: Math.hypot(c.x - pos.x, c.z - pos.z), eventCone: entry });
       }
+    }
+    if (groundY <= 4) for (const tile of tilesNear(pos.x, pos.z, 25)) for (const b of tile.boxProps) {
+      if (b.taken) continue;
+      const d = Math.hypot(b.x - pos.x, b.z - pos.z);
+      if (d < 3.2) found.push({ item: b.kind === "crate" ? "crate" : "cardboard-box", d, box: b });
+    }
+    if (groundY <= 4) for (const b of trashBags) {
+      if (b.taken) continue;
+      const d = Math.hypot(b.x - pos.x, b.z - pos.z);
+      if (d < 3.4 && Math.abs(b.y - groundY) < 3) found.push({ item: "trash-bag", d, bag: b });
     }
     if (groundY <= 4) for (const tile of tilesNear(pos.x, pos.z, 25)) for (const p of tile.knockables) {
       if ((p.kind !== "trash" && p.kind !== "cone") || p.state === "taken") continue;
@@ -20836,6 +21404,14 @@ export function createGame(
       const c = found.eventCone.cone;
       c.taken = true; c.vx = 0; c.vz = 0; c.tiltV = 0;
       poseEventCone(found.eventCone);
+    } else if (found.bag) {
+      found.bag.taken = true;
+      takenTrashBags.add(`${Math.round(found.bag.x)},${Math.round(found.bag.z)}`);
+      if (found.bag.group) found.bag.group.visible = false;
+      setCleanliness(cleanliness() - 6);
+    } else if (found.box) {
+      found.box.taken = true;
+      found.box.mesh.visible = false;
     } else if (found.prop) {
       found.prop.state = "taken";
       found.prop.apply(propMatrix(found.prop));
@@ -20846,7 +21422,9 @@ export function createGame(
     addScore(0, "propsPickedUp");
     if ((progress.stats.propsPickedUp ?? 0) >= 3) achievement("Street Furniture, Portable");
     const label = ITEMS[found.item]?.label ?? found.item;
-    say(found.item === "dog-poop"
+    say(found.item === "trash-bag"
+      ? `Trash bag in hand, tied knot and all. THROW it, HIT swings it — sanitation will have opinions.`
+      : found.item === "dog-poop"
       ? `Dog poop in hand. Yes, really. Shoes and hands ${cleanliness()}% clean · THROW it, or SET DOWN to put it back.`
       : `${label[0]?.toUpperCase()}${label.slice(1)} in hand · ${heldVerb(found.item, !!ITEMS[found.item]?.edible)} ${heldVerbPhrase(heldVerb(found.item, !!ITEMS[found.item]?.edible))}, HIT swings it, THROW throws it.`, 4.2);
     emitProgress();
@@ -21138,11 +21716,11 @@ export function createGame(
     }
     if (interiorState) for (const q of (interiorState.group.userData.people ?? []) as InteriorPerson[]) { q.health=80; q.downT=0; q.fleeT=0; q.hostileT=0; q.g.rotation.x=0; }
   };
-  const squareOne = (title: string) => {
+  const squareOne = (title: string, impact = false) => {
     if (downState) return;
     const kind = /busted/i.test(title) ? "busted" as const : /harbor|drown/i.test(title) ? "drowned" as const : "down" as const;
     const detail = `Score ${progress.score.toLocaleString()} and $${progress.cash} gone · items, achievements and landmarks reset · back with $80`;
-    downState = { title, detail, t: 0, kind };
+    downState = { title, detail, t: 0, kind, impact };
     setback = title; setbackDetail = detail; setbackT = 3.4;
     climbState = null; seatState = null; handholdState = null; vy = 0;
     if (freeFlyState) {
@@ -21157,10 +21735,16 @@ export function createGame(
     player.root.visible = true;
   };
   const finishSquareOne = () => {
+    // Down, busted or drowned costs the run, not the man: his name,
+    // his marker, his home and what is in his fridge survive it.
     progress = {
       health: 100, lives: 3, score: 0, cash: 80, wanted: 0,
       achievements: [], unlocks: [], inventory: {}, heldItem: null, stats: {},
+      name: playerName(), marker: progress.marker !== false,
+      fridge: cleanFridge(progress.fridge),
+      homeBuildingId: progress.homeBuildingId,
     };
+    sleepState = null; footVel = { x: 0, z: 0 };
     swimming = false; swimEnergy = 100; roofRide = null; blob.visible = true;
     const downTitle = downState?.title ?? null;
     const downDetail = downState?.detail ?? null;
@@ -21211,7 +21795,7 @@ export function createGame(
     if (progress.health > 0) { say(`${cause} · health ${Math.round(progress.health)}`, 2.2); emitProgress(); return true; }
     // No lives: health is the meter, and empty means respawn with the
     // progress loss, exactly like a bust.
-    squareOne("The city wins this round");
+    squareOne("The city wins this round", /hard fall/i.test(cause));
     return true;
   };
   // Every NPC who can hurt the player swings on this one clock (see
@@ -21370,11 +21954,13 @@ export function createGame(
       if (d > stop) {
         const step = Math.min(d - stop, speed * dt);
         const nx = q.x + dx / d * step, nz = q.z + dz / d * step;
+        const ox = q.x, oz = q.z;
         if (!buildingAt(nx, nz)) { q.x = nx; q.z = nz; }
         else if (!buildingAt(nx, q.z)) q.x = nx;
         else if (!buildingAt(q.x, nz)) q.z = nz;
-        q.phase += dt * (5 + speed * 2.2);
-        animatePersonWalk(q.g, q.phase, Math.min(1, speed / 3.6));
+        const moved = dt > 0 ? Math.hypot(q.x - ox, q.z - oz) / dt : 0;
+        q.phase += dt * (5 + moved * 2.2);
+        animatePersonWalk(q.g, q.phase, Math.min(1, moved / 3.6));
       } else animatePersonWalk(q.g, q.phase, 0.1);
       turnToward(q.g, Math.atan2(dx, dz), dt, 9);
       q.g.position.set(q.x, surfaceAt(q.x, q.z, q.g.position.y)?.y ?? q.g.position.y, q.z);
@@ -22518,6 +23104,31 @@ export function createGame(
       .map((p) => ({ p, d: Math.hypot(p.rx - pos.x, p.rz - pos.z), dot: ((p.rx - pos.x) * fx + (p.rz - pos.z) * fz) / Math.max(0.1, Math.hypot(p.rx - pos.x, p.rz - pos.z)) }))
       .filter((x) => x.d < (kind === "kick" ? 2.7 : 2.25) && x.dot > 0.05)
       .sort((a, b) => a.d - b.d)[0];
+    // Knocked off is not knocked out of the fight (2026-12-25):
+    // an ejected rider, driver or crew member stays a normal
+    // attackable person — punch and kick connect, health and
+    // heat answer as they do for anyone.
+    const ejectedHit = ejected
+      .filter((e) => (e.downT ?? 0) <= 0 && Math.abs(e.y - groundY) < 3)
+      .map((e) => ({ e, d: Math.hypot(e.x - pos.x, e.z - pos.z),
+        dot: ((e.x - pos.x) * fx + (e.z - pos.z) * fz) / Math.max(0.1, Math.hypot(e.x - pos.x, e.z - pos.z)) }))
+      .filter((x) => x.d < (kind === "kick" ? 2.9 : 2.45) && x.dot > -0.05)
+      .sort((a, b) => a.d - b.d)[0];
+    if (ejectedHit && (!target || ejectedHit.d <= target.d + 0.4)) {
+      audio.punch();
+      const e = ejectedHit.e;
+      const held0 = progress.heldItem ? ITEMS[progress.heldItem] : undefined;
+      e.health = (e.health ?? 90) - (kind === "kick" ? 34 : 24) -
+        (held0 && kind === "punch" ? held0.damage * 0.45 : 0);
+      e.dx = fx; e.dz = fz; e.angry = false;
+      e.t = Math.max(e.t, 4.2); // up and running, legs under him
+      if (e.health <= 0) { e.downT = 8; startPersonReaction(e.g, "fall", 1.2, 7.65); say("Down. The bike was only the beginning of his day.", 3.5); }
+      else startPersonReaction(e.g, kind === "kick" ? "stagger" : "flinch", 1.1);
+      reportCrime(e.x, e.z, "assaulting a knocked-off rider", { police: 0.95, crowd: 0.7, some: 0.42, none: 0.08 });
+      if (held0 && kind === "punch" && held0.edible) consumeHeld();
+      addScore(kind === "kick" ? 50 : 40, "fights");
+      emitProgress(); return;
+    }
     // Riders are people too: a punch or kick connects and puts them off
     // the bike, which falls where it was, same paint and all.
     const riderTarget = [...motoTraffic, ...cyclists]
@@ -22620,6 +23231,31 @@ export function createGame(
         emitProgress(); return;
       }
     }
+    // The sanitation worker on the back step is a person: a punch
+    // or kick knocks him off the truck, not through him into the
+    // tailgate (2026-12-25). He tumbles, scrambles up angry, and
+    // runs off with his legs under him like any ejected rider.
+    if (trashTruck && !trashTruck.car.claimed) {
+      const car = trashTruck.car;
+      const crew = car.group.getObjectByName("sanitation-crew") as THREE.Group | undefined;
+      if (crew) {
+        const wx = car.x + 0.72 * Math.cos(car.rot) - 4.42 * Math.sin(car.rot);
+        const wz = car.z - 0.72 * Math.sin(car.rot) - 4.42 * Math.cos(car.rot);
+        const d = Math.hypot(wx - pos.x, wz - pos.z);
+        const dot = ((wx - pos.x) * fx + (wz - pos.z) * fz) / Math.max(0.1, d);
+        if (d < (kind === "kick" ? 3.1 : 2.7) && dot > -0.05 && Math.abs(car.y - groundY) < 3.5) {
+          audio.punch();
+          trashTruck.crewOff = true;
+          scene.attach(crew);
+          crew.visible = true; animatePersonWalk(crew, 0, 0);
+          ejected.push({ g: crew, x: wx, z: wz, y: car.y, dx: fx, dz: fz, t: 0, angry: true, rot: Math.atan2(fx, fz) });
+          addScore(kind === "kick" ? 70 : 55, "fights");
+          reportCrime(pos.x, pos.z, "knocking a sanitation worker off his truck", { police: 1.0, crowd: 0.75, some: 0.45, none: 0.1 });
+          say(kind === "kick" ? "Kicked clean off the back step. New York's Strongest has opinions about that." : "Punched off the back step. The route goes on without him.", 3.5);
+          emitProgress(); return;
+        }
+      }
+    }
     // The cart or stand itself, if it is what the swing reaches first.
     {
       let bestCart: { v: Vendor; d: number } | null = null;
@@ -22642,6 +23278,77 @@ export function createGame(
       }
     }
     if (!target) {
+      // Boxes answer a kick too (2026-12-25): a curb bundle or
+      // crate in the arc topples and slides, still pickable where
+      // it lands; a punch only nudges it. Checked before cars —
+      // the box at your feet is what the boot reaches first.
+      {
+        const reachB = kind === "kick" ? 2.1 : 1.6;
+        let bestBox: { tile: TileRuntime; box: TileRuntime["boxProps"][number]; d: number } | null = null;
+        for (const tile of tilesNear(pos.x, pos.z, 20)) {
+          for (const box of tile.boxProps) {
+            if (box.taken || box.kick || Math.abs(box.y - groundY) > 3) continue;
+            const dx = box.x - pos.x, dz = box.z - pos.z, d = Math.hypot(dx, dz);
+            if (d < reachB && (dx * fx + dz * fz) / Math.max(0.1, d) > 0.05 &&
+                (!bestBox || d < bestBox.d)) bestBox = { tile, box, d };
+          }
+        }
+        const loose = looseProps
+          .filter((q) => (q.item === "cardboard-box" || q.item === "crate" ||
+              q.item === "trash-bag") &&
+            Math.abs(q.y - groundY) < 3)
+          .map((q) => { const dx = q.x - pos.x, dz = q.z - pos.z, d = Math.hypot(dx, dz);
+            return { q, d, dot: (dx * fx + dz * fz) / Math.max(0.1, d) }; })
+          .filter((x) => x.d < reachB && x.dot > 0.05)
+          .sort((a, b) => a.d - b.d)[0];
+        if (bestBox && (!loose || bestBox.d <= loose.d)) {
+          const { box } = bestBox;
+          const power = kind === "kick" ? 1.5 : 0.55;
+          box.kick = { t: 0, fx: box.x, fz: box.z, dx: fx * power, dz: fz * power,
+            spin: (box.x * 7.3 + box.z * 3.1) % 1 > 0.5 ? 1.1 : -1.1,
+            rest: kind === "kick" ? 1.45 : 0.5 };
+          box.mesh.matrixAutoUpdate = true;
+          audio.thud(kind === "kick" ? 0.5 : 0.3);
+          effects.dust(box.x, box.z, 0.5, 0.3);
+          if (kind === "kick") say(box.kind === "crate"
+            ? "The crate goes over with a clatter. Still yours to pick up."
+            : "The parcel topples and slides. Still yours to pick up.", 2.6);
+          addScore(10, "vehicleHits");
+          emitProgress(); return;
+        }
+        if (loose) {
+          loose.q.vx += fx * (kind === "kick" ? 4.6 : 2.2);
+          loose.q.vz += fz * (kind === "kick" ? 4.6 : 2.2);
+          loose.q.tilt = Math.min(1.45, loose.q.tilt + (kind === "kick" ? 1.2 : 0.4));
+          audio.thud(0.45);
+          effects.dust(loose.q.x, loose.q.z, 0.5, 0.3);
+          if (loose.q.item === "trash-bag" && kind === "kick")
+            say("The bag goes over with a soft thump. Still tied, still yours to pick up.", 2.6);
+          emitProgress(); return;
+        }
+        // Curb bags answer the boot too (2026-12-25 retest): a
+        // kick sends one tumbling down the sidewalk, a punch
+        // shoves it; either way it stays a bag you can pick up
+        // where it lands, never a ghost you swing through.
+        const curbBag = trashBags
+          .filter((b) => !b.taken && !b.burst && Math.abs(b.y - groundY) < 3)
+          .map((b) => { const dx = b.x - pos.x, dz = b.z - pos.z, d = Math.hypot(dx, dz);
+            return { b, d, dot: (dx * fx + dz * fz) / Math.max(0.1, d) }; })
+          .filter((x) => x.d < reachB + 0.3 && x.dot > 0.05)
+          .sort((a, b) => a.d - b.d)[0];
+        if (curbBag) {
+          const power = kind === "kick" ? 4.4 : 1.9;
+          curbBag.b.vx = (curbBag.b.vx ?? 0) + fx * power;
+          curbBag.b.vz = (curbBag.b.vz ?? 0) + fz * power;
+          curbBag.b.vy = kind === "kick" ? 1.6 : 0.5;
+          audio.thud(kind === "kick" ? 0.5 : 0.32);
+          effects.dust(curbBag.b.x, curbBag.b.z, 0.5, 0.3);
+          if (kind === "kick")
+            say("Kicked the trash bag over. Sanitation saw that. It is still pickable where it lands.", 2.8);
+          addScore(10, "vehicleHits");
+          emitProgress(); return;
+        }
+      }
       // Cars and two-wheelers answer a hit too: dent, alarm, driver
       // reaction, and a parked bike goes over.
       const reach = kind === "kick" ? 2.6 : 2.2;
@@ -22905,9 +23612,9 @@ export function createGame(
     const fx = aim.x, fz = aim.z;
     projectiles.push({
       id, group, x: pos.x + fx * 0.6, y: groundY + 1.55, z: pos.z + fz * 0.6,
-      vx: fx * (id === "trash-can" ? 10.5 : id === "traffic-cone" ? 13 : id === "baseball" ? 30 : id === "baseball-bat" ? 15 : interiorState || transitState ? 9 : 13.5) + (transitState ? 0 : playerVel.x * 0.4),
-      vy: id === "trash-can" ? 4.7 : id === "traffic-cone" ? 5.2 : 4.6,
-      vz: fz * (id === "trash-can" ? 10.5 : id === "traffic-cone" ? 13 : id === "baseball" ? 30 : id === "baseball-bat" ? 15 : interiorState || transitState ? 9 : 13.5) + (transitState ? 0 : playerVel.z * 0.4), t: 0,
+      vx: fx * (id === "trash-bag" ? 9.5 : id === "trash-can" ? 10.5 : id === "traffic-cone" ? 13 : id === "baseball" ? 30 : id === "baseball-bat" ? 15 : interiorState || transitState ? 9 : 13.5) + (transitState ? 0 : playerVel.x * 0.4),
+      vy: id === "trash-bag" ? 5.4 : id === "trash-can" ? 4.7 : id === "traffic-cone" ? 5.2 : 4.6,
+      vz: fz * (id === "trash-bag" ? 9.5 : id === "trash-can" ? 10.5 : id === "traffic-cone" ? 13 : id === "baseball" ? 30 : id === "baseball-bat" ? 15 : interiorState || transitState ? 9 : 13.5) + (transitState ? 0 : playerVel.z * 0.4), t: 0,
       floor: groundY, enclosed: !!(interiorState || transitState), anchor: projectileAnchor(),
     });
     attackAnim = { kind: "punch", t: 0.32 };
@@ -23063,6 +23770,185 @@ export function createGame(
         }
         return true;
       }
+      // Venue staff, queues, couriers and service workers: melee
+      // always knew them, thrown things did not (2026-12-26 audit).
+      for (const site of workSites) {
+        if (Math.hypot(site.x - p.x, site.z - p.z) > 16) continue;
+        const person = site.people.find((q) => {
+          if (q.downT > 0) return false;
+          const at = workFigureWorld(site, q);
+          return projectileHitsBody(p.x, p.y, p.z,
+            { x: at.x, y: site.group.position.y, z: at.z }, bulky);
+        });
+        if (!person) continue;
+        thrownSound(p, def); splatOn(person.g, def);
+        person.health -= def.damage;
+        const sp = Math.hypot(p.vx, p.vz) || 1;
+        const awayX = p.vx / sp, awayZ = p.vz / sp;
+        person.dx = awayX * Math.cos(site.rot) - awayZ * Math.sin(site.rot);
+        person.dz = awayX * Math.sin(site.rot) + awayZ * Math.cos(site.rot);
+        person.walkTo = null;
+        if (person.health <= 0) {
+          person.downT = 8; person.fleeT = 0;
+          startPersonReaction(person.g, "fall", 1.05, 7.65);
+          say(`Down at ${site.name} — a thrown ${def.label}. The ${site.plan.staffRole} is calling it in.`, 3.5);
+        } else {
+          person.fleeT = 6;
+          startPersonReaction(person.g, def.damage >= 26 ? "stagger" : "flinch", 1);
+          say(`The ${def.label} hits at ${site.name} — the line scatters.`, 3.5);
+        }
+        for (const other of site.people)
+          if (other !== person && other.downT <= 0) other.fleeT = Math.max(other.fleeT, 3);
+        addScore(70, "thrownHits");
+        reportCrime(p.x, p.z, `throwing a ${def.label} at ${site.name}`,
+          { police: 0.9, crowd: 0.62, some: Math.max(0.4, def.wanted), none: 0.08 });
+        return true;
+      }
+      // Segment-5 people and audiences — film crews, dining rooms,
+      // dog-run owners, playground parents, kids: fightable and
+      // vehicle-hittable already, ghostly only to thrown things.
+      const segment5 = [...segment5People, ...segment5Audience].find((q) =>
+        q.downT <= 0 && projectileHitsBody(p.x, p.y, p.z,
+          { x: q.x, y: q.motion === "sit" ? q.y - 0.44 : q.y, z: q.z }, bulky));
+      if (segment5) {
+        thrownSound(p, def); splatOn(segment5.g, def);
+        segment5.health -= def.damage;
+        const sp = Math.hypot(p.vx, p.vz) || 1;
+        segment5.dx = p.vx / sp; segment5.dz = p.vz / sp;
+        if (segment5.health <= 0) {
+          segment5.downT = 8; segment5.fleeT = 0;
+          startPersonReaction(segment5.g, "fall", 1.2, 7.65);
+        } else {
+          segment5.fleeT = 6;
+          startPersonReaction(segment5.g, def.damage >= 26 ? "stagger" : "flinch", 1.1);
+        }
+        addScore(70, "thrownHits");
+        reportCrime(segment5.x, segment5.z,
+          `throwing a ${def.label} at ${segment5.label.toLowerCase()}`,
+          { police: 0.9, crowd: 0.65, some: Math.max(0.4, def.wanted), none: 0.08 });
+        say(`The ${def.label} hits ${segment5.label.toLowerCase()}. Everyone here saw it.`, 3.5);
+        return true;
+      }
+      // Fair and permitted-event crowds.
+      for (const crowd of [fairPeople, eventPeople]) {
+        const person = crowd.find((q) => q.downT <= 0 &&
+          projectileHitsBody(p.x, p.y, p.z, { x: q.x, y: q.y, z: q.z }, bulky));
+        if (!person) continue;
+        thrownSound(p, def); splatOn(person.g, def);
+        person.health -= def.damage;
+        const sp = Math.hypot(p.vx, p.vz) || 1;
+        person.dx = p.vx / sp; person.dz = p.vz / sp;
+        if (person.health <= 0) {
+          person.downT = 8; person.fleeT = 0;
+          startPersonReaction(person.g, "fall", 1.2, 7.65);
+        } else {
+          person.fleeT = 6;
+          startPersonReaction(person.g, def.damage >= 26 ? "stagger" : "flinch", 1.1);
+        }
+        for (const other of crowd)
+          if (other !== person && other.downT <= 0 &&
+              Math.hypot(other.x - person.x, other.z - person.z) < 14)
+            other.fleeT = Math.max(other.fleeT, 3);
+        addScore(70, "thrownHits");
+        reportCrime(person.x, person.z, `throwing a ${def.label} into a crowd`,
+          { police: 0.95, crowd: 0.75, some: Math.max(0.45, def.wanted), none: 0.08 });
+        say(`The ${def.label} lands in the crowd. Shouting, phones out, people scattering.`, 3.5);
+        return true;
+      }
+      // The ice-cream line.
+      const softee = (iceCreamTruck?.customers ?? []).find((q) =>
+        q.downT <= 0 && projectileHitsBody(p.x, p.y, p.z,
+          { x: q.x, y: q.y, z: q.z }, bulky));
+      if (softee) {
+        thrownSound(p, def); splatOn(softee.g, def);
+        softee.health -= def.damage;
+        if (softee.health <= 0) {
+          softee.downT = 8;
+          startPersonReaction(softee.g, "fall", 1.2, 7.65);
+        } else {
+          softee.phase = "leave"; softee.t = 0;
+          startPersonReaction(softee.g, def.damage >= 26 ? "stagger" : "flinch", 1.1);
+        }
+        addScore(70, "thrownHits");
+        reportCrime(softee.x, softee.z,
+          `throwing a ${def.label} at someone in the ice-cream line`,
+          { police: 0.9, crowd: 0.65, some: Math.max(0.4, def.wanted), none: 0.08 });
+        say(`The ${def.label} hits someone waiting for a cone. The jingle stops.`, 3.5);
+        return true;
+      }
+      // The sanitation worker on the back step: a thrown cone
+      // knocks him off like a punch does, not through him into
+      // the tailgate. He lands angry and fightable, truck rolls on.
+      if (trashTruck && !trashTruck.car.claimed && !trashTruck.crewOff) {
+        const car = trashTruck.car;
+        const crew = car.group.getObjectByName("sanitation-crew") as THREE.Group | undefined;
+        if (crew) {
+          const wx = car.x + 0.72 * Math.cos(car.rot) - 4.42 * Math.sin(car.rot);
+          const wz = car.z - 0.72 * Math.sin(car.rot) - 4.42 * Math.cos(car.rot);
+          if (projectileHitsBody(p.x, p.y, p.z, { x: wx, y: car.y + 0.65, z: wz }, bulky)) {
+            thrownSound(p, def); splatOn(crew, def);
+            trashTruck.crewOff = true;
+            scene.attach(crew);
+            crew.visible = true; animatePersonWalk(crew, 0, 0);
+            const sp = Math.hypot(p.vx, p.vz) || 1;
+            ejected.push({ g: crew, x: wx, z: wz, y: car.y,
+              dx: p.vx / sp, dz: p.vz / sp, t: 0, angry: true,
+              rot: Math.atan2(p.vx, p.vz) });
+            addScore(70, "thrownHits");
+            reportCrime(p.x, p.z, "knocking a sanitation worker off his truck",
+              { police: 1.0, crowd: 0.75, some: 0.45, none: 0.1 });
+            say(`The thrown ${def.label} puts him off the back step. New York's Strongest has opinions about that.`, 3.5);
+            return true;
+          }
+        }
+      }
+      // Dog-run dogs and the small animals: a thrown thing that
+      // reaches them scatters them clear, never through them.
+      const runDog = segment5Dogs.find((q) =>
+        Math.hypot(q.x - p.x, q.z - p.z) < (bulky ? 1.0 : 0.85) &&
+        p.y >= q.y + 0.05 && p.y <= q.y + 1.35);
+      if (runDog) {
+        thrownSound(p, def);
+        const sp = Math.hypot(p.vx, p.vz) || 1;
+        runDog.homeX += p.vx / sp * 5; runDog.homeZ += p.vz / sp * 5;
+        runDog.x += p.vx / sp * 1.4; runDog.z += p.vz / sp * 1.4;
+        runDog.g.position.set(runDog.x, runDog.y, runDog.z);
+        say(`The ${def.label} lands by the dog — it bolts across the run, barking.`, 3);
+        reportCrime(p.x, p.z, `throwing a ${def.label} at a dog`,
+          { police: 0.75, crowd: 0.55, some: Math.max(0.35, def.wanted), none: 0.08 });
+        addScore(30, "thrownHits");
+        return true;
+      }
+      const rat = rats.find((r) => !r.station && r.g.visible &&
+        Math.hypot(r.x - p.x, r.z - p.z) < (bulky ? 0.95 : 0.8) &&
+        p.y >= -0.1 && p.y <= 1.15);
+      if (rat) {
+        thrownSound(p, def);
+        const sp = Math.hypot(p.vx, p.vz) || 1;
+        rat.tx = rat.x + p.vx / sp * 12; rat.tz = rat.z + p.vz / sp * 12;
+        rat.wait = 0.4;
+        say(rat.pizza
+          ? `The ${def.label} lands by pizza rat — he darts clear, slice and all.`
+          : `The ${def.label} lands by the rat — gone down the curb line.`, 3);
+        addScore(30, "thrownHits");
+        return true;
+      }
+      const animal = animals.find((q) => q.g.visible &&
+        Math.hypot(q.x - p.x, q.z - p.z) < (bulky ? 0.95 : 0.8) &&
+        p.y >= -0.1 && p.y <= (q.flyT > 0 ? 7 : 1.15));
+      if (animal) {
+        thrownSound(p, def);
+        const sp = Math.hypot(p.vx, p.vz) || 1;
+        animal.tx = animal.x + p.vx / sp * 13;
+        animal.tz = animal.z + p.vz / sp * 13;
+        animal.wait = 0.3;
+        if (animal.kind === "pigeon") animal.flyT = Math.max(animal.flyT, 2.4);
+        say(animal.kind === "pigeon"
+          ? `The ${def.label} lands in the flock — wings everywhere.`
+          : `The ${def.label} lands by the squirrel — it breaks for its tree.`, 3);
+        addScore(30, "thrownHits");
+        return true;
+      }
       // The cart itself: food splats it and rocks it, heavy things do more.
       for (const vendor of allVendors()) {
         const hw = vendor.kind === "newsstand" ? 1.85 : 1.62, hd = vendor.kind === "newsstand" ? 1.05 : 0.78;
@@ -23152,6 +24038,8 @@ export function createGame(
         projectileHitsBody(p.x, p.y, p.z, { x: q.rx, y: q.y, z: q.rz }, isBulkyItem(p.id)));
       const performer = p.enclosed ? undefined : allPerformers().find((q) => q.downT <= 0 &&
         projectileHitsBody(p.x, p.y, p.z, { x: q.x, y: q.g.position.y, z: q.z }, isBulkyItem(p.id)));
+      const ejectedHit = p.enclosed ? undefined : ejected.find((q) => (q.downT ?? 0) <= 0 &&
+        projectileHitsBody(p.x, p.y, p.z, { x: q.x, y: q.y, z: q.z }, isBulkyItem(p.id)));
       if (!done && thrownHitPeople(p, def)) {
         done = true;
       } else if (performer && !ped) {
@@ -23172,14 +24060,54 @@ export function createGame(
           if ((ped.downT ?? 0) <= 0) say(`Direct hit. ${ped.identity.name} is wiping dog poop off their face and reconsidering every choice that led to this sidewalk.`, 4.5);
         }
         done = true;
+      } else if (ejectedHit) {
+        if (Math.hypot(p.x-pos.x,p.z-pos.z) < 34) { if (def.splat != null) audio.splat(); else audio.punch(); }
+        splatOn(ejectedHit.g, def);
+        ejectedHit.health = (ejectedHit.health ?? 90) - def.damage;
+        const sp = Math.hypot(p.vx, p.vz) || 1;
+        ejectedHit.dx = p.vx / sp; ejectedHit.dz = p.vz / sp; ejectedHit.angry = false;
+        ejectedHit.t = Math.max(ejectedHit.t, 4.2);
+        if (ejectedHit.health <= 0) { ejectedHit.downT = 8; startPersonReaction(ejectedHit.g, "fall", 1.2, 7.65); }
+        else startPersonReaction(ejectedHit.g, "stagger", 1.1);
+        addScore(70, "thrownHits");
+        addWanted(def.wanted, `throwing a ${def.label} at a knocked-off rider`);
+        done = true;
       } else if (!p.enclosed && (() => {
           // One predicate, one neighbor: some()+find() could confirm a
           // hit on one body and damage another at a different height.
+          // The footprint is the drawn person and their things in the
+          // group's own frame — mat and blanket, sign, bags, crate,
+          // tent — not a circle at the origin with a lying body's
+          // 0.55 m top, which a normal throw arc sailed over at any
+          // conversational distance (2026-12-26: "could not throw a
+          // cone at" the man on the corner). The height window is
+          // the same one every standing body gets, so the arc that
+          // crosses the footprint connects.
           const n = neighbors.find((q) => {
-            if ((q.downT ?? 0) > 0 || Math.hypot(q.x - p.x, q.z - p.z) >= (isBulkyItem(p.id) ? 1.0 : 0.82)) return false;
+            if ((q.downT ?? 0) > 0) return false;
             const base = q.group.position.y;
-            const top = base + (q.kind === "resting" || q.kind === "encampment" ? 0.55 : q.kind === "sitting" ? 1.18 : 1.78);
-            return p.y >= base + 0.12 && p.y <= top;
+            if (p.y < base + 0.05 || p.y > base + 2.38) return false;
+            const dx = p.x - q.group.position.x, dz = p.z - q.group.position.z;
+            if (Math.hypot(dx, dz) > 4.2) return false;
+            const c = Math.cos(q.rot), s = Math.sin(q.rot);
+            const lx = dx * c - dz * s, lz = dx * s + dz * c;
+            const pad = isBulkyItem(p.id) ? 0.34 : 0.18;
+            const rect = (x0: number, x1: number, z0: number, z1: number) =>
+              lx >= x0 - pad && lx <= x1 + pad && lz >= z0 - pad && lz <= z1 + pad;
+            // Belongings kept together, every kind: bags and crate.
+            if (rect(0.5, 1.9, -0.75, 0.45) || rect(-1.25, -0.55, -0.65, 0.05)) return true;
+            if (q.kind === "resting" || q.kind === "encampment") {
+              if (rect(-0.7, 0.7, -1.3, 1.4)) return true; // mat, blanket, body
+              if (q.kind === "encampment") {
+                const tx = (lx + 1.7) / 1.25, tz = (lz + 0.4) / 1.7;
+                if (tx * tx + tz * tz <= 1) return true; // the tent
+                if (rect(1.1, 1.9, 0.4, 1.0)) return true;
+              }
+              return false;
+            }
+            if (q.kind === "sitting") return rect(-0.7, 0.8, -0.6, 0.9);
+            if (q.kind === "walking") return rect(-0.55, 1.25, -0.6, 1.1);
+            return rect(-0.7, 0.7, -0.55, 0.75); // standing, sign in front
           });
           if (!n) return false;
           (p as { hitNeighbor?: Neighbor }).hitNeighbor = n;
@@ -23188,7 +24116,10 @@ export function createGame(
         const n = (p as { hitNeighbor?: Neighbor }).hitNeighbor as Neighbor;
         const sp = Math.hypot(p.vx, p.vz) || 1;
         thrownSound(p, def); splatOn(n.person, def);
+        if (n.kind === "resting" || n.kind === "encampment")
+          scatterNeighborProps(n, p.vx / sp, p.vz / sp, 0.35);
         hurtNeighbor(n, def.damage, p.vx / sp, p.vz / sp, "throwing things at a neighbor");
+        addScore(70, "thrownHits");
         done = true;
       } else if (p.enclosed && interiorState && (() => {
           const s = interiorState, dx = p.x - s.cx, dz = p.z - s.cz;
@@ -23229,9 +24160,73 @@ export function createGame(
         effects.dust(p.x, p.z, 0.2, 0.4); audio.thud(0.18); done = true;
       } else if (!p.enclosed && buildingAt(p.x, p.z) && p.y < (buildingAt(p.x, p.z)?.height ?? 0)) {
         effects.dust(p.x, p.z, 0.25, 0.5); done = true;
-      } else if (!p.enclosed && [...trafficCars.filter((c) => c.route), ...dynamicCars].some((c) =>
-          Math.hypot(c.x - p.x, c.z - p.z) < 2.2 && Math.abs(c.y + 1 - p.y) < 1.2)) {
+      } else if (!p.enclosed && (() => {
+          // Bodywork, not a centre point (2026-12-25 retest): a
+          // thrown bag clipped through car ends and sides because
+          // only a 2.2 m circle at the middle was tested, and
+          // parked cars were not tested at all. Every vehicle
+          // answers with its real circles; the bag stops at the
+          // panel it actually reached.
+          const bagR = isBulkyItem(p.id) ? 0.34 : 0.13;
+          const hitCar = (c: { x: number; z: number; rot: number; suv: boolean;
+              y: number; vehicleType?: string; bus?: boolean; sanitation?: boolean }) =>
+            Math.abs(c.y - groundY) < 4 && p.y > c.y - 0.25 &&
+            // Bus roof pods ride to ~3.3: the top answers too,
+            // a box over the roofline stops on the roof
+            // (2026-12-25 retest).
+            p.y < c.y + (c.bus ? 3.45 : c.sanitation ? 3.1 : c.suv ? 1.95 : 1.6) &&
+            carCircles(c).some((q) => Math.hypot(q.x - p.x, q.z - p.z) < q.r + bagR);
+          const hit = trafficCars.some((c) => c.route && hitCar(c)) ||
+            dynamicCars.some(hitCar) ||
+            police.some((u) => hitCar({ ...u, suv: false })) ||
+            // The transit fleet lives in its own array and was
+            // never tested: bags, cones and boxes sailed through
+            // buses whole (2026-12-25 retest).
+            buses.some((b) => hitCar({
+              x: b.group.position.x, z: b.group.position.z,
+              y: b.group.position.y, rot: b.group.rotation.y,
+              suv: false, bus: true,
+            })) ||
+            tilesNear(p.x, p.z, 25).some((tile) => tile.parked.some((c) =>
+              !c.extracted && hitCar({ ...c, y: surfaceAt(c.x, c.z, 0)?.y ?? 0 })));
+          if (hit) (p as { backoff?: number }).backoff = 1.1;
+          return hit;
+        })()) {
         audio.clang(0.35); addWanted(def.wanted * 0.7, "hitting a car"); done = true;
+      } else if (!p.enclosed && (() => {
+          // Every drawn-solid registry answers thrown things,
+          // not just walkers: sign panels, kiosks, market
+          // tables, shelters, docks, crates, playground and
+          // street-life furniture (2026-12-25 retest).
+          const bagR = isBulkyItem(p.id) ? 0.34 : 0.13;
+          const gradeY = surfaceAt(p.x, p.z, 0)?.y ?? 0;
+          const hitRect = (d: { x: number; z: number; rot: number; hw: number; hd: number },
+              base: number, top: number) => {
+            if (p.y < base - bagR || p.y > top + bagR) return false;
+            const dx = p.x - d.x, dz = p.z - d.z;
+            if (Math.abs(dx) > d.hw + d.hd + 1 || Math.abs(dz) > d.hw + d.hd + 1) return false;
+            const cs = Math.cos(d.rot), sn = Math.sin(d.rot);
+            const lx = dx * cs - dz * sn, lz = dx * sn + dz * cs;
+            return Math.abs(lx) < d.hw + bagR && Math.abs(lz) < d.hd + bagR;
+          };
+          const hit =
+            liveSolids.some((d) => hitRect(d, gradeY + (d.base ?? 0), gradeY + (d.top ?? 2.6))) ||
+            segment5Solids.some((d) => hitRect(d, d.y + (d.base ?? 0), d.y + d.top)) ||
+            busStopSolids.some((d) => hitRect(d, d.y, d.y + d.top)) ||
+            streetLifeSolids.some((d) => hitRect(d, d.y, d.y + d.top)) ||
+            neighborhoodSolids.some((d) => hitRect(d, gradeY, gradeY + d.top)) ||
+            dockSolids.some((d) => hitRect(d, gradeY, gradeY + 1.1)) ||
+            // Permit-event solids answer too: the TS2027 panel
+            // is 4.6 m of drawn sign at head height, and a trash
+            // bag thrown at it stopped on nothing (2026-12-26
+            // retest). Barricades and tents come with it.
+            eventColliders.some((c) =>
+              p.y >= c.y + c.base - bagR && p.y <= c.y + c.top + bagR &&
+              Math.hypot(p.x - c.x, p.z - c.z) < c.r + bagR);
+          if (hit) (p as { backoff?: number }).backoff = 0.9;
+          return hit;
+        })()) {
+        effects.dust(p.x, p.z, 0.2, 0.4); audio.thud(0.18); done = true;
       } else if (p.y <= (p.enclosed ? p.floor : (surfaceAt(p.x, p.z, groundY)?.y ?? 0)) + 0.08) {
         if (def.splat != null) audio.splat(); else if (!p.enclosed && !isDry(p.x, p.z)) audio.splash();
         done = true;
@@ -23249,6 +24244,8 @@ export function createGame(
           let lx = p.x, lz = p.z;
           const sp = Math.hypot(p.vx, p.vz) || 1;
           if (!p.enclosed && buildingAt(lx, lz)) { lx -= p.vx / sp * 1.5; lz -= p.vz / sp * 1.5; }
+          const backoff = (p as { backoff?: number }).backoff;
+          if (!p.enclosed && backoff) { lx -= p.vx / sp * backoff; lz -= p.vz / sp * backoff; }
           if (p.enclosed) dropItemHere(p.id, isBulkyItem(p.id) ? 1.25 : 0.65, lx, lz);
           else if (p.id === "dog-poop") spawnDogPoop(lx, lz, surfaceAt(lx, lz, groundY)?.y ?? groundY, {});
           else dropLooseProp(p.id, lx, lz, isBulkyItem(p.id) ? 1.38 : 0.65, Math.atan2(p.vx, p.vz));
@@ -23353,7 +24350,7 @@ export function createGame(
     const active = raining
       ? peds.slice(0, pedLimit)
         .filter((q) => (q.downT ?? 0) <= 0 && (q.hostileT ?? 0) <= 0
-          && carriesUmbrella(q.identity.name)
+          && carriesUmbrella(q.identity.name) && !q.umbrellaTaken
           && Math.hypot(q.rx - pos.x, q.rz - pos.z) < 70)
         .sort((a, b) => Math.hypot(a.rx - pos.x, a.rz - pos.z) - Math.hypot(b.rx - pos.x, b.rz - pos.z))
         .slice(0, phone || lowPower ? 10 : 18)
@@ -23628,7 +24625,7 @@ export function createGame(
   interface InteriorState {
     id: string; name: string; kind: string; cx: number; cz: number; rot: number;
     w: number; d: number; h: number; u: number; v: number; exitX: number; exitZ: number;
-    group: THREE.Group; obstacles: { u: number; v: number; r: number; hw?: number; hd?: number }[];
+    group: THREE.Group; obstacles: { u: number; v: number; r: number; hw?: number; hd?: number; top?: number }[];
     actionU: number; actionV: number; enteredAt: number; detail: string;
     residential?: { stage: string; floor?: number; unit?: string };
     office?: { stage: "lobby" | "floor" | "meeting"; floor: number };
@@ -23655,15 +24652,23 @@ export function createGame(
   interface ChaosTable { g: THREE.Group; cloth: THREE.Object3D | null; items: THREE.Object3D[];
     u: number; v: number; r: number; state: "set" | "bare" | "flipped"; obstacle?: {u:number;v:number;r:number;hw?:number;hd?:number} }
   interface RoomFixture { kind: string; label: string; u: number; v: number; on: boolean;
-    screen?: THREE.Mesh; indicator?: THREE.Mesh; channel?: number }
+    screen?: THREE.Mesh; indicator?: THREE.Mesh; channel?: number;
+    /** Hinged door that actually swings (fridge/cooler/freezer/washer),
+     * its open amount 0..1 and where it is heading; contents group
+     * rebuilt from the player's fridge in his own kitchen. */
+    door?: THREE.Group; doorOpen?: number; doorTarget?: number; doorSwing?: number; doorT?: number;
+    contents?: THREE.Group; players?: boolean; fx?: number; fz?: number }
   interface RoomSeat { label: string; u: number; v: number; fx: number; fz: number; prop?: ChaosProp }
+  interface RoomBed { label: string; u: number; v: number; headU: number; headV: number;
+    wakeU: number; wakeV: number; y: number; players?: boolean }
   interface RoomChaos { props: ChaosProp[]; tables: ChaosTable[];
     bottles: { u: number; v: number }[]; kitchenDoor: { u: number; v: number } | null;
-    plancha: { u: number; v: number } | null; fixtures: RoomFixture[]; seats: RoomSeat[] }
+    plancha: { u: number; v: number } | null; fixtures: RoomFixture[]; seats: RoomSeat[];
+    beds: RoomBed[] }
   const chaosOf = (g: THREE.Group): RoomChaos => {
     const c = (g.userData.chaos ??= { props: [], tables: [], bottles: [], kitchenDoor: null,
-      plancha: null, fixtures: [], seats: [] }) as RoomChaos;
-    c.fixtures ??= []; c.seats ??= [];
+      plancha: null, fixtures: [], seats: [], beds: [] }) as RoomChaos;
+    c.fixtures ??= []; c.seats ??= []; c.beds ??= [];
     return c;
   };
   const addRoomProp = (g: THREE.Group, item: string, label: string, u: number, v: number,
@@ -23694,10 +24699,20 @@ export function createGame(
     c.fixtures.push(fixture);
     return fixture;
   };
+  /** A bed the body can actually lie in: centre, pillow end, and the
+   * floor beside it where the sleeper wakes standing. Registered by
+   * whoever draws the mattress; sleep reads only this. */
+  const addRoomBed = (g: THREE.Group, label: string, u: number, v: number,
+    headU: number, headV: number, wakeU: number, wakeV: number, y = 0.58, players = false) => {
+    const c = chaosOf(g);
+    if (c.beds.some((q) => Math.hypot(q.u - u, q.v - v) < 0.6)) return;
+    c.beds.push({ label, u, v, headU, headV, wakeU, wakeV, y, players });
+  };
   const roomScreen = (g: THREE.Group, u: number, y: number, v: number,
     width: number, height: number, ry = 0) => {
     const screen = new THREE.Mesh(new THREE.PlaneGeometry(width, height),
-      new THREE.MeshBasicMaterial({ color: 0x101820, side: THREE.DoubleSide }));
+      new THREE.MeshBasicMaterial({ color: 0x101820, side: THREE.DoubleSide,
+        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
     screen.position.set(u, y, v); screen.rotation.y = ry; g.add(screen);
     return screen;
   };
@@ -23850,30 +24865,61 @@ export function createGame(
       const v = spot.v + (alongZ ? t : -inward.z * 0.18);
       if (fixture === "tv" || fixture === "projector" || fixture === "security") {
         const ry = spot.wall === "west" ? Math.PI / 2 : spot.wall === "east" ? -Math.PI / 2 : 0;
-        const su = spot.wall === "west" ? -w / 2 + 0.28 : spot.wall === "east" ? w / 2 - 0.28 : spot.u;
-        const sv = spot.wall === "back" ? -d / 2 + 0.28 : spot.v;
+        const su = spot.wall === "west" ? -w / 2 + 0.36 : spot.wall === "east" ? w / 2 - 0.36 : spot.u;
+        const sv = spot.wall === "back" ? -d / 2 + 0.36 : spot.v;
         tBox(g, su, 2.55, sv, alongZ ? 0.1 : 1.75, 1.05, alongZ ? 1.75 : 0.1, 0x101820);
-        const screen = roomScreen(g, su + inward.x * 0.07, 2.55, sv + inward.z * 0.07, 1.58, 0.9, ry);
+        const screen = roomScreen(g, su + inward.x * 0.17, 2.55, sv + inward.z * 0.17, 1.58, 0.9, ry);
         addRoomFixture(g, fixture, label, spot.u + inward.x * 0.7, spot.v + inward.z * 0.7, screen);
       } else if (fixture === "computer" || fixture === "register" || fixture === "atm" || fixture === "console") {
         const ry = spot.wall === "west" ? Math.PI / 2 : spot.wall === "east" ? -Math.PI / 2 : 0;
         tBox(g, u, 1.18, v, alongZ ? 0.08 : 0.62, 0.44, alongZ ? 0.62 : 0.08, 0x20242c);
-        const screen = roomScreen(g, u + inward.x * 0.06, 1.18, v + inward.z * 0.06, 0.54, 0.36, ry);
+        const screen = roomScreen(g, u + inward.x * 0.11, 1.18, v + inward.z * 0.11, 0.54, 0.36, ry);
         addRoomFixture(g, fixture, label, u + inward.x * 0.55, v + inward.z * 0.55, screen);
       } else {
         // Appliance body at the end of the counter, with a real indicator
         // light whose color changes when it runs.
-        const offset = [-1.65, 1.65, -2.55, 2.55][applianceIndex++ % 4] as number;
-        const au = THREE.MathUtils.clamp(spot.u + (alongZ ? 0 : offset), -w / 2 + 0.7, w / 2 - 0.7);
-        const av = THREE.MathUtils.clamp(spot.v + (alongZ ? offset : 0), -d / 2 + 0.7, d / 2 - 0.7);
+        const offset = [-1.9, 1.9, -2.95, 2.95][applianceIndex++ % 4] as number;
+        // Recessed toward the wall: the appliance front used to sit
+        // 2 cm behind the sideboard front — near-coplanar faces
+        // z-fighting as flicker on the counter equipment
+        // (McDonald's, 2026-12-25). A clear 20 cm step reads as
+        // depth and never shimmers.
+        const au0 = spot.u + (alongZ ? 0 : offset) - inward.x * 0.2;
+        const av0 = spot.v + (alongZ ? offset : 0) - inward.z * 0.2;
+        const au = THREE.MathUtils.clamp(au0, -w / 2 + 0.7, w / 2 - 0.7);
+        const av = THREE.MathUtils.clamp(av0, -d / 2 + 0.7, d / 2 - 0.7);
+        // A clamp that moves the appliance moves it into the
+        // sideboard or its neighbour — overlapping volumes are
+        // the counter flicker. No clear wall run, no appliance.
+        if (Math.abs(au - au0) > 0.05 || Math.abs(av - av0) > 0.05) return;
         const tall = /fridge|cooler|freezer|washer|dryer|oven|stove|lift|treadmill/.test(fixture);
         tBox(g, au, tall ? 0.75 : 1.16, av, alongZ ? 0.68 : 0.82, tall ? 1.5 : 0.48,
           alongZ ? 0.82 : 0.68, fixture === "stove" || fixture === "oven" ? 0x39424a : 0xb9c0c8);
         const indicator = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8),
           new THREE.MeshBasicMaterial({ color: 0x39424a }));
-        indicator.position.set(au + inward.x * 0.42, tall ? 1.28 : 1.32, av + inward.z * 0.42); g.add(indicator);
+        indicator.position.set(au + inward.x * 0.52, tall ? 1.28 : 1.32, av + inward.z * 0.52); g.add(indicator);
         if (tall) obstacles.push({ u: au, v: av, r: 0.55, hw: 0.42, hd: 0.42 });
-        addRoomFixture(g, fixture, label, au + inward.x * 0.75, av + inward.z * 0.75, undefined, indicator);
+        const made = addRoomFixture(g, fixture, label, au + inward.x * 0.75, av + inward.z * 0.75, undefined, indicator);
+        made.fx = -inward.x; made.fz = -inward.z; // the way he faces to use it
+        if (/fridge|cooler|freezer|washer|dryer/.test(fixture) && !made.door) {
+          // A hinged door on the face, not a painted rectangle: it
+          // swings open when the fixture is used and shuts after.
+          const hinge = new THREE.Group();
+          const side = alongZ ? 1 : 1;
+          // Hinge on the appliance's own face: it used to sit
+          // 22 cm proud of it, the door floating across the
+          // sideboard top's front plane and flickering with it.
+          hinge.position.set(au + inward.x * 0.44 + (alongZ ? 0 : -0.4 * side),
+            tall ? 0.75 : 1.16, av + inward.z * 0.44 + (alongZ ? -0.4 * side : 0));
+          hinge.rotation.y = Math.atan2(inward.x, inward.z);
+          const panel = new THREE.Mesh(new THREE.BoxGeometry(0.8, tall ? 1.42 : 0.44, 0.05),
+            transitMat(fixture === "washer" || fixture === "dryer" ? 0xd8dde4 : 0xc9d2da));
+          panel.position.set(0.4, 0, 0.02); hinge.add(panel); // proud of the body face, never near-coplanar
+          const handle = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.5, 0.06), transitMat(0x39424a));
+          handle.position.set(0.72, 0.1, 0.09); hinge.add(handle);
+          g.add(hinge);
+          made.door = hinge; made.doorOpen = 0; made.doorTarget = 0; made.doorSwing = -1.9;
+        }
       }
     });
     if (!c.seats.length) {
@@ -23949,7 +24995,10 @@ export function createGame(
    * tasks, not one memory peak. The door still opens in about a tenth of
    * a second; iOS gets a frame to reclaim the buffers just disposed. */
   const deferInterior = (run: () => void) => {
-    if (pendingInterior) return;
+    // Newest wins: a pending defer used to swallow the next
+    // request whole — Go Home from the Apollo did nothing on
+    // the second click (2026-12-25).
+    if (pendingInterior) window.clearTimeout(pendingInterior);
     pendingInterior = window.setTimeout(() => {
       pendingInterior = 0;
       if (!disposed && !interiorState && !transitState && !driving && !climbState) run();
@@ -24055,6 +25104,9 @@ export function createGame(
     s.v = THREE.MathUtils.clamp(s.v, -s.d / 2 + 0.7, s.d / 2 - 0.25);
     if (s.v > s.d / 2 - 0.75 && Math.abs(s.u) > 1.8) s.v = s.d / 2 - 0.75;
     for (let pass = 0; pass < 3; pass++) for (const o of s.obstacles) {
+      // A bench is knee-high, not a wall (2026-12-24): feet above an
+      // obstacle's real top pass over it, indoors as on the street.
+      if (pos.y >= (o.top ?? 2.4) - 0.08) continue;
       if (o.hw && o.hd) {
         const dx=s.u-o.u, dz=s.v-o.v, px=o.hw+0.32-Math.abs(dx), pz=o.hd+0.32-Math.abs(dz);
         if (px>0 && pz>0) {
@@ -24071,6 +25123,44 @@ export function createGame(
     }
     syncInteriorPlayer();
     if (gameplayTime - s.enteredAt > 0.8 && s.v > s.d / 2 - 0.48 && Math.abs(s.u) < 1.8) exitInterior();
+    // Elevators are walked into, on both floors (2026-12-24): the
+    // upper floor's doors are the exit trigger above; the ground
+    // floor's bank/escalator rides when you walk at its doors, the
+    // same gesture, with the button kept as the consistent offer.
+    if (interiorState === s && !s.upper && !s.residential && !s.office &&
+        gameplayTime - s.enteredAt > 0.8) {
+      const lift = s.group.userData.vertical as
+        { doorU?: number; doorV?: number } | undefined;
+      if (lift?.doorU != null && lift.doorV != null) {
+        const du = lift.doorU - s.u, dv = lift.doorV - s.v;
+        const lu = vx * Math.cos(s.rot) - vz * Math.sin(s.rot);
+        const lv = vx * Math.sin(s.rot) + vz * Math.cos(s.rot);
+        if (Math.hypot(du, dv) < 1.25 && du * lu + dv * lv > 0.2) buildUpperFloor(s);
+      }
+    }
+    // Residential and office lifts walk in the same way; the cab
+    // remembers which floor you boarded from (homeCabFrom).
+    if (interiorState === s && gameplayTime - s.enteredAt > 0.8 &&
+        (s.residential?.stage === "lobby" || s.residential?.stage === "hallway" ||
+         s.office?.stage === "lobby" || s.office?.stage === "floor")) {
+      const door = s.group.userData.liftDoor as { u: number; v: number } | undefined;
+      if (door) {
+        const du = door.u - s.u, dv = door.v - s.v;
+        const lu = vx * Math.cos(s.rot) - vz * Math.sin(s.rot);
+        const lv = vx * Math.sin(s.rot) + vz * Math.cos(s.rot);
+        if (Math.hypot(du, dv) < 1.35 && du * lu + dv * lv > 0.2) {
+          if (s.residential) {
+            homeCabFrom = { stage: s.residential.stage, floor: s.residential.floor };
+            buildHomeCab(currentHome?.elevator ? "elevator" : "stairwell");
+          } else if (s.office?.stage === "lobby") {
+            audio.chirp();
+            const o = currentOffice;
+            if (o) { buildOffice("floor", officeFloorChoice(o));
+              say(`Elevator ding — floor ${officeFloorChoice(o)} at ${o.name}. Desks, phones, coffee, a meeting behind glass.`, 4.5); }
+          } else { audio.chirp(); buildOffice("lobby"); }
+        }
+      }
+    }
   };
   /** The shell every room shares. The front opening is a real door,
    * never a black box: a street entrance is glass double doors with
@@ -24088,7 +25178,7 @@ export function createGame(
     slab.material = slabMat(floor);
     slab.userData.noMerge = true; // its bias is the point (slabMat)
     texPlane(g, stationFloorTexture(), w, d, 0, INTERIOR_FLOOR.shell, 0, 0, -Math.PI / 2, 7);
-    tBox(g, 0, h, 0, w, 0.3, d, 0x716c62); // a ceiling, not a void
+    tBox(g, 0, h, 0, w, 0.3, d, 0xe6e0d2); // a pale ceiling, not a void
     tBox(g, 0, h / 2, -d / 2, w, h, 0.35, wall);
     tBox(g, -w / 2, h / 2, 0, 0.35, h, d, wall);
     tBox(g, w / 2, h / 2, 0, 0.35, h, d, wall);
@@ -24533,9 +25623,10 @@ export function createGame(
    * 3:30 PM and Dusk 6:42 PM on a representative weekday, Live is
    * real New York now — a Mon-Fri shop is open in Day even when the
    * player opens the game on a Sunday. Mapped hours decide when they
-   * parse; unknown or unparseable hours are open in Day/Dusk and keep
-   * realistic kind defaults in Live, so missing data never makes a
-   * place break-in-only and a bank is not open at 3 AM. The returned
+   * parse; unknown or unparseable hours keep realistic kind
+   * defaults at the scene hour in every mode, so the Dusk preset
+   * and a manual 6:42 PM agree and a bank is not open at 3 AM.
+   * The returned
    * raw is display text: 12-hour AM/PM. */
   const openingState = (place: Place): { state: "open" | "closed" | "unknown"; raw: string | null } => {
     const raw = traitValue(place, "opening_hours");
@@ -24562,11 +25653,17 @@ export function createGame(
         ? typicalDayState(raw, clock) : evaluateOpeningHours(raw, clock);
       if (state !== "unknown") return { state, raw: formatOpeningHours(raw) };
     }
-    // Day/Dusk never block on missing data; an exact chosen hour, like
-    // Live, keeps realistic kind defaults — no bank at 11:30 PM.
-    if (timeMode === "day" || timeMode === "dusk") {
-      return { state: "open", raw: raw ? formatOpeningHours(raw) : null };
-    }
+    // Missing data keeps the kind's realistic defaults in EVERY
+    // mode, presets included. Day/Dusk used to return open for
+    // unmapped hours, so a school with no mapped hours stood
+    // open at the Dusk preset's 6:42 PM while a manual Custom
+    // 6:38 PM correctly forced its doors — same scene time,
+    // opposite answers (Manhattan Country and Trevor Day,
+    // 2026-12-26 retest). The presets still judge on a typical
+    // weekday (sceneOpeningClock), so a Sunday closure never
+    // shutters Day; only the hour now means the same thing in
+    // every mode. Kinds whose defaults cover the preset hours
+    // (shops, restaurants, theatres at dusk) stay open as before.
     const fallback = defaultHoursState(normalizedPlaceKind(place), clock);
     return { state: fallback.state, raw: fallback.label };
   };
@@ -24784,9 +25881,9 @@ export function createGame(
     for (const x of [-signW / 2 + 0.5, signW / 2 - 0.5]) tBox(g, x, h - 0.28, -d / 2 + 0.78, 0.06, 0.55, 0.06, 0x39424a);
     const sign = textSign([place.name, rest ? [rest.cuisineLabel, rest.label].filter(Boolean).join(" · ") : kindLabel(kind)], signW, 1.15, signBg, "#ffffff");
     sign.position.set(0, h-1.05, -d/2+0.92); g.add(sign); // mounted clear of columns and tanks
-    const obstacles: {u:number;v:number;r:number;hw?:number;hd?:number}[] = [];
-    const solid=(u:number,v:number,r:number)=>obstacles.push({u,v,r});
-    const solidRect=(u:number,v:number,hw:number,hd:number)=>obstacles.push({u,v,r:Math.max(hw,hd),hw,hd});
+    const obstacles: {u:number;v:number;r:number;hw?:number;hd?:number;top?:number}[] = [];
+    const solid=(u:number,v:number,r:number,top=2.4)=>obstacles.push({u,v,r,top});
+    const solidRect=(u:number,v:number,hw:number,hd:number,top=2.4)=>obstacles.push({u,v,r:Math.max(hw,hd),hw,hd,top});
     const chair=(x:number,z:number,c=0x39424a,ry=0)=>{const q=new THREE.Group();q.position.set(x,0.12,z);q.rotation.y=ry;g.add(q);
       // Cushions with a crown, a back that curves, turned legs: a chair
       // somebody upholstered, not two slabs on sticks
@@ -24794,27 +25891,30 @@ export function createGame(
       cushion(0.5,-0.02,0.6,0.17,0.58); cushion(0.92,0.27,0.58,0.82,0.16,-0.1);
       tBox(q,0,0.42,0.02,0.54,0.07,0.5,0x2c2620);
       for(const a of[-0.24,0.24])for(const b of[-0.2,0.22]){const leg=new THREE.Mesh(new THREE.CylinderGeometry(0.021,0.028,0.46,8),transitMat(0x3a2e22,0.7));leg.position.set(a,0.22,b);leg.rotation.z=a>0?-0.06:0.06;q.add(leg);}
-      const ob={u:x,v:z,r:0.27}; obstacles.push(ob);
+      const ob={u:x,v:z,r:0.27,top:1.05}; obstacles.push(ob);
       const prop: ChaosProp={item:"chair",label:"chair",g:q,u:x,v:z,obstacle:ob};
       chaosOf(g).props.push(prop); addRoomSeat(g,"chair",x,z,-Math.sin(ry),-Math.cos(ry),prop); return q;};
     const table=(x:number,z:number,r=0.72,c=0xe4d6c2)=>{const tg=new THREE.Group();tg.position.set(x,0,z);g.add(tg);
       const t=new THREE.Mesh(new THREE.CylinderGeometry(r,r,0.09,18),transitMat(c));t.position.y=0.82;tg.add(t);
-      tBox(tg,0,0.42,0,0.12,0.8,0.12,0x39424a);const ob={u:x,v:z,r:r+0.12};obstacles.push(ob);
+      tBox(tg,0,0.42,0,0.12,0.8,0.12,0x39424a);const ob={u:x,v:z,r:r+0.12,top:0.87};obstacles.push(ob);
       chaosOf(g).tables.push({g:tg,cloth:null,items:[],u:x,v:z,r,state:"set",obstacle:ob});};
-    const counter=(label:string,x=0,z=-d/2+2.3,c=0x5a4634)=>{tBox(g,x,0.65,z,7.2,1.1,1.1,c);tBox(g,x,1.24,z,7.4,0.1,1.25,0xd8d2c4);for(let i=0;i<9;i++)tBox(g,x-3.2+i*0.8,0.65,z+0.57,0.06,0.92,0.04,0x2c2620); // panelled front
+    const counter=(label:string,x=0,z=-d/2+2.3,c=0x5a4634)=>{tBox(g,x,0.65,z,7.2,1.1,1.1,c);tBox(g,x,1.24,z,7.4,0.1,1.25,0xd8d2c4);for(let i=0;i<9;i++)tBox(g,x-3.2+i*0.8,0.65,z+0.63,0.06,0.92,0.04,0x2c2620); // panelled front, proud of the face — flush backs z-fought as flicker
       tBox(g,x,0.18,z+0.72,7.0,0.05,0.05,0xc9a45c); // brass foot rail
-      const b=textSign([label],2.2,0.36,"#20242c","#ffffff");b.position.set(x,0.98,z+0.68);g.add(b); // counter front, never staff faces
-      tBox(g,x+2.65,1.52,z-0.18,0.62,0.44,0.07,0x20242c);
-      addRoomFixture(g,"computer",/reception|front|tellers|postal|tickets/i.test(label)?"desk computer":"register",x+2.65,z+0.85,roomScreen(g,x+2.65,1.52,z-0.12,0.54,0.36,0));
-      solidRect(x,z,3.7,0.65);return z;};
+      const b=textSign([label],2.2,0.36,"#20242c","#ffffff");b.position.set(x,0.98,z+0.74);g.add(b); // counter front, never staff faces
+      // Register body deep, screen a clear step proud of its face:
+      // the old 2.5 cm gap shimmered at counter distance
+      // (McDonald's flicker, 2026-12-25 retest).
+      tBox(g,x+2.65,1.52,z-0.2,0.62,0.44,0.16,0x20242c);
+      addRoomFixture(g,"computer",/reception|front|tellers|postal|tickets/i.test(label)?"desk computer":"register",x+2.65,z+0.85,roomScreen(g,x+2.65,1.52,z-0.05,0.54,0.36,0));
+      solidRect(x,z,3.7,0.65,1.29);return z;};
     const shelves=(colors:number[],label?:string)=>{for(const x of[-w/2+1.1,w/2-1.1]){tBox(g,x,1.5,-1,0.7,3,Math.min(8,d-4),0x4a3a2c);for(let y=0.55;y<2.9;y+=0.58){tBox(g,x*0.94,y,-1,0.55,0.07,Math.min(7.6,d-4.4),0xd8d2c4);for(let i=0;i<12;i++)tBox(g,x*0.92,y+0.2,-4.2+i*0.58,0.34,0.36,0.4,colors[(i+Math.round(y*3))%colors.length] as number);}solidRect(x,-1,0.45,Math.min(8,d-4)/2);}if(label){const b=textSign([label],4,0.7,"#20242c","#fff");b.position.set(-w/2+0.35,3.35,-1);b.rotation.y=Math.PI/2;g.add(b);}};
     let actionU=0, actionV=-d/2+3.8, detail=`${kindLabel(kind)} · walk to the counter · door behind you`;
     let peopleSpots:[number,number,number?][]=[[-1.4,-d/2+1.1,0],[1.5,-d/2+1.1,0],[-4.8,3.2,2.6],[4.6,3.6,-2.2],[2.8,-1.2,Math.PI]];
     let restSeat = { seatU: 0, seatV: 3.55, mealU: 0, mealV: 2.2 };
     const lname = place.name.toLowerCase();
     const cuisine = `${place.sub ?? ""} ${traitValue(place, "cuisine") ?? ""} ${rest?.grade?.cuisine ?? ""} ${traitValue(place, "overture_kind") ?? ""}`.toLowerCase();
-    const booth=(x:number,z:number,c=0x6e2f35)=>{for(const s of[-1,1]){tBox(g,x+s*1.05,0.37,z,0.55,0.5,1.7,c);tBox(g,x+s*1.35,1.05,z,0.16,1.6,1.7,c);addRoomSeat(g,"booth",x+s*1.05,z,-s,0);}tBox(g,x,0.82,z,1.35,0.1,1.5,0xe4d6c2);tBox(g,x,0.4,z,0.22,0.78,0.9,0x39424a);solidRect(x,z,1.45,0.9);};
-    const stools=(z:number,n=7,c=0xc43a32)=>{for(let i=0;i<n;i++){const x=-4.5+i*(9/Math.max(1,n-1));const q=new THREE.Group();q.position.set(x,0.12,z);g.add(q);const seat=new THREE.Mesh(new THREE.CylinderGeometry(0.34,0.34,0.14,16),transitMat(c));seat.position.y=0.66;q.add(seat);tBox(q,0,0.32,0,0.1,0.64,0.1,0x9aa1ab);const ob={u:x,v:z,r:0.24};obstacles.push(ob);const prop:ChaosProp={item:"stool",label:"stool",g:q,u:x,v:z,obstacle:ob};chaosOf(g).props.push(prop);addRoomSeat(g,"stool",x,z,0,-1,prop);}};
+    const booth=(x:number,z:number,c=0x6e2f35)=>{for(const s of[-1,1]){tBox(g,x+s*1.05,0.37,z,0.55,0.5,1.7,c);tBox(g,x+s*1.35,1.05,z,0.16,1.6,1.7,c);addRoomSeat(g,"booth",x+s*1.05,z,-s,0);}tBox(g,x,0.82,z,1.35,0.1,1.5,0xe4d6c2);tBox(g,x,0.4,z,0.22,0.78,0.9,0x39424a);solidRect(x,z,1.45,0.9,1.85);};
+    const stools=(z:number,n=7,c=0xc43a32)=>{for(let i=0;i<n;i++){const x=-4.5+i*(9/Math.max(1,n-1));const q=new THREE.Group();q.position.set(x,0.12,z);g.add(q);const seat=new THREE.Mesh(new THREE.CylinderGeometry(0.34,0.34,0.14,16),transitMat(c));seat.position.y=0.66;q.add(seat);tBox(q,0,0.32,0,0.1,0.64,0.1,0x9aa1ab);const ob={u:x,v:z,r:0.24,top:0.73};obstacles.push(ob);const prop:ChaosProp={item:"stool",label:"stool",g:q,u:x,v:z,obstacle:ob};chaosOf(g).props.push(prop);addRoomSeat(g,"stool",x,z,0,-1,prop);}};
     const inChinatown = Math.hypot(place.x + 906, place.z - 4621) < 650 || Math.hypot(place.x - 13118, place.z + 181) < 700;
     const chineseFood = food && (/chinese|cantonese|dim_sum|dim sum|sichuan|shanghai|taiwanese|hotpot|hot_pot/.test(cuisine) ||
       /dim sum|hot pot|dumpling|wonton|congee|seafood/.test(lname) && inChinatown);
@@ -24822,7 +25922,7 @@ export function createGame(
       const q = new THREE.Group(); q.position.set(x, 0.12, z); q.rotation.y = ry; g.add(q);
       tBox(q, 0, 0.42, 0, 2.5, 0.62, 0.95, c); tBox(q, 0, 0.82, 0.42, 2.5, 0.9, 0.2, c);
       for (const sx of [-1.18, 1.18]) tBox(q, sx, 0.62, 0, 0.24, 0.8, 0.95, c);
-      solidRect(x, z, Math.abs(Math.sin(ry)) > 0.7 ? 0.55 : 1.3, Math.abs(Math.sin(ry)) > 0.7 ? 1.3 : 0.55);
+      solidRect(x, z, Math.abs(Math.sin(ry)) > 0.7 ? 0.55 : 1.3, Math.abs(Math.sin(ry)) > 0.7 ? 1.3 : 0.55, 1.27);
       addRoomSeat(g, "couch", x, z, -Math.sin(ry), -Math.cos(ry));
       return q;
     };
@@ -24843,7 +25943,8 @@ export function createGame(
       sign.position.set(0, 3.55, 0.18); q.add(sign);
       const alongZ = Math.abs(Math.sin(ry)) > 0.7;
       solidRect(x, z, alongZ ? 0.24 : 1.9, alongZ ? 1.9 : 0.24);
-      g.userData.vertical = { u: x + Math.sin(ry) * 1.8, v: z + Math.cos(ry) * 1.8, kind: "elevator" };
+      g.userData.vertical = { u: x + Math.sin(ry) * 1.8, v: z + Math.cos(ry) * 1.8, kind: "elevator",
+        doorU: x, doorV: z };
     };
     const escalator = (x: number, z: number, ry = 0) => {
       const q = new THREE.Group(); q.position.set(x, 0, z); q.rotation.y = ry; g.add(q);
@@ -24860,6 +25961,7 @@ export function createGame(
       solidRect(x, z, alongZ ? 0.85 : 3.2, alongZ ? 3.2 : 0.85);
       if (!g.userData.vertical) g.userData.vertical = {
         u: x + Math.sin(ry) * 4.1, v: z + Math.cos(ry) * 4.1, kind: "escalator",
+        doorU: x + Math.sin(ry) * 2.9, doorV: z + Math.cos(ry) * 2.9,
       };
     };
     const hospitalBed = (x: number, z: number, ry = 0) => {
@@ -24877,6 +25979,9 @@ export function createGame(
       tBox(q, -0.85, 1.55, -0.9, 0.62, 0.45, 0.08, 0x101820);
       tBox(q, -0.85, 1.55, -0.84, 0.5, 0.08, 0.03, 0x2fbf71);
       solidRect(x, z, Math.abs(Math.sin(ry)) > 0.7 ? 1.25 : 0.65, Math.abs(Math.sin(ry)) > 0.7 ? 0.65 : 1.25);
+      addRoomBed(g, "treatment bed", x, z,
+        x - Math.sin(ry) * 0.85, z - Math.cos(ry) * 0.85,
+        x + Math.cos(ry) * 1.15, z - Math.sin(ry) * 1.15, 0.86);
     };
     const workDesk = (x: number, z: number, ry = 0, c = 0x5a6672) => {
       const q = new THREE.Group(); q.position.set(x, 0, z); q.rotation.y = ry; g.add(q);
@@ -25285,7 +26390,7 @@ export function createGame(
     } else if (kind==="fast_food" && rest?.tier === "fast") {
       detail="Order counter · kiosks · tray tables";counter("ORDER",0,-4,0xc43a32);
       for(const x of[-4,0,4]){const m=textSign(["MENU"],2.6,0.9,"#20242c","#ffd166");m.position.set(x,2.65,-5.45);g.add(m);}
-      for(const x of[-6.5,6.5]){tBox(g,x,1.1,0,0.8,2.2,0.5,0x20242c);tBox(g,x,1.55,0.28,0.65,0.9,0.06,0x9fd4e8);solid(x,0,0.7);}
+      for(const x of[-6.5,6.5]){tBox(g,x,1.1,0,0.8,2.2,0.5,0x20242c);tBox(g,x,1.55,0.42,0.65,0.9,0.1,0x9fd4e8);solid(x,0,0.7);}
       for(const x of[-5.1,5.1])for(const z of[0.1,3.3])booth(x,z,0xd98a32);
       for(const x of[-3.15,3.15]){table(x,1.7,0.68,0xe8e2d4);chair(x,0.75,0xc43a32,0);chair(x,2.65,0xc43a32,Math.PI);} // wide queue aisle to the counter
     } else if (/apple store|^apple\b/.test(lname)) {
@@ -25310,7 +26415,8 @@ export function createGame(
             tBox(g,sx,y+0.52,z,0.82,0.18,0.72,seatColor); // upholstered cushion
             tBox(g,sx,y+0.92,z+0.38,0.82,0.92,0.18,seatColor); // high theatre back
             tBox(g,sx-0.47,y+0.72,z,0.11,0.14,0.72,0x2b211d);tBox(g,sx+0.47,y+0.72,z,0.11,0.14,0.72,0x2b211d);
-            tBox(g,sx,y+0.24,z+0.18,0.58,0.42,0.16,0x241a18);}solidRect(-6,z,4.2,0.55);solidRect(6,z,4.2,0.55);addRoomSeat(g,"theatre seat",-2.1,z,0,-1);addRoomSeat(g,"theatre seat",2.1,z,0,-1);}
+            tBox(g,sx,y+0.24,z+0.18,0.58,0.42,0.16,0x241a18);}solidRect(-7.35,z,1.55,0.55);solidRect(-2.625,z,2.1,0.55);solidRect(2.625,z,2.1,0.55);solidRect(7.35,z,1.55,0.55); // every drawn seat solid, centre/side aisles open (Apollo first columns clipped, 2026-12-25)
+            addRoomSeat(g,"theatre seat",-2.1,z,0,-1);addRoomSeat(g,"theatre seat",2.1,z,0,-1);}
       // The rake is walked, not waded: a ramp per row down the
       // centre aisle (roomStairs.ts), seats and stage untouched.
       ((g.userData.ramps ??= []) as RoomRamp[]).push(...theatreAisleRamps(INTERIOR_FEET_Y));
@@ -25413,7 +26519,7 @@ export function createGame(
           solid(sx*8.4,-1,0.35);
         }
         for(let i=0;i<3;i++) tBox(g,0,0.35+i*0.42,-7.1+i*0.45,12,0.18,0.8,i%2?0x5a6672:0x31556b);
-        solidRect(0,-6.8,6,0.8);
+        solidRect(0,-6.8,6,0.8,1.25);
         const ball=new THREE.Group();
         ball.add(new THREE.Mesh(new THREE.SphereGeometry(0.24,18,13),
           new THREE.MeshStandardMaterial({color:0xc25e24,roughness:0.82})));
@@ -25428,7 +26534,7 @@ export function createGame(
         counter("FRONT DESK",0,-6.2,0x20242c);actionV=-4.6;
         for(const x of[-7.5,-4.6,4.6,7.5]){tBox(g,x,0.25,-2,1.1,0.25,2.4,0x20242c);tBox(g,x,1.25,-3,1.1,1.4,0.15,0x31556b);solidRect(x,-2,0.62,1.28);}
         for(const x of[-6,-2,2,6]){tBox(g,x,1.2,2.5,0.18,2.4,0.18,0x39424a);tBox(g,x,2.35,2.5,2.4,0.12,0.12,0x9aa1ab);for(const s of[-1,1]){const plate=new THREE.Mesh(new THREE.CylinderGeometry(0.48,0.48,0.12,18),transitMat(0x20242c));plate.rotation.z=Math.PI/2;plate.position.set(x+s*1.05,2.35,2.5);g.add(plate);}solidRect(x,2.5,1.22,0.36);}
-        for(let i=0;i<10;i++)tBox(g,-6.5+i*1.4,0.35,5.5,0.7,0.35,0.35,0x20242c);solidRect(-0.2,5.5,6.7,0.32);
+        for(let i=0;i<10;i++)tBox(g,-6.5+i*1.4,0.35,5.5,0.7,0.35,0.35,0x20242c);solidRect(-0.2,5.5,6.7,0.32,0.55);
       }
     } else if (kind==="bank") {
       counter("TELLERS",0,-4.4,0x39424a);for(const x of[-4,0,4])tBox(g,x,1.8,-4.4,2.4,1.3,0.07,0x9fc0d4);
@@ -25475,7 +26581,7 @@ export function createGame(
         for(const e of[-2.94,2.94])tBox(g,x+e,0.58,z+0.06,0.12,1.05,0.78,0x4a3424); // pew ends
         for(const e of[-1.5,0,1.5])tBox(g,x+e,0.24,z,0.09,0.44,0.5,0x4a3424);
         tBox(g,x,0.16,z-0.55,5.8,0.09,0.3,0x6e2f35); // kneeler
-        solidRect(x,z+0.02,3.05,0.48);
+        solidRect(x,z+0.02,3.05,0.48,1.24);
         addRoomSeat(g,"pew",x-Math.sign(x)*2.2,z+0.02,0,-1);
         addRoomSeat(g,"pew",x+Math.sign(x)*1.6,z+0.02,0,-1);
       }
@@ -25968,7 +27074,16 @@ export function createGame(
         rooms.dance ? "DANCE" : null,
       ].filter(Boolean) as string[] : [];
       const trevor = /trevor day/i.test(place.name);
-      const eastCampus = place.x > 600;
+      // Campus side from the place itself, never a preset: the
+      // mapped address first (West 88th is the West Side campus),
+      // then geography against Fifth Avenue's line at the park
+      // (x ~1900 uptown; the old x > 600 read West 88th, east of
+      // the Times Square origin, as "East Side" — 2026-12-25).
+      // Class rule for every multi-campus label: derive the side
+      // from address/data or make no side claim at all.
+      const addrSide = /\bwest\b/i.test(place.address ?? "") ? false
+        : /\beast\b/i.test(place.address ?? "") ? true : null;
+      const eastCampus = addrSide ?? place.x > 1900;
       const flip = trevor ? (eastCampus ? 1 : -1) : seed % 2 ? 1 : -1;
       const lockerColors = [0x31556b, 0x6e2230, 0x14532d, 0x8a6a2a, 0x39424a, 0x5a2c55];
       const lockerC = trevor ? (eastCampus ? 0x14532d : 0x6e2230) : lockerColors[seed % lockerColors.length] as number;
@@ -26637,9 +27752,10 @@ export function createGame(
         tBox(g,x,0.72,z,1.05,0.22,2.35,0xe9edf2); tBox(g,x,0.9,z+0.3,1.0,0.12,1.3,0x7fa8bc);
         tBox(g,x,1.0,z-0.85,0.9,0.35,0.45,0xffffff); rect(x,z,0.65,1.25);
         tBox(g,x+0.85,1.5,z-0.8,0.55,0.42,0.07,0x101820);
+        addRoomBed(g, "ward bed", x, z, x, z - 0.85, x + 1.15, z, 0.86);
       }
     } else if (["hotel","hostel"].includes(kind)) {
-      detail = "Guest corridor · numbered doors · housekeeping cart · one room being turned";
+      detail = "Guest corridor · numbered doors · housekeeping cart · your room, door ajar";
       for (const side of [-1,1]) for (let i = 0; i < 6; i++) {
         const z = -6 + i * 2.35;
         tBox(g, side*(w/2-0.28), 1.25, z, 0.16, 2.5, 1.15, 0x4a3220);
@@ -26647,6 +27763,61 @@ export function createGame(
       }
       tBox(g,-5.5,0.55,-4.5,2.2,0.65,3.2,0xe9edf2); tBox(g,-5.5,0.95,-5.8,2.0,0.35,0.7,0xffffff);
       tBox(g,-5.5,0.82,-3.8,2.15,0.14,1.7,0x31556b); rect(-5.5,-4.5,1.2,1.7);
+      addRoomBed(g, "turned-down bed", -5.5, -4.5, -5.5, -5.8, -3.9, -4.5, 0.92);
+      // The bed is in a room, not the corridor (2026-12-25): real
+      // partition walls, a door ajar off the corridor, nightstand,
+      // lamp and TV inside — and the corridor crowd stays out.
+      {
+        const x0 = Math.max(-8.8, -w / 2 + 0.35), x1 = -2.4, z0 = -7.6, z1 = -1.6;
+        const wallC = 0xe4d6c2, trimC = 0x6e2f35;
+        const seg = (u: number, v: number, hw: number, hd: number) => {
+          tBox(g, u, 1.6, v, hw * 2, 3.2, hd * 2, wallC);
+          tBox(g, u, 3.26, v, hw * 2 + 0.06, 0.12, hd * 2 + 0.06, trimC);
+          rect(u, v, hw, hd);
+        };
+        seg((x0 + x1) / 2, z0, (x1 - x0) / 2, 0.09);            // north
+        seg((x0 + x1) / 2, z1, (x1 - x0) / 2, 0.09);            // south
+        seg(x0, (z0 + z1) / 2, 0.09, (z1 - z0) / 2);             // west
+        seg(x1, (z0 - 3.4) / 2, 0.09, (-3.4 - z0) / 2);          // east, north of door
+        seg(x1, (-2.2 + z1) / 2, 0.09, (z1 + 2.2) / 2);          // east, south of door
+        tBox(g, x1, 2.85, -2.8, 0.18, 0.7, 1.2, wallC);          // door header
+        // A sliding door on a track (2026-12-25 retest, his
+        // suggestion): the hinged panel swung through Fred on
+        // the staged path into bed. This one slides along the
+        // corridor face of the wall, clear of the doorway and
+        // of anybody walking it, and stays solid wherever it
+        // stands so the room stays private.
+        {
+          tBox(g, x1 + 0.14, 2.58, -3.4, 0.06, 0.09, 2.6, 0x39424a); // track
+          const slider = new THREE.Group();
+          slider.position.set(x1 + 0.14, 0, -2.82);
+          const panel = new THREE.Mesh(new THREE.BoxGeometry(0.07, 2.5, 1.12),
+            transitMat(0x4a3220));
+          panel.position.set(0, 1.25, 0);
+          slider.add(panel);
+          const knob = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 8),
+            transitMat(0xc9a45c, 0.35));
+          knob.position.set(0.09, 1.05, 0.42);
+          slider.add(knob);
+          const plate = textSign(["205"], 0.5, 0.3, "#39424a", "#ffffff");
+          plate.position.set(0.06, 1.85, 0);
+          plate.rotation.y = Math.PI / 2;
+          slider.add(plate);
+          g.add(slider);
+          const doorOb = { u: x1 + 0.14, v: -2.82, r: 0.6, hw: 0.14, hd: 0.58 };
+          obstacles.push(doorOb);
+          g.userData.hotelDoor = { slider, obstacle: doorOb, open: 0, x: x1, z: -2.82 };
+        }
+        sign("205 · YOUR ROOM", x1 + 0.16, 2.3, -2.8, 1.9, Math.PI / 2, "#39424a");
+        tBox(g, -7.3, 0.35, -5.9, 0.7, 0.7, 0.55, 0x4a3220); rect(-7.3, -5.9, 0.4, 0.32);
+        const lampShade = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.3, 12),
+          new THREE.MeshBasicMaterial({ color: 0xffe2b0 }));
+        lampShade.position.set(-7.3, 1.05, -5.9); g.add(lampShade);
+        tBox(g, x1 - 0.22, 1.7, -5.2, 0.08, 0.95, 1.6, 0x101820); // TV on the room wall
+        tBox(g, -5.5, INTERIOR_FLOOR.runner, -4.4, 4.6, 0.03, 4.4, 0x6e2f35); // room rug
+        g.userData.privateRect = { u: (x0 + x1) / 2, v: (z0 + z1) / 2,
+          hw: (x1 - x0) / 2, hd: (z1 - z0) / 2 };
+      }
       tBox(g,4.5,0.8,2.5,1.5,1.35,0.8,0x8b959c); rect(4.5,2.5,0.85,0.5);
       for (let i=0;i<6;i++) tBox(g,3.95+(i%3)*0.5,1.65+Math.floor(i/3)*0.3,2.5,0.42,0.24,0.55,0xf2eee4);
     } else if (kind === "parking_garage") {
@@ -26692,13 +27863,20 @@ export function createGame(
         rect(x,z,1.3,0.7);
       }
     }
-    ensureRoomInteractions(g, w, d, obstacles, kind, parent.name, detail, [{u:0,v:d/2-1.5,r:2.6}]);
-    obstacles.push(...interiorPeople(g, [[-3,-6,0],[3,-6,0],[-5,2,2.6],[5,2,-2.6],[0,4,Math.PI]], obstacles, {w,d}));
+    ensureRoomInteractions(g, w, d, obstacles, kind, parent.name, detail,
+      [{u:0,v:d/2-1.5,r:2.6}, ...(["hotel","hostel"].includes(kind) ? [{u:-5.5,v:-4.5,r:4.2}] : [])]);
+    // A closed building stays closed upstairs: forcing a school,
+    // museum or library door after hours must not reveal a lit,
+    // populated second floor (2026-12-26 opening-hours audit).
+    if (!parent.closed) obstacles.push(...interiorPeople(g, ["hotel","hostel"].includes(kind)
+      ? [[-0.5,-6,0],[3,-6,0],[-5,2,2.6],[5,2,-2.6],[0,4,Math.PI]]
+      : [[-3,-6,0],[3,-6,0],[-5,2,2.6],[5,2,-2.6],[0,4,Math.PI]], obstacles, {w,d}));
     parent.group.visible = false;
     enterInterior({
       id: `${parent.id}:upper`, name: parent.name, kind, cx: parent.cx, cz: parent.cz,
       rot: parent.rot, w, d, h, exitX: parent.exitX, exitZ: parent.exitZ, group: g,
       obstacles, actionU: 0, actionV: -5.2, detail, upper: true, parent,
+      closed: parent.closed,
     });
     audio.chirp();
     say(`Elevator ding — ${title.toLowerCase()} at ${parent.name}.`, 3.6);
@@ -26866,11 +28044,32 @@ export function createGame(
       if (g) { g.position.set(door.x,0,door.z); g.rotation.y=Math.atan2(door.nx,door.nz); g.visible=true; }
     }
   };
-  const buildLandmarkInterior = (door: typeof LANDMARK_INTERIORS[number], deferred = false) => {
+  /** Landmark doors keep hours like every other door. The terminals
+   * are open around the clock; the museum, planetarium, arena and
+   * observatory are not, and this path used to open all of them lit
+   * and populated at any hour (2026-12-26 opening-hours audit). */
+  const landmarkHours = (door: typeof LANDMARK_INTERIORS[number]) => openingState({
+    id: 0, name: door.name,
+    kind: door.kind === "grand-central" || door.kind === "penn" ? "train_station"
+      : door.kind === "msg" ? "stadium"
+      : door.kind === "empire" ? "observatory" : "museum",
+    sub: null, address: null, x: door.x, z: door.z, traits: [],
+  } as Place);
+  const buildLandmarkInterior = (
+    door: typeof LANDMARK_INTERIORS[number], deferred = false, force = false,
+  ) => {
+    const hours = landmarkHours(door);
+    const closed = hours.state === "closed";
+    if (closed && !force) {
+      say(`${door.name} is closed at this time${hours.raw ? ` (${hours.raw})` : ""}. The doors are locked — force them and take the consequences, or come back in hours.`,
+        4.5, { x: door.x, z: door.z });
+      interiorCooldown = gameplayTime + 0.7;
+      return;
+    }
     if ((phone || lowPower) && !deferred) {
       if (pendingInterior) return;
       prepareEnclosedMemory(door.x, door.z, 1);
-      deferInterior(() => buildLandmarkInterior(door, true));
+      deferInterior(() => buildLandmarkInterior(door, true, force));
       return;
     }
     if (!deferred) prepareEnclosedMemory(door.x, door.z, 1);
@@ -26878,7 +28077,7 @@ export function createGame(
     const g = new THREE.Group();
     g.position.set(door.cx, 0, door.cz); scene.add(g);
     interiorShell(g, w, d, h, door.kind === "msg" ? 0x39424a : 0xd8cdb8, 0x8a8274, "street",
-      interiorLightPlan({ kind: door.kind, experimentOff: benchPhaseGOff }));
+      interiorLightPlan({ kind: door.kind, closed, experimentOff: benchPhaseGOff }));
     const obstacles: { u: number; v: number; r: number; hw?: number; hd?: number }[] = [];
     // Long furniture gets its real rectangle. These rooms guarded a
     // 5.5 m Penn bench with a 1.4 m circle, a 7 m Grand Central bench
@@ -27319,7 +28518,9 @@ export function createGame(
     // The Garden fields teams, not mannequins and not an empty court:
     // ten players in uniforms who move around their spots, part when
     // bumped and fight back through the same interior rules as a shop.
-    obstacles.push(...interiorPeople(g, door.kind === "msg"
+    // After hours there is no game and no crowd: a forced landmark
+    // door opens on a dark, empty hall.
+    if (!closed) obstacles.push(...interiorPeople(g, door.kind === "msg"
       ? [[-3,0,1.6],[3,1.5,-1.6],[-8,-5,1.2],[8,5,-1.2],[-11,4,1.8],[11,-4,-1.8],[-5,7,2.4],[5,-7,-2.4],[-13,-2,1.6],[13,2,-1.6],[7,29,3.1],[-7,29,3.1]] as [number,number,number?][]
       : people.filter(([u, v]) => Math.hypot(u, v) > 6 && Math.abs(u) > 3 || Math.abs(v) < d / 2 - 8), obstacles, {w,d},
       door.kind === "msg" ? (i) => i >= 10 ? undefined : {
@@ -27342,9 +28543,18 @@ export function createGame(
       } : undefined));
     enterInterior({
       id: door.id, name: door.name, kind: door.kind, cx: door.cx, cz: door.cz, rot: 0, w, d, h,
-      exitX: door.x + door.nx * 4.2, exitZ: door.z + door.nz * 4.2, group: g, obstacles, actionU, actionV, detail: door.detail,
-      exitYaw: Math.atan2(door.nx, door.nz),
+      exitX: door.x + door.nx * 4.2, exitZ: door.z + door.nz * 4.2, group: g, obstacles, actionU, actionV,
+      detail: closed ? `Closed · dark and empty · ${door.detail}` : door.detail,
+      exitYaw: Math.atan2(door.nx, door.nz), closed,
     });
+    if (closed) {
+      rememberMe(`place:${door.id}`, door.name, "shopkeeper", -9,
+        "You forced the landmark door after hours");
+      addWanted(1.15, `breaking into ${door.name}`);
+      audio.clang(0.9);
+      say(`Door forced at ${door.name}. Alarm chirping, camera light on, nobody here — and the city will remember.`, 5.5);
+      emitProgress();
+    }
     achievement(`Inside ${door.name}`);
   };
   interface Vendor { id: string; kind: string; label: string; x: number; z: number; rot: number; items: string[];
@@ -27839,10 +29049,12 @@ export function createGame(
         const t = Math.sin(n.phase * 0.16);
         const dx = Math.sin(n.rot), dz = Math.cos(n.rot);
         const x = n.homeX + dx * t * 7, z = n.homeZ + dz * t * 7;
+        const ox = n.x, oz = n.z;
         if (!buildingAt(x, z) && laneClearRuntime(x, z, 0.4)) { n.x = x; n.z = z; }
         n.group.position.x = n.x; n.group.position.z = n.z;
         n.group.rotation.y = n.rot + (Math.cos(n.phase * 0.16) < 0 ? Math.PI : 0);
-        animatePersonWalk(n.person, n.phase * 6.5, 0.75);
+        const moved = dt > 0 ? Math.hypot(n.x - ox, n.z - oz) / dt : 0;
+        animatePersonWalk(n.person, n.phase * 6.5, Math.min(0.85, moved / 1.6));
       } else if (n.kind === "resting" || n.kind === "encampment") {
         const chest=n.group.getObjectByName("chest"); if(chest){const b=1+Math.sin(n.phase*1.4)*0.045;chest.scale.set(0.92,0.48*b,0.78);chest.position.y=0.3+Math.sin(n.phase*1.4)*0.012;}
       } else if (n.kind === "standing") {
@@ -28261,7 +29473,7 @@ export function createGame(
       g.font = `800 ${size}px "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif`;
       chars.forEach((ch, i) => g.fillText(ch, 64, 256 + (i - (chars.length - 1) / 2) * size * 1.12));
     }
-    const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8; tex.userData.owned = true;
+    const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 16; tex.userData.owned = true;
     const group = new THREE.Group();
     const mat = new THREE.MeshBasicMaterial({ map: tex, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
     for (const side of [1, -1]) {
@@ -28564,6 +29776,17 @@ export function createGame(
     // the real sky to cooperate. benchRain is never set in ordinary
     // play — setRain refuses outside a bench session.
     if (benchRain) return { theme, groundSnow: false, falling: "rain" as const };
+    // A fixed Weather pick is the whole sky decision: Rain/Storm
+    // fall and bring the umbrellas out, Snow falls and covers the
+    // ground, Clear/Cloudy/Fog fall nothing and cover nothing —
+    // switching away restores the ground in the same breath
+    // (the winter-white-floor class, both directions).
+    if (weatherMode === "rain" || weatherMode === "storm")
+      return { theme, groundSnow: false, falling: "rain" as const };
+    if (weatherMode === "snow")
+      return { theme, groundSnow: true, falling: "snow" as const };
+    if (weatherMode !== "live")
+      return { theme, groundSnow: false, falling: null };
     if (seasonMode === "winter" || seasonMode === "holiday") return { theme, groundSnow: true, falling: "snow" as const };
     if (seasonMode !== "auto") return { theme, groundSnow: false, falling: null };
     // A chosen date invents no weather: today's rain does not fall
@@ -28577,6 +29800,12 @@ export function createGame(
   };
   const seasonKey = () => { const q = seasonState(); return `${q.theme}|${q.groundSnow}|${q.falling ?? ""}`; };
   let seasonGroup: THREE.Group | null = null;
+  // Umbrella canopy discs are solid (2026-12-25 retest, Seaman
+  // Ave: canopy through Fred's torso mid-jump). Every drawn
+  // street/table/cart canopy registers its disc; collision
+  // bonks from under, blocks from the side, lands on top.
+  type CanopyDisc = { x: number; z: number; r: number; rim: number; top: number };
+  let seasonCanopies: CanopyDisc[] = [];
   // Holiday wreaths hung on knockable lamps, instanced (lookPass.ts):
   // four draws however many lamps wear one, re-posed from each prop's
   // own matrix every frame — bump the lamp and its wreath goes over
@@ -28620,6 +29849,7 @@ export function createGame(
     const trees: { x: number; z: number; h: number }[] = [];
     const lamps: { x: number; z: number; prop: Knockable }[] = [];
     seasonWreaths = null;
+    seasonCanopies = [];
     const capped: Knockable[] = [];
     seasonCaps = [];
     for (const tile of tiles.values()) for (const p of tile.knockables) {
@@ -28742,6 +29972,8 @@ export function createGame(
       }))), 0xe6c8d2, 0.5);
     } else if (theme === "summer") {
       addInstanced(new THREE.ConeGeometry(1.45,0.55,12), lamps.filter((_,i)=>i%3===0).map((l,i)=>({x:l.x+2.2,y:2.55,z:l.z+0.8,s:1,color:[0xc43a32,0xf2eee4,0x31556b,0xf2b705][i%4] as number})));
+      for (const [i, l] of lamps.entries()) if (i % 3 === 0)
+        seasonCanopies.push({ x: l.x + 2.2, z: l.z + 0.8, r: 1.45, rim: 2.28, top: 2.83 });
       addInstanced(new THREE.CylinderGeometry(0.03,0.03,2.5,6), lamps.filter((_,i)=>i%3===0).map((l)=>({x:l.x+2.2,y:1.3,z:l.z+0.8,s:1,color:0x3a3f46})));
       addInstanced(new THREE.BoxGeometry(0.75, 1.5, 0.08), lamps.map((l, i) => ({
         x: l.x, y: 5.6, z: l.z, s: 1, color: [0x2b6cb0, 0xf2b705, 0x2f855a, 0xc43a32][i % 4] as number,
@@ -29592,7 +30824,11 @@ export function createGame(
   // for, a signed permit, and people where the permit says people are.
   interface StreetClosure { x: number; z: number; name: string; full: boolean; nx: number; nz: number; width: number }
   let streetClosures: StreetClosure[] = [];
-  let eventColliders: {x:number;z:number;r:number}[] = [];
+  // y/base/top carry the drawn height so thrown things meet the
+  // same solid the walker and the bumper do — a permit sign's
+  // panel floats at head height and a bag thrown at it used to
+  // sail through (TS2027, 2026-12-26 retest).
+  let eventColliders: {x:number;z:number;r:number;y:number;base:number;top:number}[] = [];
   // The people inside a permitted closure are people, not dressing:
   // the barricades were solid to a bumper and the crowd behind them
   // was not. Same body and update as the fair crowd.
@@ -29689,7 +30925,7 @@ export function createGame(
             tBox(bar, -1.02, 0.05, 0.3, 0.08, 0.08, 0.85, 0x6a727c);
             tBox(bar, 1.02, 0.05, 0.3, 0.08, 0.08, 0.85, 0x6a727c);
             tBox(bar, 0, 1.12, 0.02, 1.1, 0.22, 0.05, 0xd96a1e);
-            group.add(bar); eventColliders.push({x:bx,z:bz,r:0.55});
+            group.add(bar); eventColliders.push({x:bx,z:bz,r:0.55,y,base:0,top:1.25});
           }
         }
         const crowd = eventCrowd(event.name, event.type, true);
@@ -29729,7 +30965,7 @@ export function createGame(
             for (let k = 0; k < 6; k++)
               tBox(tent, -1.25 + k * 0.5, 1.45, 0.32, 0.36, 0.3, 0.42,
                 tentColors[(i + k) % tentColors.length] as number);
-            eventColliders.push({ x: tx, z: tz, r: 1.5 });
+            eventColliders.push({ x: tx, z: tz, r: 1.5, y, base: 0, top: 3.5 });
           }
         }
         // Bunting over the closed block, because New York does that.
@@ -29767,8 +31003,14 @@ export function createGame(
       group.add(sign);
       tBox(group, best.x + nx * (seg.width / 2 + 1.6), y + 0.9, best.z + nz * (seg.width / 2 + 1.6), 0.09, 1.9, 0.09, 0x39424a);
       { const sx=best.x+nx*(seg.width/2+1.6),sz=best.z+nz*(seg.width/2+1.6);
-        // Panel and post are solid across their drawn width.
-        for(const o of [-1.7,-0.85,0,0.85,1.7]) eventColliders.push({x:sx+dx*o,z:sz+dz*o,r:0.34}); }
+        // Panel and post are solid across their drawn width and
+        // height: the panel spans y+1.58 to y+2.83, the post
+        // carries it from the ground. Thrown bags, boxes and
+        // cones stop on both; a walker ducks the panel edge the
+        // way the colliders already made him.
+        for(const o of [-1.7,-0.85,0,0.85,1.7])
+          eventColliders.push({x:sx+dx*o,z:sz+dz*o,r:0.34,y,base:1.55,top:2.85});
+        eventColliders.push({x:sx,z:sz,r:0.12,y,base:0,top:1.9}); }
     }
     eventCones = reconcileTrafficCones(eventConeMemory, coneSpawns,
       (x, z) => surfaceAt(x, z, 0, true)?.y ?? 0.1)
@@ -29807,13 +31049,57 @@ export function createGame(
   let segment5People: Segment5Person[] = [];
   let segment5Audience: Segment5Person[] = [];
   let segment5Sites: Segment5Site[] = [];
-  let segment5Solids: { x: number; z: number; rot: number; hw: number; hd: number; top: number; y: number }[] = [];
+  let segment5Solids: { x: number; z: number; rot: number; hw: number; hd: number; top: number; y: number; base?: number }[] = [];
+  let segment5Canopies: CanopyDisc[] = [];
   let segment5Dogs: { g: THREE.Group; tail: THREE.Group; legs: THREE.Group[];
     x: number; z: number; y: number; homeX: number; homeZ: number;
     radius: number; phase: number }[] = [];
-  let segment5Swings: { g: THREE.Group; phase: number }[] = [];
-  const segment5Solid = (x: number, z: number, rot: number, hw: number, hd: number, top: number, y: number) => {
-    segment5Solids.push({ x, z, rot, hw, hd, top, y });
+  let segment5Swings: { g: THREE.Group; phase: number; x: number; z: number; y: number; rot: number }[] = [];
+  let segment5Slides: { x: number; z: number; y: number; rot: number; y0: number; drop: number }[] = [];
+  let playgroundRide: { kind: "swing" | "slide"; t: number; x: number; z: number; y: number; rot: number; phase: number; y0: number; drop: number } | null = null;
+  // Mapped-playground swings (2026-12-25): the tile bakes the
+  // frame; seats and chains are dynamic groups near the player
+  // so they can swing, capped and deduped against segment-5
+  // equipment at the same playground.
+  const mappedSwingGroup = new THREE.Group(); scene.add(mappedSwingGroup);
+  let mappedSwings: { g: THREE.Group; phase: number; x: number; z: number; y: number; rot: number }[] = [];
+  let mappedSwingKey = "";
+  const syncMappedSwings = () => {
+    const wanted = tilesNear(pos.x, pos.z, 90)
+      .flatMap((tile) => tile.playEquipment.swings)
+      .filter((q) => Math.hypot(q.x - pos.x, q.z - pos.z) < 85 &&
+        !segment5Swings.some((o) => Math.hypot(o.x - q.x, o.z - q.z) < 1.2))
+      .sort((a, b) => Math.hypot(a.x - pos.x, a.z - pos.z) - Math.hypot(b.x - pos.x, b.z - pos.z))
+      .slice(0, phone || lowPower ? 6 : 12);
+    const key = wanted.map((q) => `${Math.round(q.x)},${Math.round(q.z)}`).join(";");
+    if (key === mappedSwingKey) return;
+    mappedSwingKey = key;
+    while (mappedSwingGroup.children.length) {
+      const c = mappedSwingGroup.children[0] as THREE.Group;
+      mappedSwingGroup.remove(c); disposeGroup(c);
+    }
+    mappedSwings = wanted.map((q) => {
+      const y = validSurface(q.x, q.z, 0)?.y ?? 0;
+      const g = new THREE.Group();
+      g.position.set(q.x, y + 2.6, q.z); g.rotation.y = q.rot;
+      for (const lx of [-0.26, 0.26]) tBox(g, lx, -0.9, 0, 0.035, 1.8, 0.035, 0x8d939d);
+      tBox(g, 0, -1.82, 0, 0.62, 0.07, 0.34, 0x20242c);
+      mappedSwingGroup.add(g);
+      return { g, phase: seeded(Math.round(q.x * 3 + q.z)) * 6.28, x: q.x, z: q.z, y, rot: q.rot };
+    });
+  };
+  const allSwings = () => [...segment5Swings, ...mappedSwings];
+  const allSlides = () => [...segment5Slides,
+    ...tilesNear(pos.x, pos.z, 40).flatMap((tile) => tile.playEquipment.slides)
+      .filter((q) => !segment5Slides.some((o) => Math.hypot(o.x - q.x, o.z - q.z) < 1.2))
+      // y0/drop are the chute's own surface line solved into
+      // ride height: the mapped chute falls at tan(0.334), the
+      // generic one steeper, and one shared slope sank the
+      // rider through the mapped chute as he descended
+      // (2026-12-26 retest).
+      .map((q) => ({ ...q, y: validSurface(q.x, q.z, 0)?.y ?? 0, y0: 1.52, drop: 0.35 }))];
+  const segment5Solid = (x: number, z: number, rot: number, hw: number, hd: number, top: number, y: number, base = 0) => {
+    segment5Solids.push({ x, z, rot, hw, hd, top, y, base });
   };
   const rebuildSegment5 = () => {
     const moment = sceneMoment();
@@ -29825,8 +31111,8 @@ export function createGame(
     segment5Key = key;
     segment5Center = { x: pos.x, z: pos.z };
     if (segment5Group) { disposeGroup(segment5Group); segment5Group = null; }
-    segment5People = []; segment5Sites = []; segment5Solids = [];
-    segment5Dogs = []; segment5Swings = [];
+    segment5People = []; segment5Sites = []; segment5Solids = []; segment5Canopies = [];
+    segment5Dogs = []; segment5Swings = []; segment5Slides = []; // a ride in progress survives a rebuild
     const near = liveCity?.nearby;
     if (!near) return;
     const caps = segment5Caps(phone || lowPower);
@@ -29856,14 +31142,38 @@ export function createGame(
       segment5People.push(entry);
       return entry;
     };
-    const addSign = (x: number, z: number, y: number, rot: number,
+    const addSign = (x0: number, z0: number, y: number, rot: number,
         lines: string[], bg = "#1d3a28") => {
+      // A sign never stands inside a wall: slide it along its own
+      // line until the whole board is clear of buildings and drawn
+      // solids, or leave it out (Diana Ross Playground, 2026-12-24).
+      const blocked = (x: number, z: number) => {
+        for (const off of [-1.9, -0.95, 0, 0.95, 1.9]) {
+          const sx = x + Math.cos(rot) * off, sz = z - Math.sin(rot) * off;
+          if (buildingAt(sx, sz)) return true;
+          for (const tile of tilesNear(sx, sz, 6))
+            for (const c of tile.colliders)
+              if ((c.h ?? 0) > 1.2 && Math.hypot(c.x - sx, c.z - sz) < (c.r ?? 0.4) + 0.25)
+                return true;
+        }
+        return false;
+      };
+      let x = x0, z = z0, clear = false;
+      for (const shift of [0, 2.6, -2.6, 5.2, -5.2, 7.8, -7.8]) {
+        x = x0 + Math.cos(rot) * shift; z = z0 - Math.sin(rot) * shift;
+        if (!blocked(x, z)) { clear = true; break; }
+      }
+      if (!clear) return;
       const sign = textSign(lines.map((l) => l.slice(0, 52)), 4.2, 1.05, bg, "#ffffff");
       sign.position.set(x, y + 2.0, z);
       sign.rotation.y = rot;
       group.add(sign);
       tBox(group, x, y + 0.85, z, 0.09, 1.8, 0.09, 0x39424a);
-      segment5Solid(x, z, rot, 0.35, 0.12, 2.4, y);
+      // The whole 4.2 m panel is solid at its drawn height, not
+      // just the post: thrown things met the panel edges and
+      // passed through (2026-12-26 retest, sign class).
+      segment5Solid(x, z, rot, 2.1, 0.08, 2.55, y, 1.45);
+      segment5Solid(x, z, rot, 0.12, 0.12, 1.8, y);
     };
     // -- Parks anchors ------------------------------------------------------
     const anchorFeeds: { kind: AnchorKind; sites: Segment5Anchor[] }[] = [
@@ -29932,7 +31242,7 @@ export function createGame(
         for (let i = 0; i < plan.people; i++) {
           const p = local((seeded(seed + i * 3) - 0.5) * (w - 5),
             (seeded(seed + i * 7) - 0.5) * (d - 4));
-          addPerson(p.x, p.z, y, "stand", "Dog owner", seed + i * 11);
+          addPerson(p.x, p.z, y, "stand", "Dog owner", seed + i * 11, 1, 2.6);
         }
         for (let i = 0; i < plan.dogs; i++) {
           const built = buildDog(seed + i * 37);
@@ -29981,8 +31291,8 @@ export function createGame(
           tBox(siteGroup, 0, 0.18, 0, pw + 2.4, 0.36, pd + 2.4, 0xd8d2c2); // deck
           if (plan.inSeason) {
             const water = new THREE.Mesh(new THREE.PlaneGeometry(pw, pd),
-              new THREE.MeshStandardMaterial({ color: 0x2e7fb8, roughness: 0.18,
-                metalness: 0.05, emissive: 0x0d3550 }));
+              installWaterShader(new THREE.MeshStandardMaterial({ color: 0x2e7fb8, roughness: 0.18,
+                metalness: 0.05, emissive: 0x0d3550 })));
             water.rotation.x = -Math.PI / 2;
             water.position.y = 0.34;
             siteGroup.add(water);
@@ -29997,6 +31307,8 @@ export function createGame(
                 new THREE.MeshStandardMaterial({ color: 0xf2eee4, roughness: 0.85 }));
               shade.position.set(lx, 2.5, pd / 2 + 0.7);
               siteGroup.add(shade);
+              { const wp = local(lx, pd / 2 + 0.7);
+                segment5Canopies.push({ x: wp.x, z: wp.z, r: 1.5, rim: y + 2.25, top: y + 2.75 }); }
               tBox(siteGroup, lx, 1.25, pd / 2 + 0.7, 0.05, 2.5, 0.05, 0x555a61);
             }
             segment5Solid(anchorPoint.x, anchorPoint.z, rot, pw / 2 + 1.2, pd / 2 + 1.2, 0.4, y);
@@ -30023,6 +31335,15 @@ export function createGame(
       } else {
         // Playground: swing frame with moving swings, slide,
         // climber and families by day; equipment stands at night.
+        // Where the tile already bakes a mapped playground here,
+        // its frame and chute are the equipment: drawing a second
+        // set interleaved put a chute through the mapped frame's
+        // post and left drawn slides unrideable (Ross Pinetum,
+        // 2026-12-25). Sign and families still come.
+        const mappedHere = tilesNear(anchorPoint.x, anchorPoint.z, 45).some((tile) =>
+          [...tile.playEquipment.swings, ...tile.playEquipment.slides].some((q) =>
+            Math.hypot(q.x - anchorPoint.x, q.z - anchorPoint.z) < 30));
+        if (!mappedHere) {
         for (const lx of [-3.4, 3.4]) {
           const leg = tBox(siteGroup, lx, 1.35, 0, 0.1, 2.9, 0.1, 0x2b6cb0);
           leg.rotation.z = lx < 0 ? 0.24 : -0.24;
@@ -30034,7 +31355,10 @@ export function createGame(
           siteGroup.add(swing);
           for (const lx of [-0.26, 0.26]) tBox(swing, lx, -0.95, 0, 0.035, 1.9, 0.035, 0x8d939d);
           tBox(swing, 0, -1.92, 0, 0.62, 0.07, 0.34, 0x20242c);
-          segment5Swings.push({ g: swing, phase: i * 1.4 + seeded(seed) * 3 });
+          const seatPoint = local(-2.2 + i * 2.2, 0);
+          segment5Swings.push({ g: swing, phase: i * 1.4 + seeded(seed) * 3,
+            x: seatPoint.x, z: seatPoint.z, y, rot });
+          segment5Solid(seatPoint.x, seatPoint.z, rot, 0.34, 0.2, 0.85, y);
         }
         const slide = tBox(siteGroup, w / 4, 0.95, d / 5, 0.72, 0.12, 3.6, 0xf2b705);
         slide.rotation.x = 0.52;
@@ -30043,12 +31367,19 @@ export function createGame(
           tBox(siteGroup, w / 4 + lx, 0.75, d / 5 - 1.9 + lz, 0.09, 1.5, 0.09, 0x555a61);
         const slidePoint = local(w / 4, d / 5 - 0.6);
         segment5Solid(slidePoint.x, slidePoint.z, rot, 0.9, 1.9, 1.7, y);
+        const slideTop = local(w / 4, d / 5 - 1.9);
+        segment5Slides.push({ x: slideTop.x, z: slideTop.z, y, rot, y0: 1.57, drop: 0.57 });
+        for (const lx of [-3.4, 3.4]) {
+          const legPoint = local(lx, 0);
+          segment5Solid(legPoint.x, legPoint.z, rot, 0.16, 0.16, 2.9, y);
+        }
         for (let i = 0; i < 6; i++) {
           const a = i / 6 * Math.PI * 2;
           const bar = tBox(siteGroup, -w / 4 + Math.cos(a) * 1.5, 0.85,
             d / 5 + Math.sin(a) * 1.5, 0.06, 1.7, 0.06, 0x2f855a);
           bar.rotation.z = Math.cos(a) * 0.5;
           bar.rotation.x = -Math.sin(a) * 0.5;
+        }
         }
         addSign(anchorPoint.x + Math.sin(rot) * (d / 2 + 1.2),
           anchorPoint.z + Math.cos(rot) * (d / 2 + 1.2), y, rot,
@@ -30058,7 +31389,7 @@ export function createGame(
             (seeded(seed + i * 47) - 0.5) * (d - 4) + 1);
           const kid = i % 2 === 1;
           addPerson(p.x, p.z, y, "stand", kid ? "Kid" : "Parent",
-            seed + i * 53, kid ? 0.62 : 1);
+            seed + i * 53, kid ? 0.62 : 1, kid ? 5 : 3.2);
         }
       }
     }
@@ -30098,11 +31429,24 @@ export function createGame(
         top.position.y = 0.74;
         table.add(top);
         tBox(table, 0, 0.37, 0, 0.07, 0.74, 0.07, 0x39424a);
-        if (i % 2 === 0) {
+        // A canopy through a street post is a placement bug,
+        // citywide: any tall collider, knockable or live solid
+        // inside the cone's radius vetoes the shade on this
+        // table (2026-12-25 retest).
+        const postInCone = i % 2 === 0 && (
+          tilesNear(tx, tz, 4).some((tile) =>
+            collidersNear(tile, tx, tz).some((c) =>
+              (c.h ?? 0) > 2 && Math.hypot(c.x - tx, c.z - tz) < 1.45) ||
+            tile.knockables.some((q) => q.state === "up" && q.height > 2 &&
+              Math.hypot(q.x - tx, q.z - tz) < 1.45)) ||
+          liveSolids.some((d) => (d.top ?? 0) > 2 &&
+            Math.hypot(d.x - tx, d.z - tz) < 1.45));
+        if (i % 2 === 0 && !postInCone) {
           const shade = new THREE.Mesh(new THREE.ConeGeometry(1.25, 0.42, 10),
             new THREE.MeshStandardMaterial({ color: [0xc43a32, 0x2f855a, 0xe4e0d4][i % 3] as number, roughness: 0.85 }));
           shade.position.y = 2.35;
           table.add(shade);
+          segment5Canopies.push({ x: tx, z: tz, r: 1.25, rim: y + 2.14, top: y + 2.56 });
           tBox(table, 0, 1.55, 0, 0.045, 1.7, 0.045, 0x555a61);
         }
         for (const side of [-1, 1]) {
@@ -30110,6 +31454,10 @@ export function createGame(
           tBox(table, side * 1.14, 0.72, 0, 0.06, 0.55, 0.44, 0x6a4a2c);
         }
         segment5Solid(tx, tz, rot, 1.15, 0.65, 0.85, y);
+        // The umbrella pole is solid to its canopy: a plain table
+        // is jumpable, an umbrella table is walked around, never
+        // clipped through (2026-12-24).
+        if (i % 2 === 0 && !postInCone) segment5Solid(tx, tz, rot, 0.09, 0.09, 2.55, y);
         if (i < 2) {
           const diner = addPerson(tx + Math.cos(rot) * 0.95, tz - Math.sin(rot) * 0.95,
             y - 0.42, "sit", "Diner", Math.abs(hashText(spot.name ?? "")) + i * 61);
@@ -30266,8 +31614,67 @@ export function createGame(
     if (segment5Group) {
       segment5Group.visible = !interiorState && transitState?.kind !== "station";
     }
-    for (const swing of segment5Swings)
+    syncMappedSwings();
+    mappedSwingGroup.visible = !interiorState && transitState?.kind !== "station";
+    for (const swing of allSwings())
       swing.g.rotation.x = Math.sin(gameplayTime * 1.55 + swing.phase) * 0.42;
+    if (playgroundRide && !driving && !interiorState) {
+      const ride = playgroundRide;
+      ride.t += dt;
+      // The ride owns the body outright: no gravity accumulating
+      // under it, no fall waiting at hop-off. A swing that drains
+      // health and kills is a bug, never a consequence
+      // (2026-12-25 retest).
+      vy = 0;
+      if (ride.kind === "swing") {
+        const swing = allSwings().find((q) =>
+          Math.hypot(q.x - ride.x, q.z - ride.z) < 0.5);
+        // Ride-local phase, integrated: the seat and the rider
+        // share one clock that no rebuild or frame hitch can
+        // jump. Amplitude eases in from the seat's own sway.
+        ride.phase += dt * 1.55;
+        const amp = 0.42 * Math.min(1, 0.4 + ride.t * 0.3);
+        const a = Math.sin(ride.phase) * amp;
+        if (swing) swing.g.rotation.x = a;
+        // Seated ON the seat, following its arc (2026-12-26
+        // retest: riding, he floated beside/above it). The seat
+        // hangs 1.85 from its pivot with its top 0.82 over the
+        // ground; the pose drops the root 0.42 and the pelvis
+        // sits 0.775 over the root, so pos.y 0.46 at the bottom
+        // of the arc puts the pelvis on the seat, and the same
+        // 1.85 carries him along the seat's own path.
+        // Seat offset sign: rotation.x = a swings the seat hung
+        // below the pivot to local -z when a is positive, and
+        // local +z is the facing vector — so the rider's reach
+        // is -sin(a), not +sin(a). The positive sign put him at
+        // the front extreme exactly when the seat was at the
+        // back (2026-12-26 retest, screenshot).
+        const reach = -Math.sin(a) * 1.85;
+        pos.x = ride.x + Math.sin(ride.rot) * reach;
+        pos.z = ride.z + Math.cos(ride.rot) * reach;
+        groundY = ride.y; pos.y = 0.46 + (1 - Math.cos(a)) * 1.85;
+        facing = ride.rot;
+      } else {
+        // Platform, then the chute: seated on the chute's own
+        // surface line, accelerating down it, feet first onto
+        // the grass with a clear step past the end.
+        const u = Math.min(1, ride.t / 1.5);
+        const along = u * u * 3.85;
+        pos.x = ride.x + Math.sin(ride.rot) * along;
+        pos.z = ride.z + Math.cos(ride.rot) * along;
+        groundY = ride.y; pos.y = Math.max(0.1, ride.y0 - along * ride.drop);
+        facing = ride.rot;
+        if (u >= 1) {
+          playgroundRide = null; pos.y = 0; vy = 0;
+          // Clear of the chute end, feet included: the old
+          // 3.4 + 0.7 landed him standing in the chute's last
+          // half-metre, legs through its end (2026-12-26).
+          pos.x += Math.sin(ride.rot) * 1.15;
+          pos.z += Math.cos(ride.rot) * 1.15;
+          safeLanding();
+        }
+      }
+    } else if (playgroundRide) { playgroundRide = null; vy = 0; pos.y = 0; }
     for (const dog of segment5Dogs) {
       dog.phase += dt * 2.6;
       const tx = dog.homeX + Math.sin(dog.phase * 0.37) * dog.radius;
@@ -30319,6 +31726,46 @@ export function createGame(
         animatePersonWalk(q.g, q.phase, 0);
         for (const n of ["legL", "legR"]) { const o = limbOf(q.g, n); if (o) o.rotation.x = -1.45; }
         for (const n of ["kneeL", "kneeR"]) { const o = limbOf(q.g, n); if (o) o.rotation.x = 1.5; }
+      } else if (q.motion === "stand" && q.radius > 0) {
+        // Park people live here: parents drift and watch, kids run
+        // their loops and hop, owners follow the dogs. Nobody is a
+        // statue until hit — and hit still works above.
+        const kid = q.label === "Kid";
+        const tx = q.homeX + Math.sin(q.phase * (kid ? 0.55 : 0.3)) * q.radius;
+        const tz = q.homeZ + Math.cos(q.phase * (kid ? 0.43 : 0.24)) * q.radius * 0.75;
+        const dx = tx - q.x, dz = tz - q.z, dist = Math.hypot(dx, dz);
+        const speed = kid ? 2.6 : 1.05;
+        if (dist > 0.25) {
+          q.x += dx / dist * Math.min(dist, dt * speed);
+          q.z += dz / dist * Math.min(dist, dt * speed);
+          q.g.rotation.y = Math.atan2(dx, dz);
+        }
+        // Nobody stands inside the equipment: wander targets
+        // drift through chutes and frames, so the solids push
+        // people back out the short way (Ross Pinetum NPC
+        // through the chute, 2026-12-25).
+        for (const sol of segment5Solids) {
+          if (sol.hw > 3 || sol.hd > 3) continue;
+          const dxs = q.x - sol.x, dzs = q.z - sol.z;
+          if (Math.abs(dxs) > sol.hw + sol.hd + 0.6 || Math.abs(dzs) > sol.hw + sol.hd + 0.6) continue;
+          const cs = Math.cos(sol.rot), sn = Math.sin(sol.rot);
+          const lx = dxs * cs - dzs * sn, lz = dxs * sn + dzs * cs;
+          const px = sol.hw + 0.28 - Math.abs(lx), pz = sol.hd + 0.28 - Math.abs(lz);
+          if (px <= 0 || pz <= 0) continue;
+          const nlx = px < pz ? Math.sign(lx || 1) * (sol.hw + 0.28) : lx;
+          const nlz = px < pz ? lz : Math.sign(lz || 1) * (sol.hd + 0.28);
+          q.x = sol.x + nlx * cs + nlz * sn;
+          q.z = sol.z - nlx * sn + nlz * cs;
+        }
+        q.y = surfaceAt(q.x, q.z, q.y)?.y ?? q.y;
+        const hop = kid ? Math.abs(Math.sin(q.phase * 3.2)) * 0.09 : 0;
+        q.g.position.set(q.x, q.y + hop, q.z);
+        animatePersonWalk(q.g, gameplayTime * (kid ? 10.5 : 5.4) + q.phase,
+          dist > 0.25 ? (kid ? 0.95 : 0.6) : 0.1);
+        if (!kid) { // watching: head scans, arms folded-ish sway
+          const head = limbOf(q.g, "head");
+          if (head) head.rotation.y = Math.sin(q.phase * 0.8) * 0.4;
+        }
       } else {
         animatePersonWalk(q.g, q.phase, q.motion === "audience" ? 0.12 : 0.06);
       }
@@ -30649,8 +32096,13 @@ export function createGame(
     elevator: boolean;
     unitSqFt: number | null;
     seed: number;
+    /** This is the player's own building: never refused, marked
+     * outside, and his unit is the one with his name on the door. */
+    players?: boolean;
+    buildingId: number;
   }
   let currentHome: HomeContext | null = null;
+  let homeCabFrom: { stage: string; floor?: number } | null = null;
   let homeFetchBusy = false;
   /** Buildings PLUTO has already told us hold no homes this session, so
    * an office tower stops offering its door after one honest refusal. */
@@ -30733,6 +32185,96 @@ export function createGame(
     return best;
   };
 
+  // -- the player's own home -------------------------------------------------
+  // One mapped residential building near spawn is his: chosen once
+  // from the streamed city (explicit homes first, playerHome.ts),
+  // persisted by building id, and marked the way places are marked
+  // — a light pill over the door and a brass plaque beside it — so
+  // home is findable without a beacon. The building is real mapped
+  // stock; the unit inside is the game's presentation, never a
+  // claim about a real person's apartment.
+  interface PlayerHomeSpot { b: Building; poly: Poly; x: number; z: number;
+    nx: number; nz: number; distFromSpawn: number }
+  let playerHomeSpot: PlayerHomeSpot | null = null;
+  let playerHomeScanAt = -99;
+  const playerHomeBuilding = (): PlayerHomeSpot | null => {
+    if (playerHomeSpot) return playerHomeSpot;
+    if (gameplayTime - playerHomeScanAt < 2) return null;
+    playerHomeScanAt = gameplayTime;
+    const candidates: PlayerHomeCandidate[] = [];
+    const byId = new Map<number, PlayerHomeSpot>();
+    for (const tile of tilesNear(spawn.x, spawn.z, 520)) {
+      const core = commercialCore(tile);
+      for (const poly of tile.polys) {
+        const b = tile.data.buildings[poly.index];
+        if (!b || byId.has(b.id)) continue;
+        const kind = homeCandidate(b, poly, core);
+        if (!kind) continue;
+        const hit = closestOnPoly(spawn.x, spawn.z, poly.pts);
+        let nx = hit.x - poly.cx, nz = hit.z - poly.cz;
+        const nl = Math.hypot(nx, nz) || 1; nx /= nl; nz /= nl;
+        byId.set(b.id, { b, poly, x: hit.x, z: hit.z, nx, nz, distFromSpawn: hit.dist });
+        candidates.push({ id: b.id, dist: hit.dist, height: b.height,
+          area: poly.area, explicit: kind === "home", named: !!b.name });
+      }
+    }
+    const saved = progress.homeBuildingId ?? null;
+    const chosen = choosePlayerHome(candidates, saved);
+    if (chosen == null) return null;
+    // A saved home whose tile has not streamed in yet is waited
+    // for, never replaced by whichever building answered first.
+    if (saved != null && chosen !== saved) return null;
+    playerHomeSpot = byId.get(chosen) ?? null;
+    if (playerHomeSpot && progress.homeBuildingId !== chosen) {
+      progress.homeBuildingId = chosen;
+      emitProgress();
+    }
+    return playerHomeSpot;
+  };
+  const playerHomeInfo = (): HudUpdate["home"] => {
+    const home = playerHomeBuilding();
+    if (!home) return null;
+    return {
+      label: `${possessiveName(playerName())} apartment · ${home.b.name ?? home.b.address ?? "near where you spawn"}`,
+      dist: Math.hypot(pos.x - home.x, pos.z - home.z),
+    };
+  };
+  let homePill: THREE.Sprite | null = null;
+  let homePillKey = "";
+  let homePlaque: THREE.Group | null = null;
+  const updatePlayerHomeMark = (px: number, pz: number) => {
+    const home = playerHomeBuilding();
+    const show = !!home && !interiorState && !transitState &&
+      Math.hypot(px - home.x, pz - home.z) < 260;
+    if (!home) { if (homePill) homePill.visible = false; if (homePlaque) homePlaque.visible = false; return; }
+    const key = `${home.b.id}|${playerName()}`;
+    if (key !== homePillKey) {
+      homePillKey = key;
+      if (homePill) { scene.remove(homePill); homePill = null; }
+      if (homePlaque) { disposeGroup(homePlaque); homePlaque = null; }
+      homePill = signSprite({ id: -424242, name: `${possessiveName(playerName())} apartment`,
+        kind: "home", x: home.x, z: home.z });
+      homePill.position.set(home.x + home.nx * 1.2, 5.35, home.z + home.nz * 1.2);
+      scene.add(homePill);
+      // Brass plaque beside the door, only where a drawn wall
+      // actually stands behind it (the floating-sign rule).
+      const volumes = tilesNear(home.x, home.z, 30).flatMap((t) => t.polys);
+      if (mountWallSupported(volumes, { x: home.x, z: home.z,
+        dx: -home.nz, dz: home.nx, nx: home.nx, nz: home.nz,
+        width: 1.7, y: 1.72, height: 0.55 })) {
+        homePlaque = new THREE.Group();
+        const plaque = textSign([`${possessiveName(playerName())} apartment`,
+          home.b.name ?? home.b.address ?? "home"], 1.7, 0.55, "#2c2416", "#e8cf8f");
+        plaque.position.set(home.x + home.nx * 0.14, 1.72, home.z + home.nz * 0.14);
+        plaque.rotation.y = Math.atan2(home.nx, home.nz);
+        homePlaque.add(plaque);
+        scene.add(homePlaque);
+      }
+    }
+    if (homePill) homePill.visible = show;
+    if (homePlaque) homePlaque.visible = show;
+  };
+
   // -- enterable offices, citywide -----------------------------------------
   // Mapped offices, explicit office/commercial buildings, commercial-core
   // towers and buildings PLUTO records as commercial all share one system:
@@ -30793,6 +32335,8 @@ export function createGame(
         tBox(q, 0, 2.95, 0.1, 0.55, 0.22, 0.08, 0x171c24);
       }
       sign(["ELEVATORS"], x, 3.45, z + (ry === 0 ? 0.25 : 0), 2.6, 0.5, ry);
+      g.userData.liftDoor = { u: x, v: z };
+      rect(x, z, Math.abs(Math.sin(ry)) > 0.7 ? 0.3 : 2.6, Math.abs(Math.sin(ry)) > 0.7 ? 2.6 : 0.3);
     };
     let peopleSpots: [number, number, number?][] = [];
     let detail = o.detail, actionU = 0, actionV = -d / 2 + 3.5;
@@ -30863,10 +32407,10 @@ export function createGame(
     const near = (u: number, v: number, r = 5.5) => Math.hypot(s.u - u, s.v - v) < r;
     if (s.office.stage === "lobby") {
       if (!s.closed && near(-3.5, -3.4)) out.push({ id: "office:reception", label: "Sign in at reception" });
-      if (near(6.2, -5.8, 6.5)) out.push({ id: "office:elevator-up", label: `Take the elevator to floor ${officeFloorChoice(o)}` });
+      if (near(6.2, -5.8, 6.5)) out.push({ id: "office:elevator-up", label: `Ride the elevator to floor ${officeFloorChoice(o)}` });
     } else if (s.office.stage === "floor") {
       if (near(5.4, -1.2, 6)) out.push({ id: "office:meeting", label: "Go into the meeting room" });
-      if (near(9.2, 6.8, 7) || s.v > 4) out.push({ id: "office:elevator-down", label: "Elevator to the lobby" });
+      if (near(9.2, 6.8, 7) || s.v > 4) out.push({ id: "office:elevator-down", label: "Ride the elevator to the lobby" });
       if (!s.closed) out.push({ id: "office:work", label: "Do real work at a desk · +$38" });
     } else {
       if (!s.closed) out.push({ id: "office:join", label: "Join the meeting" }, { id: "office:disrupt", label: "Disrupt the meeting" });
@@ -30984,7 +32528,36 @@ export function createGame(
     }
     return best;
   };
-  const enterSpecialBuilding = (found: NonNullable<ReturnType<typeof nearestSpecialBuilding>>) => {
+  /** Opening state for a footprint-first building (school, museum,
+   * library, theatre, courthouse...). The shop path always gated
+   * entry on hours; this fallback path never asked, so a school
+   * stood lit and populated at 10:14 PM with a free "Go into"
+   * (Manhattan Country School, 2026-12-26). Mapped hours win when
+   * the named place carries them; otherwise the kind's typical
+   * hours decide, exactly as a shop with no mapped hours. */
+  const specialBuildingPlace = (
+    found: NonNullable<ReturnType<typeof nearestSpecialBuilding>>,
+  ): Place => {
+    const name = found.b.name ?? found.b.address ?? "This building";
+    for (const tile of tilesNear(found.x, found.z, SEAM_REACH))
+      for (const q of tile.places)
+        if (q.place.id === found.b.id ||
+            (found.b.name && q.place.name === found.b.name &&
+             Math.hypot(q.x - found.x, q.z - found.z) < 60))
+          return { ...q.place, kind: found.kind };
+    return {
+      id: found.b.id, name, kind: found.kind, sub: found.b.use ?? found.b.kind,
+      address: found.b.address ?? null, x: found.poly.cx, z: found.poly.cz,
+      traits: [
+        found.b.levels ? `level:${found.b.levels}` : "",
+        found.b.year ? `description:built ${found.b.year}` : "",
+        `description:mapped ${found.b.kind} footprint`,
+      ].filter(Boolean),
+    } as Place;
+  };
+  const enterSpecialBuilding = (
+    found: NonNullable<ReturnType<typeof nearestSpecialBuilding>>, force = false,
+  ) => {
     const labels: Record<string, string> = {
       parking_garage: "Parking garage", warehouse: "Warehouse", construction: "Construction site",
       hospital: "Hospital", police: "Police precinct", fire_station: "Firehouse",
@@ -30998,15 +32571,16 @@ export function createGame(
       marketplace: "Marketplace",
     };
     const name = found.b.name ?? found.b.address ?? labels[found.kind] ?? "This building";
-    buildShopInterior({
-      id: found.b.id, name, kind: found.kind, sub: found.b.use ?? found.b.kind,
-      address: found.b.address ?? null, x: found.poly.cx, z: found.poly.cz,
-      traits: [
-        found.b.levels ? `level:${found.b.levels}` : "",
-        found.b.year ? `description:built ${found.b.year}` : "",
-        `description:mapped ${found.b.kind} footprint`,
-      ].filter(Boolean),
-    }, found.x, found.z, found.nx, found.nz);
+    const place = { ...specialBuildingPlace(found), name };
+    const hours = openingState(place);
+    if (hours.state === "closed" && !force) {
+      say(`${name} is closed at this time${hours.raw ? ` (${hours.raw})` : ""}. The doors are locked — force them and take the consequences, or come back in hours.`,
+        4.5, { x: found.x, z: found.z });
+      interiorCooldown = gameplayTime + 0.7;
+      return;
+    }
+    buildShopInterior(place, found.x, found.z, found.nx, found.nz,
+      false, hours.state === "closed");
     if (found.kind === "construction") {
       addWanted(0.35, "entering a construction site");
       say("Inside the fence. Hard hats notice you — a site is not a sidewalk.", 4);
@@ -31020,8 +32594,20 @@ export function createGame(
     } };
     if (phone || lowPower) deferInterior(finish); else finish();
   };
-  const enterOfficeBuilding = async (found: NonNullable<ReturnType<typeof nearestOfficeBuilding>>) => {
+  const officeHours = (name: string) => openingState({
+    id: 0, name, kind: "office", sub: null, address: null, x: pos.x, z: pos.z, traits: [],
+  } as Place);
+  const enterOfficeBuilding = async (
+    found: NonNullable<ReturnType<typeof nearestOfficeBuilding>>, force = false,
+  ) => {
     if (homeFetchBusy || interiorState) return;
+    const hours = officeHours(found.b.name ?? found.b.address ?? "This office building");
+    if (hours.state === "closed" && !force) {
+      say(`${found.b.name ?? "This office building"} is closed at this time${hours.raw ? ` (${hours.raw})` : ""}. Lobby locked, security gone home — force it and take the consequences.`,
+        4.5, { x: found.x, z: found.z });
+      interiorCooldown = gameplayTime + 0.7;
+      return;
+    }
     homeFetchBusy = true; say("Reading the building's public record — PLUTO, DOB, ACRIS…", 3);
     let record: BuildingRecord | null = null;
     try { record = (await options.fetchBuilding?.(found.poly.cx, found.poly.cz,
@@ -31038,6 +32624,7 @@ export function createGame(
       seed: Math.abs(hashText(`${record?.bbl ?? found.b.id}|${address}`)),
       detail: [record?.classLabel ?? "Office building", record?.yearBuilt ? `built ${record.yearBuilt}` : null,
         record?.buildingAreaSqFt ? `${Math.round(record.buildingAreaSqFt).toLocaleString()} sq ft` : null].filter(Boolean).join(" · "),
+      closed: hours.state === "closed",
     });
   };
   const homeEra = (record: BuildingRecord | null, osm: HomeContext["osm"], floors: number): HomeContext["era"] => {
@@ -31155,11 +32742,15 @@ export function createGame(
     if (r.acris[0]) lines.push(`ACRIS: ${r.acris[0].document}${r.acris[0].recorded ? ` ${r.acris[0].recorded}` : ""}${r.acris[0].amount ? ` · $${Math.round(r.acris[0].amount).toLocaleString()}` : ""}`);
     return lines.filter(Boolean);
   };
-  const enterHome = async (found: NonNullable<ReturnType<typeof nearestHome>>) => {
+  const enterHome = async (found: NonNullable<ReturnType<typeof nearestHome>>, direct = false) => {
     if (homeFetchBusy || interiorState) return;
     homeFetchBusy = true;
     const { b, poly } = found;
-    say("Reading the building's public record — PLUTO, HPD, DOB, ACRIS…", 3.5);
+    const mine = playerHomeBuilding()?.b.id === b.id;
+    // His own front door needs no public-record announcement
+    // (2026-12-25 retest); the record still loads silently so
+    // the apartment builds from the same facts.
+    if (!mine) say("Reading the building's public record — PLUTO, HPD, DOB, ACRIS…", 3.5);
     let record: BuildingRecord | null = null;
     try {
       record = (await options.fetchBuilding?.(poly.cx, poly.cz,
@@ -31170,12 +32761,17 @@ export function createGame(
     const photo = record?.photo ?? null;
     let thin: string | null = null;
     if (record?.found && ((record.unitsResidential ?? 0) <= 0 || ["05","06","07","08","10"].includes(record.landUse ?? ""))) {
-      if (!found.sure) {
+      if (!found.sure && !mine) {
         // The record, not the footprint, gets the last word — once.
         refusedHomes.add(b.id);
         if (record.landUse === "05" || (record.buildingClass ?? "").startsWith("O") ||
             /office|commercial/i.test(record.classLabel ?? "")) {
           const address = record.address ? record.address.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()) : b.address ?? b.name ?? "The office building";
+          const hours = officeHours(b.name ?? address);
+          if (hours.state === "closed") {
+            say(`${b.name ?? address} is an office building, closed at this time${hours.raw ? ` (${hours.raw})` : ""} — no homes here, and the lobby is locked.`, 5);
+            return;
+          }
           startOffice({ id: `office:${record.bbl ?? b.id}`, name: b.name ?? address, address,
             cx: poly.cx, cz: poly.cz, rot: Math.atan2(found.nx, found.nz),
             exitX: found.x + found.nx * 2.6, exitZ: found.z + found.nz * 2.6,
@@ -31237,12 +32833,17 @@ export function createGame(
       unitSqFt: record?.residentialAreaSqFt && (record.unitsResidential ?? 0) > 0
         ? Math.round(record.residentialAreaSqFt / (record.unitsResidential as number)) : null,
       seed: Math.abs(hashText(`${record?.complexLot ? b.id : record?.bbl ?? b.id}|${address}|${b.id}`)),
+      players: mine, buildingId: b.id,
     };
     prepareEnclosedMemory(poly.cx, poly.cz, 1);
     const home = currentHome;
     const finish = () => {
       if (currentHome !== home || interiorState || transitState || driving) return;
-      buildHomeLobby();
+      // The portal (2026-12-25): his own door opens straight into
+      // the apartment. The lobby, elevator and stairs remain for
+      // anyone who walks in the long way.
+      if (direct && home.players) buildHomeApartment(playerHomeUnit(home.floors).floor, 0);
+      else buildHomeLobby();
       const known = memoryOf(home.key);
       rememberMe(home.key, address, "building", 0.8, "Went inside", true);
       addScore(known ? 30 : 140, "homesEntered");
@@ -31250,6 +32851,47 @@ export function createGame(
       emitProgress();
     };
     if (phone || lowPower) deferInterior(finish); else finish();
+  };
+  /** Straight home, from anywhere on foot: the Go panel's Home
+   * button. His building is chosen near spawn and cached once
+   * seen, so the portal works across the city; until its block
+   * has streamed in once, it says so instead of guessing. */
+  const goHome = (): boolean => {
+    // No teleport loophole out of consequences (2026-12-25):
+    // while heat is on him, home is a walk, not a jump.
+    if (progress.wanted > 0.02) {
+      say("Not while you're wanted — lose the heat first, then home will answer.", 3.5);
+      return false;
+    }
+    if (driving || transitState || rideState) {
+      say("Get out first — then Home takes you straight in.", 3.5);
+      return false;
+    }
+    if (freeFlyState && !freeFlyState.grounded) {
+      say("Land first — then Home takes you straight in.", 3.5);
+      return false;
+    }
+    if (interiorState?.residential?.stage === "apartment" && currentHome?.players) {
+      say(`You are already home, ${playerName()}.`, 3);
+      return false;
+    }
+    const home = playerHomeBuilding();
+    if (!home) {
+      say("Your block is still streaming in — home will answer in a moment.", 3.5);
+      return false;
+    }
+    if (interiorState) {
+      // Leave whatever room this is, parents and all, without the
+      // street placement: the portal lands in the apartment.
+      let s: InteriorState | null = interiorState;
+      while (s) { disposeGroup(s.group); s = s.parent ?? null; }
+      interiorState = null; gardenShot = null; sleepState = null;
+      seatState = null; actAnim = null;
+    }
+    say(`Home — ${possessiveName(playerName())} apartment.`, 2.5);
+    void enterHome({ b: home.b, poly: home.poly, x: home.x, z: home.z,
+      nx: home.nx, nz: home.nz, d: 0, sure: true }, true);
+    return true;
   };
   const homeShell = (home: HomeContext, w: number, d: number, h: number, wall: number, floor: number,
     entrance: "street" | "elevator" | "door" = "door") => {
@@ -31320,7 +32962,7 @@ export function createGame(
       if (currentHome !== home || !g.parent) return;
       const tex = new THREE.Texture(image);
       tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = phone ? 4 : 8;
+      tex.anisotropy = phone ? 8 : 16;
       tex.userData.owned = true;
       tex.needsUpdate = true;
       const aspect = image.naturalWidth / Math.max(1, image.naturalHeight);
@@ -31499,11 +33141,19 @@ export function createGame(
       tBox(g, 3.4, 0.5, -d / 2 + 3.6, 0.7, 0.75, 1.1, 0x39424a);
       obstacles.push({ u: 3.4, v: -d / 2 + 3.6, r: 0.55 });
     }
+    g.userData.liftDoor = home.elevator ? { u: 0, v: -d / 2 + 0.4 } : { u: 1.8, v: -d / 2 + 1.9 };
     const people: [number, number, number?][] = grand
       ? [[-w / 2 + 2.2, d / 2 - 4.2, 0], [2.5, 1.5, Math.PI]]
       : [[-1.8, -1, Math.PI]];
     obstacles.push(...interiorPeople(g, people, obstacles, { w, d },
       grand ? (i) => i === 0 ? { coat: 0x22262e, pants: 0x22262e, staff: true } : undefined : undefined));
+    if (home.players) {
+      const mine = playerHomeUnit(home.floors);
+      const directory = textSign([`${unitLabel(home, mine.floor, mine.index)} · ${playerName()}`,
+        "home — fridge, bed, recharge"], 2.6, 0.8, "#2c2416", "#e8cf8f");
+      directory.position.set(w / 2 - 0.38, 2.35, 0.9); directory.rotation.y = -Math.PI / 2;
+      g.add(directory);
+    }
     const r = home.record;
     homeEnter(home, g, "lobby", w, d, h, obstacles,
       `${TYPOLOGY_WORDS[home.typology]}${r?.yearBuilt ? ` · ${r.yearBuilt}` : ""} · ${home.floors} floors${home.units ? ` · ${home.units} homes` : ""}${home.elevator ? " · elevator" : " · walkup"}${home.thin ? " · thin data, built from the map" : " · public record on the wall"}${home.photo ? " · its Commons photograph by the door" : ""}`,
@@ -31513,6 +33163,7 @@ export function createGame(
     const all = Array.from({ length: home.floors }, (_, i) => i + 1).filter((f) => f > 1 || home.floors === 1);
     if (all.length <= 9) return all;
     const picks = new Set<number>([2, 3, home.floors]);
+    if (home.players) picks.add(playerHomeUnit(home.floors).floor);
     for (let i = 1; i <= 6; i++) picks.add(Math.max(2, Math.round((home.floors * i) / 7)));
     return [...picks].sort((a, b) => a - b);
   };
@@ -31603,7 +33254,10 @@ export function createGame(
       tBox(g, x, 1.12, z, 1.14, 2.24, 0.14, st.trim);
       tBox(g, x, 1.08, z - side * 0.08, 0.96, 2.1, 0.08, st.door);
       tBox(g, x + 0.36, 1.05, z - side * 0.16, 0.07, 0.07, 0.07, 0xc9a45c);
-      const plate = textSign([unitLabel(home, floor, i)], 0.85, 0.32, "#171c24", "#c9a45c");
+      const isMine = !!home.players && i === 0 && floor === playerHomeUnit(home.floors).floor;
+      const plate = textSign([isMine ? `${unitLabel(home, floor, i)} · ${playerName()}` : unitLabel(home, floor, i)],
+        isMine ? 1.5 : 0.85, 0.32, isMine ? "#2c2416" : "#171c24", "#c9a45c");
+      if (isMine) tBox(g, x, 0.045, z - side * 0.85, 1.15, 0.05, 0.62, 0x31556b); // his doormat
       plate.position.set(x, 2.45, z - side * 0.18);
       if (side > 0) plate.rotation.y = Math.PI;
       g.add(plate);
@@ -31614,6 +33268,20 @@ export function createGame(
     }
     const sign = textSign([`FLOOR ${floor}`, home.elevator ? "Elevator behind you" : "Stairs behind you"], 2.6, 0.8, "#171c24", "#e8e2d2");
     sign.position.set(0, 2.55, -d / 2 + 0.35); g.add(sign);
+    // The lift doors themselves, same as the lobby's: walk in here
+    // exactly as downstairs (2026-12-24).
+    if (home.elevator) {
+      tBox(g, 0, 1.35, -d / 2 + 0.28, 1.7, 2.7, 0.18, st.trim);
+      tBox(g, -0.42, 1.3, -d / 2 + 0.4, 0.78, 2.55, 0.08, home.era === "new" ? 0xb9c0c8 : 0x8a6a42);
+      tBox(g, 0.42, 1.3, -d / 2 + 0.4, 0.78, 2.55, 0.08, home.era === "new" ? 0xaab2ba : 0x7c5f3a);
+      tBox(g, 0, 2.95, -d / 2 + 0.42, 0.7, 0.24, 0.08, 0x101114);
+      tBox(g, 0, 2.95, -d / 2 + 0.48, 0.3, 0.14, 0.04, 0xffb020);
+      obstacles.push({ u: 0, v: -d / 2 + 0.4, r: 0.5, hw: 0.95, hd: 0.3 });
+    } else {
+      tBox(g, 0, 1.1, -d / 2 + 0.3, 1.9, 2.2, 0.14, st.door);
+      obstacles.push({ u: 0, v: -d / 2 + 0.35, r: 0.5, hw: 1.0, hd: 0.25 });
+    }
+    g.userData.liftDoor = { u: 0, v: -d / 2 + 0.4 };
     if (floor > 2 && home.era !== "brownstone") {
       // The hall window: the city, from this high up.
       const win = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 1.7),
@@ -31832,6 +33500,10 @@ export function createGame(
       lamp.position.set(nx, 0.95, nz); g.add(lamp);
       texPlane(g, homeRugTexture((fin.rugVariant + 3 + i) % 8), across ? 3.2 : 2.7, across ? 2.7 : 3.2,
         x, INTERIOR_FLOOR.inlay, z + (across ? 0.4 : 0.5), 0, -Math.PI / 2);
+      const mineBed = !!home.players && index === 0 && i === 0 &&
+        floor === playerHomeUnit(home.floors).floor;
+      addRoomBed(g, mineBed ? "your bed" : "bed", x, z, hx, hz,
+        across ? x : x + bw / 2 + 0.95, across ? z + bw / 2 + 0.95 : z, 0.6, mineBed);
     };
     const bathAt = (side: number, z: number) => {
       const x = side * (w / 2 - 1.55);
@@ -31845,35 +33517,89 @@ export function createGame(
       tBox(g, x + side * 0.75, 0.94, z + 0.9, 0.7, 0.08, 0.45, 0xf2f4f6);
       tBox(g, side * (w / 2 - 0.32), 1.75, z + 0.9, 0.06, 1.0, 0.85, 0xaec9de);
       tBox(g, x - side * 1.2, 1.25, z - 1.05, 0.07, 1.15, 0.55, [0xd8cfc0, 0x31556b, 0xc9a45c][seed % 3] as number);
-      addRoomFixture(g, "shower", "shower", x - side * 1.5, z - 1.05);
-      addRoomFixture(g, "sink", "bathroom sink", x - side * 0.4, z + 0.9);
+      const shower = addRoomFixture(g, "shower", "shower", x - side * 1.5, z - 1.05);
+      shower.fx = side; shower.fz = 0;
+      const water = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.5, 1.7, 14, 1, true),
+        new THREE.MeshBasicMaterial({ color: 0x9fd4e8, transparent: true, opacity: 0.4,
+          side: THREE.DoubleSide, depthWrite: false }));
+      water.position.set(x - side * 0.7, 1.35, z - 1.05); water.visible = false; g.add(water);
+      shower.indicator = water;
+      tBox(g, x - side * 0.7, 2.28, z - 1.05, 0.3, 0.07, 0.3, 0xb9c0c8); // shower head
+      const sinkFix = addRoomFixture(g, "sink", "bathroom sink", x - side * 0.4, z + 0.9);
+      sinkFix.fx = side; sinkFix.fz = 0;
       addRoomSeat(g, "toilet", x - side * 0.8, z + 0.85, -side, 0);
     };
     const kitchenAt = (side: number, z: number, len: number, island: boolean) => {
       const kx = side * (w / 2 - 0.6);
-      solid(kx, z, 0.48, 0.74, 0.95, len, fin.cabinet);
-      tBox(g, kx, 1.0, z, 0.82, 0.07, len + 0.1, fin.renovated || home.typology === "new" ? 0xe9edf2 : 0x7a6a58);
-      texPlane(g, homeTileTexture(fin.tileVariant), len, 0.72, side * (w / 2 - 0.29), 1.4, z,
+      // The fridge stands IN the kitchen run, at its end: the
+      // counter gives up the fridge's width instead of the fridge
+      // standing past the partition in the living room
+      // (2026-12-25). Everything else on the counter shifts with
+      // the shortened run.
+      const counterLen = len - 1.0;
+      const counterZ = z - 0.5;
+      solid(kx, counterZ, 0.48, 0.74, 0.95, counterLen, fin.cabinet);
+      tBox(g, kx, 1.0, counterZ, 0.82, 0.07, counterLen + 0.1, fin.renovated || home.typology === "new" ? 0xe9edf2 : 0x7a6a58);
+      texPlane(g, homeTileTexture(fin.tileVariant), counterLen, 0.72, side * (w / 2 - 0.29), 1.4, counterZ,
         side < 0 ? Math.PI / 2 : -Math.PI / 2, 0, 1.1);
-      tBox(g, kx, 2.2, z, 0.5, 0.9, len - 0.5, fin.cabinet);
-      for (let i = 0; i < Math.floor(len / 0.85); i++) {
-        tBox(g, kx - side * 0.39, 0.5, z - len / 2 + 0.5 + i * 0.85, 0.04, 0.78, 0.05, 0x22262e);
+      tBox(g, kx, 2.2, counterZ, 0.5, 0.9, counterLen - 0.5, fin.cabinet);
+      for (let i = 0; i < Math.floor(counterLen / 0.85); i++) {
+        tBox(g, kx - side * 0.39, 0.5, counterZ - counterLen / 2 + 0.5 + i * 0.85, 0.04, 0.78, 0.05, 0x22262e);
       }
-      solid(kx, z - len / 2 - 0.55, 0.95, 0.82, 1.9, 0.88,
+      // Far end of the run: the near end crosses the bedroom
+      // partition in open/split plans and the fridge stood
+      // through the wall (2026-12-25).
+      const fridgeZ = z + len / 2 - 0.46;
+      solid(kx, fridgeZ, 0.95, 0.82, 1.9, 0.88,
         home.typology === "new" || fin.renovated ? 0xb9c0c8 : 0xe8e4da);
+      // The cavity the door reveals: dark, shelved, cold-lit. In his
+      // own kitchen the shelves hold what he actually stored.
+      tBox(g, kx - side * 0.34, 0.95, fridgeZ, 0.16, 1.68, 0.72, 0x22303c);
+      for (const sy of [0.42, 0.92, 1.42])
+        tBox(g, kx - side * 0.36, sy, fridgeZ, 0.2, 0.035, 0.7, 0x8fa8b8);
+      const fridgeLight = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.08, 0.5),
+        new THREE.MeshBasicMaterial({ color: 0xcfe8ff }));
+      // Inside the cavity, clear of the closed door panel: at
+      // 0.4 it overlapped the panel and the white bar flickered
+      // through it (2026-12-25). Lit only while the door is open.
+      fridgeLight.position.set(kx - side * 0.3, 1.78, fridgeZ);
+      fridgeLight.visible = false; g.add(fridgeLight);
       for (let i = 0; i < 4; i++) {
         const burner = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.03, 14), transitMat(0x22262e));
         burner.position.set(kx + (i % 2 ? 0.16 : -0.16), 1.06, z - len / 4 + Math.floor(i / 2) * 0.42); g.add(burner);
       }
       tBox(g, kx, 1.05, z + len / 4, 0.55, 0.05, 0.82, 0x9aa2aa);
       tBox(g, kx + side * 0.28, 1.28, z + len / 4, 0.07, 0.42, 0.07, 0xb9c0c8);
-      addRoomFixture(g, "fridge", "fridge", kx - side * 1.05, z - len / 2 - 0.55);
-      addRoomFixture(g, "stove", "stove", kx - side * 1.05, z - len / 4 + 0.2);
-      addRoomFixture(g, "sink", "kitchen sink", kx - side * 1.05, z + len / 4);
-      tBox(g, kx, 1.22, z + len / 2 - 0.45, 0.55, 0.36, 0.7, 0x22262e); // microwave
-      addRoomFixture(g, "microwave", "microwave", kx - side * 1.05, z + len / 2 - 0.45);
-      tBox(g, kx, 1.2, z - len / 2 + 0.45, 0.38, 0.42, 0.42, 0x39424a); // coffee maker
-      addRoomFixture(g, "coffee", "coffee maker", kx - side * 1.05, z - len / 2 + 0.45);
+      const fridgeFix = addRoomFixture(g, "fridge", "fridge", kx - side * 1.05, fridgeZ);
+      fridgeFix.fx = side; fridgeFix.fz = 0;
+      fridgeFix.players = !!home.players && index === 0 &&
+        floor === playerHomeUnit(home.floors).floor;
+      {
+        const hinge = new THREE.Group();
+        hinge.position.set(kx - side * 0.44, 0.95, fridgeZ - 0.44);
+        const panel = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.84, 0.88),
+          transitMat(home.typology === "new" || fin.renovated ? 0xaab6c2 : 0xdcd6ca));
+        panel.position.set(0, 0, 0.44); hinge.add(panel);
+        const handle = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.62, 0.06), transitMat(0x39424a));
+        handle.position.set(-side * 0.07, 0.25, 0.8); hinge.add(handle);
+        g.add(hinge);
+        fridgeFix.door = hinge; fridgeFix.doorOpen = 0; fridgeFix.doorTarget = 0;
+        fridgeFix.indicator = fridgeLight;
+        fridgeFix.doorSwing = -side * 1.85;
+        const contents = new THREE.Group();
+        contents.position.set(kx - side * 0.38, 0, fridgeZ);
+        g.add(contents);
+        fridgeFix.contents = contents;
+        if (fridgeFix.players) rebuildFridgeContents(fridgeFix);
+      }
+      const stoveFix = addRoomFixture(g, "stove", "stove", kx - side * 1.05, z - len / 4 + 0.2);
+      stoveFix.fx = side; stoveFix.fz = 0;
+      const ksink = addRoomFixture(g, "sink", "kitchen sink", kx - side * 1.05, z + len / 4);
+      ksink.fx = side; ksink.fz = 0;
+      tBox(g, kx, 1.22, z - len / 2 + 0.45, 0.55, 0.36, 0.7, 0x22262e); // microwave
+      addRoomFixture(g, "microwave", "microwave", kx - side * 1.05, z - len / 2 + 0.45);
+      tBox(g, kx, 1.2, z + len / 2 - 1.3, 0.38, 0.42, 0.42, 0x39424a); // coffee maker, clear of the fridge
+      addRoomFixture(g, "coffee", "coffee maker", kx - side * 1.05, z + len / 2 - 1.3);
       if (island) {
         solid(side * (w / 2 - 2.35), z, 0.5, 0.98, 1.0, Math.min(3.2, len - 0.8), fin.cabinet);
         tBox(g, side * (w / 2 - 2.35), 1.04, z, 1.14, 0.08, Math.min(3.4, len - 0.6), 0xe9edf2);
@@ -32134,8 +33860,14 @@ export function createGame(
       solid(3.6, d / 2 - 1.0, 0.5, 0.66, 0.8, 1.05, 0x39424a);
       tBox(g, 3.6, 1.0, d / 2 - 1.25, 0.6, 0.35, 0.55, 0x31556b);
     }
-    if (seeded(seed + 5) > 0.35) {
+    const mineUnit = !!home.players && index === 0 && floor === playerHomeUnit(home.floors).floor;
+    if (!mineUnit && seeded(seed + 5) > 0.35) {
       obstacles.push(...interiorPeople(g, [[living[0] + 2.4, living[1] + 1.4, -Math.PI / 2]], obstacles, { w, d }));
+    }
+    if (mineUnit) {
+      const plate = textSign([`${unit} · ${playerName()}`, "home"],
+        1.7, 0.6, "#2c2416", "#e8cf8f");
+      plate.position.set(1.9, 1.95, d / 2 - 0.38); plate.rotation.y = Math.PI; g.add(plate);
     }
     const view = floor >= 20 ? "the whole borough in the glass" : floor >= 9 ? "rooftops and water towers"
       : floor >= 4 ? "the street below, awnings and all" : "the sidewalk at eye level";
@@ -32146,7 +33878,9 @@ export function createGame(
       garden: "garden apartment", sro: "one room, kept well",
     };
     homeEnter(home, g, "apartment", w, d, h, obstacles,
-      `${unit} · ${layoutWords[layout]} · ${beds === 0 ? "studio" : `${beds} bedroom${beds > 1 ? "s" : ""}`} · about ${sqft.toLocaleString()} sq ft in this presentation${home.unitSqFt ? `, around the record's ${average.toLocaleString()} sq ft building average` : ""} · ${view} · open-data presentation of a ${TYPOLOGY_WORDS[home.typology]} — no Matterport, no listing, not a real unit`,
+      mineUnit
+        ? `${possessiveName(playerName())} apartment · ${unit} · your fridge holds what you put in it, your bed rests and recharges you · ${layoutWords[layout]} · ${view}`
+        : `${unit} · ${layoutWords[layout]} · ${beds === 0 ? "studio" : `${beds} bedroom${beds > 1 ? "s" : ""}`} · about ${sqft.toLocaleString()} sq ft in this presentation${home.unitSqFt ? `, around the record's ${average.toLocaleString()} sq ft building average` : ""} · ${view} · open-data presentation of a ${TYPOLOGY_WORDS[home.typology]} — no Matterport, no listing, not a real unit`,
       floor, unit, 0, 1.5);
     addScore(60, "apartmentsSeen");
     emitProgress();
@@ -32157,6 +33891,8 @@ export function createGame(
     const { stage, floor } = s.residential;
     if (stage === "lobby") {
       return [
+        ...(home.players ? [{ id: "home:mine",
+          label: `Go up to your apartment · ${unitLabel(home, playerHomeUnit(home.floors).floor, 0)}` }] : []),
         home.elevator
           ? { id: "home:elevator", label: `Ride the elevator · ${home.floors} floors` }
           : { id: "home:stairs", label: `Climb the stairs · ${home.floors} floors, no elevator` },
@@ -32170,7 +33906,7 @@ export function createGame(
       return [
         ...homeFloorChoices(home).map((f) => ({
           id: `home:floor:${f}`,
-          label: stage === "elevator" ? `Floor ${f}${f === home.floors ? " · top" : ""}` : `Climb to ${f}${f === home.floors ? " · top, legs burning" : ""}`,
+          label: `${stage === "elevator" ? `Floor ${f}` : `Climb to ${f}`}${home.players && f === playerHomeUnit(home.floors).floor ? ` · ${possessiveName(playerName())} floor` : f === home.floors ? " · top" : ""}`,
         })),
         { id: "home:lobby", label: "Lobby" },
       ];
@@ -32179,23 +33915,43 @@ export function createGame(
       const doors = Math.max(1, Math.min(8, home.perFloor));
       return [
         ...Array.from({ length: Math.min(doors, 5) }, (_, i) => ({
-          id: `home:unit:${floor}:${i}`, label: `Go into ${unitLabel(home, floor, i)}`,
+          id: `home:unit:${floor}:${i}`,
+          label: home.players && i === 0 && floor === playerHomeUnit(home.floors).floor
+            ? `Go into your apartment · ${unitLabel(home, floor, i)}`
+            : `Go into ${unitLabel(home, floor, i)}`,
         })),
-        { id: home.elevator ? "home:elevator" : "home:stairs", label: home.elevator ? "Elevator" : "Stairs" },
+        home.elevator
+          ? { id: "home:elevator", label: `Ride the elevator · ${home.floors} floors` }
+          : { id: "home:stairs", label: `Climb the stairs · ${home.floors} floors, no elevator` },
         { id: "home:lobby", label: "Lobby" },
       ];
     }
+    const mine = !!home.players && floor === playerHomeUnit(home.floors).floor &&
+      s.residential.unit === unitLabel(home, floor, 0);
     return [
       { id: "home:window", label: "Look out the window" },
       { id: "home:record", label: "What the record says about this building" },
-      { id: `home:floor:${floor ?? 2}`, label: "Back to the hall" },
+      // His own door is a portal both ways: in from the street,
+      // out to the street, no hall or cab owed (2026-12-25).
+      mine ? { id: "home:leave", label: "Leave · back to the street" }
+        : { id: `home:floor:${floor ?? 2}`, label: "Back to the hall" },
     ];
   };
   const residentialAction = (id: string): boolean => {
     const home = currentHome;
     if (!home || !id.startsWith("home:")) return false;
-    if (id === "home:elevator") { buildHomeCab("elevator"); return true; }
-    if (id === "home:stairs") { buildHomeCab("stairwell"); return true; }
+    if (id === "home:mine") {
+      // His own door is a portal: straight into the apartment,
+      // no cab ride owed (2026-12-25).
+      buildHomeApartment(playerHomeUnit(home.floors).floor, 0);
+      return true;
+    }
+    if (id === "home:elevator" || id === "home:stairs") {
+      const s = interiorState;
+      homeCabFrom = { stage: s?.residential?.stage ?? "lobby", floor: s?.residential?.floor };
+      buildHomeCab(id === "home:stairs" ? "stairwell" : home.elevator ? "elevator" : "stairwell");
+      return true;
+    }
     if (id === "home:lobby") { buildHomeLobby(); return true; }
     if (id === "home:leave") { exitInterior(); return true; }
     if (id.startsWith("home:floor:")) {
@@ -32209,6 +33965,7 @@ export function createGame(
       return true;
     }
     if (id === "home:record") {
+      if (interiorState) stageVisibleAction(interiorState, "read");
       const r = home.record;
       say(r?.found
         ? `${home.address}${r.zip ? `, ${r.zip}` : ""} — ${homeRecordLines(home).join(" · ")}${r.dob.length > 1 ? ` · DOB also: ${r.dob.slice(1, 3).map((q) => `${q.work}${q.issued ? ` ${q.issued}` : ""}`).join(", ")}` : ""}${r.acris.length > 1 ? ` · ACRIS also: ${r.acris.slice(1, 3).map((q) => `${q.document}${q.recorded ? ` ${q.recorded}` : ""}`).join(", ")}` : ""}. Open data only — no MLS, no listing photo, no Matterport scan; the rooms are a presentation, not a real unit.${home.photo ? ` Lobby photograph: ${home.photo.title}, Wikimedia Commons${home.photo.artist ? `, ${home.photo.artist}` : ""}${home.photo.license ? `, ${home.photo.license}` : ""} — ${home.photo.pageUrl}` : ""}`
@@ -32216,6 +33973,7 @@ export function createGame(
       return true;
     }
     if (id === "home:doorman") {
+      if (interiorState) stageVisibleAction(interiorState, "talk");
       const entry = memoryOf(home.key);
       rememberMe(home.key, home.address, "building", 1, "Talked to the doorman");
       say((entry?.visits ?? 0) >= 3
@@ -32225,6 +33983,7 @@ export function createGame(
       return true;
     }
     if (id === "home:window") {
+      if (interiorState) stageVisibleAction(interiorState, "look");
       const floor = interiorState?.residential?.floor ?? 2;
       say(floor >= 20 ? "From up here the borough is a map that moves — bridges, water, weather coming."
         : floor >= 9 ? "Rooftops, water towers, somebody's terrace garden, the avenue doing its work below."
@@ -32239,9 +33998,23 @@ export function createGame(
   const residentialBack = (s: InteriorState): boolean => {
     if (!s.residential || !currentHome) return false;
     const { stage, floor } = s.residential;
-    if (stage === "apartment") { buildHomeHallway(floor ?? 2); return true; }
+    if (stage === "apartment") {
+      // His own door is a portal both ways: out is the street,
+      // never the floor or lobby (2026-12-25). Neighbours' units
+      // still back out to the hall.
+      const mine = !!currentHome.players && floor === playerHomeUnit(currentHome.floors).floor &&
+        s.residential.unit === unitLabel(currentHome, floor, 0);
+      if (mine) return false;
+      buildHomeHallway(floor ?? 2); return true;
+    }
     if (stage === "hallway") { buildHomeCab(currentHome.elevator ? "elevator" : "stairwell"); return true; }
-    if (stage === "elevator" || stage === "stairwell") { buildHomeLobby(); return true; }
+    if (stage === "elevator" || stage === "stairwell") {
+      // Out the cab doors is the floor you boarded from, not always
+      // the lobby: the same doors, both ways (2026-12-24).
+      if (homeCabFrom?.stage === "hallway" && homeCabFrom.floor) buildHomeHallway(homeCabFrom.floor);
+      else buildHomeLobby();
+      return true;
+    }
     return false;
   };
   const angleDiff = (a: number, b: number) => {
@@ -32401,8 +34174,14 @@ export function createGame(
     const door = LANDMARK_INTERIORS.map((d) => ({ d, dist: Math.hypot(d.x - pos.x, d.z - pos.z) }))
       .filter((x) => x.dist < 17).sort((a, b) => a.dist - b.dist)[0];
     if (door) {
-      title = door.d.name; detail = `${door.d.detail} · walk through the entrance`;
-      actions.push({ id: `interior:${door.d.id}`, label: `Enter ${door.d.name}` });
+      const hours = landmarkHours(door.d);
+      title = door.d.name;
+      detail = hours.state === "closed"
+        ? `CLOSED at this time${hours.raw ? ` · ${hours.raw}` : ""} · doors locked`
+        : `${door.d.detail} · walk through the entrance`;
+      actions.push(hours.state === "closed"
+        ? { id: `interior-breakin:${door.d.id}`, label: `Force the door · break in` }
+        : { id: `interior:${door.d.id}`, label: `Enter ${door.d.name}` });
     }
     const vendor = allVendors().map((v) => ({ v, d: Math.hypot(v.x - pos.x, v.z - pos.z) }))
       .filter((x) => x.d < 7.5).sort((a, b) => a.d - b.d)[0];
@@ -32545,6 +34324,43 @@ export function createGame(
           }
           actions.push({ id: "fountain-drink", label: "Drink · free, cold, city water" });
         }
+        // Swing and slide lead the card when close (2026-12-25):
+        // buried behind +N they read as "can't use them".
+        // Discoverable from anywhere on the equipment's own
+        // ground, nearest first (2026-12-25 retest: at Ross
+        // Pinetum the swings and slide stood in plain sight with
+        // no option offered). The basketball court card yields
+        // to these below, so the playground never reads as a
+        // court with scenery.
+        const swingNear = allSwings()
+          .map((q) => ({ q, dist: Math.hypot(q.x - pos.x, q.z - pos.z) }))
+          .filter((w) => w.dist < 7).sort((a, b) => a.dist - b.dist)[0];
+        const slideNear = allSlides()
+          .map((q) => ({ q, dist: Math.hypot(q.x - pos.x, q.z - pos.z) }))
+          .filter((w) => w.dist < 8).sort((a, b) => a.dist - b.dist)[0];
+        if (!playgroundRide && (swingNear || slideNear)) {
+          const rides = [
+            ...(swingNear ? [{ id: "ride-swing", label: "Ride the swing", dist: swingNear.dist }] : []),
+            ...(slideNear ? [{ id: "ride-slide", label: "Go down the slide", dist: slideNear.dist }] : []),
+          ].sort((a, b) => a.dist - b.dist);
+          title = rides[0]?.id === "ride-swing" ? "Playground swing" : "Playground slide";
+          detail = rides[0]?.id === "ride-swing"
+            ? "Chains, a seat, and gravity doing the work"
+            : "Up the platform, down the chute";
+          actions.unshift(...rides.map(({ id, label }) => ({ id, label })));
+        }
+        const umbrellaPed = [...umbrellaPeople]
+          .map((q) => ({ q, dist: Math.hypot(q.rx - pos.x, q.rz - pos.z) }))
+          .filter((w) => w.dist < 3).sort((a, b) => a.dist - b.dist)[0];
+        if (umbrellaPed) {
+          if (!title) { title = umbrellaPed.q.identity.name; detail = "Under an umbrella, in the rain"; }
+          actions.push({ id: "take-umbrella", label: "Take their umbrella" });
+        }
+        if (playgroundRide) {
+          actions.unshift({ id: "ride-stop", label: playgroundRide.kind === "swing" ? "Hop off the swing" : "Stand up" });
+        }
+        if (false) {
+        }
         const artwork = (nearFeed?.publicArt?.nearest ?? [])
           .map((q) => ({ q, dist: Math.hypot(q.x - pos.x, q.z - pos.z) }))
           .filter((w) => w.dist < 7).sort((a, b) => a.dist - b.dist)[0];
@@ -32646,30 +34462,47 @@ export function createGame(
           Math.hypot(shop.x - special.x, shop.z - special.z) < 6);
       if (special && !shopCoversSpecial && (!shop || special.d < shop.d + 1.2)) {
         const labels: Record<string, string> = { parking_garage: "Parking garage · decks · booth · elevator", warehouse: "Warehouse · racks · loading dock", construction: "Construction site · office · scaffold · hoist", hospital: "Hospital · emergency · triage · wards", police: "Precinct · desk · holding", fire_station: "Firehouse · apparatus floor", courthouse: "Courthouse · security · courtrooms", school: "School · main hall · lockers · classrooms", college: "College · main hall · classrooms", university: "University · main hall · classrooms", kindergarten: "Kindergarten · classrooms", library: "Library · reading room", museum: "Museum · galleries", hotel: "Hotel · lobby · elevator", theatre: "Theatre · lobby · house", retail: "Store · walk in", supermarket: "Supermarket · aisles", stadium: "Stadium · concourse", train_station: "Station · concourse", sports_centre: "Sports centre · courts", place_of_worship: "Place of worship · nave" };
+        const specialHours = openingState(specialBuildingPlace(special));
         if (!shop) {
           title = special.b.name ?? special.b.address ?? labels[special.kind]?.split(" ·")[0] ?? kindLabel(special.kind);
-          detail = labels[special.kind] ?? `${kindLabel(special.kind)} · walk in`;
+          detail = specialHours.state === "closed"
+            ? `CLOSED at this time${specialHours.raw ? ` · ${specialHours.raw}` : ""} · doors locked`
+            : labels[special.kind] ?? `${kindLabel(special.kind)} · walk in`;
         }
-        actions.push({ id: `special-enter:${special.b.id}`, label: `Go into ${special.b.name ?? special.b.address ?? labels[special.kind]?.split(" ·")[0] ?? kindLabel(special.kind)}` });
+        actions.push(specialHours.state === "closed"
+          ? { id: `special-breakin:${special.b.id}`, label: `Force the door · break in` }
+          : { id: `special-enter:${special.b.id}`, label: `Go into ${special.b.name ?? special.b.address ?? labels[special.kind]?.split(" ·")[0] ?? kindLabel(special.kind)}` });
       }
       const home = nearestHome();
       if (home) {
         const label = home.b.name ?? home.b.address ?? "this building";
-        if (!title) {
-          title = home.b.name ?? home.b.address ?? (home.sure ? "A residential building" : "This building");
-          detail = home.sure
-            ? "Homes behind this door · the public record decides what kind"
-            : "The map does not say who lives here · PLUTO's record decides";
+        const mine = playerHomeBuilding()?.b.id === home.b.id;
+        if (!title || mine) {
+          title = mine ? `${possessiveName(playerName())} apartment building`
+            : home.b.name ?? home.b.address ?? (home.sure ? "A residential building" : "This building");
+          detail = mine
+            ? `Home · ${label} · your fridge and your bed are upstairs`
+            : home.sure
+              ? "Homes behind this door · the public record decides what kind"
+              : "The map does not say who lives here · PLUTO's record decides";
         }
-        actions.push({ id: `home-enter:${home.b.id}`,
-          label: home.sure ? `Go into ${label}` : `Try the door · ${label}` });
+        const homeAction = { id: `home-enter:${home.b.id}`,
+          label: mine ? `Go home · ${label}` : home.sure ? `Go into ${label}` : `Try the door · ${label}` };
+        // His own door leads the card, above the shop in the same
+        // building (2026-12-25 retest: American Eagle sat first).
+        if (mine) actions.unshift(homeAction); else actions.push(homeAction);
       }
       const office = nearestOfficeBuilding();
       if (office && (!home || office.d < home.d + 1.5)) {
         const label = office.b.name ?? office.b.address ?? "this office building";
+        const hours = officeHours(label);
         if (!shop) { title = office.b.name ?? office.b.address ?? "Office building";
-          detail = "Lobby · security · elevators · desks and meetings upstairs"; }
-        actions.push({ id: `office-enter:${office.b.id}`, label: `Go into ${label} · office lobby` });
+          detail = hours.state === "closed"
+            ? `CLOSED at this time${hours.raw ? ` · ${hours.raw}` : ""} · lobby locked`
+            : "Lobby · security · elevators · desks and meetings upstairs"; }
+        actions.push(hours.state === "closed"
+          ? { id: `office-breakin:${office.b.id}`, label: `Force the lobby door · break in` }
+          : { id: `office-enter:${office.b.id}`, label: `Go into ${label} · office lobby` });
       }
     }
     if (saxGroup && saxSpot && saxPerformer && saxPerformer.downT <= 0 && saxPerformer.hostileT <= 0 && Math.hypot(saxPerformer.x - pos.x, saxPerformer.z - pos.z) < 9) {
@@ -32782,10 +34615,13 @@ export function createGame(
     const flipped = c.tables.filter((q) => q.state === "flipped")
       .map((q) => ({ q, d: Math.hypot(q.u - s.u, q.v - s.v) })).filter((x) => x.d < x.q.r + 1.8)
       .sort((a, b) => a.d - b.d)[0]?.q ?? null;
-    return { c, prop, table, flipped, bottle, fixture, seat };
+    const bed = c.beds.map((q) => ({ q, d: Math.min(
+      Math.hypot(q.u - s.u, q.v - s.v), Math.hypot(q.wakeU - s.u, q.wakeV - s.v)) }))
+      .filter((x) => x.d < 3.1).sort((a, b) => a.d - b.d)[0]?.q ?? null;
+    return { c, prop, table, flipped, bottle, fixture, seat, bed };
   };
   const chaosActions = (s: InteriorState) => {
-    const { c, prop, table, flipped, bottle, fixture, seat } = nearestChaos(s);
+    const { c, prop, table, flipped, bottle, fixture, seat, bed } = nearestChaos(s);
     const out: { id: string; label: string }[] = [];
     // Standing at the kitchen door means going into the kitchen: it
     // leads the menu, ahead of sitting or a fixture nearby.
@@ -32793,7 +34629,22 @@ export function createGame(
       out.push({ id: "interior:kitchen", label: "Go into the kitchen" });
     if (seatState?.kind === "interior") out.push({ id: "interior:stand", label: "Stand up" });
     else if (seat) out.push({ id: "interior:sit", label: `Sit on the ${seat.label}` });
-    if (fixture) {
+    if (bed && !sleepState) out.push({ id: "interior:sleep",
+      label: bed.players ? "Rest in your bed · free · recharge"
+        : s.kind === "hotel" || s.kind === "hostel"
+          ? `Rest in the ${bed.label} · $35 · recharge`
+          : `Rest in the ${bed.label} · recharge` });
+    if (fixture?.players) {
+      const held = progress.heldItem;
+      if (held && !isBulkyItem(held))
+        out.push({ id: "interior:fridge-put",
+          label: `Put the ${ITEMS[held]?.label ?? held} in your fridge` });
+      for (const item of Object.keys(progress.fridge ?? {}).slice(0, 4))
+        out.push({ id: `interior:fridge-take:${item}`,
+          label: `Take the ${ITEMS[item]?.label ?? item} from your fridge · ${progress.fridge?.[item]} in there` });
+      out.push({ id: "interior:fridge-open",
+        label: `Open your fridge · ${fridgeCount(progress.fridge)} of 24 inside` });
+    } else if (fixture) {
       out.push({ id: "interior:fixture", label: fixture.on
         ? fixture.kind === "tv" ? "Change the TV channel" : `Use the ${fixture.label} again`
         : /tv|computer|screen|projector|console|atm|register/.test(fixture.kind)
@@ -32821,7 +34672,7 @@ export function createGame(
     const g = new THREE.Group();
     g.position.set(parent.cx, 0, parent.cz); g.rotation.y = parent.rot; scene.add(g);
     interiorShell(g, w, d, h, 0xd8dde2, 0x6b7c84, "door",
-      interiorLightPlan({ kind: "warehouse", experimentOff: benchPhaseGOff }));
+      interiorLightPlan({ kind: "warehouse", closed: parent.closed, experimentOff: benchPhaseGOff }));
     const obstacles: InteriorState["obstacles"] = [];
     const rect = (u: number, v: number, hw: number, hd: number) => obstacles.push({ u, v, r: Math.max(hw, hd), hw, hd });
     const sign = textSign([`${parent.name} · KITCHEN`], 5.5, 0.7, "#20242c", "#ffffff");
@@ -32889,7 +34740,8 @@ export function createGame(
     addRoomFixture(g, "fridge", "walk-in", -w / 2 + 2.7, 0.8);
     addRoomFixture(g, "sink", "dish pit", 4.6, d / 2 - 2.1);
     ensureRoomInteractions(g, w, d, obstacles, "kitchen", parent.name, "restaurant kitchen", [{ u: 0, v: 0, r: 2.2 }]);
-    obstacles.push(...interiorPeople(g,
+    // A forced dining room does not hide a working kitchen crew.
+    if (!parent.closed) obstacles.push(...interiorPeople(g,
       [[-2.6, -d / 2 + 2.6, Math.PI], [1.8, -d / 2 + 2.6, Math.PI], [3.4, 0.9, -2.4], [-4.2, 3.4, 2.8]],
       obstacles, { w, d },
       () => ({ coat: 0xf2f0e8, pants: 0x39424a, staff: true })));
@@ -32898,7 +34750,9 @@ export function createGame(
     interiorState = {
       ...parent, name: `${parent.name} — kitchen`, w, d, h, group: g, obstacles,
       u: kitchenEntry.u, v: kitchenEntry.v, actionU: 0, actionV: 0, enteredAt: gameplayTime,
-      detail: "The line · plancha ripping hot · pass, walk-in, dish pit · staff only, and here you are",
+      detail: parent.closed
+        ? "The line cold · pass, walk-in, dish pit · nobody here"
+        : "The line · plancha ripping hot · pass, walk-in, dish pit · staff only, and here you are",
       kitchen: true, parent, residential: undefined, restaurant: parent.restaurant,
     };
     // The kitchen was the one room that inherited whatever yaw the
@@ -32910,7 +34764,9 @@ export function createGame(
     viewYaw = camYaw;
     lookHoldUntil = 0;
     syncInteriorPlayer();
-    say(`The kitchen at ${parent.name}. “Behind! Hot! — who are you?”`, 4);
+    say(parent.closed
+      ? `The kitchen at ${parent.name}. Cold, dark and empty — the alarm is still chirping.`
+      : `The kitchen at ${parent.name}. “Behind! Hot! — who are you?”`, 4);
   };
   /** Put the body where the action happens and play it. Seated actions
    * take a real seat in the room — the pew, the stacks chair, the
@@ -32977,10 +34833,214 @@ export function createGame(
     seatState = null;
     actAnim = { kind, t: ACTION_SECONDS[kind] };
   };
+  /** Rest, physically: walk to the bed's side, sit on the edge,
+   * swing the legs in and lie down on the pillow, the room goes
+   * dark, and he sits back up recharged — same date, same clock
+   * (2026-12-25: the old version teleported him into the mattress
+   * centre and pitched through it, then moved the date). Home,
+   * hotel and hospital beds all rest through here; only the
+   * label and the bill differ. */
+  const startSleep = (bed: RoomBed, label: string) => {
+    const s = interiorState;
+    if (!s || sleepState) return;
+    seatState = null; actAnim = null;
+    // The wake point names the open side of the bed. Stand beside
+    // it, sit on that edge: distances derive from the registered
+    // wake offset, so a narrow ward bed and a wide hotel bed both
+    // stage on their own mattress edge.
+    let sideU = bed.wakeU - bed.u, sideV = bed.wakeV - bed.v;
+    const wakeDist = Math.hypot(sideU, sideV) || 1;
+    sideU /= wakeDist; sideV /= wakeDist;
+    // Stage on the side he is actually on: approaching from the
+    // far side used to walk him through the mattress to the
+    // registered wake side (2026-12-25).
+    if ((s.u - bed.u) * sideU + (s.v - bed.v) * sideV < 0) { sideU = -sideU; sideV = -sideV; }
+    const standDist = Math.max(0.72, wakeDist - 0.3);
+    const standU = bed.u + sideU * standDist, standV = bed.v + sideV * standDist;
+    // Around the foot when the straight line to the bedside would
+    // cross the mattress.
+    const segU = standU - s.u, segV = standV - s.v;
+    const segLen2 = segU * segU + segV * segV || 1;
+    const segQ = Math.max(0, Math.min(1,
+      ((bed.u - s.u) * segU + (bed.v - s.v) * segV) / segLen2));
+    const segNear = Math.hypot(bed.u - (s.u + segU * segQ), bed.v - (s.v + segV * segQ));
+    const viaU = segNear < 1.05 ? bed.u - (bed.headU - bed.u) + sideU * standDist : standU;
+    const viaV = segNear < 1.05 ? bed.v - (bed.headV - bed.v) + sideV * standDist : standV;
+    // Sit on the edge itself, not a third of a metre inside the
+    // mattress where the thighs clipped through it (2026-12-25
+    // retest, home and hotel alike).
+    const sitDist = Math.max(0.42, wakeDist - 0.55);
+    sleepState = {
+      t: 0, phase: "lie", u: bed.u, v: bed.v, headU: bed.headU, headV: bed.headV,
+      fromU: s.u, fromV: s.v,
+      standU, standV,
+      viaU, viaV,
+      sitU: bed.u + sideU * sitDist, sitV: bed.v + sideV * sitDist,
+      sideU, sideV, label, recharged: false, bedY: bed.y,
+    };
+    say(label, 3.2);
+    sendHud();
+  };
+  const sleepFade = (): number => {
+    if (!sleepState) return 0;
+    const { phase, t } = sleepState;
+    if (phase === "lie") return 0;
+    if (phase === "dark") return Math.min(1, t / 1.0);
+    return Math.max(0, 1 - t / 1.1);
+  };
+  const updateSleep = (dt: number) => {
+    if (!sleepState) return;
+    const s = interiorState;
+    if (!s) { sleepState = null; return; }
+    sleepState.t += dt;
+    if (sleepState.phase === "lie" && sleepState.t >= 2.4) {
+      sleepState.phase = "dark"; sleepState.t = 0; sendHud();
+    } else if (sleepState.phase === "dark") {
+      if (sleepState.t >= 1.0 && !sleepState.recharged) {
+        // At the black the body recharges. The clock does not
+        // move, and wanted level is the city's memory, not the
+        // body's, so it stays.
+        sleepState.recharged = true;
+        progress.health = 100; swimEnergy = 100;
+        impairment.sickT = 0; impairment.alcohol = 0; impairment.weed = 0;
+        setCleanliness(100);
+        progress.stats.nightsSlept = (progress.stats.nightsSlept ?? 0) + 1;
+        emitProgress(); sendHud();
+      }
+      if (sleepState.t >= 2.3) { sleepState.phase = "wake"; sleepState.t = 0; sendHud(); }
+    } else if (sleepState.phase === "wake" && sleepState.t >= 2.2) {
+      // He ends standing where the sit-up put him — the pose's
+      // last frame and the first free frame are the same place.
+      s.u = sleepState.standU; s.v = sleepState.standV;
+      sleepState = null;
+      syncInteriorPlayer();
+      say("Rested. Health, energy and a clean start, all back — same day, same clock.", 4.5);
+      sendHud();
+    }
+    // The fade updates at HUD cadence, not frame cadence: sendHud
+    // scans the neighbourhood and a phone feels every call.
+    if (sleepState && gameplayTime - sleepHudAt > 0.12) { sleepHudAt = gameplayTime; sendHud(); }
+  };
+  let sleepHudAt = 0;
+  /** Fixture doors swing on their hinges and shut themselves after
+   * a few seconds, in whatever room is standing. */
+  const updateFixtureDoors = (dt: number) => {
+    if (!interiorState) return;
+    // Room 205's door: opens away from the approaching side,
+    // shuts itself behind him, solid until clear.
+    {
+      const door = interiorState.group.userData.hotelDoor as
+        { slider: THREE.Group; obstacle: { u: number; v: number; hw: number; hd: number };
+          open: number; x: number; z: number } | undefined;
+      if (door) {
+        const s = interiorState;
+        // Opens for whoever approaches, and for the staged walk
+        // into bed, whose path crosses the doorway while the
+        // room coordinates still read the corridor side — the
+        // clip the hinged door kept making (2026-12-25).
+        const near = Math.hypot(s.u - door.x, s.v - door.z) < 1.9 || !!sleepState;
+        const target = near ? 1 : 0;
+        door.open += Math.sign(target - door.open) *
+          Math.min(Math.abs(target - door.open), dt * 1.9);
+        door.slider.position.z = door.z - door.open * 1.16;
+        door.obstacle.v = door.z - door.open * 1.16;
+      }
+    }
+    for (const f of chaosOf(interiorState.group).fixtures) {
+      if (!f.door) continue;
+      if ((f.doorT ?? 0) > 0) {
+        f.doorT = (f.doorT ?? 0) - dt;
+        if ((f.doorT ?? 0) <= 0) f.doorTarget = 0;
+      }
+      const open = f.doorOpen ?? 0, target = f.doorTarget ?? 0;
+      if (open !== target) {
+        const next = open + Math.sign(target - open) * Math.min(Math.abs(target - open), dt * 2.6);
+        f.doorOpen = next;
+        f.door.rotation.y = next * (f.doorSwing ?? -1.9);
+        if (f.kind === "fridge" && f.indicator) f.indicator.visible = next > 0.05;
+      }
+    }
+  };
+  /** His fridge, seen: the stored things themselves on the shelves,
+   * rebuilt whenever something goes in or comes out. */
+  const rebuildFridgeContents = (fixture: RoomFixture) => {
+    const contents = fixture.contents;
+    if (!contents) return;
+    for (const child of [...contents.children]) { contents.remove(child); disposeGroup(child as THREE.Group); }
+    const items = Object.entries(progress.fridge ?? {})
+      .flatMap(([item, n]) => Array.from({ length: Math.min(n, 6) }, () => item))
+      .slice(0, 12);
+    items.forEach((item, i) => {
+      const mesh = itemMesh(item);
+      mesh.scale.setScalar(0.52);
+      mesh.position.set(0, [0.48, 0.98, 1.48][Math.floor(i / 4)] as number,
+        -0.26 + (i % 4) * 0.17);
+      mesh.rotation.y = (i % 3) * 0.5;
+      contents.add(mesh);
+    });
+  };
   const chaosAction = (id: string): boolean => {
     const s = interiorState;
     if (!s) return false;
-    const { c, prop, table, flipped, fixture, seat } = nearestChaos(s);
+    const { c, prop, table, flipped, fixture, seat, bed } = nearestChaos(s);
+    if (id === "interior:sleep" && bed) {
+      // Hotel rest always costs; free rest is at home (2026-12-25).
+      // Walking straight to the turned-down bed used to skip the
+      // $35 the front desk charges.
+      if (!bed.players && (s.kind === "hotel" || s.kind === "hostel")) {
+        if (progress.cash < 35) {
+          say("A room here is $35 and you are short. Rest at home is free — Go home in the guide.", 4.5);
+          return true;
+        }
+        progress.cash -= 35; audio.cash(); addScore(40, "rests");
+        startSleep(bed, `Room booked · -$35 · into the ${bed.label}. Lights out.`);
+        emitProgress();
+        return true;
+      }
+      startSleep(bed, bed.players ? `Into your own bed. Lights out, ${playerName()}.`
+        : `Into the ${bed.label}. Lights out.`);
+      return true;
+    }
+    if (fixture?.players && id.startsWith("interior:fridge-")) {
+      const faceFridge = () => {
+        s.u = fixture.u; s.v = fixture.v; seatState = null;
+        const fx = fixture.fx ?? 0, fz = fixture.fz ?? -1;
+        facing = Math.atan2(fx * Math.cos(s.rot) + fz * Math.sin(s.rot),
+          -fx * Math.sin(s.rot) + fz * Math.cos(s.rot));
+        actAnim = { kind: "browse", t: ACTION_SECONDS.browse };
+        fixture.doorTarget = 1; fixture.doorT = 4.5;
+        syncInteriorPlayer();
+      };
+      if (id === "interior:fridge-put") {
+        const held = progress.heldItem;
+        faceFridge();
+        if (!held) { say("Nothing in your hand to put away.", 3); return true; }
+        if (isBulkyItem(held)) { say(`The ${ITEMS[held]?.label ?? held} does not fit in a fridge. It stays in your hand.`, 3.6); return true; }
+        const next = fridgeStore(progress.fridge, held);
+        if (!next) { say("Your fridge is full — 24 things is a fridge's worth. Eat something first.", 3.8); return true; }
+        progress.fridge = next;
+        progress.inventory[held] = Math.max(0, (progress.inventory[held] ?? 0) - 1);
+        if (!progress.inventory[held]) delete progress.inventory[held];
+        refreshHeld(); rebuildFridgeContents(fixture);
+        say(`${ITEMS[held]?.label ?? held} in the fridge, on the shelf where you can see it · ${fridgeCount(next)} of 24 inside.`, 3.8);
+        emitProgress(); return true;
+      }
+      if (id.startsWith("interior:fridge-take:")) {
+        const item = id.slice("interior:fridge-take:".length);
+        faceFridge();
+        const next = fridgeTake(progress.fridge, item);
+        if (!next) { say("That is not in your fridge any more.", 3); return true; }
+        progress.fridge = next;
+        giveItem(item); rebuildFridgeContents(fixture);
+        say(`${ITEMS[item]?.label ?? item} out of your fridge and into your hand · ${fridgeCount(next)} left inside.`, 3.8);
+        emitProgress(); return true;
+      }
+      faceFridge();
+      const inside = Object.entries(progress.fridge ?? {})
+        .map(([item, n]) => `${n}× ${ITEMS[item]?.label ?? item}`).join(", ");
+      say(inside ? `Your fridge: ${inside}.` : "Your fridge is empty. Buy something cold and put it in.", 4);
+      return true;
+    }
     if (id === "interior:stand") { standUp(); return true; }
     if (id === "interior:sit" && seat) {
       s.u = seat.u; s.v = seat.v;
@@ -32991,12 +35051,29 @@ export function createGame(
     }
     if ((id === "interior:fixture" || id === "interior:fixture-off") && fixture) {
       const turningOff = id === "interior:fixture-off";
+      // The body does it, citywide: stand at the thing, face it,
+      // work it with hands — never a bubble from across the room.
+      {
+        s.u = fixture.u; s.v = fixture.v; seatState = null;
+        const fx = fixture.fx ?? 0, fz = fixture.fz ?? -1;
+        facing = Math.atan2(fx * Math.cos(s.rot) + fz * Math.sin(s.rot),
+          -fx * Math.sin(s.rot) + fz * Math.cos(s.rot));
+        const kind: VisibleAction = /sink|shower/.test(fixture.kind) ? "wash"
+          : /fridge|cooler|freezer/.test(fixture.kind) ? "browse"
+          : /treadmill/.test(fixture.kind) ? "train"
+          : /washer|dryer|steamer|lift|printer|organ|jukebox/.test(fixture.kind) ? "work"
+          : /tv|projector|security/.test(fixture.kind) ? "look" : "counter";
+        actAnim = { kind, t: ACTION_SECONDS[kind] };
+        if (fixture.door) { fixture.doorTarget = turningOff ? 0 : 1; fixture.doorT = 4.5; }
+        syncInteriorPlayer();
+      }
       fixture.on = !turningOff;
       fixture.channel = (fixture.channel ?? 0) + (turningOff ? 0 : 1);
       const colors = [0x1d4e89, 0x14532d, 0x6e2230, 0xd98a32, 0x31556b];
       if (fixture.screen) (fixture.screen.material as THREE.MeshBasicMaterial).color.set(
         fixture.on ? colors[(fixture.channel ?? 0) % colors.length] as number : 0x101820);
-      if (fixture.indicator) (fixture.indicator.material as THREE.MeshBasicMaterial).color.set(fixture.on ? 0x7ac74f : 0x39424a);
+      if (fixture.indicator && fixture.kind !== "shower") (fixture.indicator.material as THREE.MeshBasicMaterial).color.set(fixture.on ? 0x7ac74f : 0x39424a);
+      if (fixture.kind === "shower" && fixture.indicator) fixture.indicator.visible = fixture.on;
       if (turningOff) { audio.chirp(); say(`${fixture.label[0]?.toUpperCase()}${fixture.label.slice(1)} off.`, 2.4); return true; }
       audio.chirp();
       const first = fixture.channel === 1;
@@ -33022,6 +35099,7 @@ export function createGame(
         audio.eat(); say(`The ${fixture.label} does its work — heat, steam, and food.`, 3.6);
       } else if (/sink|shower/.test(fixture.kind)) {
         progress.health = Math.min(100, progress.health + 4); audio.splash();
+        setCleanliness(fixture.kind === "shower" ? 100 : cleanliness() + 30);
         say(fixture.kind === "shower" ? "Hot water, real pressure. You come out human again." : "Water on, hands washed, city grime down the drain.", 3.4);
       } else if (/washer|dryer|steamer/.test(fixture.kind)) {
         addScore(first ? 45 : 10, "laundry"); audio.splash();
@@ -33120,9 +35198,14 @@ export function createGame(
   const interiorActions = () => {
     const s = interiorState as InteriorState;
     if (s.office) return [...chaosActions(s), ...officeActions(s)];
-    if (s.kitchen || s.closed) return chaosActions(s);
     if (s.residential) return [...chaosActions(s), ...residentialActions(s)];
+    // A ball on a court is shootable however you got in: forced
+    // entry already carries its consequences, and the Garden's
+    // ball sat unshootable during a break-in while working all
+    // day (2026-12-26 retest). Physical verbs do not check the
+    // door's paperwork; services do, below.
     if (currentCourt()) return gardenShot ? [] : [{ id: "interior:shoot", label: "Shoot the basketball" }];
+    if (s.kitchen || s.closed) return chaosActions(s);
     const near = Math.hypot(s.u - s.actionU, s.v - s.actionV) < 8;
     const lift = s.group.userData.vertical as { u: number; v: number; kind: string } | undefined;
     const verticalActions = s.upper
@@ -33144,7 +35227,7 @@ export function createGame(
     } else if (s.kind === "bank" || s.kind === "atm") {
       actions.push({ id: "interior:service", label: "Withdraw $60 game cash" });
     } else if (s.kind === "hotel" || s.kind === "hostel") {
-      actions.push({ id: "interior:service", label: "Rest and recover $35" });
+      actions.push({ id: "interior:service", label: "Book a room · sleep in a real bed $35" });
     } else if (["theatre", "cinema", "arts_centre", "nightclub"].includes(s.kind)) {
       actions.push({ id: "interior:service", label: s.kind === "cinema" ? "Buy a ticket · take your seat $25" : "Buy a ticket · take your seat for the show $25" }, { id: "interior:buy:souvenir", label: "Souvenir bag + playbill $15 · in your hand" });
     } else if (["gym", "fitness_centre"].includes(s.kind)) {
@@ -33154,7 +35237,7 @@ export function createGame(
       if (s.kind === "museum") actions.push({ id: "interior:buy:souvenir", label: "Museum souvenir $15 · in your hand" });
     } else if (["pharmacy", "chemist", "hospital", "clinic", "doctors"].includes(s.kind)) {
       if (s.kind === "pharmacy" || s.kind === "chemist") actions.push({ id: "interior:buy:remedy", label: "Remedy $9 · in your hand" });
-      actions.push({ id: "interior:service", label: s.kind === "hospital" ? "ER triage · get treated $18" : "Get patched up $18" });
+      actions.push({ id: "interior:service", label: s.kind === "hospital" ? "ER triage · treated on a bed $18" : "Get patched up $18" });
     } else {
       const item = poiItem(s.name, s.kind);
       const service = placeService(s.kind, s.name);
@@ -33235,7 +35318,7 @@ export function createGame(
       const ball = s.group.userData.basketball as THREE.Object3D | undefined;
       if (ball) startShot(ball, s.u, s.v, court.hoops, court.label, court.stat, court.floor,
         (dx, dz) => Math.atan2(dx * Math.cos(s.rot) + dz * Math.sin(s.rot), -dx * Math.sin(s.rot) + dz * Math.cos(s.rot)),
-        (() => { const a = cameraAim(viewYaw);
+        (() => { const a = facingAim(facing);
           return { x: a.x * Math.cos(s.rot) - a.z * Math.sin(s.rot),
                    z: a.x * Math.sin(s.rot) + a.z * Math.cos(s.rot) }; })());
       return;
@@ -33244,7 +35327,7 @@ export function createGame(
     if (outdoor) {
       outdoorBall.visible = true;
       startShot(outdoorBall, pos.x, pos.z, outdoor.hoops.map((h) => ({ u: h.x, v: h.z })),
-        "Court", "basketball", 0.28, (dx, dz) => Math.atan2(dx, dz), cameraAim(viewYaw));
+        "Court", "basketball", 0.28, (dx, dz) => Math.atan2(dx, dz), facingAim(facing));
     }
   };
   const updateGardenShot = (dt: number) => {
@@ -33319,18 +35402,25 @@ export function createGame(
     if (id === "challenge:bus") { startBusRace(); return true; }
     if (id.startsWith("home-enter:")) {
       const home = nearestHome(16);
-      if (home && String(home.b.id) === id.slice(11)) void enterHome(home);
+      // His own front door is the portal; a neighbour's building
+      // still starts in its lobby.
+      if (home && String(home.b.id) === id.slice(11))
+        void enterHome(home, playerHomeBuilding()?.b.id === home.b.id);
       return true;
     }
     if (id.startsWith("home:")) return residentialAction(id);
-    if (id.startsWith("special-enter:")) {
+    if (id.startsWith("special-enter:") || id.startsWith("special-breakin:")) {
       const special = nearestSpecialBuilding(17);
-      if (special && String(special.b.id) === id.slice(14)) enterSpecialBuilding(special);
+      const wanted = id.slice(id.indexOf(":") + 1);
+      if (special && String(special.b.id) === wanted)
+        enterSpecialBuilding(special, id.startsWith("special-breakin:"));
       return true;
     }
-    if (id.startsWith("office-enter:")) {
+    if (id.startsWith("office-enter:") || id.startsWith("office-breakin:")) {
       const office = nearestOfficeBuilding(16);
-      if (office && String(office.b.id) === id.slice(13)) void enterOfficeBuilding(office);
+      const wanted = id.slice(id.indexOf(":") + 1);
+      if (office && String(office.b.id) === wanted)
+        void enterOfficeBuilding(office, id.startsWith("office-breakin:"));
       return true;
     }
     if (id.startsWith("office:")) return officeAction(id);
@@ -33464,12 +35554,67 @@ export function createGame(
       emitProgress(); return true;
     }
     if (id === "fountain-drink") {
+      const fountain = (liveCity?.nearby?.drinkingFountains?.nearest ?? [])
+        .map((q) => ({ q, dist: Math.hypot(q.x - pos.x, q.z - pos.z) }))
+        .sort((a, b) => a.dist - b.dist)[0]?.q;
+      if (fountain) socialGesture("drink", fountain.x, fountain.z, 0.85);
       progress.health = Math.min(100, progress.health + 4);
       swimEnergy = Math.min(100, swimEnergy + 12);
       addScore(25, "fountainDrinks");
       audio.splash();
-      say(`Cold city water, straight from the Parks fountain. Health ${Math.round(progress.health)}, energy back.`, 4);
+      say(`Cold city water, straight from the Parks fountain. Health ${Math.round(progress.health)}, energy back.`, 4,
+        fountain ? { x: fountain.x, z: fountain.z } : undefined);
       emitProgress(); return true;
+    }
+    if (id === "take-umbrella") {
+      const q = [...umbrellaPeople]
+        .map((w) => ({ w, dist: Math.hypot(w.rx - pos.x, w.rz - pos.z) }))
+        .sort((a, b) => a.dist - b.dist)[0]?.w;
+      if (!q) return true;
+      q.umbrellaTaken = true;
+      socialGesture("offer", q.rx, q.rz, 1.1);
+      giveItem("umbrella"); refreshHeld();
+      q.fleeT = Math.max(q.fleeT ?? 0, 3.5);
+      reportCrime(q.rx, q.rz, "taking an umbrella in the rain",
+        { police: 0.55, crowd: 0.4, some: 0.22, none: 0.04 });
+      say(`“Hey! That's my umbrella!” ${q.identity.name} is getting wet now. Folded in your fist like a sword, it is a weapon now, not a roof.`, 4,
+        { x: q.rx, z: q.rz });
+      emitProgress(); return true;
+    }
+    if (id === "ride-swing" || id === "ride-slide" || id === "ride-stop") {
+      if (id === "ride-stop") {
+        // Hop off beside the equipment, feet on the ground, no
+        // stored fall: the ride never deals damage.
+        const ride = playgroundRide;
+        playgroundRide = null;
+        if (ride) {
+          pos.x = ride.x + Math.cos(ride.rot) * 1.15;
+          pos.z = ride.z - Math.sin(ride.rot) * 1.15;
+          groundY = ride.y; pos.y = 0; vy = 0;
+          safeLanding();
+        }
+        return true;
+      }
+      if (id === "ride-swing") {
+        const q = allSwings()
+          .map((w) => ({ w, dist: Math.hypot(w.x - pos.x, w.z - pos.z) }))
+          .sort((a, b) => a.dist - b.dist)[0]?.w;
+        if (!q) return true;
+        playgroundRide = { kind: "swing", t: 0, x: q.x, z: q.z, y: q.y, rot: q.rot,
+          phase: gameplayTime * 1.55 + q.phase, y0: 0, drop: 0 };
+        vy = 0;
+        say("On the swing. Legs pump, chains creak — hop off whenever.", 3.5, { x: q.x, z: q.z });
+      } else {
+        const q = allSlides()
+          .map((w) => ({ w, dist: Math.hypot(w.x - pos.x, w.z - pos.z) }))
+          .sort((a, b) => a.dist - b.dist)[0]?.w;
+        if (!q) return true;
+        playgroundRide = { kind: "slide", t: 0, x: q.x, z: q.z, y: q.y, rot: q.rot, phase: 0, y0: q.y0, drop: q.drop };
+        vy = 0;
+        say("Up the platform and down the chute.", 3, { x: q.x, z: q.z });
+      }
+      actAnim = null; seatState = null;
+      return true;
     }
     if (id === "shoe-shine" || id === "stoop-buy" || id === "hydrant-run") {
       if (id === "hydrant-run") {
@@ -33763,10 +35908,13 @@ export function createGame(
       if (shop && String(shop.place.id) === wanted) enterPlace(shop.place, shop.x, shop.z, shop.nx, shop.nz, id.startsWith("breakin:"));
       return true;
     }
-    if (id.startsWith("interior:") && !interiorState) {
+    if ((id.startsWith("interior:") || id.startsWith("interior-breakin:")) && !interiorState) {
       if (climbState) return true;
-      const door = LANDMARK_INTERIORS.find((d) => d.id === id.slice(9));
-      if (door) { buildLandmarkInterior(door); return true; }
+      const door = LANDMARK_INTERIORS.find((d) => d.id === id.slice(id.indexOf(":") + 1));
+      if (door) {
+        buildLandmarkInterior(door, false, id.startsWith("interior-breakin:"));
+        return true;
+      }
       return false;
     }
     if (!interiorState || !id.startsWith("interior:")) return false;
@@ -33882,9 +36030,21 @@ export function createGame(
         else { progress.cash += 60; bankCooldown = gameplayTime + 75; audio.cash(); stageVisibleAction(s, "counter"); say(`Withdrew $60 game cash · $${progress.cash} in your pocket.`, 4.5); }
       } else if (s.kind === "hotel" || s.kind === "hostel") {
         if (spend(35)) {
-          progress.health = 100; swimEnergy = 100;
-          stageVisibleAction(s, "rest");
-          addScore(40, "rests"); say(`Slept in the city · -$35 · health 100 · energy back.`, 4.5);
+          addScore(40, "rests");
+          // Booked: up the elevator, into the turned-down bed, and
+          // the night actually passes — not a nap on the lobby couch.
+          if (!s.upper) buildUpperFloor(s);
+          const room = interiorState;
+          const bed = room ? chaosOf(room.group).beds[0] : undefined;
+          if (room && bed) {
+            room.u = bed.wakeU; room.v = bed.wakeV;
+            syncInteriorPlayer();
+            startSleep(bed, `Room booked · -$35 · into the turned-down bed at ${s.name}.`);
+          } else {
+            progress.health = 100; swimEnergy = 100;
+            stageVisibleAction(s, "rest");
+            say(`Slept in the city · -$35 · health 100 · energy back.`, 4.5);
+          }
         }
       } else if (["theatre", "cinema", "arts_centre", "nightclub"].includes(s.kind)) {
         if (showT > 0) say("You are already in your seat — watch the stage.", 3);
@@ -33903,7 +36063,18 @@ export function createGame(
         stageVisibleAction(s, serviceStaging(s.kind, s.kind === "library" ? "Read in the stacks" : s.kind === "museum" || s.kind === "gallery" ? "Look at the work" : "Learn something"));
         addScore(140, "learning"); achievement("Real Places, Real Things"); say(`${s.name} taught you something about New York · +140 score.`, 4.5);
       } else if (["pharmacy", "chemist", "hospital", "clinic", "doctors"].includes(s.kind)) {
-        if (spend(18)) { progress.health = Math.min(100, progress.health + 55); stageVisibleAction(s, s.kind === "pharmacy" || s.kind === "chemist" ? "counter" : "treat"); say(`Patched up · -$18 · health ${Math.round(progress.health)}.`, 4.5); }
+        if (spend(18)) {
+          const bed = s.kind === "hospital" ? chaosOf(s.group).beds[0] : undefined;
+          if (bed) {
+            // Onto the treatment bed, and sleep the treatment off.
+            s.u = bed.wakeU; s.v = bed.wakeV; syncInteriorPlayer();
+            startSleep(bed, `On the treatment bed at ${s.name} · -$18 · patched up, sleeping it off.`);
+          } else {
+            progress.health = Math.min(100, progress.health + 55);
+            stageVisibleAction(s, s.kind === "pharmacy" || s.kind === "chemist" ? "counter" : "treat");
+            say(`Patched up · -$18 · health ${Math.round(progress.health)}.`, 4.5);
+          }
+        }
       } else if (s.kind === "grand-central") {
         stageVisibleAction(s, "look"); addScore(90, "landmarksInside"); say("Celestial ceiling, clock, ramps — Grand Central doing its job.");
       } else if (s.kind === "penn") {
@@ -33936,7 +36107,13 @@ export function createGame(
     }
     return false;
   };
-  let trashBags: { x: number; z: number; r?: number }[] = [];
+  const allCanopies = (): CanopyDisc[] => [
+    ...segment5Canopies, ...seasonCanopies,
+    ...allVendors().filter((v) => v.kind !== "newsstand").map((v) => ({
+      x: v.x - 0.2 * Math.sin(v.rot), z: v.z - 0.2 * Math.cos(v.rot),
+      r: 1.85, rim: 2.98, top: 3.53,
+    })),
+  ];
   const collideGameplay = () => {
     // Free-fly above head height passes over people, vendors and
     // street furniture; grounded or skimming, they are solid as ever.
@@ -34002,15 +36179,66 @@ export function createGame(
       }
     }
     refreshDockSolids();
-    if (atGrade) for (const d of dockSolids) if (Math.hypot(d.x - pos.x, d.z - pos.z) < 14) pushRect(d.x, d.z, d.rot, d.hw, d.hd);
-    // LinkNYC kiosks, market tables and sign posts: drawn solid, solid.
-    if (atGrade) for (const d of liveSolids) if (Math.hypot(d.x - pos.x, d.z - pos.z) < 8) pushRect(d.x, d.z, d.rot, d.hw, d.hd);
+    // A Citi Bike dock is rail-and-bike height: a real jump clears
+    // it, walking goes around (2026-12-24, benches and racks).
+    if (atGrade && pos.y < 0.97) for (const d of dockSolids) if (Math.hypot(d.x - pos.x, d.z - pos.z) < 14) pushRect(d.x, d.z, d.rot, d.hw, d.hd);
+    // LinkNYC kiosks, market tables and sign posts: drawn solid,
+    // solid — each to its real top, so a table is jumpable and a
+    // kiosk is not.
+    if (atGrade) for (const d of liveSolids)
+      if ((d.base ?? 0) < 1.78 && pos.y < (d.top ?? 2.6) - 0.08 && Math.hypot(d.x - pos.x, d.z - pos.z) < 8) pushRect(d.x, d.z, d.rot, d.hw, d.hd);
+    // Umbrella canopies: walk under the rim freely, but a body
+    // at canopy height is pushed out of the disc — never a
+    // canopy through the torso (Seaman Ave, 2026-12-25 retest).
+    // Feet on the cone surface itself are standing on it, and
+    // the slope sheds you gently toward the rim.
+    if (!driving && groundY < 3.2) for (const c of allCanopies()) {
+      const dx = pos.x - c.x, dz = pos.z - c.z, d = Math.hypot(dx, dz);
+      if (d > c.r + 0.35) continue;
+      const feet = groundY + pos.y, head = feet + 1.78;
+      const surf = c.rim + (c.top - c.rim) * Math.max(0, 1 - d / c.r);
+      if (feet >= surf - 0.28 && pos.y > 0.05) {
+        if (d > 0.25) { pos.x += dx / d * 0.014; pos.z += dz / d * 0.014; }
+        continue;
+      }
+      if (head > c.rim - 0.04 && feet < c.top - 0.08 && d < c.r + 0.3) {
+        const push = (c.r + 0.3 - d) || 0.3;
+        const nx = d > 0.001 ? dx / d : 1, nz = d > 0.001 ? dz / d : 0;
+        pos.x += nx * push; pos.z += nz * push;
+      }
+    }
     // Segment 5 furniture and people: drawn solid, solid, with
     // the real top a jump clears.
     for (const d of segment5Solids) {
       if (Math.abs(d.y - groundY) > 3.5 || pos.y >= d.top - 0.12 ||
           Math.hypot(d.x - pos.x, d.z - pos.z) > d.hw + d.hd + 3) continue;
+      // A raised panel (sign board) only stops a body that
+      // reaches it: crouch under it, never walk through it
+      // standing, never jump through it either.
+      if ((d.base ?? 0) > 0 && pos.y + headroomM(crouchBlend) <= (d.base ?? 0) + 0.05) continue;
       pushRect(d.x, d.z, d.rot, d.hw, d.hd);
+    }
+    // Swing seats and chains are solid where they actually are
+    // in their arc (2026-12-26 retest: walking clipped through
+    // seat and chains — only the frame posts were solid). The
+    // rider never meets this: collision stands down for the
+    // whole ride, and hop-off lands beside the equipment. A
+    // jump with feet over the seat clears it.
+    if (atGrade && !driving && pos.y < 0.95) for (const q of allSwings()) {
+      if (Math.abs(q.y - groundY) > 3.5 ||
+          Math.hypot(q.x - pos.x, q.z - pos.z) > 4) continue;
+      const a = q.g.rotation.x;
+      // Same sign as the rider: rotation.x = a puts the seat
+      // at local -z, opposite the facing vector. The positive
+      // sign collided with empty air mirrored across the frame
+      // while the real seat swung through the player.
+      const reach = -Math.sin(a) * 1.85;
+      const sx = q.x + Math.sin(q.rot) * reach;
+      const sz = q.z + Math.cos(q.rot) * reach;
+      pushRect(sx, sz, q.rot, 0.34, 0.2);
+      const ax = Math.cos(q.rot), az = -Math.sin(q.rot);
+      pushCircle(sx + ax * 0.26, sz + az * 0.26, 0.1);
+      pushCircle(sx - ax * 0.26, sz - az * 0.26, 0.1);
     }
     if (atGrade && !driving && pos.y < 1.1) for (const q of [...segment5People, ...segment5Audience]) {
       if (q.downT > 0 || q.motion === "swim" || Math.abs(q.y - groundY) >= 3 ||
@@ -34047,7 +36275,25 @@ export function createGame(
       }
       pushCircle(q.x, q.z, 0.34);
     }
-    if (atGrade && !driving && pos.y < 0.85) for (const b of trashBags) if (Math.hypot(b.x-pos.x,b.z-pos.z)<4) pushCircle(b.x,b.z,b.r ?? 0.46);
+    if (atGrade && !driving && pos.y < 0.85) for (const b of trashBags) if (!b.taken && Math.hypot(b.x-pos.x,b.z-pos.z)<4) pushCircle(b.x,b.z,b.r);
+    // The sanitation crew on the back step is a person, not
+    // dressing: solid at the step, and a shoulder through him is
+    // noticed (2026-12-24, clipped straight through).
+    if (!driving && pos.y < 1.6 && trashTruck && !trashTruck.car.claimed && trashTruck.car.group.getObjectByName("sanitation-crew")) {
+      const car = trashTruck.car;
+      const wx = car.x + 0.72 * Math.cos(car.rot) - 4.42 * Math.sin(car.rot);
+      const wz = car.z - 0.72 * Math.sin(car.rot) - 4.42 * Math.cos(car.rot);
+      if (Math.abs(car.y - groundY) < 3.5 && Math.hypot(wx - pos.x, wz - pos.z) < 3) {
+        trashTruck.crewBumpT = Math.max(0, trashTruck.crewBumpT - 0.016);
+        if (trashTruck.crewBumpT <= 0 && speedNow > 0.5 &&
+            Math.hypot(wx - pos.x, wz - pos.z) < 0.85) {
+          trashTruck.crewBumpT = 1.6;
+          const crew = car.group.getObjectByName("sanitation-crew");
+          if (crew) startPersonReaction(crew as THREE.Group, "flinch", speedNow > 3.2 ? 0.8 : 0.5);
+        }
+        pushCircle(wx, wz, 0.34);
+      }
+    }
     // People are solid, gently. Rendered position, not route position:
     // avoidance lag is exactly how a walker clipped through the player.
     // Both yield; if yielding would put them in a wall, the player does.
@@ -34108,9 +36354,12 @@ export function createGame(
     }
     for (const n of atGrade ? neighbors : []) {
       if (Math.hypot(n.x - pos.x, n.z - pos.z) > 5) continue;
-      if (n.kind === "encampment") pushRect(n.x, n.z, n.rot, 1.9, 1.25);
-      else if (n.kind === "resting") pushRect(n.x, n.z, n.rot, 0.75, 1.2);
-      else pushCircle(n.x, n.z, 0.55);
+      // A person asleep is a body, not a wall (2026-12-24): solid
+      // at shin height so you walk around, clear under a jump's arc
+      // like a bench, and landing on them is still landing on them.
+      if (n.kind === "encampment") { if (pos.y < 1.02) pushRect(n.x, n.z, n.rot, 1.9, 1.25); }
+      else if (n.kind === "resting") { if (pos.y < 0.42) pushRect(n.x, n.z, n.rot, 0.75, 1.2); }
+      else if (pos.y < 1.1) pushCircle(n.x, n.z, 0.55);
     }
     for (const p of police) if (Math.abs(p.y - groundY) < 2.4 && Math.hypot(p.x - pos.x, p.z - pos.z) < 6) {
       // The whole car, not a circle at its center: nose and trunk used to
@@ -34321,7 +36570,7 @@ export function createGame(
       // teleport; respawning marks that it has already fired once.
       if (downState.t >= 3.2 && !downState.respawning) finishSquareOne();
     } else { setbackT -= dt; if (setbackT <= 0) { setback = null; setbackDetail = null; } }
-    playerHurtCooldown -= dt; impactCooldown -= dt; playerHurtT = Math.max(0, playerHurtT - dt);
+    playerHurtCooldown -= dt; impactCooldown -= dt; playerHurtT = Math.max(0, playerHurtT - dt); fallImpactT = Math.max(0, fallImpactT - dt);
     if (attackAnim) { attackAnim.t -= dt; if (attackAnim.t <= 0) attackAnim = null; }
     eatT = Math.max(0, eatT - dt);
     if (actAnim?.kind === "scrape") {
@@ -34361,7 +36610,16 @@ export function createGame(
       const s = interiorState;
       const interiorPeopleNow = (s.group.userData.people ?? []) as InteriorPerson[];
       const peopleObstacles = new Set(interiorPeopleNow.map(q=>q.obstacle));
-      const roomClear=(u:number,v:number)=>Math.abs(u)<s.w/2-0.65&&Math.abs(v)<s.d/2-0.65&&!rampsBlock(s.group.userData.ramps as RoomRamp[] | undefined,u,v)&&!s.obstacles.some((o)=>!peopleObstacles.has(o as {u:number;v:number;r:number})&&(o.hw&&o.hd?Math.abs(u-o.u)<o.hw+0.32&&Math.abs(v-o.v)<o.hd+0.32:Math.hypot(u-o.u,v-o.v)<o.r+0.34));
+      // A bar is settled, not a shop floor (2026-12-25): patrons
+      // keep their stool or table spot for long stretches, idle
+      // motion is a sway not a fidget, and separation has a
+      // deadband so neighbours stop shoving each other in a
+      // flickering loop. Hostile/fleeing behaviour is untouched.
+      const settledRoom = ["bar","pub","nightclub"].includes(s.kind) ||
+        s.restaurant?.tier === "bar";
+      const privateRect=s.group.userData.privateRect as {u:number;v:number;hw:number;hd:number}|undefined;
+      const roomClear=(u:number,v:number)=>Math.abs(u)<s.w/2-0.65&&Math.abs(v)<s.d/2-0.65&&
+        !(privateRect&&Math.abs(u-privateRect.u)<privateRect.hw&&Math.abs(v-privateRect.v)<privateRect.hd)&&!rampsBlock(s.group.userData.ramps as RoomRamp[] | undefined,u,v)&&!s.obstacles.some((o)=>!peopleObstacles.has(o as {u:number;v:number;r:number})&&(o.hw&&o.hd?Math.abs(u-o.u)<o.hw+0.32&&Math.abs(v-o.v)<o.hd+0.32:Math.hypot(u-o.u,v-o.v)<o.r+0.34));
       for (const q of interiorPeopleNow) {
         q.attackT -= dt;
         if (q.downT > 0) {
@@ -34436,21 +36694,29 @@ export function createGame(
                 ] as [number,number]),
               ];
               const ordered=candidates.map((c,i)=>({c,k:seeded(q.seed+i*13)})).sort((a,b)=>a.k-b.k);
-              const pick=ordered.find(({c})=>{const dist=Math.hypot(c[0]-q.g.position.x,c[1]-q.g.position.z);
-                return dist>1.1&&dist<(q.staff?5.5:9)&&lineClear(c[0],c[1])&&!interiorPeopleNow.some(o=>o!==q&&Math.hypot(c[0]-o.g.position.x,c[1]-o.g.position.z)<1.05);});
-              if(pick){q.targetU=pick.c[0];q.targetV=pick.c[1];} else q.waitT=0.45;
+              // Settled patrons mostly return to their own spot;
+              // a wander is the exception, and a short one.
+              const homeDist=Math.hypot(q.homeU-q.g.position.x,q.homeV-q.g.position.z);
+              if(settledRoom&&!q.staff&&homeDist>0.9&&seeded(q.seed*3+1)<0.72&&lineClear(q.homeU,q.homeV)){
+                q.targetU=q.homeU;q.targetV=q.homeV;
+              } else {
+                const pick=ordered.find(({c})=>{const dist=Math.hypot(c[0]-q.g.position.x,c[1]-q.g.position.z);
+                  return dist>1.1&&dist<(q.staff?5.5:settledRoom?4.5:9)&&lineClear(c[0],c[1])&&!interiorPeopleNow.some(o=>o!==q&&Math.hypot(c[0]-o.g.position.x,c[1]-o.g.position.z)<1.05);});
+                if(pick){q.targetU=pick.c[0];q.targetV=pick.c[1];} else q.waitT=settledRoom?2.5:0.45;
+              }
             }
             if (q.targetU!=null&&q.targetV!=null) {
               const dx=q.targetU-q.g.position.x,dz=q.targetV-q.g.position.z,d=Math.hypot(dx,dz);
-              if(d<0.22){q.targetU=undefined;q.targetV=undefined;q.waitT=0.35+seeded(q.seed)*1.8;animatePersonWalk(q.g,q.phase,0);}
+              if(d<0.22){q.targetU=undefined;q.targetV=undefined;q.waitT=settledRoom?4.5+seeded(q.seed)*7:0.35+seeded(q.seed)*1.8;animatePersonWalk(q.g,q.phase,0);}
               else {
                 const sp=q.staff?1.15:1.3;
                 // Steer around the other shoppers instead of walking into
                 // them and letting separation shove both of you back.
                 let mx=dx/d,mz=dz/d;
+                const sepR=settledRoom?1.15:1.35, sepK=settledRoom?1.0:1.7;
                 for(const o of interiorPeopleNow){ if(o===q||o.downT>0)continue;
                   const ox=q.g.position.x-o.g.position.x,oz=q.g.position.z-o.g.position.z,od=Math.hypot(ox,oz);
-                  if(od>0.01&&od<1.35){const k=(1.35-od)*1.7;mx+=ox/od*k;mz+=oz/od*k;} }
+                  if(od>0.01&&od<sepR){const k=(sepR-od)*sepK;mx+=ox/od*k;mz+=oz/od*k;} }
                 const ml=Math.hypot(mx,mz)||1; mx/=ml; mz/=ml;
                 const nu=q.g.position.x+mx*Math.min(d,sp*dt),nv=q.g.position.z+mz*Math.min(d,sp*dt);
                 if(clear(nu,nv)){q.g.position.x=nu;q.g.position.z=nv;q.phase+=dt*7.5;turnToward(q.g,Math.atan2(mx,mz),dt,6);animatePersonWalk(q.g,q.phase,0.9);}
@@ -34459,11 +36725,12 @@ export function createGame(
                 else {q.targetU=undefined;q.targetV=undefined;q.waitT=1.5;}
               }
             } else {
-              q.phase+=dt*1.4; animatePersonWalk(q.g,q.phase,0.08);
-              q.g.position.y=0.12+Math.abs(Math.sin(q.phase))*0.012;
+              q.phase+=dt*(settledRoom?0.7:1.4);
+              animatePersonWalk(q.g,q.phase,settledRoom?0.035:0.08);
+              q.g.position.y=0.12+Math.abs(Math.sin(q.phase))*(settledRoom?0.005:0.012);
               if(q.staff&&pd<5)turnToward(q.g,Math.atan2(s.u-q.g.position.x,s.v-q.g.position.z),dt,4);
-              else q.g.rotation.y+=Math.sin(gameplayTime*0.35+q.seed)*dt*0.18;
-              const arm=limbOf(q.g,"armR"); if(arm)arm.rotation.x=q.staff?-0.55+Math.sin(gameplayTime*2.4+q.seed)*0.22:-0.18+Math.sin(gameplayTime*1.2+q.seed)*0.08;
+              else q.g.rotation.y+=Math.sin(gameplayTime*0.35+q.seed)*dt*(settledRoom?0.06:0.18);
+              const arm=limbOf(q.g,"armR"); if(arm)arm.rotation.x=q.staff?-0.55+Math.sin(gameplayTime*(settledRoom?1.3:2.4)+q.seed)*(settledRoom?0.12:0.22):-0.18+Math.sin(gameplayTime*(settledRoom?0.7:1.2)+q.seed)*(settledRoom?0.045:0.08);
             }
           }
         }
@@ -34476,10 +36743,13 @@ export function createGame(
         const a=interiorPeopleNow[i] as InteriorPerson,b=interiorPeopleNow[j] as InteriorPerson;
         if(a.downT>0||b.downT>0)continue;
         let dx=b.g.position.x-a.g.position.x,dz=b.g.position.z-a.g.position.z,d=Math.hypot(dx,dz);
-        if(d>=0.82)continue;
+        // Deadband in settled rooms: bodies at a comfortable
+        // 0.78-0.82 m are left alone instead of being pushed
+        // apart and steering back, frame after frame.
+        if(d>=(settledRoom?0.78:0.82))continue;
         if(d<0.01){dx=Math.cos(i*2.4+j);dz=Math.sin(i*2.4+j);d=1;}
         // Bounded correction, not a teleport steering immediately undoes.
-        const push=Math.min((0.82-d)/2+0.005,dt*0.85),nx=dx/d,nz=dz/d;
+        const push=Math.min((0.82-d)/2+0.005,dt*(settledRoom?0.45:0.85)),nx=dx/d,nz=dz/d;
         const ax=a.g.position.x-nx*push,az=a.g.position.z-nz*push,bx=b.g.position.x+nx*push,bz=b.g.position.z+nz*push;
         if(roomClear(ax,az)){a.g.position.x=ax;a.g.position.z=az;}
         if(roomClear(bx,bz)){b.g.position.x=bx;b.g.position.z=bz;}
@@ -34535,7 +36805,7 @@ export function createGame(
     }
     // Physics does not stop at a doorway: thrown chairs/pans/balls and
     // flipping tables update indoors, in transit and on the street.
-    updateProjectiles(dt); updateTableFlips(dt);
+    updateProjectiles(dt); updateTableFlips(dt); updateSleep(dt); updateFixtureDoors(dt);
     updatePolice(dt);
     updateFare(clockDt);
     updateDelivery(clockDt);
@@ -34691,7 +36961,7 @@ export function createGame(
         } else animatePersonWalk(q.g, q.phase, 0.06);
       }
       if (!driving && !transitState && !interiorState && gameplayTime > fallGraceUntil && groundY < lastGroundY - 7.5 && pos.y <= 0.01) {
-        damagePlayer(Math.min(130, Math.max(12, (lastGroundY - groundY - 4) * 5.2)), "A hard fall");
+        fallImpactT = 0.55; damagePlayer(Math.min(130, Math.max(12, (lastGroundY - groundY - 4) * 5.2)), "A hard fall");
       }
     }
     lastGroundY = groundY;
@@ -34708,7 +36978,10 @@ export function createGame(
       }
     }
     if (swimming && !downState) {
-      groundY = river.position.y - 1.02 + Math.sin(gameplayTime * 2.2) * 0.07;
+      groundY = river.position.y - 1.02 + Math.sin(gameplayTime * 2.2) * 0.03;
+      swimBlend += (Math.min(1, speedNow / 2.2) - swimBlend) *
+        Math.min(1, dt * 2.6);
+      swimPhase += dt * (2.4 + swimBlend * 2.6);
       swimEnergy -= dt * (2.1 + speedNow * 1.35);
       if (swimEnergy <= 0) { swimEnergy = 0; squareOne("The harbor keeps the score"); return; }
       if (swimEnergy < 28) say("Swim energy low — find the shore.", 0.8);
@@ -34790,11 +37063,130 @@ export function createGame(
     for (const d of buildingDamage.values()) d.group.visible = streetVisible;
   };
   const applyGameplayPose = () => {
+    if (sleepState && interiorState) {
+      // Staged like a person, in three beats (2026-12-25): walk to
+      // the bed's open side, sit on the mattress edge with feet on
+      // the floor, then swing the legs in as the body pitches back
+      // onto the pillow. Waking runs the same beats backwards and
+      // ends standing beside the bed. Nothing teleports and the
+      // body never pitches through the mattress from its centre.
+      const st = sleepState, s = interiorState;
+      const kRaw = st.phase === "lie" ? Math.min(1, st.t / 2.4)
+        : st.phase === "dark" ? 1 : Math.max(0, 1 - st.t / 2.2);
+      const beat = (a: number, b: number) => {
+        const q = Math.max(0, Math.min(1, (kRaw - a) / (b - a)));
+        return q * q * (3 - 2 * q);
+      };
+      const walk = beat(0, 0.38);   // to the bedside
+      const sit = beat(0.34, 0.62); // onto the edge
+      const lie = beat(0.58, 1);    // legs in, back onto the pillow
+      let hu = st.headU - st.u, hv = st.headV - st.v;
+      const hl = Math.hypot(hu, hv) || 1; hu /= hl; hv /= hl;
+      const toWorld = (du: number, dv: number) => ({
+        x: du * Math.cos(s.rot) + dv * Math.sin(s.rot),
+        z: -du * Math.sin(s.rot) + dv * Math.cos(s.rot),
+      });
+      // Facing: toward the bed while walking, out from the edge
+      // while sitting, toward the feet lying (the pitched-back
+      // body then lays its head on the pillow).
+      const walkDir = toWorld(st.standU - st.fromU, st.standV - st.fromV);
+      const sitDir = toWorld(st.sideU, st.sideV);
+      const footDir = toWorld(-hu, -hv);
+      const ang = (d: { x: number; z: number }) => Math.atan2(d.x, d.z);
+      const turn = (a: number, b: number, q: number) => {
+        let diff = b - a;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        return a + diff * q;
+      };
+      facing = turn(turn(ang(walkDir), ang(sitDir), sit), ang(footDir), lie);
+      // Root path: where he stood, to beside the bed, to the edge,
+      // to the foot of the mattress as he lies back.
+      const lerp = (a: number, b: number, q: number) => a + (b - a) * q;
+      const walkA = Math.min(1, walk * 2), walkB = Math.max(0, walk * 2 - 1);
+      let ru = lerp(lerp(st.fromU, st.viaU, walkA), st.standU, walkB);
+      let rv = lerp(lerp(st.fromV, st.viaV, walkA), st.standV, walkB);
+      ru = lerp(ru, st.sitU, sit); rv = lerp(rv, st.sitV, sit);
+      ru = lerp(ru, st.u - hu * 0.92, lie);
+      rv = lerp(rv, st.v - hv * 0.92, lie);
+      const rootW = interiorWorld(s, ru, rv);
+      player.root.position.x = rootW.x;
+      player.root.position.z = rootW.z;
+      // Seated, the hips sit on the mattress (root drops below the
+      // floor line the way every seat pose does); lying, the root
+      // rides the mattress itself.
+      const sitY = st.bedY - 0.88;
+      player.hips.position.y = 0.94;
+      player.hips.rotation.set(0, 0, 0);
+      // No hop: the legs clear the blanket by swinging, not by
+      // the whole body arcing, and lying height puts hips and
+      // back ON the mattress — bedY + 0.1 floated him above it
+      // (2026-12-25 retest), bedY - 0.06 sank him through the
+      // blanket with legs and feet clipping the bed edge
+      // (2026-12-26 retest, home worse than hotel). bedY + 0.03
+      // is the midpoint the two screenshots bracket: the body's
+      // underside rests in the blanket's give, clear of the
+      // mattress slab, feet and ankles included. Still a slight
+      // leg/ankle clip at +0.03 both beds (2026-12-26 retest):
+      // the root rises a touch more and the legs themselves
+      // lift — thigh rotation negative raises the feet toward
+      // the ceiling lying, knee bend positive drops the ankles
+      // into the blanket, so both signs now clear it instead of
+      // pressing in. Torso stays in the blanket's give.
+      player.root.position.y = groundY +
+        sitY * sit * (1 - lie) + (st.bedY + 0.055) * lie +
+        Math.sin(lie * Math.PI) * 0.04 * sit;
+      player.root.rotation.set(-lie * 1.48, facing, 0, "YXZ");
+      const breath = Math.sin(gameplayTime * 1.15) * 0.025 * lie;
+      player.torso.rotation.x = breath + sit * (1 - lie) * 0.12;
+      player.head.rotation.x = -0.12 * lie + sit * (1 - lie) * 0.15;
+      player.head.rotation.y = 0.18 * lie;
+      // Legs: stride while walking, bent over the edge sitting,
+      // straightening as they swing onto the mattress.
+      const stride = Math.sin(walk * Math.PI * 4) * (1 - sit) *
+        Math.min(1, Math.hypot(st.standU - st.fromU, st.standV - st.fromV));
+      // Feet planted, solved from the bed's own height: a low
+      // home bed angles the thighs down so the shoes land on
+      // the floor instead of through it; a tall hotel bed keeps
+      // them near level (2026-12-25 retest).
+      const drop = Math.max(0, Math.min(0.45, 0.98 - st.bedY));
+      const thigh = -(1.42 - drop * 0.85) * sit * (1 - lie);
+      const knee = (1.48 - drop * 0.85) * sit * (1 - lie);
+      player.legL.joint.rotation.x = stride * 0.55 + thigh - 0.07 * lie;
+      player.legR.joint.rotation.x = -stride * 0.55 + thigh - 0.055 * lie;
+      player.legL.mid.rotation.x = Math.max(0, -stride) * 0.6 +
+        knee + 0.02 * lie;
+      player.legR.mid.rotation.x = Math.max(0, stride) * 0.6 +
+        knee + 0.015 * lie;
+      player.armL.joint.rotation.x = -stride * 0.4 + 0.35 * sit * (1 - lie) - 0.08 * lie;
+      player.armR.joint.rotation.x = stride * 0.4 + 0.35 * sit * (1 - lie) - 0.08 * lie;
+      player.armL.joint.rotation.z = -0.16 - 0.22 * sit * (1 - lie);
+      player.armR.joint.rotation.z = 0.16 + 0.22 * sit * (1 - lie);
+      player.armL.mid.rotation.x = -0.18;
+      player.armR.mid.rotation.x = -0.18;
+      return;
+    }
     if (downState) {
       // The beat before respawn: busted hands go up first, a swimmer
       // slips under, everyone else falls over and stays down while the
       // camera frames the body and the card names what was lost.
       const t = downState.t;
+      // A fall death hits the sidewalk: the body slams prone in a
+      // blink with a small settle bounce, never the slow generic
+      // fall-over a punch earns.
+      if (downState.impact) {
+        const k = THREE.MathUtils.clamp(t / 0.16, 0, 1);
+        const bounce = Math.sin(Math.min(1, t / 0.5) * Math.PI) * 0.05 * (1 - Math.min(1, t / 0.5));
+        player.root.rotation.set(-1.52 * k + bounce, facing, 0.12 * k, "YXZ");
+        player.armL.joint.rotation.x = -2.4 * k; player.armR.joint.rotation.x = -2.1 * k;
+        player.armL.joint.rotation.z = -0.7 * k; player.armR.joint.rotation.z = 0.85 * k;
+        player.armL.mid.rotation.x = -0.5 * k; player.armR.mid.rotation.x = -0.3 * k;
+        player.legL.joint.rotation.x = 0.25 * k; player.legR.joint.rotation.x = -0.15 * k;
+        player.legL.mid.rotation.x = 0.45 * k; player.legR.mid.rotation.x = 0.2 * k;
+        player.torso.rotation.x = 0.12 * k; player.head.rotation.x = -0.3 * k;
+        player.head.rotation.y = 0.6 * k;
+        return;
+      }
       const fallAt = downState.kind === "busted" ? 0.75 : 0.12;
       const k = THREE.MathUtils.clamp((t - fallAt) / 0.85, 0, 1);
       const ease = k * k * (3 - 2 * k);
@@ -34854,14 +37246,92 @@ export function createGame(
       return;
     }
     if (swimming) {
-      const t = gameplayTime * 5.2;
-      player.torso.rotation.x = 0.72;
-      player.armL.joint.rotation.x = -1.4 + Math.sin(t) * 1.15;
-      player.armR.joint.rotation.x = -1.4 - Math.sin(t) * 1.15;
-      player.armL.mid.rotation.x = -0.45; player.armR.mid.rotation.x = -0.45;
-      player.legL.joint.rotation.x = Math.sin(t * 1.4) * 0.42;
-      player.legR.joint.rotation.x = -Math.sin(t * 1.4) * 0.42;
-      player.head.rotation.x = -0.55;
+      // A swimmer, not a man standing in the river waving
+      // (2026-12-25): prone freestyle when moving — body rolled
+      // with the stroke, arms windmilling opposite, flutter kick,
+      // head turning to breathe — easing upright to tread water
+      // when still. Back and head ride the surface; the rest is
+      // under it where it belongs.
+      const swimK = swimBlend;
+      const t = swimPhase;
+      const roll = Math.sin(t) * 0.22 * swimK;
+      // Positive pitch tips the head toward facing and the front
+      // of the body down: prone. The old negative pitch was
+      // supine — reverse, face up, hands in the air (2026-12-25
+      // retest). Still water eases back upright to tread.
+      player.root.rotation.set(-0.08 + swimK * 1.4, facing, roll, "YXZ");
+      // Depth, solved against the surface (2026-12-26 retest:
+      // "when swimming hes completely submerged and when not
+      // swimming he is standing up"). groundY rides 1.02 under
+      // the river plane while swimming, so this lift puts the
+      // root 1.32 under the surface treading — head and
+      // shoulders out, chest at the waterline, hips and legs
+      // below it doing the work — and 0.12 under it prone, so
+      // back, shoulders and head ride the surface instead of
+      // the whole body vanishing under it.
+      player.root.position.y += -0.3 + swimK * 1.2 +
+        Math.sin(gameplayTime * 2.2) * 0.02;
+      player.torso.rotation.x = 0.12 * swimK;
+      player.torso.rotation.y = Math.sin(t) * 0.14 * swimK;
+      // Treading: hands scull at the sides. Moving: the base
+      // swings overhead into a freestyle windmill in the water,
+      // never raised out of it.
+      const stroke = (phase: number) =>
+        (-0.35 - swimK * 1.0) - Math.cos(t + phase) * (0.3 + swimK * 0.85);
+      player.armL.joint.rotation.x = stroke(0);
+      player.armR.joint.rotation.x = stroke(Math.PI);
+      // Treading arms scull wide at the surface; the stroke
+      // narrows them into the freestyle windmill.
+      player.armL.joint.rotation.z = -0.85 + swimK * 0.6 - Math.max(0, Math.sin(t)) * 0.3 * swimK;
+      player.armR.joint.rotation.z = 0.85 - swimK * 0.6 + Math.max(0, -Math.sin(t)) * 0.3 * swimK;
+      player.armL.mid.rotation.x = -0.3 - Math.max(0, Math.cos(t)) * (0.25 + swimK * 0.4);
+      player.armR.mid.rotation.x = -0.3 - Math.max(0, -Math.cos(t)) * (0.25 + swimK * 0.4);
+      // Treading legs cycle like an eggbeater — knees bent,
+      // thighs sweeping — never two straight stilts standing
+      // on an invisible floor; moving, they flatten into the
+      // flutter kick.
+      const kick = t * 2.1;
+      player.legL.joint.rotation.x = Math.sin(kick) * (0.55 - swimK * 0.3);
+      player.legR.joint.rotation.x = -Math.sin(kick) * (0.55 - swimK * 0.3);
+      player.legL.joint.rotation.z = -0.22 + swimK * 0.16;
+      player.legR.joint.rotation.z = 0.22 - swimK * 0.16;
+      player.legL.mid.rotation.x = 0.85 - swimK * 0.65 + Math.max(0, Math.cos(kick)) * 0.35;
+      player.legR.mid.rotation.x = 0.85 - swimK * 0.65 + Math.max(0, -Math.cos(kick)) * 0.35;
+      // Face down in the water, turning to breathe; treading
+      // looks where he is going, chin clear of the surface.
+      player.head.rotation.x = 0.05 - swimK * 0.45;
+      player.head.rotation.y = Math.max(0, Math.sin(t - 0.6)) ** 3 * 0.85 * swimK;
+      player.hips.position.y = 0.94;
+      return;
+    }
+    if (playgroundRide && !driving && !transitState) {
+      const ride = playgroundRide;
+      player.root.rotation.y = facing;
+      if (ride.kind === "swing") {
+        const pump = Math.sin(ride.phase); // same clock as the seat
+        player.root.position.y -= 0.42;
+        player.legL.joint.rotation.x = -1.25 + pump * 0.55;
+        player.legR.joint.rotation.x = -1.25 + pump * 0.55;
+        player.legL.mid.rotation.x = 0.9 - pump * 0.6;
+        player.legR.mid.rotation.x = 0.9 - pump * 0.6;
+        player.torso.rotation.x = -pump * 0.16;
+        player.head.rotation.x = pump * 0.1;
+        player.armL.joint.rotation.x = -0.5; player.armR.joint.rotation.x = -0.5;
+        player.armL.joint.rotation.z = -0.42; player.armR.joint.rotation.z = 0.42;
+        player.armL.mid.rotation.x = -0.35; player.armR.mid.rotation.x = -0.35;
+      } else {
+        player.root.position.y -= 0.5;
+        player.legL.joint.rotation.x = -1.45; player.legR.joint.rotation.x = -1.4;
+        // Knees together inside the chute rails, not splayed
+        // through them (2026-12-26 retest).
+        player.legL.joint.rotation.z = -0.06; player.legR.joint.rotation.z = 0.06;
+        player.legL.mid.rotation.x = 0.25; player.legR.mid.rotation.x = 0.3;
+        player.torso.rotation.x = -0.18;
+        player.head.rotation.x = -0.1;
+        player.armL.joint.rotation.x = 0.5; player.armR.joint.rotation.x = 0.5;
+        player.armL.joint.rotation.z = -0.5; player.armR.joint.rotation.z = 0.5;
+        player.armL.mid.rotation.x = -0.2; player.armR.mid.rotation.x = -0.2;
+      }
       return;
     }
     if (actAnim && !driving && !transitState) {
@@ -35028,6 +37498,20 @@ export function createGame(
           player.armR.mid.rotation.x = -0.2 - Math.abs(sweep) * 0.3 * hold;
           player.armL.joint.rotation.x = -0.55 * hold; player.armL.mid.rotation.x = -1.0;
         }
+      } else if (a === "drink") {
+        // Bent over the basin: one hand holds the button, head down
+        // to the bubbler arc, small sips, then straighten wiping up.
+        const u = THREE.MathUtils.clamp(1 - actAnim.t / ACTION_SECONDS.drink, 0, 1);
+        const hold = Math.sin(Math.min(1, u / 0.82) * Math.PI) ** 0.4;
+        const sip = Math.sin(t * 5.2) * 0.035 * hold;
+        player.torso.rotation.x = 0.62 * hold;
+        player.head.rotation.x = 0.38 * hold + sip;
+        player.head.rotation.z = 0.14 * hold;
+        player.root.position.y -= 0.1 * hold;
+        player.legL.joint.rotation.x = -0.18 * hold; player.legR.joint.rotation.x = 0.14 * hold;
+        player.legL.mid.rotation.x = 0.3 * hold; player.legR.mid.rotation.x = 0.18 * hold;
+        player.armR.joint.rotation.x = -0.95 * hold; player.armR.mid.rotation.x = -0.25 * hold;
+        player.armL.joint.rotation.x = -0.55 * hold; player.armL.mid.rotation.x = -0.7 * hold;
       } else { // look: the room, slowly
         player.torso.rotation.y = Math.sin(t * 0.42) * 0.42;
         player.head.rotation.y = Math.sin(t * 0.42 + 0.5) * 0.3;
@@ -35113,7 +37597,18 @@ export function createGame(
       player.root.position.y -= 0.42;
       return;
     }
-    if (playerHurtT > 0) {
+    if (fallImpactT > 0) {
+      // Survived the drop: knees and hands take it, a deep crouch
+      // absorb on the sidewalk, not the generic hurt flinch.
+      const k = Math.sin(Math.min(1, 1 - fallImpactT / 0.55) * Math.PI);
+      player.root.position.y -= 0.34 * k;
+      player.torso.rotation.x = 0.55 * k;
+      player.head.rotation.x = 0.3 * k;
+      player.armL.joint.rotation.x = -1.5 * k; player.armR.joint.rotation.x = -1.5 * k;
+      player.armL.mid.rotation.x = -0.2 * k; player.armR.mid.rotation.x = -0.2 * k;
+      player.legL.joint.rotation.x = -0.9 * k; player.legR.joint.rotation.x = -0.7 * k;
+      player.legL.mid.rotation.x = 1.15 * k; player.legR.mid.rotation.x = 0.95 * k;
+    } else if (playerHurtT > 0) {
       const k = Math.sin(Math.min(1, 1 - playerHurtT / 0.38) * Math.PI);
       player.torso.rotation.x = -0.3 * k;
       player.torso.rotation.z = 0.14 * k;
@@ -35804,8 +38299,11 @@ export function createGame(
         tBox(group, v, yy + 3.85, zz, w + 1.0, 1.15, 0.45, 0xcabfa8); // landing header
         texPlane(group, subwayTileTexture(), w + 0.7, 1.05, v, yy + 3.85, zz + (end < 0 ? 0.26 : -0.26), end < 0 ? 0 : Math.PI, 0, 3.2);
       }
-      for (let i = 0; i < 4; i++) {
-        const t = (i + 0.5) / 4;
+      // Fixtures start a third of the flight down, never at the
+      // top landing: the first light used to hang directly in
+      // front of the EXIT-to-street sign (86 St, 2026-12-25
+      // retest) and cut it in half from the stairs.
+      for (const t of [0.3, 0.52, 0.74, 0.92]) {
         const fix = new THREE.Group();
         fix.position.set(v, y0 + (y1 - y0) * t + 3.42, z0 + (z1 - z0) * t);
         fix.rotation.x = -slope;
@@ -35832,8 +38330,14 @@ export function createGame(
           tBox(group, sx * 2.72, topY + 0.5, -59.5 + i * 0.42, 0.06, 1.0, 0.06, 0x1d4d33);
       }
       tBox(group, 0, topY + 3.12, -59.6, 5.6, 0.16, 0.16, 0x1d4d33);
+      // Hung clear of the landing header entirely — below its
+      // bottom edge and down the flight, where the whole sign
+      // reads against the daylight portal. In front of the header
+      // face (the 2026-12-24 move) the beam still cut across it
+      // from the ascending camera (Lex/53, 2026-12-25).
       const exitSign = textSign(["EXIT", "to street"], 2.6, 0.72, "#101114", "#ffffff");
-      exitSign.position.set(0, topY + 3.62, -59.5); group.add(exitSign);
+      exitSign.position.set(0, topY + 2.35, -56.2); group.add(exitSign);
+      for (const sx of [-1.05, 1.05]) tBox(group, sx, topY + 2.82, -56.2, 0.06, 0.28, 0.06, 0x22262e);
     }
     for (const side of [-1, 1]) stairs(16, 34, M, P, side * stairV, stairW, true);
     // Signs that fit their rooms, clear of every wall
@@ -35841,7 +38345,10 @@ export function createGame(
     const mezzSign = textSign([station.name, linesHere.map((x) => x.name).join("   ")], 9, 1.25, "#101114", "#ffffff");
     mezzSign.position.set(-8.55, M + 3.2, -14); mezzSign.rotation.y = Math.PI / 2; group.add(mezzSign);
     const streetSign = textSign(["Exit to street", "Up the stairs"], 6.4, 1.05, "#101114", "#ffffff");
-    streetSign.position.set(0, M + 3.7, -40); streetSign.rotation.y = Math.PI; group.add(streetSign);
+    // Below the stair header's bottom edge, like the EXIT sign at
+    // the top: a sign overlapping the beam reads as clipped by it.
+    streetSign.position.set(0, M + 2.7, -40); streetSign.rotation.y = Math.PI; group.add(streetSign);
+    for (const sx of [-2.6, 2.6]) tBox(group, sx, M + 3.45, -40, 0.08, 0.55, 0.08, 0x22262e);
     const boards: StationVisual["boards"] = [];
     slots.forEach((slot, slotIndex) => {
       const names = [...new Set(slot.services.map((x) => x.route.name))].join(" ");
@@ -37060,15 +39567,22 @@ export function createGame(
   // rats work the track bed, scaled by the same neighborhood record —
   // the MTA publishes no rat census, and the HUD never claims one.
   interface Rat { g: THREE.Group; x: number; z: number; hx: number; hz: number;
-    tx: number; tz: number; wait: number; seed: number; station: boolean; u: number; v: number }
+    tx: number; tz: number; wait: number; seed: number; station: boolean; u: number; v: number; pizza?: boolean;
+    /** Committed flee: seconds left on the current dart. The
+     * target is picked once per dart, never re-aimed per frame. */
+    fleeT?: number }
   // -- trash day, on DSNY's schedule --------------------------------------
   const trashGroup = new THREE.Group(); scene.add(trashGroup);
   let trashKey = "";
-  let trashTruck: { g: THREE.Group; seg: Segment; t: number } | null = null;
+  let trashTruck: { car: DynamicCar; seg: Segment; t: number; crewBumpT: number; crewOff?: boolean } | null = null;
   const trashState = () => {
     const sch = liveCity?.nearby.sanitation; if (!sch) return null;
     const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const today = days.indexOf(nyDate().weekday);
+    // The scene's weekday, not the real one: Custom date/time
+    // is how a collection morning is found on purpose, and the
+    // old real-weekday read made trucks unfindable on demand
+    // (2026-12-25). sceneMoment weekday is Mon=0; here Sun=0.
+    const today = (sceneMoment().weekday + 1) % 7;
     const has = (v: string | null, d: number) => !!v && v.split(/[^A-Za-z]+/).some((w) => w.slice(0, 3) === days[((d % 7) + 7) % 7]);
     const kinds: { name: string; color: number; days: string | null }[] = [
       { name: "refuse", color: 0x1c1e22, days: sch.refuse },
@@ -37081,11 +39595,28 @@ export function createGame(
   };
   const updateTrash = (dt: number) => {
     const st = trashState();
-    const key = `${liveCity?.fetchedAt ?? ""}|${Math.round(pos.x / 220)}:${Math.round(pos.z / 220)}|${st?.out.map((q) => q.name).join(",") ?? ""}|${st?.collecting ?? false}|${tiles.size}`;
-    if (key !== trashKey) {
+    // No tile count in the key, and no rebuild while the truck
+    // is in sight (2026-12-25 retest): every tile install
+    // rebuilt the pool, teleporting the truck back to its route
+    // start and popping a fresh crew member onto the back step
+    // after he was knocked off. The truck drives its block
+    // continuously; the pool refreshes when it is far away.
+    const truckNear = !!trashTruck && !trashTruck.car.claimed &&
+      Math.hypot(trashTruck.car.x - pos.x, trashTruck.car.z - pos.z) < 190;
+    const key = `${liveCity?.fetchedAt ?? ""}|${Math.round(pos.x / 220)}:${Math.round(pos.z / 220)}|${st?.out.map((q) => q.name).join(",") ?? ""}|${st?.collecting ?? false}`;
+    if (key !== trashKey && !truckNear) {
       trashKey = key;
       while (trashGroup.children.length) { const c = trashGroup.children[0] as THREE.Group; trashGroup.remove(c); disposeGroup(c); } // removed is not disposed: GPU buffers leaked every rebuild
-      trashBags = []; trashTruck = null;
+      trashBags = [];
+      // The truck is a vehicle in the dynamic pool now, not a child
+      // of the bag group. A claimed truck is the player's and stays;
+      // an unclaimed one leaves with its route.
+      if (trashTruck && !trashTruck.car.claimed && trashTruck.car !== driving) {
+        const at = dynamicCars.indexOf(trashTruck.car);
+        if (at >= 0) dynamicCars.splice(at, 1);
+        disposeGroup(trashTruck.car.group);
+      }
+      trashTruck = null;
       if (st?.out.length && !interiorState) {
         let made = 0; const cap = phone || lowPower ? 42 : 80;
         for (const tile of tilesNear(pos.x, pos.z, 240)) for (const seg of tile.segments) {
@@ -37099,13 +39630,20 @@ export function createGame(
             if (Math.hypot(x - pos.x, z - pos.z) > 230 || buildingAt(x, z) || blocksEntrance(x, z) || trashBags.some((q) => Math.hypot(q.x - x, q.z - z) < 7)) continue;
             const y = surfaceAt(x, z, 0)?.y ?? 0;
             st.out.forEach((k, i) => {
+              const bx = x + dx * i * 0.85, bz = z + dz * i * 0.85;
+              const group = new THREE.Group();
+              group.position.set(bx, y, bz);
               const bag = new THREE.Mesh(new THREE.SphereGeometry(0.42, 10, 8), transitMat(k.color, 0.65));
-              bag.scale.set(1, 1.15, 0.9); bag.position.set(x + dx * i * 0.85, y + 0.42, z + dz * i * 0.85);
-              bag.rotation.y = seeded(x + i) * 3; trashGroup.add(bag);
+              bag.scale.set(1, 1.15, 0.9); bag.position.y = 0.42;
+              bag.rotation.y = seeded(x + i) * 3; group.add(bag);
               const tie = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.24, 8), transitMat(k.color, 0.7));
-              tie.position.set(bag.position.x, y + 0.95, bag.position.z); trashGroup.add(tie);
+              tie.position.y = 0.95; group.add(tie);
+              const taken = takenTrashBags.has(`${Math.round(bx)},${Math.round(bz)}`);
+              group.visible = !taken;
+              trashGroup.add(group);
+              trashBags.push({ x: bx, z: bz, y, r: 0.46, kind: k.name, group, taken });
             });
-            st.out.forEach((_,i)=>trashBags.push({ x:x+dx*i*0.85, z:z+dz*i*0.85, r:0.46 })); made++;
+            made++;
           }
         }
         if (st.collecting) {
@@ -37113,38 +39651,198 @@ export function createGame(
             .filter((q) => !PED_CLASSES.has(q.cls) && Math.max(q.ay, q.by) < 2.5 && Math.hypot(q.bx - q.ax, q.bz - q.az) > 50)
             .sort((a, b) => Math.hypot((a.ax + a.bx) / 2 - pos.x, (a.az + a.bz) / 2 - pos.z) - Math.hypot((b.ax + b.bx) / 2 - pos.x, (b.az + b.bz) / 2 - pos.z))[0];
           if (seg) {
+            // A proper DSNY collection truck, not two white boxes:
+            // the old shell had no glass, no grille, no hopper, a
+            // windshield whose top was coplanar with the cab roof
+            // (the flickering front bar), a sign on one side only,
+            // no collider, no way in, and a crew member standing in
+            // the street beside it that everything clipped through
+            // (2026-12-24, East 54th). It is a vehicle in the
+            // dynamic pool now — solid, crashable, drivable — and
+            // the crew rides the back step like the real job.
             const g = new THREE.Group();
-            tBox(g, 0, 1.55, -0.6, 2.5, 2.5, 6.4, 0xe8eae4); // compactor body
-            tBox(g, 0, 1.1, 3.4, 2.35, 1.7, 1.9, 0xf2f3ee); // cab
-            tBox(g, 0, 1.55, 4.15, 2.1, 0.8, 0.35, 0x22384a);
-            tBox(g, 0, 0.55, 0, 2.2, 0.5, 8.6, 0x39424a);
-            const sign = textSign(["Sanitation", "New York's Strongest"], 3.6, 0.8, "#e8eae4", "#2f5a3a");
-            sign.position.set(1.28, 1.8, -0.6); sign.rotation.y = Math.PI / 2; g.add(sign);
-            for (const [x, z] of [[-1.15, 3.2], [1.15, 3.2], [-1.15, -2.4], [1.15, -2.4], [-1.15, -3.6], [1.15, -3.6]] as [number, number][]) {
-              const w = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.52, 0.3, 14), transitMat(0x171a20));
-              w.rotation.z = Math.PI / 2; w.position.set(x, 0.52, z); g.add(w);
+            const white = 0xeef0ea, green = 0x2f5a3a, dark = 0x22262c, glass = 0x1d2c3c;
+            tBox(g, 0, 0.52, 0, 2.15, 0.46, 8.9, 0x333a42); // chassis
+            // Compactor body with ribs, top rail and green stripe
+            tBox(g, 0, 2.02, -1.15, 2.5, 2.46, 5.9, white);
+            tBox(g, 0, 3.3, -1.15, 2.34, 0.12, 5.7, 0xd8dcd2); // roof cap, proud of the body top
+            for (const sx of [-1, 1]) {
+              tBox(g, sx * 1.26, 1.18, -1.15, 0.04, 0.34, 5.9, green);
+              for (let i = 0; i < 7; i++)
+                tBox(g, sx * 1.26, 2.35, -3.7 + i * 0.85, 0.05, 1.55, 0.14, 0xd4d8ce);
+              const sign = textSign(["Sanitation", "New York's Strongest"], 3.6, 0.8, "#eef0ea", "#2f5a3a");
+              sign.position.set(sx * 1.3, 2.45, -1.15);
+              sign.rotation.y = sx > 0 ? Math.PI / 2 : -Math.PI / 2;
+              g.add(sign);
             }
-            const crew = simplePerson(0xd98a32, 0x8a5c40); crew.position.set(1.7, 0, -3.4); g.add(crew);
-            trashGroup.add(g); trashTruck = { g, seg, t: 0.15 };
+            // Rear hopper: dark mouth, tailgate frame, step, rails
+            tBox(g, 0, 2.05, -4.14, 2.3, 2.2, 0.12, dark);
+            tBox(g, 0, 1.55, -4.22, 1.9, 1.15, 0.08, 0x11151a); // the mouth itself
+            tBox(g, 0, 3.02, -4.2, 2.42, 0.3, 0.14, green);
+            for (const sx of [-1, 1]) {
+              tBox(g, sx * 1.14, 2.05, -4.2, 0.16, 2.2, 0.14, green);
+              tBox(g, sx * 1.02, 0.95, -4.24, 0.34, 0.22, 0.08, 0xb42318); // tail lights
+              tBox(g, sx * 0.78, 1.45, -4.34, 0.06, 1.7, 0.06, 0x9aa1ab); // grab rails
+              tBox(g, sx * 1.05, 0.42, -4.05, 0.5, 0.62, 0.06, dark); // mudflaps
+            }
+            tBox(g, 0, 0.6, -4.42, 2.2, 0.09, 0.55, 0x39424a); // rear step
+            // Cab: lower and upper boxes, glass below the roofline
+            // on every face — nothing coplanar, nothing flickers.
+            tBox(g, 0, 1.08, 3.5, 2.35, 1.18, 1.95, white);
+            tBox(g, 0, 2.14, 3.42, 2.3, 1.02, 1.8, white);
+            tBox(g, 0, 2.68, 3.42, 2.36, 0.09, 1.86, 0xd8dcd2); // cab roof cap
+            tBox(g, 0, 2.28, 4.34, 2.02, 0.68, 0.06, glass); // windshield
+            for (const sx of [-1, 1]) {
+              tBox(g, sx * 1.16, 2.28, 3.55, 0.05, 0.62, 1.25, glass); // side glass
+              tBox(g, sx * 1.18, 1.45, 3.55, 0.03, 1.5, 0.05, 0xb9beb2); // door shut line
+              tBox(g, sx * 1.19, 1.62, 3.05, 0.04, 0.07, 0.34, dark); // door handle
+              tBox(g, sx * 1.24, 0.62, 3.6, 0.22, 0.08, 0.8, 0x39424a); // cab step
+              tBox(g, sx * 1.32, 2.42, 4.28, 0.05, 0.42, 0.2, dark); // mirrors
+              tBox(g, sx * 1.24, 2.58, 4.28, 0.18, 0.05, 0.05, dark);
+              const doorSign = textSign(["DSNY"], 0.85, 0.34, "#eef0ea", "#2f5a3a");
+              doorSign.position.set(sx * 1.2, 1.28, 3.55);
+              doorSign.rotation.y = sx > 0 ? Math.PI / 2 : -Math.PI / 2;
+              g.add(doorSign);
+            }
+            tBox(g, 0, 1.02, 4.5, 1.7, 0.62, 0.07, dark); // grille
+            tBox(g, 0, 0.52, 4.56, 2.4, 0.34, 0.16, 0x39424a); // bumper
+            for (const sx of [-1, 1])
+              tBox(g, sx * 0.92, 1.18, 4.51, 0.42, 0.3, 0.06, 0xf3e3b0); // headlights
+            const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.16, 10),
+              new THREE.MeshBasicMaterial({ color: 0xffa028 }));
+            beacon.position.set(0, 2.82, 3.42); beacon.name = "sanitation-beacon"; g.add(beacon);
+            for (const [x, z] of [[-1.12, 3.35], [1.12, 3.35], [-1.12, -2.35], [1.12, -2.35], [-1.12, -3.55], [1.12, -3.55]] as [number, number][]) {
+              const axle = new THREE.Group(); axle.name = "wheel";
+              axle.position.set(x, 0.52, z); g.add(axle);
+              const w = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.52, 0.34, 16), transitMat(0x171a20, 0.92));
+              w.rotation.z = Math.PI / 2; axle.add(w);
+              const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.37, 10), transitMat(0x9aa1ab, 0.55));
+              hub.rotation.z = Math.PI / 2; axle.add(hub);
+            }
+            // The crew rides the back step, hi-vis on, holding the
+            // rail — a person in the vehicle, solid with it.
+            const crew = simplePerson(0xd98a32, 0x8a5c40);
+            crew.name = "sanitation-crew";
+            crew.position.set(0.72, 0.65, -4.42);
+            crew.rotation.y = Math.PI;
+            g.add(crew);
+            const startX = seg.ax + (seg.bx - seg.ax) * 0.15;
+            const startZ = seg.az + (seg.bz - seg.az) * 0.15;
+            const rot = Math.atan2(seg.bx - seg.ax, seg.bz - seg.az);
+            const y = surfaceAt(startX, startZ, 0)?.y ?? 0;
+            g.position.set(startX, y, startZ);
+            g.rotation.y = rot;
+            scene.add(g);
+            const render = { group: g, commit: () => {}, archetypeCounts: {}, meshCount: 0,
+              setColor: () => {}, // DSNY livery is not a body-shop color
+              setCar: (_i: number, cx: number, cz: number, r: number,
+                opts: { y?: number; pitch?: number; roll?: number; hidden?: boolean; spin?: number } = {}) => {
+                g.visible = !opts.hidden; g.position.set(cx, opts.y ?? 0, cz);
+                g.rotation.set(opts.pitch ?? 0, r, opts.roll ?? 0, "YXZ");
+                g.children.forEach((c) => { if (c.name === "wheel" && opts.spin != null) c.rotation.x = opts.spin * 0.66; });
+              } };
+            const car: DynamicCar = { kind: "dynamic",
+              id: `sanitation:${Math.round(startX)},${Math.round(startZ)}`,
+              color: C(white), render: render as DynamicCar["render"], group: g,
+              x: startX, z: startZ, rot, y, vx: 0, vz: 0, angVel: 0,
+              mass: 5.2, suv: true, taxi: false, sanitation: true,
+              damage: freshDamage(), pitch: 0, roll: 0, pitchV: 0, rollV: 0, smokeT: 0 };
+            dynamicCars.push(car);
+            trashTruck = { car, seg, t: 0.15, crewBumpT: 0 };
           }
         }
       }
     }
     trashGroup.visible = !interiorState && !transitState;
-    if (trashTruck) {
-      const { seg } = trashTruck;
+    if (trashTruck && !trashTruck.car.claimed && trashTruck.car !== driving) {
+      const { seg, car } = trashTruck;
       const len = Math.hypot(seg.bx - seg.ax, seg.bz - seg.az) || 1;
-      trashTruck.t += dt * 2.2 / len * (Math.sin(gameplayTime * 0.35) > -0.2 ? 1 : 0.08); // stop, load, roll
-      if (trashTruck.t > 0.95) trashTruck.t = 0.05;
-      const x = seg.ax + (seg.bx - seg.ax) * trashTruck.t, z = seg.az + (seg.bz - seg.az) * trashTruck.t;
-      trashTruck.g.position.set(x, surfaceAt(x, z, 0)?.y ?? 0, z);
-      trashTruck.g.rotation.y = Math.atan2(seg.bx - seg.ax, seg.bz - seg.az);
+      const dx = (seg.bx - seg.ax) / len, dz = (seg.bz - seg.az) / len;
+      // Stop, load, roll — and stop for real when the street ahead
+      // is occupied: a person, a car, the player. The old shell
+      // rolled through all of them on the centerline.
+      const aheadX = car.x + dx * 7.5, aheadZ = car.z + dz * 7.5;
+      const blocked =
+        Math.hypot(pos.x - aheadX, pos.z - aheadZ) < 4.2 ||
+        dynamicCars.some((o) => o !== car && Math.abs(o.y - car.y) < 3 &&
+          Math.hypot(o.x - aheadX, o.z - aheadZ) < 4.6) ||
+        trafficCars.some((o) => o.route && Math.abs(o.y - car.y) < 3 &&
+          Math.hypot(o.x - aheadX, o.z - aheadZ) < 4.6);
+      const pace = blocked ? 0
+        : Math.sin(gameplayTime * 0.35) > -0.2 ? 2.2 : 0.18;
+      trashTruck.t += dt * pace / len;
+      if (trashTruck.t > 0.95 &&
+          Math.hypot(car.x - pos.x, car.z - pos.z) > 190) {
+        // End of the route, out of sight: only then does the
+        // cycle restart. In view it drives on past the block
+        // end like traffic, never teleporting back to its start
+        // (2026-12-25 retest).
+        trashTruck.t = 0.05;
+      }
+      // Curb side of the centerline, the bus convention, so the
+      // crew works the bags instead of the travel lane.
+      const x = seg.ax + (seg.bx - seg.ax) * trashTruck.t - dz * 1.2;
+      const z = seg.az + (seg.bz - seg.az) * trashTruck.t + dx * 1.2;
+      car.x = x; car.z = z;
+      car.rot = Math.atan2(dx, dz);
+      car.y = surfaceAt(x, z, car.y)?.y ?? car.y;
+      car.vx = dx * pace; car.vz = dz * pace; car.angVel = 0;
+      car.group.visible = !interiorState && !transitState;
+      car.group.position.set(car.x, car.y, car.z);
+      car.group.rotation.set(0, car.rot, 0, "YXZ");
+      car.wheelSpin = (car.wheelSpin ?? 0) + pace * dt / 0.52;
+      car.group.children.forEach((c) => {
+        if (c.name === "wheel") c.rotation.x = car.wheelSpin ?? 0;
+        if (c.name === "sanitation-beacon")
+          c.visible = Math.sin(gameplayTime * 7) > -0.2;
+      });
+    }
+    // Kicked/punched curb bags tumble and settle (2026-12-25
+    // retest), stopping against bodywork and walls instead of
+    // sliding through them.
+    for (const b of trashBags) {
+      if (b.taken || b.burst || !b.group) continue;
+      if (!b.vx && !b.vz && !(b.vy && b.vy > 0)) continue;
+      const nx = b.x + (b.vx ?? 0) * dt, nz = b.z + (b.vz ?? 0) * dt;
+      const blocked = buildingAt(nx, nz) ||
+        [...dynamicCars, ...trafficCars.filter((c) => c.route)]
+          .some((c) => Math.abs(c.y - b.y) < 3 &&
+            carCircles(c).some((q) => Math.hypot(q.x - nx, q.z - nz) < q.r + 0.3));
+      if (blocked) { b.vx = 0; b.vz = 0; }
+      else { b.x = nx; b.z = nz; }
+      b.vy = (b.vy ?? 0) - 9.8 * dt;
+      const gy = surfaceAt(b.x, b.z, b.y)?.y ?? b.y;
+      b.y = Math.max(gy, b.y + (b.vy ?? 0) * dt);
+      if (b.y <= gy + 0.01) {
+        b.vy = 0;
+        const damp = Math.max(0, 1 - dt * 3.2);
+        b.vx = (b.vx ?? 0) * damp; b.vz = (b.vz ?? 0) * damp;
+        if (Math.hypot(b.vx, b.vz) < 0.2) { b.vx = 0; b.vz = 0; }
+      }
+      b.group.position.set(b.x, b.y, b.z);
+      b.group.rotation.y += dt * Math.hypot(b.vx ?? 0, b.vz ?? 0) * 1.4;
+    }
+    // Burst bags fly, land flat, and stay flattened where the
+    // bumper left them — no invisible bag, no resurrection.
+    for (const b of trashBags) {
+      if (!b.burst || !b.group) continue;
+      if ((b.vx || b.vz || (b.vy ?? 0) > 0) && b.group.visible) {
+        b.x += (b.vx ?? 0) * dt; b.z += (b.vz ?? 0) * dt;
+        b.vy = (b.vy ?? 0) - 9.8 * dt;
+        const gy = surfaceAt(b.x, b.z, b.y)?.y ?? b.y;
+        b.y = Math.max(gy, b.y + (b.vy ?? 0) * dt);
+        if (b.y <= gy + 0.01 && (b.vy ?? 0) < 0) { b.vy = 0; b.vx = (b.vx ?? 0) * 0.4; b.vz = (b.vz ?? 0) * 0.4;
+          if (Math.hypot(b.vx, b.vz) < 0.25) { b.vx = 0; b.vz = 0; } }
+        b.group.position.set(b.x, b.y, b.z);
+        b.group.rotation.y += dt * 3;
+        b.group.scale.set(1.35, 0.32, 1.35);
+      }
     }
   };
   const ratGroup = new THREE.Group(); scene.add(ratGroup);
   let rats: Rat[] = [];
   let ratKey = "";
-  const buildRat = (seed: number) => {
+  const buildRat = (seed: number, forcePizza = false) => {
     const g = new THREE.Group();
     const fur = [0x6a5e52, 0x7a6a58, 0x5c5148, 0x86745e][Math.abs(seed) % 4] as number;
     const coat = furMat(fur);
@@ -37164,15 +39862,31 @@ export function createGame(
     for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
       tBox(g, sx * 0.1, 0.045, sz * 0.16, 0.045, 0.09, 0.07, fur);
     }
-    if (Math.abs(seed) % 5 === 2) {
-      // Pizza Rat, first of the name, dragging dinner home.
+    if (forcePizza || Math.abs(seed) % 5 === 2) {
+      // Pizza Rat, first of the name, dragging dinner home by
+      // the teeth: the slice FLAT on the ground beside him,
+      // crust trailing — readable as a slice at gameplay distance
+      // (2026-12-25: the old 3-sided cone stood vertical-ish and
+      // read as a broom/dustpan with the crust bar at the bottom).
       const slice = new THREE.Group();
-      const crust = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.34, 7), transitMat(0xc9a05e));
-      crust.rotation.z = Math.PI / 2; crust.position.set(0, 0.05, 0.16); slice.add(crust);
-      const cheese = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.42, 3), transitMat(0xe0a030));
-      cheese.scale.y = 1; cheese.rotation.set(-Math.PI / 2, 0, Math.PI);
-      cheese.position.set(0, 0.045, -0.02); cheese.scale.set(1, 1, 0.12); slice.add(cheese);
-      slice.position.set(0.05, 0.02, 0.62); slice.rotation.y = 0.35;
+      const tri = new THREE.Shape();
+      tri.moveTo(0, 0.27); tri.lineTo(-0.2, -0.17); tri.lineTo(0.2, -0.17); tri.closePath();
+      const cheese = new THREE.Mesh(
+        new THREE.ExtrudeGeometry(tri, { depth: 0.03, bevelEnabled: false }),
+        transitMat(0xe0a030));
+      cheese.rotation.x = Math.PI / 2; // shape plane lies flat, tip +z
+      cheese.position.y = 0.045;
+      slice.add(cheese);
+      const crust = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.42, 7), transitMat(0xc9a05e));
+      crust.rotation.z = Math.PI / 2; crust.position.set(0, 0.045, -0.19); slice.add(crust);
+      for (const [px, pz] of [[-0.07, -0.08], [0.08, -0.1], [0.01, 0.06]] as [number, number][]) {
+        const pep = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.012, 9), transitMat(0xa83226));
+        pep.position.set(px, 0.052, pz); slice.add(pep);
+      }
+      // Dragged from the teeth, not the tail (2026-12-25): tip
+      // gripped at the mouth, the slice flat beside his body,
+      // crust trailing farthest. No rod, no tail attachment.
+      slice.position.set(0.24, 0.01, 0.12); slice.rotation.y = -0.35;
       g.add(slice);
     }
     // A New York rat at game scale: big enough to read at dusk from a
@@ -37211,7 +39925,7 @@ export function createGame(
         const u = THREE.MathUtils.clamp(
           playerU + (offsets[i] ?? 18) + (seeded(i * 13 + 5) - 0.5) * 6, -62, 62);
         rats.push({ g, x: 0, z: 0, hx: u, hz: 0, tx: u, tz: 0, wait: 1 + i * 0.9,
-          seed: i * 977 + 13, station: true, u,
+          seed: i * 977 + 13, station: true, u, pizza: Math.abs(i * 31 + 7) % 5 === 2,
           v: slot.trackV + (seeded(i * 7) - 0.5) * 1.4 });
       }
       return;
@@ -37224,7 +39938,17 @@ export function createGame(
     // the street side of its own record — curb, trash line, subway
     // stair — and homes stay far enough apart that a block gets a rat,
     // not a colony.
-    const cap = (night ? (phone || lowPower ? 7 : 10) : 2) + (trashBags.length ? 4 : 0); // set-out night is rat night
+    const cap = (night ? (phone || lowPower ? 9 : 12) : 2) + (trashBags.length ? 4 : 0); // set-out night is rat night
+    // Pizza rat findability (2026-12-26: Custom 10:49pm, actively
+    // hunting, none seen; then rats on trash blocks but no pizza
+    // rat): a 1-in-5 hash spread over homes up to 460 m away is a
+    // rumor, not a resident. At night the NEAREST eligible street
+    // rat — snapped to a trash line, basket or curb like the rest —
+    // carries the slice, with the old 1-in-5 hash still sprinkling
+    // extras. If several rats are around a night trash block, one
+    // of the closest is him. Daytime stays rare and unforced; the
+    // station track rat nearest the player already carries one.
+    const candidates: { seed: number; hx: number; hz: number; dist: number }[] = [];
     // Mapped litter baskets in the loaded tiles: a daytime rat is a
     // rare one, and it is at the trash, not strolling Broadway.
     const baskets = tilesNear(pos.x, pos.z, 360).flatMap((t) => t.data.props ?? [])
@@ -37234,28 +39958,101 @@ export function createGame(
       .filter((p) => p.dist < 460)
       .sort((a, b) => (a.dist - (a.activity - 1) * 55) - (b.dist - (b.activity - 1) * 55));
     for (const p of near) {
-      if (rats.length >= cap) break;
-      const seed = Math.abs(Math.round(p.x * 13 + p.z * 7)) + rats.length;
+      if (candidates.length >= cap) break;
+      const seed = Math.abs(Math.round(p.x * 13 + p.z * 7)) + candidates.length;
       const basket = baskets
         .map((q) => ({ q, d: Math.hypot(q.x - p.x, q.z - p.z) }))
         .filter((q) => q.d < 65).sort((a, b) => a.d - b.d)[0]?.q;
       if (!night && baskets.length && !basket) continue;
-      const bagSpot = trashBags.map((q) => ({ q, d: Math.hypot(q.x - p.x, q.z - p.z) })).filter((q) => q.d < 90).sort((a, b) => a.d - b.d)[0]?.q;
+      const bagSpot = trashBags.filter((q) => !q.taken).map((q) => ({ q, d: Math.hypot(q.x - p.x, q.z - p.z) })).filter((q) => q.d < 90).sort((a, b) => a.d - b.d)[0]?.q;
       const street = bagSpot ? { x: bagSpot.x + 1.1, z: bagSpot.z + 0.8 } : basket ? { x: basket.x + 1.6, z: basket.z + 1.2 } : streetPoint(p.x, p.z);
       let hx = street.x + (seeded(seed) - 0.5) * (basket ? 3 : 7);
       let hz = street.z + (seeded(seed + 3) - 0.5) * (basket ? 3 : 7);
       if (buildingAt(hx, hz) || !isDry(hx, hz)) { hx = street.x; hz = street.z; }
       if (buildingAt(hx, hz) || !isDry(hx, hz)) continue;
-      if (rats.some((r) => Math.hypot(r.hx - hx, r.hz - hz) < 22)) continue;
-      const g = buildRat(seed);
-      ratGroup.add(g);
-      rats.push({ g, x: hx, z: hz, hx, hz, tx: hx, tz: hz, wait: seeded(seed + 5) * 3,
-        seed, station: false, u: 0, v: 0 });
+      if (candidates.some((r) => Math.hypot(r.hx - hx, r.hz - hz) < 18)) continue;
+      candidates.push({ seed, hx, hz, dist: Math.hypot(hx - pos.x, hz - pos.z) });
     }
+    const pizzaIndex = night && candidates.length
+      ? candidates.reduce((best, q, i) =>
+          q.dist < (candidates[best]?.dist ?? Infinity) ? i : best, 0)
+      : -1;
+    candidates.forEach((q, i) => {
+      const pizza = i === pizzaIndex;
+      const g = buildRat(q.seed, pizza);
+      ratGroup.add(g);
+      rats.push({ g, x: q.hx, z: q.hz, hx: q.hx, hz: q.hz, tx: q.hx, tz: q.hz,
+        wait: seeded(q.seed + 5) * 3, seed: q.seed, station: false, u: 0, v: 0,
+        pizza: pizza || Math.abs(q.seed) % 5 === 2 });
+    });
+  };
+  // Small animals and vehicles (2026-12-26 retest: "i drove over
+  // a regular rat and nothing happened... you can hit cats and
+  // dogs with cars right? why not them?"). Cats flee the bumper
+  // and dogs answer it; rats, pigeons and squirrels only had a
+  // fixed 10 m scare radius around the player, which a car at
+  // street speed crosses in under half a second — the rat fled
+  // straight ahead of the bumper and the car drove through it.
+  // Now the scare radius grows with the threat's speed, the dart
+  // goes sideways out of the vehicle's line, traffic counts as a
+  // threat too, and contact itself always scatters the animal
+  // clear — non-graphic, like the cat: they are faster than a
+  // bumper, never roadkill and never ghosts.
+  interface AnimalThreat { x: number; z: number; vx: number; vz: number; speed: number; dist: number; vehicle: boolean }
+  const animalThreat = (x: number, z: number): AnimalThreat | null => {
+    let best: AnimalThreat | null = null;
+    const consider = (cx: number, cz: number, vx: number, vz: number, vehicle: boolean) => {
+      const speed = Math.hypot(vx, vz);
+      const dist = Math.hypot(x - cx, z - cz);
+      const reach = vehicle ? 7 + speed * 0.75 : 4.6 + speed * 0.5;
+      if (dist > reach) return;
+      // Approaching, or already on top of it: a car driving away
+      // on the next block is not a threat.
+      const toward = speed > 0.5
+        ? ((x - cx) * vx + (z - cz) * vz) / (speed * Math.max(0.001, dist)) : 0;
+      if (toward < 0.25 && dist > 3.2) return;
+      if (!best || dist - speed * 0.4 < best.dist - best.speed * 0.4)
+        best = { x: cx, z: cz, vx, vz, speed, dist, vehicle };
+    };
+    if (driving) consider(driving.x, driving.z, driving.vx, driving.vz, true);
+    else if (!interiorState && !transitState)
+      consider(pos.x, pos.z, playerVel.x, playerVel.z, false);
+    for (const c of dynamicCars) {
+      if (c === driving || Math.abs(c.y) > 3.5) continue;
+      if (Math.hypot(c.vx, c.vz) > 1.2) consider(c.x, c.z, c.vx, c.vz, true);
+    }
+    for (const c of trafficCars) {
+      if (!c.route || Math.abs(c.y) > 3.5) continue;
+      if (Math.hypot(c.vx, c.vz) > 1.2 &&
+          Math.hypot(x - c.x, z - c.z) < 34) consider(c.x, c.z, c.vx, c.vz, true);
+    }
+    return best;
+  };
+  /** The sideways dart: out of the threat's line, to the side
+   * the animal already favours, with a little forward carry. */
+  const animalDart = (x: number, z: number, t: AnimalThreat, far = 11) => {
+    const sp = Math.max(0.001, t.speed);
+    const fx = t.vx / sp, fz = t.vz / sp;
+    const side = Math.sign(fx * (z - t.z) - fz * (x - t.x)) || 1;
+    // Perpendicular to travel, toward the animal's side.
+    let px = fz * side, pz = -fx * side;
+    let tx = x + px * far + fx * 3, tz = z + pz * far + fz * 3;
+    if (buildingAt(tx, tz) || !isDry(tx, tz)) {
+      px = -px; pz = -pz;
+      tx = x + px * far + fx * 3; tz = z + pz * far + fz * 3;
+      if (buildingAt(tx, tz) || !isDry(tx, tz)) {
+        const away = Math.atan2(x - t.x, z - t.z);
+        tx = x + Math.sin(away) * far; tz = z + Math.cos(away) * far;
+      }
+    }
+    return { tx, tz };
   };
   const updateRats = (dt: number) => {
     const inStation = transitState?.kind === "station";
-    const key = `${liveCity?.fetchedAt ?? "none"}|${inStation ? stationVisual?.stationId ?? "st" : `${Math.round(pos.x / 260)}:${Math.round(pos.z / 260)}`}|${sceneHour < 6.5 || sceneHour > 17.5}|${trashBags.length > 0}`;
+    // A 140 m grid, not 260: hunting trash blocks at night should
+    // re-home the pool (and its guaranteed pizza rat) around the
+    // blocks actually being walked, not the ones left behind.
+    const key = `${liveCity?.fetchedAt ?? "none"}|${inStation ? stationVisual?.stationId ?? "st" : `${Math.round(pos.x / 140)}:${Math.round(pos.z / 140)}`}|${sceneHour < 6.5 || sceneHour > 17.5}|${trashBags.length > 0}`;
     if (key !== ratKey) { ratKey = key; rebuildRats(); }
     ratGroup.visible = !interiorState && !inStation;
     if (interiorState) return;
@@ -37282,10 +40079,39 @@ export function createGame(
       const dist = Math.hypot(r.x - pos.x, r.z - pos.z);
       r.g.visible = dist < 190;
       if (!r.g.visible) continue;
-      const scared = dist < 4.2 && !driving || dist < 10 && !!driving;
-      if (scared) {
-        const away = Math.atan2(r.x - pos.x, r.z - pos.z);
-        r.tx = r.x + Math.sin(away) * 17; r.tz = r.z + Math.cos(away) * 17; r.wait = 0.5;
+      const threat = animalThreat(r.x, r.z);
+      r.fleeT = Math.max(0, (r.fleeT ?? 0) - dt);
+      const scared = !!threat || (r.fleeT ?? 0) > 0;
+      if (threat) {
+        // One committed dart per scare. Re-aiming every frame
+        // flipped the dart side whenever the player crossed
+        // the rat's line at close range, and the contact shove
+        // flipped with it — the rat flickered all over the
+        // sidewalk under aggressive close pursuit, pizza slice
+        // and all (2026-12-26 retest). The dart holds until
+        // it lands or the threat is well clear; a pursuer who
+        // stays on top of it only extends the same dart.
+        const landed = Math.hypot(r.tx - r.x, r.tz - r.z) < 0.6;
+        if ((r.fleeT ?? 0) <= 0 || landed) {
+          const dart = animalDart(r.x, r.z, threat, 11);
+          r.tx = dart.tx; r.tz = dart.tz; r.fleeT = 0.9;
+        } else if (threat.dist < 2.2) {
+          r.fleeT = Math.max(r.fleeT ?? 0, 0.35);
+        }
+        r.wait = 0.5;
+        // Contact backstop: whatever the approach, a rat is
+        // never inside a vehicle or under a shoe. It is pushed
+        // along its own committed dart by exactly the shortfall
+        // — positional, one direction, no side to flip — so no
+        // clip-through is drawn and no flicker either.
+        const clear = threat.vehicle ? 2.7 : 0.7;
+        if (threat.dist < clear) {
+          const dx = r.tx - r.x, dz = r.tz - r.z;
+          const dl = Math.hypot(dx, dz) || 1;
+          const push = (clear - threat.dist) * (threat.vehicle ? 0.75 : 1);
+          const nx = r.x + dx / dl * push, nz = r.z + dz / dl * push;
+          if (!buildingAt(nx, nz) && isDry(nx, nz)) { r.x = nx; r.z = nz; }
+        }
       } else if (r.wait <= 0) {
         const n = Math.floor(transitTime / 2) + r.seed;
         r.tx = r.hx + (seeded(n) - 0.5) * 20;
@@ -37295,7 +40121,9 @@ export function createGame(
       }
       const dx = r.tx - r.x, dz = r.tz - r.z, d = Math.hypot(dx, dz);
       if (d > 0.15) {
-        const speed = scared ? 5.6 : 1.9;
+        // Calmer than the first animal-collision pass: a rat
+        // darts, it does not teleport (2026-12-26 tuning).
+        const speed = scared ? 4.8 + Math.min(1.6, (threat?.speed ?? 0) * 0.06) : 1.9;
         r.x += (dx / d) * Math.min(d, speed * dt);
         r.z += (dz / d) * Math.min(d, speed * dt);
         r.g.rotation.y = Math.atan2(dx, dz);
@@ -37312,7 +40140,7 @@ export function createGame(
   // Phone caps are hard caps, and nothing here runs indoors.
   const streetLifeGroup=new THREE.Group(); scene.add(streetLifeGroup);
   let streetLifeKey="";
-  interface Animal{g:THREE.Group;x:number;z:number;hx:number;hz:number;tx:number;tz:number;seed:number;flyT:number;wait:number;kind:"pigeon"|"squirrel";wings?:THREE.Mesh[]}
+  interface Animal{g:THREE.Group;x:number;z:number;hx:number;hz:number;tx:number;tz:number;seed:number;flyT:number;wait:number;fleeT?:number;kind:"pigeon"|"squirrel";wings?:THREE.Mesh[]}
   let animals:Animal[]=[];
   let streetPerformers:StreetPerformer[]=[];
   // The pool's furniture is solid in the same breath it is drawn. The
@@ -37485,9 +40313,11 @@ export function createGame(
       for (const s of [-1, 1]) {
         const px2 = x + Math.sin(rot) * s * 0.95, pz2 = z + Math.cos(rot) * s * 0.95;
         const person = simplePerson(s < 0 ? 0x39424a : 0x6e4226, s < 0 ? 0x5f3d2c : 0xc99a78);
-        person.position.set(px2, y + 0.02, pz2);
+        person.position.set(px2, y - 0.44, pz2);
         person.rotation.y = rot + (s < 0 ? 0 : Math.PI);
         person.userData.chessSeat = true;
+        // Hips on the 0.48 m stool: root sits 0.44 under grade.
+        person.userData.seatY = y - 0.44;
         streetLifeGroup.add(person);
         streetPerformers.push({ g: person, x: px2, z: pz2, homeX: px2, homeZ: pz2,
           label: "Park chess player", seed: Math.round(x) + s * 71 + i * 13, health: 100,
@@ -37612,13 +40442,31 @@ export function createGame(
             label: "Stoop sale seller", seed: b.id + 31, health: 100, downT: 0, hostileT: 0, fleeT: 0, phase: stoopsMade, hitT: 0 });
           continue;
         }
+        // The stoop itself, drawn: neighbors sat at step height on
+        // air where the facade had no steps of its own (2026-12-24,
+        // invisible benches). Three stone treads and cheek walls,
+        // solid to feet and jumpable like any step.
+        {
+          const stoop = new THREE.Group();
+          stoop.position.set(x, y, z); stoop.rotation.y = rot;
+          for (let step = 0; step < 3; step++)
+            tBox(stoop, 0, 0.09 + step * 0.17, -0.55 + step * 0.34, 2.3, 0.18, 0.4, 0x8d8578);
+          for (const sx of [-1, 1])
+            tBox(stoop, sx * 1.22, 0.32, -0.2, 0.16, 0.64, 1.3, 0x7d7668);
+          streetLifeGroup.add(stoop);
+          streetSolid(x, z, rot, y, 0, -0.2, 1.2, 0.62, 0.55, true);
+        }
         for (let k = 0; k < 2; k++) {
           const off = (k - 0.5) * 1.1;
           const px2 = x + nz * off, pz2 = z - nx * off;
           const person = simplePerson([0x6e2230, 0x31556b, 0x14504e, 0x8b5a2b][(b.id + k) % 4] as number,
             [0x8a5c40, 0xe8c39a, 0x5f3d2c, 0xc99a78][(b.id + k * 2) % 4] as number);
-          person.position.set(px2, y + 0.35, pz2); person.rotation.y = rot + (k ? 0.3 : -0.25);
+          // Hips on the top tread (0.52 m): root 0.08 over grade.
+          // The shared chess offset sank stoop sitters through
+          // the steps (2026-12-25 bench clipping).
+          person.position.set(px2, y + 0.08, pz2); person.rotation.y = rot + (k ? 0.3 : -0.25);
           person.userData.chessSeat = true;
+          person.userData.seatY = y + 0.08;
           streetLifeGroup.add(person);
           streetPerformers.push({ g: person, x: px2, z: pz2, homeX: px2, homeZ: pz2,
             label: "Stoop neighbor", seed: b.id + k * 17, health: 100, downT: 0, hostileT: 0, fleeT: 0, phase: k * 2.1, hitT: 0 });
@@ -37922,7 +40770,14 @@ export function createGame(
     const tilesHere=tilesNear(pos.x,pos.z,300);
     const trees=tilesHere.flatMap(t=>t.knockables.filter(q=>q.kind==="tree"&&q.state==="up")).filter(q=>Math.hypot(q.x-pos.x,q.z-pos.z)<240);
     const benches=tilesHere.flatMap(t=>t.benches).filter(q=>Math.hypot(q.x-pos.x,q.z-pos.z)<220);
-    const plazaPts=tilesHere.flatMap(t=>t.plazas.map(q=>({x:q.pts.reduce((a,p)=>a+p[0],0)/Math.max(1,q.pts.length),z:q.pts.reduce((a,p)=>a+p[1],0)/Math.max(1,q.pts.length)}))).filter(q=>Math.hypot(q.x-pos.x,q.z-pos.z)<240);
+    // Nearest first with a coordinate tiebreak, duplicates merged:
+    // source order followed tile streaming, so the same plaza
+    // picked different anchors as tiles arrived and performers
+    // popped and converged on approach (2026-12-25).
+    const plazaPts=tilesHere.flatMap(t=>t.plazas.map(q=>({x:q.pts.reduce((a,p)=>a+p[0],0)/Math.max(1,q.pts.length),z:q.pts.reduce((a,p)=>a+p[1],0)/Math.max(1,q.pts.length)})))
+      .filter(q=>Math.hypot(q.x-pos.x,q.z-pos.z)<240)
+      .sort((a,b)=>Math.hypot(a.x-pos.x,a.z-pos.z)-Math.hypot(b.x-pos.x,b.z-pos.z)||a.x-b.x||a.z-b.z)
+      .filter((q,i,all)=>all.slice(0,i).every(o=>Math.hypot(o.x-q.x,o.z-q.z)>18));
     const anchors=[...plazaPts,...benches.map(q=>({x:q.x+2,z:q.z+1})),...trashBags.slice(0,8).map(q=>({x:q.x+2,z:q.z}))].filter(q=>isDry(q.x,q.z)&&!buildingAt(q.x,q.z));
     // The white punctuation (pigeonSpecks.ts): only where pigeons
     // actually gather — benches and plazas, the flock's own roosts —
@@ -37981,8 +40836,30 @@ export function createGame(
       const seed=Math.round(t.x*7+t.z*3)+i*31;const g=buildSquirrel(seed);streetLifeGroup.add(g);
       animals.push({g,x:t.x+1.2,z:t.z+0.6,hx:t.x,hz:t.z,tx:t.x+1.2,tz:t.z+0.6,seed,flyT:0,wait:seeded(seed)*3,kind:"squirrel"});
     });
-    const stages=[...plazaPts,...tilesHere.flatMap(t=>t.subwayEntrances.map(q=>({x:q.x+q.nx*5,z:q.z+q.nz*5})))].filter(q=>isDry(q.x,q.z)&&!buildingAt(q.x,q.z));
-    stages.slice(0,phone?2:3).forEach((a,i)=>{
+    // Stage choice is a property of the corner, not of where the
+    // player stands: hash order, so the same plaza keeps the
+    // same act from every approach direction.
+    const stagePool=[...plazaPts,...tilesHere.flatMap(t=>t.subwayEntrances.map(q=>({x:q.x+q.nx*5,z:q.z+q.nz*5})))]
+      .filter(q=>isDry(q.x,q.z)&&!buildingAt(q.x,q.z))
+      .sort((a,b)=>seeded(Math.round(a.x*7+a.z*13))-seeded(Math.round(b.x*7+b.z*13))||a.x-b.x||a.z-b.z);
+    // One act per corner: stages at least 30 m apart, and never
+    // standing in a bench — shift off it or give the spot up.
+    const stages: { x: number; z: number }[] = [];
+    for (const cand of stagePool) {
+      if (stages.length >= (phone ? 2 : 3)) break;
+      if (stages.some((o) => Math.hypot(o.x - cand.x, o.z - cand.z) < 30)) continue;
+      let spot = cand;
+      if (benches.some((b) => Math.hypot(b.x - spot.x, b.z - spot.z) < 2.4)) {
+        const shifted = [[3.2, 0], [-3.2, 0], [0, 3.2], [0, -3.2]]
+          .map(([ox, oz]) => ({ x: cand.x + (ox as number), z: cand.z + (oz as number) }))
+          .find((q) => isDry(q.x, q.z) && !buildingAt(q.x, q.z) &&
+            !benches.some((b) => Math.hypot(b.x - q.x, b.z - q.z) < 2.4));
+        if (!shifted) continue;
+        spot = shifted;
+      }
+      stages.push(spot);
+    }
+    stages.forEach((a,i)=>{
       const labels=["Street saxophonist","Bucket drummer","Subway guitarist","Doo-wop singer"];
       const g=simplePerson([0x6e2230,0x31556b,0xc8a45c,0x14504e][i%4] as number,[0x8a5c40,0xe8c39a,0x5f3d2c,0xc99a78][i%4] as number);
       const y=validSurface(a.x,a.z,0)?.y??0;g.position.set(a.x,y,a.z);g.rotation.y=seeded(i*43+Math.round(a.x))*6.28;
@@ -38067,6 +40944,8 @@ export function createGame(
           const ax = a.x + Math.sin(facing + spread) * dist;
           const az = a.z + Math.cos(facing + spread) * dist;
           if (buildingAt(ax, az) || !isDry(ax, az)) continue;
+          // Listeners stand clear of benches, not through them.
+          if (benches.some((b) => Math.hypot(b.x - ax, b.z - az) < 1.5)) continue;
           const ay = validSurface(ax, az, 0)?.y ?? y;
           const listener = simplePerson(
             passengerColors[(k * 3 + i) % passengerColors.length] ?? 0x39424a,
@@ -38089,7 +40968,14 @@ export function createGame(
     // Tile generations, not the count: a tile replaced
     // in place kept the count and left the old cats, solids and
     // performers standing on streets that had changed under them.
-    const key=`${Math.round(pos.x/220)}:${Math.round(pos.z/220)}|${sceneHour>6&&sceneHour<20.5}|${tileInstalls}:${tileUnloads}`;
+    // No tile generations in the key (2026-12-25): every tile
+    // install/unload rebuilt the pool, so performers, chess
+    // players and stoop neighbors popped and converged as the
+    // player walked up and the city streamed. The pool refreshes
+    // on the 220 m cell, the day/night flip, or when everyone in
+    // it has been left far behind.
+    const key=`${Math.round(pos.x/220)}:${Math.round(pos.z/220)}|${sceneHour>6&&sceneHour<20.5}`;
+    const poolStale=streetPerformers.length>0&&streetPerformers.every(q=>Math.hypot(q.x-pos.x,q.z-pos.z)>300);
     // Cats, chess and pigeons are sidewalk detail. Their rebuild key
     // carries a 220 m cell and the tile count, so a plane over dense
     // Manhattan rebuilt the whole pool every few seconds and on every
@@ -38103,13 +40989,27 @@ export function createGame(
     if(!streetLifeGroup.visible)return;
     // A pooled performer mid-fight is not rebuilt out of existence by a
     // streaming key change; the pool refreshes when the corner is calm.
-    if(key!==streetLifeKey&&!streetPerformers.some(q=>q.hostileT>0||q.fleeT>0||q.downT>0)){streetLifeKey=key;rebuildStreetLife();}
+    // Anchored actors keep their spots while anyone can see them
+    // (2026-12-25 retest, Times Square): crossing the 220 m cell
+    // rebuilt the pool mid-approach and performers popped from
+    // opposite sides of a structure to benches beside each
+    // other. The pool refreshes on the day/night flip, when
+    // everyone is far behind, or when no performer or listener
+    // is within sight — never in front of the player.
+    const dayPart=key.split("|")[1];
+    const dayFlipped=streetLifeKey!==""&&streetLifeKey.split("|")[1]!==dayPart;
+    const anchoredNear=[...streetPerformers,...segment5Audience]
+      .some(q=>Math.hypot(q.x-pos.x,q.z-pos.z)<165);
+    if((dayFlipped||poolStale||(key!==streetLifeKey&&!anchoredNear))&&
+      !streetPerformers.some(q=>q.hostileT>0||q.fleeT>0||q.downT>0)){
+      streetLifeKey=key;rebuildStreetLife();
+    }
     updateRealNy(dt);
     for(const q of streetPerformers) if(!updatePerformerCombat(q,dt)){
       if(q.g.userData.chessSeat){
         // Seated at the board, one hand over a piece, thinking in clocks.
         animatePersonWalk(q.g,q.seed,0);
-        q.g.position.y=(validSurface(q.x,q.z,0)?.y??0)-0.44;
+        q.g.position.y=(q.g.userData.seatY as number|undefined)??((validSurface(q.x,q.z,0)?.y??0)-0.44);
         for(const n of["legL","legR"]){const o=limbOf(q.g,n);if(o)o.rotation.x=-1.45;}
         for(const n of["kneeL","kneeR"]){const o=limbOf(q.g,n);if(o)o.rotation.x=1.5;}
         const arm=limbOf(q.g,"armR"); if(arm) arm.rotation.x=-0.85+Math.sin(transitTime*0.7+q.seed)*0.22;
@@ -38119,22 +41019,77 @@ export function createGame(
     for(const a of animals){
       const dist=Math.hypot(a.x-pos.x,a.z-pos.z);a.g.visible=dist<170;if(!a.g.visible)continue;
       a.wait-=dt;
-      const scared=dist<(driving?11:a.kind==="pigeon"?4.6:5.5)||dynamicCars.some((c)=>c.rollOut&&Math.hypot(c.vx,c.vz)>2&&Math.hypot(a.x-c.x,a.z-c.z)<11); // a driverless car empties the plaza too
-      if(a.kind==="pigeon"&&scared&&a.flyT<=0){a.flyT=2.6+seeded(a.seed+Math.floor(transitTime))*1.6;const away=Math.atan2(a.x-pos.x,a.z-pos.z)+(seeded(a.seed)-.5)*1.4;a.tx=a.hx+Math.sin(away)*16;a.tz=a.hz+Math.cos(away)*16;}
+      // Speed-scaled threat, traffic included (animalThreat):
+      // a flock that only scares at 11 m is a flock a fast car
+      // drives through (2026-12-26 retest).
+      const threat=animalThreat(a.x,a.z);
+      const scared=!!threat;
+      if(a.kind==="pigeon"&&threat&&a.flyT<=0){
+        // Reverted to the pre-animal-update scatter the owner
+        // liked (2026-12-26: "they just flew away quickly and
+        // it felt more real than what you are doing now with
+        // the fast + slow"): one quick burst away from whatever
+        // scared them, not the sideways dart the vehicle pass
+        // gave rats and squirrels, and not a fast rise paired
+        // with a slow crossing. The threat trigger stays —
+        // traffic included — so a bumper still never draws
+        // through a bird; only the motion is the old one.
+        a.flyT=2.4;
+        const away=Math.atan2(a.x-threat.x,a.z-threat.z)+(seeded(a.seed)-.5)*0.9;
+        a.tx=a.x+Math.sin(away)*16;a.tz=a.z+Math.cos(away)*16;
+        if(buildingAt(a.tx,a.tz)||!isDry(a.tx,a.tz)){a.tx=a.hx;a.tz=a.hz;}
+      }
+      if(threat&&a.kind==="squirrel"&&threat.dist<(threat.vehicle?2.6:0.6)){
+        // Contact backstop, same as the rat: pushed along its
+        // committed dart by the shortfall, never drawn inside
+        // a vehicle or under a shoe, and never flipped side to
+        // side by a close pursuer.
+        if((a.fleeT??0)<=0){
+          if(threat.vehicle&&threat.dist<9){const dart=animalDart(a.x,a.z,threat,8);a.tx=dart.tx;a.tz=dart.tz;}
+          else{a.tx=a.hx;a.tz=a.hz;}
+          a.fleeT=0.7;
+        }
+        const clear=threat.vehicle?2.7:0.7;
+        const dx=a.tx-a.x,dz=a.tz-a.z,dl=Math.hypot(dx,dz)||1;
+        const push=(clear-threat.dist)*(threat.vehicle?0.75:1);
+        const nx=a.x+dx/dl*push,nz=a.z+dz/dl*push;
+        if(!buildingAt(nx,nz)&&isDry(nx,nz)){a.x=nx;a.z=nz;}
+      }
       if(a.flyT>0){
         a.flyT-=dt;const dx=a.tx-a.x,dz=a.tz-a.z,d=Math.hypot(dx,dz)||1;
-        a.x+=dx/d*Math.min(d,10*dt);a.z+=dz/d*Math.min(d,10*dt);a.g.rotation.y=Math.atan2(dx,dz);
-        const h=Math.sin(Math.min(1,Math.max(0,1-a.flyT/3.4))*Math.PI)*6.5+0.4;
+        // The old flight, restored whole: quick in every axis
+        // at once, the way a real flock leaves — ~12 m/s across
+        // and up on the same clock, wings working hard, down
+        // and landed inside two and a half seconds. What read
+        // wrong was never speed; it was the fast rise (pow
+        // 0.55) paired with a slowed crossing — a jump, then
+        // slow motion. Rise and crossing share one symmetric
+        // arc again, so there is no phase to notice.
+        a.x+=dx/d*Math.min(d,12*dt);a.z+=dz/d*Math.min(d,12*dt);a.g.rotation.y=Math.atan2(dx,dz);
+        const flown=Math.min(1,Math.max(0,1-a.flyT/2.4));
+        const h=Math.sin(flown*Math.PI)*4.2+0.25;
         a.g.position.set(a.x,(validSurface(a.x,a.z,0)?.y??0)+h,a.z);
-        a.wings?.forEach((w,i)=>{w.visible=true;w.rotation.z=(i?1:-1)*Math.sin(transitTime*26+a.seed)*0.85;});
+        a.wings?.forEach((w,i)=>{w.visible=true;w.rotation.z=(i?1:-1)*Math.sin(transitTime*19+a.seed)*0.85;});
         if(a.flyT<=0){a.hx=a.x;a.hz=a.z;a.wings?.forEach(w=>w.visible=false);}
         continue;
       }
-      if(scared&&a.kind==="squirrel"){a.tx=a.hx;a.tz=a.hz;a.wait=0.6;}
+      if(threat&&a.kind==="squirrel"){
+        // Out of the vehicle's line first, then the tree: a
+        // straight run home can cross the bumper's path. One
+        // committed dart per scare, like the rat — re-aiming
+        // per frame flipped sides at close range.
+        a.fleeT=Math.max(0,(a.fleeT??0)-dt);
+        if((a.fleeT??0)<=0||Math.hypot(a.tx-a.x,a.tz-a.z)<0.6){
+          if(threat.vehicle&&threat.dist<9){const dart=animalDart(a.x,a.z,threat,8);a.tx=dart.tx;a.tz=dart.tz;}
+          else{a.tx=a.hx;a.tz=a.hz;}
+          a.fleeT=0.7;
+        } else if(threat.dist<2.2) a.fleeT=Math.max(a.fleeT??0,0.35);
+        a.wait=0.6;
+      }
       else if(a.wait<=0){const n=Math.floor(transitTime/2)+a.seed;a.tx=a.hx+(seeded(n)-.5)*(a.kind==="pigeon"?9:13);a.tz=a.hz+(seeded(n+9)-.5)*(a.kind==="pigeon"?9:13);
         if(buildingAt(a.tx,a.tz)||!isDry(a.tx,a.tz)){a.tx=a.hx;a.tz=a.hz;}a.wait=1+seeded(n+3)*3.5;}
       const dx=a.tx-a.x,dz=a.tz-a.z,d=Math.hypot(dx,dz);
-      if(d>0.12){const sp=a.kind==="squirrel"?(scared?6.5:2.8):1.1;a.x+=dx/d*Math.min(d,sp*dt);a.z+=dz/d*Math.min(d,sp*dt);a.g.rotation.y=Math.atan2(dx,dz);}
+      if(d>0.12){const sp=a.kind==="squirrel"?(scared?5.6:2.8):1.1;a.x+=dx/d*Math.min(d,sp*dt);a.z+=dz/d*Math.min(d,sp*dt);a.g.rotation.y=Math.atan2(dx,dz);}
       const climb=a.kind==="squirrel"&&scared&&d<0.5?2.6:0;
       a.g.position.set(a.x,(validSurface(a.x,a.z,0)?.y??0)+climb+Math.abs(Math.sin(transitTime*(a.kind==="pigeon"?9:15)+a.seed))*(d>0.12?0.05:0.012),a.z);
       a.g.rotation.x=a.kind==="pigeon"&&d<=0.12?Math.max(0,Math.sin(transitTime*5+a.seed))*0.35:0;
@@ -38207,6 +41162,24 @@ export function createGame(
           if (!bikePaintSurvives(piece.wear)) return;
           const dist = Math.hypot(piece.mx - pos.x, piece.mz - pos.z);
           if (dist > reach || buildingAt(piece.mx, piece.mz)) return;
+          // Lane paint belongs on a street (2026-12-25): a DOT
+          // line following a park path or greenway painted a teal
+          // strip through Inwood parkland. The piece must lie in
+          // the carriageway of a real road segment, running with
+          // it — paths keep their own surface.
+          const onStreet = roadsNear.some((seg) => {
+            if (PED_CLASSES.has(seg.cls) || seg.cls === "service") return false;
+            if (piece.mx < Math.min(seg.ax, seg.bx) - seg.width ||
+                piece.mx > Math.max(seg.ax, seg.bx) + seg.width ||
+                piece.mz < Math.min(seg.az, seg.bz) - seg.width ||
+                piece.mz > Math.max(seg.az, seg.bz) + seg.width) return false;
+            const c = closestOnSegment(piece.mx, piece.mz, seg.ax, seg.az, seg.bx, seg.bz);
+            if (c.dist > seg.width / 2 - 0.2) return false;
+            const sl = Math.hypot(seg.bx - seg.ax, seg.bz - seg.az) || 1;
+            return Math.abs(((seg.bx - seg.ax) / sl) * piece.dx +
+              ((seg.bz - seg.az) / sl) * piece.dz) > 0.7;
+          });
+          if (!onStreet) return;
           const aSurf = validSurface(piece.ax, piece.az, 0);
           const bSurf = validSurface(piece.bx, piece.bz, 0);
           if (!aSurf || !bSurf || Math.abs(aSurf.y - bSurf.y) > 1.2) return;
@@ -38470,7 +41443,7 @@ export function createGame(
       }
       const sign = textSign(["LinkNYC"], 0.72, 0.22, "#171c24", "#7dd3fc");
       sign.position.set(0, 2.72, 0.14); g.add(sign);
-      liveSolids.push({ x: k.x, z: k.z, rot: 0, hw: 0.3, hd: 0.14 });
+      liveSolids.push({ x: k.x, z: k.z, rot: 0, hw: 0.3, hd: 0.14, top: 2.9 });
       livePropGroup.add(g);
     }
     for (const m of near.markets.filter((q) => q.distM < 520).slice(0, 2)) {
@@ -38490,7 +41463,7 @@ export function createGame(
       const sign = textSign([m.name, `${m.days ?? "Farmers market"}${m.hours ? ` · ${formatOpeningHours(m.hours)}` : ""}`], 6.5, 1.0, "#1d3a28", "#e8f2e2");
       sign.position.set(0, 3.5, 2.2); g.add(sign);
       for (const x of [-2.8, 2.8]) tBox(g, x, 1.75, 2.2, 0.1, 3.5, 0.1, 0x39424a);
-      for (let i = 0; i < 6; i++) liveSolids.push({ x: m.x - 12.5 + i * 5, z: m.z, rot: 0, hw: 1.9, hd: 0.8 });
+      for (let i = 0; i < 6; i++) liveSolids.push({ x: m.x - 12.5 + i * 5, z: m.z, rot: 0, hw: 1.9, hd: 0.8, top: 1.05 });
       livePropGroup.add(g);
     }
     // Segment 3: the city's own street furniture standing at its
@@ -38583,7 +41556,7 @@ export function createGame(
           livePropGroup.add(mesh);
         }
         for (const q of shelters) {
-          liveSolids.push({ x: q.x, z: q.z, rot: q.rot, hw: 0.95, hd: 2.5 });
+          liveSolids.push({ x: q.x, z: q.z, rot: q.rot, hw: 0.95, hd: 2.5, top: 2.6 });
           // Bench / leaning bar the asset record adds to the stop.
           if (q.bench || q.leaningBar) {
             const g = new THREE.Group();
@@ -38636,7 +41609,11 @@ export function createGame(
       tBox(g, 0, 1.1, 0, 0.09, 2.2, 0.09, 0x22262e);
       const sign = textSign([q.name.slice(0, 42), q.label.slice(0, 52)], 3.2, 0.82, q.bg, "#ffffff");
       sign.position.set(0, 2.45, 0); g.add(sign);
-      liveSolids.push({ x: q.x, z: q.z, rot: 0, hw: 0.08, hd: 0.08 });
+      liveSolids.push({ x: q.x, z: q.z, rot: 0, hw: 0.08, hd: 0.08, top: 2.6 });
+      // The panel is drawn, so the panel is solid — to thrown
+      // things at panel height. Its base keeps walkers passing
+      // under it untouched (ts2027 sign, 2026-12-25 retest).
+      liveSolids.push({ x: q.x, z: q.z, rot: 0, hw: 1.6, hd: 0.07, top: 2.86, base: 2.04 });
       livePropGroup.add(g);
     }
   };
@@ -38644,7 +41621,15 @@ export function createGame(
     transitTime += dt;
     // Walking into a real subway stairwell is entering the station.
     if (!transitState && !interiorState && !driving && !freeFlyState && started && groundY < 4 && transitTime > entranceCooldown) {
-      const door = nearestEntrance(pos.x, pos.z, 1.7);
+      // The bottom step is the door: walk the treads down and the
+      // station takes over there, not at an invisible radius around
+      // the middle of the slab.
+      const nearDoor = nearestEntrance(pos.x, pos.z, 3.4);
+      const door = nearDoor && (() => {
+        const lu = (pos.x - nearDoor.x) * nearDoor.dx + (pos.z - nearDoor.z) * nearDoor.dz;
+        const lv = (pos.x - nearDoor.x) * nearDoor.nx + (pos.z - nearDoor.z) * nearDoor.nz;
+        return lu < -1.45 && Math.abs(lv) < 1.05 ? nearDoor : null;
+      })();
       if (door) {
         // The mapped stair says which trains it serves. One physical
         // level enters spatially; a genuinely mixed complex never
@@ -38839,6 +41824,8 @@ export function createGame(
           }
           person.group.position.y = person.y + bob;
           person.group.visible = !person.board || Math.abs(person.group.position.x - slot.trackV) > 0.8;
+          turnToward(person.group, person.board ? Math.sign(slot.trackV - person.group.position.x) * Math.PI / 2 : 0, dt, 5);
+          animatePersonWalk(person.group, transitTime * 7.5 + person.phase, 0.85);
         } else if (!mezzSide(person.y, visual)) {
           person.group.visible = true;
           person.group.position.x += (person.v - person.group.position.x) * Math.min(1, dt * 0.5);
@@ -39208,7 +42195,14 @@ export function createGame(
       };
     }
     const outdoorCourt = !transitState ? nearestOutdoorCourt() : null;
-    if (outdoorCourt) return {
+    // A mapped playground is also a court in the tile bake, and
+    // this early return buried the swing and slide under
+    // "Shoot the basketball" (2026-12-25 retest). Near the
+    // equipment, the playground card below owns the prompt.
+    const nearPlayEquipment = !transitState && !driving && !interiorState &&
+      (allSwings().some((q) => Math.hypot(q.x - pos.x, q.z - pos.z) < 7) ||
+       allSlides().some((q) => Math.hypot(q.x - pos.x, q.z - pos.z) < 8));
+    if (outdoorCourt && !nearPlayEquipment) return {
       title: "Basketball court",
       detail: `Court ${progress.stats.basketballPoints ?? 0} points · ${progress.stats.basketballMakes ?? 0}/${progress.stats.basketballAttempts ?? 0} shooting${gardenShot ? " · shot in the air" : " · the hoop you are facing, three beyond the arc"}`,
       actions: gardenShot ? [] : [{ id: "shoot-court", label: "Shoot the basketball" }],
@@ -39333,9 +42327,24 @@ export function createGame(
       const near = nearestCar();
       if (near) {
         const vt = near.kind === "dynamic" ? near.car.vehicleType : undefined;
-        const vehicleLabel = near.kind === "dynamic" && near.car.softee ? "Drive the Mister Softee truck" : near.kind === "dynamic" && near.car.bus ? `Drive the ${near.car.busRoute ?? ""} bus` : near.kind === "police" ? "Take the police car" : vt ? `Ride the ${vt === "citibike" ? "bike" : vt}` : near.taxi ? "Get in the taxi" : "Get in the car";
-        if (!title) { title = vt ? vt[0]?.toUpperCase() + vt.slice(1) : near.kind === "police" ? "Police car" : near.taxi ? "Taxi" : "Car"; detail = "At the curb"; }
+        const vehicleLabel = near.kind === "dynamic" && near.car.softee ? "Drive the Mister Softee truck" : near.kind === "dynamic" && near.car.sanitation ? "Drive the sanitation truck" : near.kind === "dynamic" && near.car.bus ? `Drive the ${near.car.busRoute ?? ""} bus` : near.kind === "police" ? "Take the police car" : vt ? `Ride the ${vt === "citibike" ? "bike" : vt}` : near.taxi ? "Get in the taxi" : "Get in the car";
+        if (!title) { title = vt ? vt[0]?.toUpperCase() + vt.slice(1) : near.kind === "dynamic" && near.car.sanitation ? "Sanitation truck" : near.kind === "police" ? "Police car" : near.taxi ? "Taxi" : "Car"; detail = near.kind === "dynamic" && near.car.sanitation ? "DSNY collection · crew on the back step" : "At the curb"; }
         actions.push({ id: "vehicle", label: vehicleLabel });
+      }
+      // A ridden delivery bike beside you is takeable before anyone
+      // hits it: F already took it, but the picker never said so, so
+      // the only visible path was knocking the rider down first.
+      const ridden = [...motoTraffic, ...cyclists]
+        .map((m) => ({ m, d: Math.hypot(m.g.position.x - pos.x, m.g.position.z - pos.z) }))
+        .filter((q) => q.d < 4.6)
+        .sort((a2, b2) => a2.d - b2.d)[0];
+      if (ridden && (!near || ridden.d < 2.9 || ridden.d + 1.5 < near.dist)) {
+        const label = ridden.m.type === "motorcycle" ? "Take the motorcycle"
+          : ridden.m.type === "scooter" ? "Take the delivery scooter" : "Take the bike";
+        if (!title) { title = "Delivery rider"; detail = "Stopped beside you · the bike can be taken"; }
+        for (let i = actions.length - 1; i >= 0; i--)
+          if (actions[i]?.id === "vehicle") actions.splice(i, 1);
+        actions.unshift({ id: "vehicle", label });
       }
     }
     if (!actions.length) return null;
@@ -39351,7 +42360,7 @@ export function createGame(
   // bodywork with mass, rotation and a memory of every hit; buildings are
   // immovable, props break loose past their threshold, and traffic is
   // knocked out of its lane and has to gather itself before it drives on.
-  function carCircles(car: { x: number; z: number; rot: number; suv: boolean; vehicleType?: string; bus?: boolean }) {
+  function carCircles(car: { x: number; z: number; rot: number; suv: boolean; vehicleType?: string; bus?: boolean; sanitation?: boolean }) {
     const fx = Math.sin(car.rot);
     const fz = Math.cos(car.rot);
     if (car.vehicleType) {
@@ -39364,6 +42373,9 @@ export function createGame(
       ];
     }
     if (car.bus) return [-4.9,-2.45,0,2.45,4.9].map((o)=>({ x: car.x + fx * o, z: car.z + fz * o, r: 1.38 }));
+    // The compactor is 9.2 m of bodywork; SUV circles left the cab
+    // and the hopper walk-through at both ends.
+    if (car.sanitation) return [-3.6,-1.8,0,1.8,3.6].map((o)=>({ x: car.x + fx * o, z: car.z + fz * o, r: 1.28 }));
     const r = car.suv ? 1.14 : 1.08;
     return [
       { x: car.x + fx * 1.45, z: car.z + fz * 1.45, r },
@@ -39693,6 +42705,26 @@ export function createGame(
         }
       }
     }
+    // Curb trash bags are not ghost dressing (2026-12-25): a moving
+    // bumper bursts and shoves the bag — flattened, contents out,
+    // gone from the pickup pool — instead of clipping through it.
+    // A parked car overlapping the curb line leaves it alone.
+    if (car.y < 4) for (const circle of carCircles(car)) {
+      for (const b of trashBags) {
+        if (b.taken || b.burst || Math.abs(b.y - car.y) > 3) continue;
+        if (Math.hypot(b.x - circle.x, b.z - circle.z) > circle.r + b.r) continue;
+        const v = pointVelocity(car, b.x, b.z), sp = Math.hypot(v.x, v.z);
+        if (sp < 0.35) continue;
+        takenTrashBags.add(`${Math.round(b.x)},${Math.round(b.z)}`);
+        b.burst = true; b.taken = true;
+        b.vx = v.x * 0.55; b.vz = v.z * 0.55; b.vy = Math.min(2.6, 0.7 + sp * 0.16);
+        car.vx *= 0.985; car.vz *= 0.985;
+        effects.dust(b.x, b.z, Math.min(1, sp / 9), 0.5);
+        effects.debris(b.x, 0.5, b.z, Math.min(0.8, sp / 12));
+        if (car === driving) { audio.thud(0.3); audio.splat(); say("Trash bag. It bursts, the curb wears it, sanitation will have opinions.", 3); }
+        else if (audible(b.x, b.z) > 0.08) audio.thud(0.18);
+      }
+    }
     // Detail-layer street boxes: a bumper meets the bundle the
     // feet meet, but cardboard is not concrete — depenetrate
     // with almost no bounce, a thud at speed, no damage worth
@@ -39762,6 +42794,10 @@ export function createGame(
         // buckets and the open cases stay feet-only: a bumper does
         // not answer to a guitar case.
         ...streetLifeSolids.filter((q) => q.vehicle && Math.abs(q.y - car.y) < 3.5),
+        // GTFS shelter poles, glass, bench and ad panel: solid to
+        // feet since 2026-12-18, ghostly to bumpers until the car
+        // through the 3 Av/E 55 shelter (2026-12-24).
+        ...busStopSolids.filter((q) => Math.abs(q.y - car.y) < 3.5),
         ...eventColliders.filter((c) => c.r >= 0.34).map((c) => ({ x: c.x, z: c.z, rot: 0, hw: c.r, hd: c.r })),
         ...shutterColliders.map((c) => ({ x: c.x, z: c.z, rot: 0, hw: c.r, hd: c.r })),
       ];
@@ -39965,6 +43001,42 @@ export function createGame(
     // Falling props and hydrant spray only matter near the player; a
     // toppling lamp three tiles away can wait until someone is there.
     for (const tile of tilesNear(pos.x, pos.z, 240)) {
+      for (const box of tile.boxProps) {
+        const k = box.kick;
+        if (!k || box.taken) continue;
+        k.t = Math.min(1, k.t + dt / 0.55);
+        const ease = 1 - (1 - k.t) * (1 - k.t);
+        box.x = k.fx + k.dx * ease;
+        box.z = k.fz + k.dz * ease;
+        // Hop, topple onto its side, spin a little: a kicked
+        // parcel, not a sliding chess piece. It rests on its
+        // side at the pivot height its new footprint wants.
+        const topple = k.rest * Math.min(1, k.t * 1.25);
+        box.mesh.position.set(box.x,
+          box.y + box.pivot + Math.sin(k.t * Math.PI) * 0.22 +
+            Math.sin(topple) * 0.06, box.z);
+        box.mesh.rotation.set(
+          topple * (k.dz >= 0 ? 1 : -1) * Math.abs(k.dz) / Math.max(0.01, Math.hypot(k.dx, k.dz)),
+          k.spin * ease,
+          -topple * (k.dx >= 0 ? 1 : -1) * Math.abs(k.dx) / Math.max(0.01, Math.hypot(k.dx, k.dz)),
+          "YXZ");
+        // The collider travels with the drawing — no invisible
+        // box left standing where the parcel used to be.
+        const col = tile.detailColliders
+          .filter((c) => c.kind === box.kind)
+          .sort((a, b) => Math.hypot(a.x - box.x, a.z - box.z) -
+            Math.hypot(b.x - box.x, b.z - box.z))[0];
+        // (Beyond 1.6 m it is not this box's collider; leave it.)
+        if (col && Math.hypot(col.x - box.x, col.z - box.z) <= 1.6) {
+          col.x = box.x; col.z = box.z;
+        }
+        if (k.t >= 1) {
+          box.kick = undefined;
+          box.mesh.matrixAutoUpdate = false;
+          box.mesh.updateMatrix();
+          box.mesh.geometry.computeBoundingSphere();
+        }
+      }
       for (const prop of tile.knockables) {
         if (prop.kind === "hydrant" && prop.state !== "up" &&
             Math.hypot(prop.x - pos.x, prop.z - pos.z) < 130) {
@@ -40564,7 +43636,10 @@ export function createGame(
       -1, 1,
     );
     const dmg = car.damage.total;
-    steerNow += (steerWant - steerNow) * Math.min(1, dt * (7 - dmg * 3));
+    const vt = car.vehicleType;
+    const steerKind: SteeringKind = car.bus ? "bus" : vt ?? "car";
+    steerNow += (steerWant - steerNow) *
+      Math.min(1, dt * steerSmoothingRate(steerKind, steerWant, steerNow, dmg));
     const steer = steerNow;
     let fx = Math.sin(car.rot);
     let fz = Math.cos(car.rot);
@@ -40572,7 +43647,7 @@ export function createGame(
     // Engine, brakes, and what is left of them after the last few corners.
     // At 100% the engine is simply gone: gas and reverse do nothing, the
     // car coasts on its momentum, and the brake pedal only brakes.
-    const vt=car.vehicleType; const topSpeed = (car.bus?17.5:car.softee?19:vt==="bicycle"||vt==="citibike"?7.5:vt==="scooter"?15:vt==="motorcycle"?34:28.5) * (1 - dmg * 0.58);
+    const topSpeed = (car.bus?17.5:car.sanitation?16.5:car.softee?19:vt==="bicycle"||vt==="citibike"?7.5:vt==="scooter"?15:vt==="motorcycle"?34:28.5) * (1 - dmg * 0.58);
     const power = 1 - dmg * 0.68;
     let accel = 0;
     if (car.damage.dead) {
@@ -40591,10 +43666,13 @@ export function createGame(
     car.vx += fx * accel * dt;
     car.vz += fz * accel * dt;
     vf = car.vx * fx + car.vz * fz;
-    // Steering, calmer at speed, with a pull toward the bent side
+    // Steering, calmer at speed, with a pull toward the bent side.
+    // The geometry lives in steering.ts: cars and buses keep their
+    // shipped numbers, two-wheelers turn by lean at a car-like yaw
+    // rate instead of spinning three times faster than a car and
+    // overshooting every corner wide (2026-12-26 retest).
     const pull = (car.damage.left - car.damage.right) * 0.075 + car.damage.front * 0.02;
-    const angle = steer * ((car.bus?0.46:vt?0.72:0.58) / (1 + Math.abs(vf) * (car.bus?0.11:0.078))) + pull;
-    car.rot -= (vf / (car.bus?6.1:vt?1.25:2.75)) * Math.tan(angle) * dt;
+    car.rot += steeringYawRate(steerKind, vf, steer, pull) * dt;
     car.rot += car.angVel * dt;
     car.angVel *= Math.max(0, 1 - dt * 4.2);
     // Tires: lateral velocity mostly dies, a slide after a hit survives a
@@ -40614,7 +43692,7 @@ export function createGame(
     car.z += car.vz * dt;
     // Body lean you can feel: dive under braking, roll in the turn
     car.pitchV += (THREE.MathUtils.clamp(accel * 0.004, -0.05, 0.05) - car.pitch) * dt * 6;
-    car.rollV += (THREE.MathUtils.clamp(steer * vf * (vt?0.035:0.0045), vt?-0.55:-0.07, vt?0.55:0.07) - car.roll) * dt * 6;
+    car.rollV += (THREE.MathUtils.clamp(steer * vf * (vt?0.028:0.0045), vt?-0.5:-0.07, vt?0.5:0.07) - car.roll) * dt * 6;
     // Wedged detection: the player is asking the car to move, the engine
     // lives, and nothing happens. Space counts: stopped, Space is
     // reverse, not a handbrake — holding it against a wall used to be
@@ -40938,6 +44016,52 @@ export function createGame(
       // the counterman still saw you try.
       scareCat(q, `driving at a bodega cat`);
     }
+    // Small animals answer the bumper too (2026-12-26 retest:
+    // driving over a rat did nothing). Like the cat, they are
+    // faster than the car: contact scatters them clear sideways
+    // the same frame — rat darts, pigeons burst into flight,
+    // squirrel breaks for its tree — never clipped through,
+    // never graphic. A two-wheeler feels the near miss in the
+    // bars.
+    for (const r of rats) {
+      if (r.station || Math.abs(car.y) >= 3) continue;
+      if (!contact(r.x, r.z)) continue;
+      const clear = pushOutOfCircles(r.x, r.z, after);
+      r.x = clear.x; r.z = clear.z;
+      const dart = animalDart(r.x, r.z,
+        { x: car.x, z: car.z, vx: prev.vx, vz: prev.vz, speed, dist: 0, vehicle: true }, 13);
+      r.tx = dart.tx; r.tz = dart.tz; r.wait = 0.6;
+      effects.dust(r.x, r.z, 0.25, 0.5);
+      if (car.vehicleType) car.angVel += (Math.sign(prev.vx * (r.z - car.z) - prev.vz * (r.x - car.x)) || 1) * 0.1;
+      if (!driverless && speed > 2)
+        say(r.pizza
+          ? "Pizza rat darts clear, slice and all. Close one."
+          : "The rat darts clear of the wheels.", 2.6);
+    }
+    for (const a of animals) {
+      if (Math.abs(car.y) >= 3 || a.flyT > 0) continue;
+      if (!contact(a.x, a.z)) continue;
+      const clear = pushOutOfCircles(a.x, a.z, after);
+      a.x = clear.x; a.z = clear.z;
+      const dart = animalDart(a.x, a.z,
+        { x: car.x, z: car.z, vx: prev.vx, vz: prev.vz, speed, dist: 0, vehicle: true },
+        a.kind === "pigeon" ? 17 : 9);
+      a.tx = dart.tx; a.tz = dart.tz; a.wait = 0.6;
+      if (a.kind === "pigeon") a.flyT = 2.4;
+      effects.dust(a.x, a.z, 0.25, 0.5);
+      if (car.vehicleType) car.angVel += (Math.sign(prev.vx * (a.z - car.z) - prev.vz * (a.x - car.x)) || 1) * 0.1;
+      if (!driverless && speed > 2)
+        say(a.kind === "pigeon"
+          ? "Pigeons burst up off the hood line — wings everywhere, nobody hit."
+          : "The squirrel breaks for its tree, clear of the wheels.", 2.6);
+    }
+    for (const d of segment5Dogs) {
+      if (Math.abs(d.y - car.y) >= 3 || !contact(d.x, d.z)) continue;
+      const clear = pushOutOfCircles(d.x, d.z, after);
+      d.x = clear.x; d.z = clear.z;
+      d.g.position.set(d.x, d.y, d.z);
+      if (!driverless && speed > 2) say("The dog scrambles clear of the wheels.", 2.6);
+    }
     if (fareState?.phase === "pickup" && fareState.passenger.visible &&
         Math.abs(fareState.passenger.position.y - car.y) < 3) {
       const fare = fareState;
@@ -40993,6 +44117,10 @@ export function createGame(
     if (driving && rideKinematicCar() !== driving && (driving.waterT == null || driving.waterT < 0.8)) driveCar(dt);
     for (const car of dynamicCars) {
       if (car === driving || car === rideKinematicCar() || car.waterT != null) continue;
+      // The collection route owns an unclaimed sanitation truck's
+      // transform (updateTrash); physics still collides with it,
+      // it just does not integrate or scrub its route velocity.
+      if (car.sanitation && !car.claimed) continue;
       const speed = Math.hypot(car.vx, car.vz);
       if (speed > 0.02 || Math.abs(car.angVel) > 0.02) {
         car.x += car.vx * dt;
@@ -41411,6 +44539,7 @@ export function createGame(
    * windshield slope, roof and trunk are walkable at their drawn heights,
    * a jump at the edge mantles on, and a moving car carries you. */
   const vehicleTopDims = (kind: string, v: RoofVehicle) => v.bus ? { halfW: 1.32, halfL: 6.15 }
+    : v.sanitation ? { halfW: 1.25, halfL: 4.6 }
     : kind === "police" ? { halfW: 0.99, halfL: 2.5 }
     : v.suv ? { halfW: 0.99, halfL: 2.43 } : { halfW: 0.93, halfL: 2.38 };
   const vehicleTopY = (kind: string, v: RoofVehicle, lz: number) => {
@@ -41418,6 +44547,7 @@ export function createGame(
     const slope = (a: number, b: number, ya: number, yb: number) =>
       ya + (yb - ya) * THREE.MathUtils.clamp((lz - a) / (b - a), 0, 1);
     if (v.bus) return base + 3.08;
+    if (v.sanitation) return base + (lz > 2.5 ? 2.73 : 3.36);
     if (kind === "police") return base + (lz < -1.3 || lz > 0.85 ? 0.98 : lz < -1.05 ? slope(-1.3, -1.05, 0.98, 1.57) : lz > 0.6 ? slope(0.6, 0.85, 1.57, 0.98) : 1.57);
     if (v.suv) return base + (lz > 1.3 ? 1.08 : lz > 0.65 ? slope(0.65, 1.3, 1.86, 1.08) : 1.86);
     return base + (lz < -1.35 ? 0.9 : lz < -1.0 ? slope(-1.35, -1.0, 0.9, 1.48)
@@ -41557,12 +44687,14 @@ export function createGame(
             // pos.y gate let a hop clip through bulkheads, water towers
             // and lamp posts alike.
             if (groundY + pos.y >= (c.y ?? 0) + (c.h ?? 4) - 0.05) continue;
+            if (pos.y > 0.28 && (c.y ?? 0) + (c.h ?? 4) - groundY <= 1.05) continue;
             if (groundY >= (c.y ?? 0) - 0.8 && groundY <= (c.y ?? 0) + (c.h ?? 4) && Math.abs(c.x - pos.x) < c.r + 4 && Math.abs(c.z - pos.z) < c.r + 4) push(c.x, c.z, c.r);
           }
           // Detail-layer street boxes: solid exactly while
           // drawn, top at the drawn top so a jump clears the
           // bundle the owner used to clip through.
           for (const c of detailCollidersNear(tile, pos.x, pos.z)) {
+            if (tile.boxProps.some((b) => b.taken && Math.abs(b.x - c.x) < 0.01 && Math.abs(b.z - c.z) < 0.01)) continue;
             if (groundY + pos.y >= c.y + c.h - 0.05) continue;
             if (groundY >= c.y - 0.8 && groundY <= c.y + c.h &&
                 Math.abs(c.x - pos.x) < c.r + 4 && Math.abs(c.z - pos.z) < c.r + 4) {
@@ -41572,17 +44704,17 @@ export function createGame(
             }
           }
           for (const prop of knockablesNear(tile, pos.x, pos.z)) {
-            if (pos.y >= 0.85 || prop.state === "taken" || groundY > 4 || Math.abs(prop.x - pos.x) > 18 || Math.abs(prop.z - pos.z) > 18) continue;
+            if (prop.state === "taken" || groundY > 4 || Math.abs(prop.x - pos.x) > 18 || Math.abs(prop.z - pos.z) > 18) continue;
             if (prop.state !== "up") {
               // Down is not gone: the fallen shelter/pole/trunk blocks
               // feet where it lies (a real jump still clears it).
-              for (const seg of fallenPropSegments(prop)) {
+              if (pos.y < 0.55) for (const seg of fallenPropSegments(prop)) {
                 const c = closestOnSegment(pos.x, pos.z, seg.ax, seg.az, seg.bx, seg.bz);
                 if (c.dist < seg.r + 0.38) push(c.x, c.z, seg.r);
               }
               continue;
             }
-            if (prop.kind === "trash" || prop.kind === "cone") {
+            if ((prop.kind === "trash" || prop.kind === "cone") && pos.y < 0.85) {
               const dx = prop.x - pos.x, dz = prop.z - pos.z, d = Math.hypot(dx, dz);
               if (d < 0.88 && d > 0.001 && speedNow > 0.65) {
                 const moving = Math.hypot(playerVel.x, playerVel.z);
@@ -41590,7 +44722,18 @@ export function createGame(
                 continue;
               }
             }
-            for (const c of prop.colliders) push(c.x, c.z, c.r);
+            // Each collider to its real top: a bench or rack is
+            // jumpable, a lamp post is not (2026-12-24).
+            for (const c of prop.colliders) {
+              const top = (c.y ?? 0) + (c.h ?? prop.height);
+              if (groundY + pos.y >= top - 0.05) continue;
+              // Mid-arc over something knee-high, the circle's side
+              // push shoved the jump sideways off a hydrant
+              // (2026-12-24): airborne feet clear it or land on it,
+              // they are not deflected by it.
+              if (pos.y > 0.28 && top - groundY <= 1.05) continue;
+              push(c.x, c.z, c.r);
+            }
           }
           for (const car of parkedNear(tile, pos.x, pos.z)) {
             if (pos.y >= 0.85 || car.extracted || groundY > 4 || Math.abs(car.x - pos.x) > 5 || Math.abs(car.z - pos.z) > 5) continue;
@@ -41598,7 +44741,11 @@ export function createGame(
           }
         }
         for (const car of dynamicCars) {
-          if (pos.y >= 0.85 || Math.abs(car.y - groundY) > 2.4 || Math.abs(car.x - pos.x) > 5 || Math.abs(car.z - pos.z) > 5) continue;
+          // Long vehicles reach past the 5 m car gate: a bus or
+          // sanitation truck centre 6 m away still has bodywork
+          // at the player's shoulder, and the ends were walk-through.
+          const reach = car.bus ? 8 : car.sanitation ? 6.5 : 5;
+          if (pos.y >= 0.85 || Math.abs(car.y - groundY) > 2.4 || Math.abs(car.x - pos.x) > reach || Math.abs(car.z - pos.z) > reach) continue;
           for (const c of carCircles(car)) push(c.x, c.z, c.r);
         }
         if (pos.y < 0.85 && groundY < 3.2) for (const c of eventColliders) if (Math.abs(c.x-pos.x)<5&&Math.abs(c.z-pos.z)<5) push(c.x,c.z,c.r);
@@ -41732,7 +44879,7 @@ export function createGame(
     for (const car of dynamicCars) {
       if (car.waterT != null || car.damage.dead || !sameLevel(car.y, groundY) || Math.hypot(car.vx, car.vz) > 3) continue;
       const dist = Math.hypot(car.x - pos.x, car.z - pos.z);
-      if (dist < vehicleEntryRange(car.bus ? "bus" : "dynamic") && (!best || dist < best.dist) && !throughWall(car.x, car.z)) {
+      if (dist < vehicleEntryRange(car.bus || car.sanitation ? "bus" : "dynamic") && (!best || dist < best.dist) && !throughWall(car.x, car.z)) {
         best = { kind: "dynamic", car, taxi: car.taxi, dist };
       }
     }
@@ -41835,7 +44982,7 @@ export function createGame(
   // Carjacking, GTA-style: the driver comes out of the door whether they
   // planned to or not, hits the street, scrambles up, and either protests
   // at the car or runs. Riders get the same treatment off two wheels.
-  const ejected: { g: THREE.Group; x: number; z: number; y: number; dx: number; dz: number; t: number; angry: boolean; rot: number; hitT?: number }[] = [];
+  const ejected: { g: THREE.Group; x: number; z: number; y: number; dx: number; dz: number; t: number; angry: boolean; rot: number; hitT?: number; health?: number; downT?: number }[] = [];
   const ejectDriver = (x: number, z: number, y: number, rot: number, existing?: THREE.Group) => {
     // A visible rider is never replaced by a random person: bike takeover
     // passes the exact group that was on the bike, helmet and all. Only a
@@ -41861,6 +45008,13 @@ export function createGame(
     for (let i = ejected.length - 1; i >= 0; i--) {
       const e = ejected[i] as typeof ejected[number];
       e.t += dt; e.hitT = Math.max(0, (e.hitT ?? 0) - dt);
+      if ((e.downT ?? 0) > 0) {
+        e.downT = Math.max(0, (e.downT ?? 0) - dt);
+        e.g.position.set(e.x, e.y, e.z);
+        e.g.rotation.set(-1.45, e.rot, 0, "YXZ");
+        if (e.t > 14 || Math.hypot(e.x - pos.x, e.z - pos.z) > 220) { disposeGroup(e.g); ejected.splice(i, 1); }
+        continue;
+      }
       const moveEjected = (dist: number) => {
         // A rider thrown from a bridge bike tumbles on that deck or
         // stops at its railing; they do not float beside it at deck
@@ -41876,17 +45030,30 @@ export function createGame(
         moveEjected(dt * 4.6);
         e.g.position.set(e.x, e.y + Math.sin((e.t / 0.65) * Math.PI) * 0.7, e.z);
         e.g.rotation.set(-(e.t / 0.65) * 1.45, e.rot, 0, "YXZ");
+        animatePersonWalk(e.g, e.t * 9, 0.7);
       } else if (e.t < 1.7) { // on the asphalt, scrambling up
         const k = Math.max(0, (e.t - 1.05) / 0.65);
         e.g.position.set(e.x, e.y, e.z);
         e.g.rotation.set(-1.45 * (1 - k), e.rot + Math.sin(e.t * 14) * 0.12 * k, 0, "YXZ");
+        // Legs kick and find the ground — the seated rider pose
+        // they arrived in is gone by the time they stand.
+        animatePersonWalk(e.g, e.t * 11, 0.85 * (1 - k) + 0.15);
       } else if (e.angry && e.t < 4.2) { // protesting at the car
-        e.g.position.set(e.x, e.y + Math.abs(Math.sin(e.t * 9)) * 0.09, e.z);
-        e.g.rotation.set(Math.sin(e.t * 9) * 0.1, Math.atan2(pos.x - e.x, pos.z - e.z), Math.sin(e.t * 12) * 0.08, "YXZ");
-      } else { // enough — running for the sidewalk
+        e.g.position.set(e.x, e.y + Math.abs(Math.sin(e.t * 9)) * 0.05, e.z);
+        e.g.rotation.set(Math.sin(e.t * 9) * 0.06, Math.atan2(pos.x - e.x, pos.z - e.z), Math.sin(e.t * 12) * 0.05, "YXZ");
+        // Standing and shouting, weight shifting foot to foot —
+        // alive in the legs, not frozen in the saddle pose.
+        animatePersonWalk(e.g, e.t * 6.5, 0.38);
+        const arm = limbOf(e.g, "armR");
+        if (arm) arm.rotation.x = -1.9 + Math.sin(e.t * 9) * 0.45;
+      } else { // enough — running for the sidewalk, legs and all
         moveEjected(dt * 4.2);
         e.g.position.set(e.x, e.y + Math.abs(Math.sin(e.t * 11)) * 0.07, e.z);
         e.g.rotation.set(0.16, Math.atan2(e.dx, e.dz), 0, "YXZ");
+        // The hobble fix (2026-12-25): a knocked-off rider runs
+        // with a real gait. This branch never animated the legs,
+        // so they glided away in the seated pose.
+        animatePersonWalk(e.g, e.t * 11.5, 1);
       }
       if (e.t > 10 || Math.hypot(e.x - pos.x, e.z - pos.z) > 220) { disposeGroup(e.g); ejected.splice(i, 1); }
     }
@@ -42057,7 +45224,20 @@ export function createGame(
       reportEmptyVehicle(found.spot.x, found.spot.z, found.spot.taxi ? "taxi" : "car");
       return enterDynamic(extractParked(found.tile, found.spot));
     }
-    if (!found.car.claimed && found.car.softee) {
+    if (!found.car.claimed && found.car.sanitation) {
+      // The crew was right there, on the back step. Taking the truck
+      // is allowed — everything is — and the block saw it; the
+      // worker comes off the step protesting, a person, not a prop
+      // that vanishes with the vehicle.
+      const crew = found.car.group.getObjectByName("sanitation-crew");
+      if (crew) {
+        found.car.group.remove(crew);
+        ejectDriver(found.car.x, found.car.z, found.car.y, found.car.rot, crew as THREE.Group);
+      } else ejectDriver(found.car.x, found.car.z, found.car.y, found.car.rot);
+      reportCrime(found.car.x, found.car.z, "taking a sanitation truck", { police: 1.4, crowd: 1.1, some: 0.8, none: 0.6 });
+      say("You took the sanitation truck. The crew is protesting on the sidewalk and the route is yours now.", 5.5);
+      emitProgress();
+    } else if (!found.car.claimed && found.car.softee) {
       // The Mister Softee driver was right there. Taking the truck is
       // allowed — everything is — and the block saw it. Park it and
       // the window is yours to serve from.
@@ -43515,7 +46695,7 @@ export function createGame(
     };
     for (const o of dynamicCars) {
       if (o === car || Math.hypot(o.vx, o.vz) > 1.4) continue;
-      add(o, o.x, o.z, o.y, o.vehicleType ? 1.1 : o.bus ? 6.2 : 2.5, 2.3,
+      add(o, o.x, o.z, o.y, o.vehicleType ? 1.1 : o.bus ? 6.2 : o.sanitation ? 4.6 : 2.5, 2.3,
         o.vehicleType ? (o.fallen ? "a crashed bike" : "a stopped bike")
           : o.bus ? "a stopped bus" : o.damage.dead ? "a wreck" : "a stopped car",
         o.vehicleType && o.fallen ? o : undefined);
@@ -43698,7 +46878,7 @@ export function createGame(
     };
     for (const o of trafficCars) if (o.route) mirrored(o.x, o.z, o.y, 2.5, o.vx, o.vz);
     for (const o of dynamicCars) if (o !== car)
-      mirrored(o.x, o.z, o.y, o.vehicleType ? 1.1 : o.bus ? 6.2 : 2.5, o.vx, o.vz);
+      mirrored(o.x, o.z, o.y, o.vehicleType ? 1.1 : o.bus ? 6.2 : o.sanitation ? 4.6 : 2.5, o.vx, o.vz);
     for (const o of motoTraffic)
       mirrored(o.g.position.x, o.g.position.z, o.g.position.y, 1.1,
         Math.sin(o.g.rotation.y) * o.speed, Math.cos(o.g.rotation.y) * o.speed);
@@ -44079,7 +47259,7 @@ export function createGame(
       obstacle(o.x, o.z, o.y, 2.3);
     }
     for (const o of dynamicCars) if (o !== car && !ignored(o))
-      obstacle(o.x, o.z, o.y, 2.3, o.vehicleType ? 1.1 : o.bus ? 6.2 : 2.5);
+      obstacle(o.x, o.z, o.y, 2.3, o.vehicleType ? 1.1 : o.bus ? 6.2 : o.sanitation ? 4.6 : 2.5);
     for (const b of buses) if (!ignored(b)) obstacle(b.group.position.x, b.group.position.z, b.group.position.y, 2.8, 6.2);
     // Riders and cruisers were not obstacles at all: the ride car
     // braked for the fallen scooter and would have driven through
@@ -44278,6 +47458,10 @@ export function createGame(
     landing: boolean;
     /** Wanted reached a star mid-air: the landing cannot be cancelled. */
     forcedLanding: boolean;
+    /** Landing cancel needs a fresh up press: an UP/Space held
+     * from before the landing started must not instantly undo
+     * it (2026-12-25 retest, "up cancels is not accurate"). */
+    landingUpArmed?: boolean;
     /** Seconds of gentle activation lift left. */
     liftT: number;
     /** Highest AGL this airborne stretch, for the touchdown words. */
@@ -44790,6 +47974,7 @@ export function createGame(
     if (decision === "land-off") {
       finishSuperFlyTrip(false);
       s.landing = true;
+      s.landingUpArmed = false;
       say("Settling down — free-fly switches off at touchdown.", 3.5);
       return null;
     }
@@ -44805,7 +47990,8 @@ export function createGame(
       say("Super-speed flight cancelled — landing here instead.", 3.5);
     }
     s.landing = true;
-    say("Landing here — free-fly switches off at touchdown. UP cancels.", 3.5);
+    s.landingUpArmed = false;
+    say("Landing here — free-fly switches off at touchdown. A fresh Space press climbs back out.", 3.5);
   };
   /** Touchdown switches free-fly off, always: the parachute's
    * settle, then feet, ordinary verbs and FLY in Go to fly
@@ -45008,11 +48194,17 @@ export function createGame(
     });
     const up = verticalAsk.up;
     const down = verticalAsk.down;
-    if (s.landing && up && !s.forcedLanding && !superFlyTrip) {
+    // Only Space cancels a landing — UP never does
+    // (2026-12-25 retest, his words). Touch UP still climbs
+    // in ordinary flight; during a landing it is inert, and
+    // the card's cancel remains the phone's way out.
+    const spaceUp = keys.has("Space");
+    if (!spaceUp) s.landingUpArmed = true;
+    if (s.landing && spaceUp && s.landingUpArmed && !s.forcedLanding && !superFlyTrip) {
       s.landing = false;
       say("Landing cancelled — the city is yours again.", 3);
     }
-    let vertical = (up ? 1 : 0) - (down ? 1 : 0);
+    let vertical = ((s.landing ? spaceUp : up) ? 1 : 0) - (down ? 1 : 0);
     if (s.liftT > 0) {
       s.liftT -= dt;
       if (vertical === 0 && !s.landing) vertical = 0.45;
@@ -45793,6 +48985,14 @@ export function createGame(
     if (ballparkMoment?.ball) scene.remove(ballparkMoment.ball);
     ballparkMoment = null; ballparkRunSpeed = 0; gardenShot = null;
     seatState = null; handholdState = null; roofRide = null;
+    // The playground ride rewrites pos every frame like the
+    // Cyclone does, and it was missing here: teleporting to
+    // Pinky off the swing reported arrival, then the swing
+    // took the body back the next frame — a second teleport,
+    // off the swing by then, worked (2026-12-26, reproduced).
+    // Sleep and staged actions let go too; their interiors and
+    // stages are gone below.
+    playgroundRide = null; sleepState = null; actAnim = null;
     if (rideState) { removeRideCar(rideState); rideState = null; beacon.visible = false; }
     endFlightClean();
     endParachuteClean();
@@ -46147,7 +49347,7 @@ export function createGame(
   };
 
   const teleport = async (x: number, z: number, signal?: AbortSignal, destination: string | TravelDestination = "", restore = false, restoreY?: number, via: "jump" | "gps" = "jump"): Promise<boolean> => {
-    if (!restore && progress.wanted >= 1) { say("Wanted — escape in the city. No quick travel."); return false; }
+    if (!restore && progress.wanted > 0.02) { say("Wanted — escape in the city. No quick travel."); return false; }
     const t = tileAt(x, z);
     if (!inRegion(t.tx, t.tz)) return false;
     // GPS to an address while flying: fly there. Super-speed arc
@@ -46267,7 +49467,15 @@ export function createGame(
           for (let attempt = 0; attempt < 3 && !data; attempt++) {
             if (attempt) await new Promise((r) => setTimeout(r, 1200 * attempt));
             if (superseded()) return false;
-            try { data = await options.fetchTile(t.tx, t.tz); } catch { data = null; }
+            try {
+              // Each attempt bounded at 25 s: three unbounded
+              // retries at the 100 s client deadline stacked
+              // into a five-minute hang (Trevor Day, 2026-12-25).
+              data = await Promise.race([
+                options.fetchTile(t.tx, t.tz),
+                new Promise<null>((r) => setTimeout(() => r(null), 25_000)),
+              ]);
+            } catch { data = null; }
           }
         }
         if (superseded()) return false;
@@ -46819,17 +50027,23 @@ export function createGame(
     if ((phone || lowPower) && uiHold) return;
     const w = container.clientWidth || 1;
     const h = container.clientHeight || 1;
-    // Earned resolution is area-priced: a rotation or a bigger pane
-    // re-prices the ceiling, and earned pixels past it are handed
-    // back here rather than silently crossing the backing-store
-    // budget the mobile gate was passed with.
-    pixelRatioCeiling = earnedPixelRatioCeiling({
-      start: pixelRatioStart, area: w * h,
-      devicePixelRatio: window.devicePixelRatio || 1,
-      eligible: earnedEligible,
-    });
-    if (pixelRatio > pixelRatioCeiling && pixelRatio > pixelRatioStart) {
-      pixelRatio = Math.max(pixelRatioStart, pixelRatioCeiling);
+    // Resolution is area-priced: a rotation or a bigger pane
+    // re-prices the ceiling, and pixels past it are handed back
+    // here rather than silently crossing the backing-store budget
+    // the mobile gate was passed with. The bound is not floored
+    // at the start ratio — since compact starts AT the ceiling, a
+    // floor would let a bigger pane keep the old ratio and blow
+    // the budget it was priced under.
+    pixelRatioCeiling = earnedEligible
+      ? earnedPixelRatioCeiling({
+          start: 0.5, area: w * h,
+          devicePixelRatio: window.devicePixelRatio || 1,
+          eligible: true,
+          backingCeiling,
+        })
+      : pixelRatioStart;
+    if (earnedEligible && pixelRatio > pixelRatioCeiling) {
+      pixelRatio = Math.max(0.7, pixelRatioCeiling);
       pixelRatioHome = Math.min(pixelRatioHome, pixelRatio);
     }
     if (w === appliedW && h === appliedH && pixelRatio === appliedPixelRatio) return;
@@ -46917,7 +50131,7 @@ export function createGame(
     // is the real solar elevation by construction, and agrees with
     // the live feed's printed sunrise/sunset times.
     const weatherText = liveCity?.weather?.description.toLowerCase() ?? "";
-    const weather = weatherKindFromText(weatherText, benchRain);
+    const weather = weatherKindOverride() ?? weatherKindFromText(weatherText, benchRain);
     const atmosphere = atmosphereState({
       elevationDeg: elevation, azimuthRad: azimuth,
       weather, loadRadius: LOAD_RADIUS,
@@ -47016,7 +50230,9 @@ export function createGame(
     liveElevation = elevation;
     applyAtmosphere(atmosphereState({
       elevationDeg: elevation, azimuthRad: solar.azimuth,
-      weather: "clear", loadRadius: LOAD_RADIUS,
+      // Presets are clear by name under Live weather; a fixed
+      // Weather pick still dresses a Day/Dusk sky.
+      weather: weatherKindOverride() ?? "clear", loadRadius: LOAD_RADIUS,
     }), true);
     const th = seasonTheme();
     const low = th === "winter" || th === "holiday" ? 0.55
@@ -47137,15 +50353,16 @@ export function createGame(
         : impairment.alcohol > 0.12 ? "Drunk — the street sways" : "Buzzed"
         : null,
       controls: {
-        move: !downState && !climbState && ballparkMoment?.kind !== "bases" && (!driving || !!flightState) && !wheelRide && transitState?.kind !== "tram" && cycloneRide?.phase !== "riding" && cycloneRide?.phase !== "boarding",
-        fight: !downState && !driving && !flightState && !parachuteState && !freeFlyState && !cycloneRide && !wheelRide,
-        jump: !downState && !climbState && !driving && !flightState && !parachuteState && !freeFlyState && !cycloneRide && !wheelRide && !swimming,
-        run: !downState && !climbState && !driving && !flightState && !parachuteState && !cycloneRide && transitState?.kind !== "tram",
-        crouch: !downState && !climbState && !driving && !flightState && !parachuteState && !freeFlyState && !cycloneRide && !wheelRide && !swimming && transitState?.kind !== "tram",
+        move: !sleepState && !downState && !climbState && ballparkMoment?.kind !== "bases" && (!driving || !!flightState) && !wheelRide && transitState?.kind !== "tram" && cycloneRide?.phase !== "riding" && cycloneRide?.phase !== "boarding",
+        fight: !sleepState && !downState && !driving && !flightState && !parachuteState && !freeFlyState && !cycloneRide && !wheelRide,
+        jump: !sleepState && !downState && !climbState && !driving && !flightState && !parachuteState && !freeFlyState && !cycloneRide && !wheelRide && !swimming,
+        run: !sleepState && !downState && !climbState && !driving && !flightState && !parachuteState && !cycloneRide && transitState?.kind !== "tram",
+        crouch: !sleepState && !downState && !climbState && !driving && !flightState && !parachuteState && !freeFlyState && !cycloneRide && !wheelRide && !swimming && transitState?.kind !== "tram",
       },
       crouched: crouchedNow || isLowProfile(crouchBlend),
       tiptoe: tiptoeNow || tiptoeBlend > 0.55,
       season: { mode: seasonMode, theme: seasonTheme() },
+      weather: { mode: weatherMode },
       fair: (() => { const f = fairToday(); return { name: f.name, x: fairCenter?.x ?? f.x, z: fairCenter?.z ?? f.z, active: f.active }; })(),
       closures: rideClosures(),
       flight: flightState ? {
@@ -47162,6 +50379,8 @@ export function createGame(
       } : null,
       radio: driving && !driving.vehicleType && radioStation >= 0 ? RADIO_NAMES[radioStation] ?? null : null,
       opportunity: nearestOpportunity(),
+      sleep: sleepState ? { fade: sleepFade(), label: sleepState.phase === "lie" ? sleepState.label : "Resting…" } : null,
+      home: playerHomeInfo(),
       enclosed: !!interiorState || transitState?.kind === "station" || transitState?.kind === "train",
       restorable: !interiorState && !transitState && !flightState && !parachuteState && !freeFlyState && !cycloneRide && !wheelRide &&
         !swimming && !climbState && !downState,
@@ -47381,14 +50600,15 @@ export function createGame(
       const focusDist = camera.position.distanceTo(new THREE.Vector3(pos.x, groundY + 1.4, pos.z));
       // Sharp first, soft second: the block and the next one stay
       // crisp, only the far city falls away, a room is barely
-      // touched, and the sky never is. Occlusion does the grounding
-      // the blur was being asked to fake.
+      // touched, and the sky never is. Nothing else grades the
+      // frame — the occlusion/sharpening/grade stages that striped
+      // flat walls and blued the feet ring are gone (polishPass.ts).
       polish.render(scene, camera, flightState || parachuteState ||
           (freeFlyState && !freeFlyState.grounded && freeFlyAgl() > 20)
-        ? { focus: focusDist, sharp: 60, strength: 0, ao: 0 }
+        ? { focus: focusDist, sharp: 60, strength: 0 }
         : interiorState || transitState
-          ? { focus: focusDist, sharp: 11, strength: 0.45, ao: 1 }
-          : { focus: focusDist, sharp: driving ? 46 : 34, strength: 1, ao: 1 });
+          ? { focus: focusDist, sharp: 11, strength: 0.45 }
+          : { focus: focusDist, sharp: driving ? 46 : 34, strength: 1 });
     } else {
       renderer.render(scene, camera);
     }
@@ -47452,6 +50672,12 @@ export function createGame(
       elapsed += dt;
       phaseEUniforms.time.value = elapsed;
       phaseEUniforms.windTime.value = elapsed;
+      // The surface itself drifts (2026-12-25 retest: "the water
+      // does not do anything at all"): texture flow under the
+      // chop shader, slow enough to read as current, not a belt.
+      riverTex.offset.set(elapsed * 0.0016, elapsed * 0.0011);
+      if (shared.water.map) shared.water.map.offset.set(
+        elapsed * 0.004, elapsed * 0.0027);
       if (Math.floor(elapsed) !== phaseEWindSecond) {
         phaseEWindSecond = Math.floor(elapsed);
         phaseEUniforms.windAmp.value = benchPhaseEOff ? 0
@@ -47515,7 +50741,8 @@ export function createGame(
       // a door, a seat, the water, a climb or another vehicle ends
       // it, never stores it up to resume on the way back out.
       if (driving || interiorState || transitState || swimming || seatState || climbState ||
-          flightState || parachuteState || freeFlyState || cycloneRide || wheelRide || downState || roofRide || takeover) {
+          flightState || parachuteState || freeFlyState || cycloneRide || wheelRide || downState || roofRide || takeover ||
+          playgroundRide) {
         exitSlide.x = 0; exitSlide.z = 0;
       }
       const sliding = Math.hypot(exitSlide.x, exitSlide.z) > 0.3;
@@ -47549,7 +50776,12 @@ export function createGame(
         tiptoeBlend = stepTiptoeBlend(tiptoeBlend, tiptoeNow, dt);
         if (!crouchHere && tiptoeBlend < 0.001) tiptoeBlend = 0;
       }
-      if (started && !flightState && !parachuteState && !freeFlyState && !climbState && ballparkMoment?.kind !== "bases" && !driving && !takeover && !ridingTransit && !cycloneRide && !wheelRide && !seatState && !handholdState && (mag > 0.08 || sliding)) {
+      if (!started || driving || climbState || flightState || parachuteState || freeFlyState ||
+          cycloneRide || wheelRide || seatState || handholdState || downState || takeover ||
+          ridingTransit || ballparkMoment?.kind === "bases" || sleepState || playgroundRide) {
+        footVel = { x: 0, z: 0 };
+      }
+      if (started && !flightState && !parachuteState && !freeFlyState && !climbState && ballparkMoment?.kind !== "bases" && !driving && !takeover && !ridingTransit && !cycloneRide && !wheelRide && !seatState && !handholdState && !sleepState && (mag > 0.08 || sliding || Math.hypot(footVel.x, footVel.z) > 0.02)) {
         const angle = Math.atan2(ix, -iy);
         const buzz = impairmentLevel();
         const dir = viewYaw - angle + (reduced ? 0 : Math.sin(elapsed * 1.6) * 0.16 * buzz + Math.sin(elapsed * 4.3) * 0.05 * buzz);
@@ -47570,25 +50802,44 @@ export function createGame(
           wadeSplashT -= dt;
           if (wadeSplashT <= 0) { wadeSplashT = 0.42; audio.splash(); }
         }
+        // Gather and settle (footwork.ts): the wanted velocity is
+        // the stick's, the body's velocity approaches it, and every
+        // branch below moves by the body's. Starts, stops and
+        // direction changes all curve instead of stepping, so the
+        // rigid orbit camera stops jerking. The exit slide keeps
+        // its own dynamics and hands its velocity over, so the
+        // settle after a bail-out is the same settle.
+        const inputVx = vx, inputVz = vz;
+        if (sliding) {
+          footVel = { x: exitSlide.x, z: exitSlide.z };
+        } else {
+          footVel = stepFootVelocity(footVel,
+            mag > 0.08 ? { x: vx * targetSpeed, z: vz * targetSpeed } : { x: 0, z: 0 }, dt);
+          const bodySpeed = Math.hypot(footVel.x, footVel.z);
+          if (bodySpeed > 0.001) {
+            vx = footVel.x / bodySpeed; vz = footVel.z / bodySpeed;
+            targetSpeed = bodySpeed;
+          } else targetSpeed = 0;
+        }
         if (interiorState || transitState?.kind === "station" || transitState?.kind === "train" || transitState?.kind === "bus" || transitState?.kind === "ferry") {
           if (interiorState) moveInInterior(vx, vz, dt, targetSpeed);
           else if (transitState?.kind === "ferry") moveInFerry(vx, vz, dt, targetSpeed);
           else if (transitState?.kind === "station") moveInStation(vx, vz, dt, targetSpeed);
           else if (transitState?.kind === "bus") moveInBus(vx, vz, dt, Math.min(targetSpeed, 3.4));
           else moveInTrain(vx, vz, dt, Math.min(targetSpeed, 3.2));
-          const want = Math.atan2(vx, vz);
+          const want = mag > 0.08 ? Math.atan2(inputVx, inputVz) : facing;
           let diff = want - facing;
           while (diff > Math.PI) diff -= Math.PI * 2;
           while (diff < -Math.PI) diff += Math.PI * 2;
-          facing += diff * Math.min(1, dt * 12);
+          facing += diff * Math.min(1, dt * 9);
         } else if (roofRide && pos.y <= 0.001) {
           pos.x += vx * targetSpeed * dt;
           pos.z += vz * targetSpeed * dt;
-          const want = Math.atan2(vx, vz);
+          const want = mag > 0.08 ? Math.atan2(inputVx, inputVz) : facing;
           let diff = want - facing;
           while (diff > Math.PI) diff -= Math.PI * 2;
           while (diff < -Math.PI) diff += Math.PI * 2;
-          facing += diff * Math.min(1, dt * 12);
+          facing += diff * Math.min(1, dt * 9);
           syncRoofRide(true);
         } else {
         // Running off a moving exit (exitMomentum.ts): the press
@@ -47598,7 +50849,7 @@ export function createGame(
         // it exactly as it answers feet. The body turns toward the
         // stick, not down the car's line: facing the slide while
         // pressing sideways was half of the sluggish feel.
-        const pressed = mag > 0.08 ? { x: vx, z: vz } : null;
+        const pressed = mag > 0.08 ? { x: inputVx, z: inputVz } : null;
         let slideStep = 0;
         if (sliding) {
           const desired = { x: vx * targetSpeed, z: vz * targetSpeed };
@@ -47618,11 +50869,11 @@ export function createGame(
           pos.z += vz * targetSpeed * dt / footSteps;
           collide();
         }
-        const want = pressed ? Math.atan2(pressed.x, pressed.z) : Math.atan2(vx, vz);
+        const want = pressed ? Math.atan2(pressed.x, pressed.z) : facing;
         let diff = want - facing;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        facing += diff * Math.min(1, dt * 12);
+        facing += diff * Math.min(1, dt * 9);
         keepOnBuiltGround(pos, prevX, prevZ);
         let surface = validSurface(pos.x, pos.z, groundY);
         if (swimming && surface) {
@@ -47670,7 +50921,7 @@ export function createGame(
       const enclosedNow = transitState?.kind === "station" || transitState?.kind === "train" || !!interiorState;
       if (enclosedNow) densityTimer = 2.2; else updateDensity(dt);
       if (!enclosedNow) updateTraffic(dt);
-      if (!driving && !flightState && !parachuteState && !seatState && !roofRide) collideGameplay(); // buses and riders moved too; nobody passes through a standing player
+      if (!driving && !flightState && !parachuteState && !seatState && !roofRide && !playgroundRide) collideGameplay(); // buses and riders moved too; nobody passes through a standing player
       updateTakeover(dt);
       updateBallpark(dt);
       updateBallplayers(dt);
@@ -47714,19 +50965,27 @@ export function createGame(
         speedNow = Math.hypot(driving.vx, driving.vz);
         playerVel.x = driving.vx; playerVel.z = driving.vz;
         atEdge = (atEdge && speedNow < 1) || nearRegionEdge(pos.x, pos.z);
-        const vf = forwardSpeed(driving);
-        if (Math.abs(vf) > 1.2 && performance.now() > lookHoldUntil) {
-          const want = driving.rot + Math.PI + (vf < 0 ? Math.PI : 0);
-          let diff = want - camYaw;
-          while (diff > Math.PI) diff -= Math.PI * 2;
-          while (diff < -Math.PI) diff += Math.PI * 2;
-          camYaw += diff * Math.min(1, dt * 1.7);
+        // Rigid follow, no auto-align (2026-12-25 retest, second
+        // failed claim): the camera turns exactly as much as the
+        // car turned, preserving whatever offset the player
+        // dragged to. The old ease toward behind-the-car lagged
+        // every steering input and swung back after release —
+        // and 2.6 s after any drag-look it swung back on its
+        // own, which is the bounce that made driving difficult.
+        if (prevDrivingRot != null) {
+          let delta = driving.rot - prevDrivingRot;
+          while (delta > Math.PI) delta -= Math.PI * 2;
+          while (delta < -Math.PI) delta += Math.PI * 2;
+          camYaw += delta;
         }
+        prevDrivingRot = driving.rot;
       } else if (freeFlyState) {
+        prevDrivingRot = null;
         speedNow = Math.hypot(freeFlyState.vx, freeFlyState.vz);
         playerVel.x = freeFlyState.vx;
         playerVel.z = freeFlyState.vz;
       } else {
+        prevDrivingRot = null;
         speedNow += ((ballparkRunSpeed || targetSpeed) - speedNow) * Math.min(1, dt * 10);
         playerVel.x = dt > 0 ? (pos.x - prevX) / dt : 0;
         playerVel.z = dt > 0 ? (pos.z - prevZ) / dt : 0;
@@ -47734,10 +50993,25 @@ export function createGame(
 
       if (driving || interiorState || transitState || swimming || cycloneRide || wheelRide || seatState) roofRide = null;
       else if (roofRide && pos.y <= 0.001) syncRoofRide(); // traffic and physics moved it; you went with it
-      if (!driving && !freeFlyState && (vy !== 0 || pos.y > 0)) {
+      if (playgroundRide) vy = 0; // the ride owns height; gravity waits
+      if (!driving && !freeFlyState && !playgroundRide && (vy !== 0 || pos.y > 0)) {
         const prevFeet = groundY + pos.y;
         pos.y += vy * dt;
         vy -= 21 * dt;
+        // Canopy verticals: bonk under the cone, land on it.
+        if (!interiorState && !transitState && !swimming && groundY < 3.2) {
+          for (const c of allCanopies()) {
+            const d = Math.hypot(pos.x - c.x, pos.z - c.z);
+            if (d > c.r) continue;
+            const surf = c.rim + (c.top - c.rim) * Math.max(0, 1 - d / c.r);
+            const feet = groundY + pos.y;
+            if (vy > 0 && prevFeet + 1.78 <= surf && feet + 1.78 > surf) {
+              pos.y = surf - 1.78 - groundY; vy = 0; // head bonk
+            } else if (vy <= 0 && prevFeet >= surf - 0.3 && feet < surf) {
+              pos.y = surf - groundY; vy = 0; // landed on the canopy
+            }
+          }
+        }
         if (!interiorState && !transitState && !swimming && vy <= 1.25) {
           const c = bestVehicleTop(pos.x, pos.z, 0.58);
           const feet = groundY + pos.y;
@@ -47761,6 +51035,29 @@ export function createGame(
         if (footInput && Math.hypot(pos.x - prevX, pos.z - prevZ) < dt * 0.3) footStuckT += dt;
         else footStuckT = Math.max(0, footStuckT - dt * 2);
         if (footStuckT > 2.1 && footStuckCool <= 0) { recoverFootStuck(); footStuckT = 0; footStuckCool = 4; }
+      }
+      // Standing still still stands somewhere: the surface solve
+      // lived inside the movement branch, so after spawn, a
+      // teleport onto a tile that had not built yet, or any
+      // arrival that priced groundY before its ground existed,
+      // the ring and contact shadow stayed buried under the
+      // sidewalk until the first step (2026-12-26: "the ring does
+      // not show up around fred until you move once"). Plain
+      // on-foot street standing re-solves while idle — same
+      // continuity rules as a step, so it can only settle onto
+      // the ground already under his feet, and the tile arriving
+      // under a standing player lifts ring, shadow and feet
+      // together with no input. Every carried state (interior,
+      // transit, vehicle, water, air, seat, ride) owns its own
+      // ground and is excluded.
+      if (pos.x === prevX && pos.z === prevZ && pos.y <= 0.001 && vy === 0 &&
+          !driving && !interiorState && !transitState && !swimming &&
+          !flightState && !parachuteState && !freeFlyState &&
+          !seatState && !sleepState && !downState && !climbState &&
+          !roofRide && !playgroundRide && !cycloneRide && !wheelRide &&
+          !takeover && !handholdState) {
+        const idleSurface = validSurface(pos.x, pos.z, groundY);
+        if (idleSurface) groundY = idleSurface.y;
       }
       // The universal finite guard, after every system that assigns
       // groundY or the player position directly (decks, trains, ferries,
@@ -47864,7 +51161,11 @@ export function createGame(
       // Wrists pronate onto handlebar grips while riding; on foot
       // they hang neutral again.
       player.character.bones.handL.rotation.set(0, 0, 0);
-      player.character.bones.handR.rotation.set(0, 0, 0);
+      // A held handle is gripped: fingers curl around it instead
+      // of presenting an open palm under the shaft (umbrella,
+      // 2026-12-25).
+      player.character.bones.handR.rotation.set(
+        progress.heldItem && ["umbrella", "baseball-bat", "tool", "pool-cue", "wine-bottle", "bottle"].includes(progress.heldItem) ? -0.85 : 0, 0, 0);
       toward(player.armL.mid, "x", pose.elbowL);
       toward(player.armR.mid, "x", pose.elbowR);
       const bob = airborne ? 0 : Math.abs(Math.cos(walkPhase)) * 0.042 * gait;
@@ -47971,11 +51272,48 @@ export function createGame(
         blob.position.set(pos.x, freeFlyState.surfaceY + 0.035, pos.z);
         blob.scale.setScalar(Math.max(0.35, 1 - Math.min(1, agl / 60) * 0.65));
         blobMat.opacity = Math.max(0.08, 0.78 - Math.min(1, agl / 60) * 0.7);
+      } else if (swimming) {
+        // The contact shadow floats on the water around the
+        // swimmer; groundY is a metre under the surface here.
+        blob.position.set(pos.x, river.position.y + 0.03, pos.z);
+        blob.scale.setScalar(1.15);
+        blobMat.opacity = 0.4;
       } else {
         blob.position.set(pos.x, groundY + 0.035, pos.z);
         const lift = Math.min(1, pos.y / 1.5);
         blob.scale.setScalar(1 - lift * 0.38);
         blobMat.opacity = 0.78 - lift * 0.46;
+      }
+      {
+        // The ring rides the ground he stands on (the floor indoors);
+        // the tag floats just over his head. Both stand down in a
+        // vehicle, in bed, and in the air — flying, he is the only
+        // thing up there and needs no label (2026-12-25). Default
+        // on, so a first-time player can always find himself; the
+        // guide toggle persists either way.
+        const airborne = (freeFlyState && !freeFlyState.grounded) ||
+          !!flightState || !!parachuteState;
+        const markerOn = progress.marker !== false && player.root.visible &&
+          !driving && !sleepState && !downState && !airborne;
+        markerRing.visible = markerOn;
+        if (markerTag) markerTag.visible = markerOn;
+        if (markerOn) {
+          const name = playerName();
+          if (name !== markerTagName) paintMarkerTag(name);
+          // Swimming, the ring floats on the surface around him
+          // and the tag drops to just over his head in the
+          // water — at the standing offsets the ring was a
+          // metre under and the tag hovered over empty river.
+          markerRing.position.set(pos.x,
+            swimming ? river.position.y + 0.04 : groundY + pos.y + 0.045,
+            pos.z);
+          const pulse = reduced ? 1 : 1 + Math.sin(elapsed * 2.2) * 0.02;
+          markerRing.scale.setScalar(pulse);
+          if (markerTag) markerTag.position.set(
+            player.root.position.x,
+            player.root.position.y + (swimming ? 2.14 - swimBlend * 1.15 : 2.14),
+            player.root.position.z);
+        }
       }
 
       if (!enclosedNow) updatePedestrians(
@@ -48052,7 +51390,11 @@ export function createGame(
       // motion keeps everything, and drag direction is never
       // touched — this frames the player's own orbit.
       const feel = cameraFeelPlan({
-        speed: speedNow, driving: !!driving,
+        // On foot, the feet's own speed — speedNow is a second ease
+        // behind them, and a FOV/lead read off it kept settling
+        // after the body stopped (the release bounce, 2026-12-25).
+        speed: driving ? speedNow : Math.hypot(footVel.x, footVel.z),
+        driving: !!driving,
         enclosed: !!(interiorState || transitState || flightState ||
           parachuteState || freeFlyState || climbState || downState ||
           cycloneRide || wheelRide),
@@ -48383,9 +51725,22 @@ export function createGame(
           v0: -st.d / 2 + 0.5, v1: st.d / 2 - 0.5,
           y0: 1.2, y1: st.h - 0.5,
         });
-        camera.position.x = st.cx + dz * solved.u + dx * solved.v;
-        camera.position.z = st.cz - dx * solved.u + dz * solved.v;
-        camera.position.y = solved.y;
+        // Ease toward the clamp, then re-clamp: the solved point is
+        // memoryless, so a direction change near a wall stepped the
+        // whole frame (2026-12-24, jerk inside). The ease is fast
+        // and the re-clamp keeps the lens in the room, so it cannot
+        // swoop through a wall or lag behind a turn.
+        if (!roomCam || roomCam.id !== st.id || roomCam.at !== st.enteredAt)
+          roomCam = { id: st.id, at: st.enteredAt, u: solved.u, v: solved.v, y: solved.y };
+        const rk = 1 - Math.exp(-dt * 14);
+        roomCam.u += (solved.u - roomCam.u) * rk;
+        roomCam.v += (solved.v - roomCam.v) * rk;
+        roomCam.y += (solved.y - roomCam.y) * rk;
+        const cu = THREE.MathUtils.clamp(roomCam.u, -st.w / 2 + 0.5, st.w / 2 - 0.5);
+        const cv = THREE.MathUtils.clamp(roomCam.v, -st.d / 2 + 0.5, st.d / 2 - 0.5);
+        camera.position.x = st.cx + dz * cu + dx * cv;
+        camera.position.z = st.cz - dx * cu + dz * cv;
+        camera.position.y = THREE.MathUtils.clamp(roomCam.y, 1.2, st.h - 0.5);
       }
       if (!interiorState && !transitState) {
         // Zooming out never goes under the ground the camera is over
@@ -48397,10 +51752,36 @@ export function createGame(
       // The gaze point is the target, raised only when the ground
       // floor lifted a look-up camera off its orbit: that raise is
       // the head-tilt up the building.
+      {
+        // The gaze lead follows where the body is actually going,
+        // eased: reading raw facing swung the whole frame on every
+        // direction change, half the reported jerk. Driving keeps
+        // the car's heading, which is already a physical vector.
+        const leadWant = driving
+          ? { x: Math.sin(facing) * feel.lookAheadM, z: Math.cos(facing) * feel.lookAheadM }
+          : (() => {
+              // Proportional to the feet's actual speed, never the
+              // full lead at any shuffle: the normalized version held
+              // the whole lead until the settle crossed zero, then
+              // the gaze eased back on its own slower clock — the
+              // slight bounce-back on letting go (2026-12-25). Now
+              // the lead dies with the stride that earned it.
+              const sp = Math.hypot(footVel.x, footVel.z);
+              const k = Math.min(1, sp / WALK_SPEED);
+              return sp > 0.05
+                ? { x: footVel.x / sp * feel.lookAheadM * k, z: footVel.z / sp * feel.lookAheadM * k }
+                : { x: 0, z: 0 };
+            })();
+        // On foot the gaze settles at the feet's own rate, so nothing
+        // is still travelling after the body has stopped.
+        const leadK = 1 - Math.exp(-dt * (driving ? 5.5 : 14));
+        gazeLead.x += (leadWant.x - gazeLead.x) * leadK;
+        gazeLead.z += (leadWant.z - gazeLead.z) * leadK;
+      }
       camera.lookAt(
-        target.x + Math.sin(facing) * feel.lookAheadM + shakeX * 0.4,
+        target.x + gazeLead.x + shakeX * 0.4,
         orbit.lookY + shakeY * 0.4,
-        target.z + Math.cos(facing) * feel.lookAheadM);
+        target.z + gazeLead.z);
       // First-person bike (desktop detail layer): zoomed to the
       // closest on a bicycle, the camera sits at the rider's
       // eyes over the bars — bell, display and hands on the
@@ -48473,15 +51854,26 @@ export function createGame(
           camera.rotateX(Math.sin(elapsed * 0.9 + 1.3) * 0.02 * buzz);
           wantFov += Math.sin(elapsed * 0.8) * 3.2 * buzz + impairment.weed * 2;
         }
+        // The kick gathers slowly and settles at the feet's rate:
+        // a symmetric ease left the lens still closing after a stop.
         const easedFov = camera.fov + (wantFov - camera.fov) *
-          Math.min(1, dt * 3.2);
+          Math.min(1, dt * (wantFov < camera.fov && !driving ? 9 : 3.2));
         if (Math.abs(camera.fov - easedFov) > 0.02) {
           camera.fov = easedFov; camera.updateProjectionMatrix();
         }
       }
-      if (Math.hypot(camera.position.x - pos.x, camera.position.z - pos.z) > 0.35) {
-        viewYaw = Math.atan2(camera.position.x - pos.x, camera.position.z - pos.z);
-      }
+      // Outdoors movement reads the player's own orbit, never the
+      // collision-solved camera: a wall pulling the lens in
+      // rotated viewYaw, the stick curved with it, and releasing
+      // the direction let the frame settle back — the reported
+      // turn-and-bounce (2026-12-25 retest). Enclosed frames keep
+      // the solved yaw, where the clamp genuinely relocates the
+      // lens (the train-car keyboard lesson above).
+      if (interiorState || transitState) {
+        if (Math.hypot(camera.position.x - pos.x, camera.position.z - pos.z) > 0.35) {
+          viewYaw = Math.atan2(camera.position.x - pos.x, camera.position.z - pos.z);
+        }
+      } else viewYaw = camYaw;
       if (transitState?.kind !== "train" && transitState?.kind !== "bus") rideFrameAngle = null;
       {
         // One depth budget per place. The street's 0.55 m near plane
@@ -48588,6 +51980,7 @@ export function createGame(
           groundY = surfaceAt(pos.x, pos.z, 0)?.y ?? 0;
         }
       }
+      updatePlayerHomeMark(pos.x, pos.z);
       hudTimer += dt;
       if (hudTimer > (phone ? 0.25 : 0.12)) { hudTimer = 0; sendHud(); } // React HUD is not free on a phone
       // Underground visibility, enforced last: street updates re-enable
@@ -48684,18 +52077,29 @@ export function createGame(
         qualityTimer = 0;
         // An opted-in WebGPU composite is never dropped for
         // frame time (owner decision, 2026-12-22): the player
-        // chose it and it persists. Sustained slowness spends
-        // the ladder below — lens, earned pixels, grade, pixel
-        // ratio — and only a hard failure (device/context loss,
-        // validation) falls back, temporarily, with recovery.
-        if (polish?.enabled) {
-          // The lens is a luxury; the city is not. It goes first and
-          // does not come back mid-session to flicker. The lean grade
-          // layer takes over its vignette from here.
-          perf.quality++;
-          polish.disable();
-          refreshGradeOverlay();
-        } else if (pixelRatio > pixelRatioStart + 0.001) {
+        // chose it and it persists. The desktop lens has the
+        // same protection now (2026-12-26, the blue ring):
+        // qualityTimer only accumulates once streaming
+        // finishes, so killing the lens first made the whole
+        // look flip seconds after "Streaming… 1 to go" cleared
+        // — bloom and depth softness gone, Fred's ring blue-to-
+        // light, distant towers soft-to-harsh, facade lines
+        // changing — every session whose streaming tail ran
+        // slow, however fast the settled city was. That flip,
+        // not compact earning, was the settle the owner kept
+        // timing: his iPhone pane (no lens, settled start)
+        // never reproduced it; the web/desktop pane did. The
+        // lens therefore stays for the session once presented,
+        // and the governor may not shed pixels, shadows or
+        // load radius under it either — web quality does not
+        // step down mid-session (owner, 2026-12-26), so the
+        // entry look is the settled look and streaming
+        // completion changes nothing visual. Only a hard
+        // failure (context loss) drops the lens, and crowd
+        // density — unseen-only, and it climbs back — remains
+        // the governor's one desktop lever. Compact paths
+        // below are exactly as shipped.
+        if (pixelRatio > pixelRatioStart + 0.001) {
           // Earned pixels are the lean luxury, and they lose first:
           // back to the start ratio the gate was passed at, before
           // density or shadows give, and no re-earning this session
@@ -48716,19 +52120,22 @@ export function createGame(
           refreshGradeOverlay();
         } else if ((phone || lowPower) && pixelRatio > 0.9) {
           // Pixels are the phone GPU's bill; pay it first, city intact.
-          // (Phones start at 1.0, so a >1.0 test here was a dead branch
-          // and density always gave before pixels did.)
+          // One step at a time: a phone starting at its settled 1.35
+          // sheds to 1.2, then ~1.05, before 0.9, never off a cliff
+          // in one slow block — and recovery climbs back toward home
+          // when frames recover, so one dense block does not stripe
+          // the rest of the session.
           perf.quality++;
-          pixelRatio = 0.9;
+          pixelRatio = Math.max(0.9, pixelRatio - 0.15);
           resize(); // pending: reallocs at next frame's start, never blanking this one
-        } else if (pixelRatio > 0.85) {
+        } else if (!polish?.enabled && pixelRatio > 0.85) {
           perf.quality++;
           pixelRatio = Math.max(0.85, pixelRatio - 0.15);
           resize(); // pending: reallocs at next frame's start, never blanking this one
-        } else if (sun.castShadow) {
+        } else if (!polish?.enabled && sun.castShadow) {
           perf.quality++;
           sun.castShadow = false; // contact shadows stay
-        } else if (LOAD_RADIUS > 300) {
+        } else if (!polish?.enabled && LOAD_RADIUS > 300) {
           perf.quality++;
           LOAD_RADIUS -= 30;
           MAX_TILES = Math.max(phone || lowPower ? 4 : 6, MAX_TILES - 1);
@@ -48786,26 +52193,31 @@ export function createGame(
       } else {
         crowdRecoveryTimer = 0;
       }
-      // And earn: sustained frames at refresh rate over a settled
-      // city buy one step of pixel ratio toward the ceiling, then
-      // the clock restarts and the new ratio must prove itself
-      // again. Title screen, panels, teleports, streaming and
-      // flight prove nothing and do not count. A bench session
-      // waits (bookmark rows stay comparable at the start ratio);
-      // the bench resolution experiment jumps to the ceiling for
-      // the measured A/B instead.
+      // And earn — only the starts below the ceiling (budget
+      // Android, a compact WebGPU fallback, a pane that shrank):
+      // sustained frames at refresh rate buy one step of pixel
+      // ratio toward the ceiling, then the clock restarts and the
+      // new ratio must prove itself again. Streaming no longer
+      // blocks earning: refresh-rate frames DURING streaming are
+      // the headroom proof, and waiting for the streamer to finish
+      // on top of them was the load-dependent minute-plus of
+      // striping (2026-12-26). Title screen, panels, teleports and
+      // flight still prove nothing and do not count. A bench
+      // session waits (bookmark rows stay comparable at the start
+      // ratio); the bench resolution experiment jumps to the
+      // ceiling for the measured A/B instead.
       if (started && earnedEligible && !earnedRevoked &&
           // A presenting compact composite already pays a
           // full-frame copy; earned pixels wait until it is
           // off, so the opt-in never raises the memory bill
-          // it was budgeted under.
+          // it was budgeted under. The moment it falls back to
+          // plain WebGL this gate opens and the city sharpens
+          // in seconds instead of striping until load ends.
           !(phone && webgpuState.active) &&
-          pixelRatioCeiling - pixelRatioStart >= EARN_MIN_GAIN &&
-          pixelRatio < pixelRatioCeiling - 0.001 &&
+          pixelRatioCeiling - pixelRatio >= EARN_MIN_GAIN &&
           frameEma < 17.4 && !uiHold && teleportInFlight === 0 &&
           !flightState && !parachuteState &&
           !(freeFlyState && !freeFlyState.grounded) && transitState?.kind !== "tram" &&
-          streamingCount() === 0 &&
           (!benchMode || benchResolutionOverride === true)) {
         earnTimer += dt;
         if (earnTimer > EARN_SECONDS) {
@@ -49411,7 +52823,18 @@ export function createGame(
       memory: next.memory ? Object.fromEntries(Object.entries(next.memory).map(([k, v]) => [k, { ...v }])) : undefined,
       passport: next.passport ? { ...next.passport } : undefined,
       ghosts: next.ghosts ? Object.fromEntries(Object.entries(next.ghosts).map(([k, v]) => [k, { seconds: v.seconds, path: [...v.path] }])) : undefined,
+      name: sanitizePlayerName(next.name), marker: next.marker !== false,
+      fridge: cleanFridge(next.fridge),
     }; restoreOutfit(); refreshHeld(); sendHud(); },
+    setPlayerName: (name) => {
+      progress.name = sanitizePlayerName(name);
+      emitProgress(); sendHud();
+    },
+    setPlayerMarker: (on) => {
+      progress.marker = !!on;
+      emitProgress(); sendHud();
+    },
+    goHome: () => { const ok = goHome(); sendHud(); return ok; },
     clearTransientEvents: () => { clearTransientEvents(); restoreStreetFurniture(); sendHud(); },
     dismissNotice: (text) => {
       // Exact match only: closing a building card must never erase a
@@ -49425,7 +52848,33 @@ export function createGame(
     useItem: () => { useItem(); sendHud(); },
     throwItem: () => { throwItem(); sendHud(); },
     awardLandmark: (name) => { awardLandmark(name); sendHud(); },
-    setSeasonMode: (next) => { seasonMode = next; seasonBuilt = ""; rebuildSeason(); sendHud(); },
+    setSeasonMode: (next) => {
+      seasonMode = next; seasonBuilt = ""; rebuildSeason();
+      // A chosen season dresses the ground at once, both ways:
+      // easing left winter's white floor standing in spring
+      // (2026-12-25 retest). Decorations already rebuild
+      // instantly; the ground answers the same decision.
+      const target = groundWeatherTargets({
+        falling: seasonState().falling, groundSnow: seasonState().groundSnow,
+        weather: currentAtmosphere.weather });
+      groundWeather = target;
+      groundWeatherUniforms.uGroundWet.value = target.wet;
+      groundWeatherUniforms.uGroundSnow.value = target.snow;
+      sendHud();
+    },
+    setWeatherMode: (next) => {
+      weatherMode = next;
+      try { localStorage.setItem("rw-weather-mode", next); } catch { /* private mode */ }
+      seasonBuilt = ""; rebuildSeason();
+      const target = groundWeatherTargets({
+        falling: seasonState().falling, groundSnow: seasonState().groundSnow,
+        weather: weatherKindOverride() ?? currentAtmosphere.weather });
+      groundWeather = target;
+      groundWeatherUniforms.uGroundWet.value = target.wet;
+      groundWeatherUniforms.uGroundSnow.value = target.snow;
+      setMode(timeMode); // sky, fog and light answer the same pick
+      sendHud();
+    },
     horn: () => { horn(); sendHud(); },
     cycleRadio: () => { cycleRadio(); sendHud(); },
     transitAction: (id) => { transitAction(id); sendHud(); },
@@ -49465,7 +52914,7 @@ export function createGame(
     },
     streetPoint,
     recenter: () => {
-      if (progress.wanted >= 1) { say("Wanted — escape in the city."); sendHud(); return; }
+      if (progress.wanted > 0.02) { say("Wanted — escape in the city."); sendHud(); return; }
       if (driving) exitCar(false);
       placePlayer(spawn.x, spawn.z, 0);
       camPitch = 0.21;

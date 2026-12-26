@@ -670,17 +670,23 @@ export function windowMullionWanted(seed: number, floor: number): boolean {
  * on the carriageway and off the zebra paint like every other
  * scar, so it can never flicker against a crossing. Returns
  * the paint colour, or null where this stretch is unmarked. */
+// Weathered spray, never neon: the saturated blue read as a
+// random glowing strip on Payson Avenue (2026-12-25), the same
+// lesson the pink survey paint learned earlier.
 const UTILITY_PAINT = [
-  0xf2f2f2, // proposed excavation, white
-  0xf2c230, // gas, yellow
-  0xe86a1e, // communications, orange
-  0xc22e2e, // electric, red
-  0x2e6fc2, // water, blue
-  0xe86aa8, // survey, pink
+  0x9a9d96, // proposed excavation, weathered white
+  0x9c8438, // gas, worn yellow — the Broadway strip read as a
+  // random ribbon at the old brightness (2026-12-25 retest)
+  0x8f5a34, // communications, orange
+  0x7e3d38, // electric, red
+  0x3f5a78, // water, blue
+  0xb57696, // survey, pink (weathered spray, not neon)
 ] as const;
 
 export function utilityPaintMark(seed: number): number | null {
-  if (detailRoll(seed) >= 0.3) return null;
+  // Rare as well as muted: a locate mark is an occasional find,
+  // not street furniture on every stretch.
+  if (detailRoll(seed) >= 0.06) return null;
   const pick = Math.floor(detailRoll(seed * 3 + 41) * UTILITY_PAINT.length);
   return UTILITY_PAINT[Math.min(UTILITY_PAINT.length - 1, Math.max(0, pick))] ??
     null;

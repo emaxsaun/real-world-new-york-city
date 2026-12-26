@@ -21,6 +21,7 @@ type HudUpdate,
 type Landmark,
 type PlayerProgress,
 type SeasonMode,
+type WeatherMode,
 type TimeMode,
 type WorldData,
 } from "./game";
@@ -54,8 +55,6 @@ const freshNote = (asOf: string | null | undefined, cadenceMinutes: number): str
   return f.stale ? ` (${f.label} — stale, shown dated)` : ` (${f.label})`;
 };
 
-// The address field carries the server schema's own limits
-// (geocode query: 2-160 characters), so page and server agree.
 const FIELDS = { geocode: { query: { type: "text", required: true, minLength: 2, maxLength: 160}}} as const;
 /** One-tap jumps carry their own coordinates, read from OpenStreetMap and
  * shared with the server's lookup (server/src/places.ts). They used to be
@@ -79,12 +78,14 @@ const chipButton =
 function TitleBackdrop({ children }: { children: ReactNode }) {
   return (
     // Fixed, not absolute: the painted backdrop runs to the
-    // physical bottom edge, so no blank bar stands under the
-    // title on a Home Screen launch (2026-12-23).
+    // physical bottom edge even where the host pane reserves its
+    // tab-bar strip below the shell, so no blank bar stands under
+    // the title (2026-12-23). The content column below pads for
+    // that reservation, so controls never slide under the bar.
     <div className="fixed inset-0 overflow-hidden bg-[#10142b] text-[#eef1ff]">
       <img src={keyArt} alt="" className="absolute inset-0 h-full w-full object-cover object-[50%_68%]" />
       <div className="absolute inset-0 bg-gradient-to-b from-[#0b0f24]/78 via-transparent to-[#0b0f24]/88" />
-      <div className="relative flex h-full flex-col items-center px-5 pt-[max(1.4rem,env(safe-area-inset-top))] pb-[calc(0.6rem+var(--rw-bottom-lift))] sm:pb-[calc(1.2rem+var(--rw-bottom-lift))]">
+      <div className="relative flex h-full flex-col items-center px-5 pt-[max(1.4rem,env(safe-area-inset-top))] pb-[calc(0.6rem+var(--bottom-padding,0px)+var(--rw-bottom-lift))] sm:pb-[calc(1.2rem+var(--bottom-padding,0px)+var(--rw-bottom-lift))]">
         <div className="mt-[4vh] text-center">
           <div className="text-[10px] font-extrabold tracking-[0.42em] text-[#7de7f7] sm:text-[11px]">
             ALL FIVE BOROUGHS · THE REAL STREETS
@@ -413,6 +414,7 @@ function GameScreen({
   const topHudRef = useRef<HTMLDivElement>(null);
   const [topHud, setTopHud] = useState({ bottom: 326, width: 0 });
   const gameRef = useRef<GameHandle | null>(null);
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
   const [hud, setHud] = useState<HudUpdate | null>(null);
   const hudRef = useRef<HudUpdate | null>(null);
   const [mapOpen, setMapOpen] = useState(false);
@@ -591,6 +593,7 @@ function GameScreen({
     { label: string; detail: string; x: number; z: number; inCoverage: boolean }[]
   >([]);
   const [goNote, setGoNote] = useState<string | null>(null);
+  const [searchSecs, setSearchSecs] = useState(0);
   // Scenic Route GPS: the same destination, four ways to get there.
   // Jump teleports; a yellow cab, a rideshare or GPS in a car you
   // hopped into drives the real streets. Subway and buses stay manual.
@@ -834,11 +837,17 @@ function GameScreen({
       hydrated.current = true;
       marking.current.clear();
       try { sessionStorage.removeItem("rwnyc-place"); } catch { /* best-effort */ }
+      // A reset clears the game, not the person: name and marker
+      // survive it; fridge and home start over with everything else.
+      const keepName = progressRef.current?.name;
+      const keepMarker = progressRef.current?.marker;
       progressRef.current = result.progress;
       setLongNotice(null);
       setDismissedLongNotice(null);
       gameRef.current?.clearTransientEvents();
       gameRef.current?.setProgress(result.progress);
+      if (keepName) gameRef.current?.setPlayerName(keepName);
+      if (keepMarker != null) gameRef.current?.setPlayerMarker(keepMarker);
       void queryClient.invalidateQueries({ queryKey: ["world"] });
       void queryClient.invalidateQueries({ queryKey: ["progress"] });
     },
@@ -1410,7 +1419,7 @@ function GameScreen({
     via: "jump" | "gps" = "jump",
   ) => {
     if (!hit.inCoverage) return;
-    if ((hudRef.current?.progress.wanted ?? 0) >= 1) {
+    if ((hudRef.current?.progress.wanted ?? 0) > 0.02) {
       setGoNote("Wanted — quick travel is disabled. Escape in the city: break contact, duck into the subway, ride away.");
       return;
     }
@@ -1490,6 +1499,17 @@ function GameScreen({
       setGoNote(result.note);
     },
   });
+  // A search that takes a while says so, counting: a silent
+  // "Looking…" for minutes reads as a hang (Trevor Day,
+  // 2026-12-25). The lookup itself is bounded server-side and
+  // by the client deadline; this is the honest clock on it.
+  useEffect(() => {
+    if (!search.isPending) { setSearchSecs(0); return; }
+    const started = Date.now();
+    const tick = window.setInterval(
+      () => setSearchSecs(Math.floor((Date.now() - started) / 1000)), 500);
+    return () => window.clearInterval(tick);
+  }, [search.isPending]);
   const quoteRide = useMutation({
     mutationFn: async ({ hit }: { hit: { label: string; x: number; z: number }; seq: number }) => {
       const mode = goMode === "jump" ? "taxi" : goMode;
@@ -1737,6 +1757,17 @@ function GameScreen({
         }}
       >
         <div ref={containerRef} className="absolute inset-0 select-none" aria-label="3D New York City" />
+
+        {hud?.sleep && (
+          <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-black"
+            style={{ opacity: hud.sleep.fade, transition: "opacity 130ms linear" }}>
+            {hud.sleep.fade > 0.55 && (
+              <p className="px-6 text-center text-lg font-extrabold tracking-wide text-[#e8e2d2]">
+                {hud.sleep.label}
+              </p>
+            )}
+          </div>
+        )}
 
         {benchMode && (
           <BenchPanel getGame={() => gameRef.current} started={started} onStart={start} />
@@ -2241,6 +2272,30 @@ function GameScreen({
                 </button>
                 <button
                   type="button"
+                  disabled={(hud?.progress.wanted ?? 0) > 0.02}
+                  title={(hud?.progress.wanted ?? 0) > 0.02 ? "Not while you're wanted" : undefined}
+                  onClick={() => {
+                    if ((hudRef.current?.progress.wanted ?? 0) > 0.02) return;
+                    if (gameRef.current?.goHome()) {
+                      setPanel("none");
+                      gameRef.current?.start();
+                    }
+                    gameRef.current?.focusGame();
+                  }}
+                  className="col-span-2 flex items-center justify-between gap-2 rounded-full border border-[#7dd3fc]/60 bg-[#7dd3fc]/12 px-4 py-2.5 text-left transition active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 disabled:saturate-0"
+                >
+                  <span className="min-w-0">
+                    <span className="block text-[13px] font-extrabold text-[#d8f2ff]">Go home</span>
+                    <span className="block truncate text-[11px] font-bold text-[#aab4d4]">
+                      {(hud?.progress.wanted ?? 0) > 0.02
+                        ? "Not while you're wanted — lose the heat first"
+                        : hud?.home ? `${hud.home.label} · ${Math.round(hud.home.dist)} m away` : "Straight into your apartment"}
+                    </span>
+                  </span>
+                  <span className="shrink-0 text-sm font-extrabold text-[#7dd3fc]">Go in ›</span>
+                </button>
+                <button
+                  type="button"
                   disabled={refresh.isPending}
                   onClick={repullArea}
                   className="rounded-full bg-[#ff2e88] px-3 py-2 text-[12px] font-extrabold text-white transition active:scale-95 disabled:opacity-50"
@@ -2249,15 +2304,15 @@ function GameScreen({
                 </button>
                 <button
                   type="button"
-                  disabled={(hud?.progress.wanted ?? 0) >= 1}
+                  disabled={(hud?.progress.wanted ?? 0) > 0.02}
                   onClick={() => {
-                    if ((hudRef.current?.progress.wanted ?? 0) >= 1) return;
+                    if ((hudRef.current?.progress.wanted ?? 0) > 0.02) return;
                     gameRef.current?.recenter();
                     setPanel("none");
                   }}
                   className="rounded-full border border-white/20 px-3 py-2 text-[12px] font-bold transition active:scale-95 disabled:opacity-45"
                 >
-                  {(hud?.progress.wanted ?? 0) >= 1 ? "Wanted — no quick travel" : "Back to Times Square"}
+                  {(hud?.progress.wanted ?? 0) > 0.02 ? "Wanted — no quick travel" : "Back to Times Square"}
                 </button>
               </div>
             )}
@@ -2297,14 +2352,26 @@ function GameScreen({
             {/* Home Guide is read-only: season choices stay visible but
                 greyed until the game starts (layout preserved). */}
             <div className="mt-2 flex flex-wrap gap-1.5">
-              {(["auto", "spring", "summer", "autumn", "winter", "holiday"] as SeasonMode[]).map((season) => (
+              {([["auto", "Live"], ["spring", "Spring"], ["summer", "Summer"], ["autumn", "Autumn"], ["winter", "Winter"], ["holiday", "Holiday"]] as [SeasonMode, string][]).map(([season, label]) => (
                 <button key={season} type="button" disabled={!started} title={started ? undefined : "In game only"} onClick={() => gameRef.current?.setSeasonMode(season)}
                   className={`rounded-full border px-3 py-1.5 text-xs font-extrabold capitalize transition active:scale-95 ${hud?.season.mode === season ? "border-[#ffd166] bg-[#ffd166]/20 text-[#ffd166]" : "border-white/20"} ${started ? "" : "cursor-not-allowed opacity-40 saturate-0"}`}>
-                  {season}
+                  {label}
                 </button>
               ))}
             </div>
-            <p className="mt-1.5 text-xs text-[#aab4d4]">Showing {hud?.season.theme ?? "the real season"}{hud?.season.mode === "auto" ? " based on today's date in New York" : ", selected manually. This changes the season's look, not the live weather"}.
+            <GuideHeading id="info-weather" title="Weather" />
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {([["live", "Live"], ["clear", "Clear"], ["cloudy", "Cloudy"], ["rain", "Rain"], ["storm", "Storm"], ["snow", "Snow"], ["fog", "Fog"]] as [WeatherMode, string][]).map(([mode, label]) => (
+                <button key={mode} type="button" disabled={!started} title={started ? undefined : "In game only"} onClick={() => gameRef.current?.setWeatherMode(mode)}
+                  className={`rounded-full border px-3 py-1.5 text-xs font-extrabold capitalize transition active:scale-95 ${(hud?.weather.mode ?? "live") === mode ? "border-[#ffd166] bg-[#ffd166]/20 text-[#ffd166]" : "border-white/20"} ${started ? "" : "cursor-not-allowed opacity-40 saturate-0"}`}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            <p className="mt-1.5 text-xs text-[#aab4d4]">{(hud?.weather.mode ?? "live") === "live"
+              ? "Live weather, as the city reports it."
+              : "Fixed weather until you pick Live again. Rain brings the umbrellas out; Snow covers the ground and clears when you switch away."}</p>
+            <p className="mt-1.5 text-xs text-[#aab4d4]">Showing {hud?.season.theme ?? "the real season"}{hud?.season.mode === "auto" ? " based on today's date in New York" : ", selected manually. Weather below is its own choice"}.
               {hud?.fair?.active ? ` Today's street fair: ${hud.fair.name}.` : ""}</p>
             <GuideHeading id="info-live" title="The city right now" note="Live data" />
             {liveQuery.data ? (
@@ -2327,7 +2394,7 @@ function GameScreen({
                 <p>MTA service alerts right now: {liveQuery.data.transitAlerts.length} (MTA GTFS-Realtime; also shown on station boards and bus information)</p>
                 {liveQuery.data.transitAlerts.slice(0, 5).map((a, i) => <p key={`a${i}`}>· {a.routes.join(" ")} — {a.headline}</p>)}
                 {!!(sanitationHere || liveQuery.data.nearby.rats || liveQuery.data.nearby.calls311 || liveQuery.data.nearby.foodGrades.length || liveQuery.data.nearby.trees) && <GuideSub>Street life, within about a mile</GuideSub>}
-                {sanitationHere && <p>Sanitation here: DSNY {sanitationHere.district ?? ""} {sanitationHere.section ?? ""} · refuse {sanitationHere.refuse ?? "—"}{sanitationHere.recycling ? ` · recycling ${sanitationHere.recycling}` : ""}{sanitationHere.organics ? ` · organics ${sanitationHere.organics}` : ""}{sanitationHere.bulk ? ` · bulk ${sanitationHere.bulk}` : ""} (DSNY schedule; bags go out the evening before collection)</p>}
+                {sanitationHere && <p>Sanitation here: DSNY {sanitationHere.district ?? ""} {sanitationHere.section ?? ""} · refuse {sanitationHere.refuse ?? "—"}{sanitationHere.recycling ? ` · recycling ${sanitationHere.recycling}` : ""}{sanitationHere.organics ? ` · organics ${sanitationHere.organics}` : ""}{sanitationHere.bulk ? ` · bulk ${sanitationHere.bulk}` : ""} (DSNY schedule; bags go out the evening before collection, truck works the block 5–11am on collection day)</p>}
                 {liveQuery.data.nearby.rats && <p>Rats: {liveQuery.data.nearby.rats.inspections} Health Department inspections within about a mile this year, {liveQuery.data.nearby.rats.active} failed for rat activity . Rat activity in the game is based on this record (NYC Rat Map)</p>}
                 {liveQuery.data.nearby.calls311 && <p>311 within about a mile, last 7 days — street-life calls only (NYC Open Data, street types only): {liveQuery.data.nearby.calls311.total} street-life calls · {liveQuery.data.nearby.calls311.noise} noise · {liveQuery.data.nearby.calls311.rodent} rodent{liveQuery.data.nearby.calls311.top.length ? ` · most: ${liveQuery.data.nearby.calls311.top.map((t) => `${t.type} ${t.count}`).join(", ")}` : ""}</p>}
                 {liveQuery.data.nearby.calls311?.recent.slice(0, 3).map((c, i) => <p key={`c${i}`}>· {c.date} {c.type}{c.descriptor ? ` — ${c.descriptor}` : ""}{c.address ? ` · ${c.address}` : ""}</p>)}
@@ -2392,6 +2459,57 @@ function GameScreen({
                     ))}
                   </div>
                 )}
+                <GuideCard title={`You are ${hud.progress.name ?? "Fred"}`}>
+                  <p className="mt-1.5 text-xs leading-relaxed text-[#c3cbe6]">
+                    A soft ring of light at your feet and a faint name tag over your
+                    head — on by default, lighter than the address pills, and hidden
+                    while you fly — so you can always pick yourself out of the crowd.
+                    Rename yourself whenever — the tag, your door plate and your
+                    apartment sign follow, and the name is saved with your game.
+                  </p>
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                    <label htmlFor="player-name" className="mr-1 text-xs font-extrabold text-[#c3cbe6]">Name</label>
+                    <input id="player-name" type="text" maxLength={24} autoComplete="off"
+                      value={nameDraft ?? hud.progress.name ?? "Fred"}
+                      onChange={(e) => setNameDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          gameRef.current?.setPlayerName(nameDraft ?? hud.progress.name ?? "Fred");
+                          setNameDraft(null);
+                        }
+                      }}
+                      className="min-w-0 flex-1 rounded-full border border-white/20 bg-white/6 px-3.5 py-2 text-sm font-bold text-white outline-none focus:border-[#7dd3fc]" />
+                    <button type="button"
+                      onClick={() => {
+                        gameRef.current?.setPlayerName(nameDraft ?? hud.progress.name ?? "Fred");
+                        setNameDraft(null);
+                      }}
+                      className="rounded-full border border-[#7dd3fc]/70 px-3.5 py-2 text-xs font-extrabold text-[#d8f2ff] transition active:scale-95">
+                      Save name
+                    </button>
+                  </div>
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                    <span className="mr-1 text-xs font-extrabold text-[#c3cbe6]">Feet ring &amp; name tag</span>
+                    {([true, false] as boolean[]).map((on) => (
+                      <button key={String(on)} type="button" aria-pressed={(hud.progress.marker !== false) === on}
+                        aria-label={`Character marker ${on ? "on" : "off"}`}
+                        onClick={() => gameRef.current?.setPlayerMarker(on)}
+                        className={`rounded-full border px-3 py-1.5 text-xs font-extrabold transition active:scale-95 ${(hud.progress.marker !== false) === on ? "border-[#7dd3fc] bg-[#7dd3fc]/20 text-[#d8f2ff]" : "border-white/20"}`}>
+                        {on ? "On" : "Off"}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="mt-2.5 text-xs leading-relaxed text-[#c3cbe6]">
+                    {hud.home
+                      ? <>Home is <span className="font-bold text-white">{hud.home.label}</span>, {Math.round(hud.home.dist)} m from you, marked with a pill over the door and a brass plaque beside it. Go home here takes you straight into the apartment, and Leave puts you back on the street; the building door does the same.</>
+                      : "Your apartment is in a mapped residential building near where you spawn, marked with a pill over the door once its block has streamed in."}{" "}
+                    Your fridge really holds what you put in it — open it and the things are
+                    on the shelves, {Object.values(hud.progress.fridge ?? {}).reduce((a, b) => a + b, 0)} of 24 inside right now.
+                    Rest in your bed — sit on the edge, lie down, lights out — and
+                    health and energy come back, same day and clock. A hotel room and
+                    a hospital bed do the same, for a price.
+                  </p>
+                </GuideCard>
                 <GuideCard title="Score & resets">
                 <p className="mt-1.5 text-xs leading-relaxed text-[#aab4d4]">
                   {hud.progress.score > 0
@@ -2399,8 +2517,8 @@ function GameScreen({
                     : "Your score starts at 0 and carries over between visits as you earn it through landmarks, achievements, fares and other city life."}{" "}
                   Reset everything returns your score to 0 and your cash to $80, and clears your items, achievements and landmark discoveries. Running out of health, getting busted or drowning has the same result.
                 </p>
-                <button type="button" disabled={!started} title={started ? undefined : "In game only"} onClick={() => reset.mutate()} className={`mt-2 rounded-full border border-[#ff5d5d]/70 px-4 py-2 text-[13px] font-extrabold text-[#ffd7d7] transition active:scale-95 ${started ? "" : "cursor-not-allowed opacity-40 saturate-0"}`}>
-                  Reset everything
+                <button type="button" disabled={!started || hud.progress.wanted > 0.02} title={!started ? "In game only" : hud.progress.wanted > 0.02 ? "Not while you're wanted" : undefined} onClick={() => { if ((hudRef.current?.progress.wanted ?? 0) > 0.02) return; reset.mutate(); }} className={`mt-2 rounded-full border border-[#ff5d5d]/70 px-4 py-2 text-[13px] font-extrabold text-[#ffd7d7] transition active:scale-95 ${started && hud.progress.wanted <= 0.02 ? "" : "cursor-not-allowed opacity-40 saturate-0"}`}>
+                  {hud.progress.wanted > 0.02 ? "Reset everything — not while you're wanted" : "Reset everything"}
                 </button>
                 </GuideCard>
                 <GuideHeading id="info-money" title="Money" note="$80 to start" />
@@ -2506,7 +2624,9 @@ function GameScreen({
                   and ACRIS documents. A 1900 walk-up feels different from a 2018 condominium,
                   and the lobby plaque shows the record behind it. Interiors are created from
                   public data only. They do not use listings or private photos, and they never
-                  represent a real person's home.
+                  represent a real person's home. One building near spawn is yours,
+                  though — marked, named, with a fridge that stores your things and a
+                  bed that rests you (see Your city above).
                 </p>
                 </GuideCard>
               </>
@@ -2567,15 +2687,16 @@ function GameScreen({
               <li>Driving: W, Up or Shift — gas, or hold GAS and steer together · S, Down or Space — brake, and keep holding to reverse · A and D or Left and Right — steer. Bikes say PEDAL, scooters and motorcycles THROTTLE, and BRAKE slows the same way</li>
               <li>Shift is the fast key everywhere: run on foot, gas in a vehicle, throttle in the plane. Space jumps on foot and brakes and reverses in a vehicle. R recovers a wedged vehicle to the nearest road, and F gets you out, at any speed — the vehicle keeps rolling with everything it had</li>
               <li>Collisions matter: cars can be shoved aside, poles bend, hydrants spray and walls scrape paint</li>
+              <li>Sanitation trucks on their collection rounds are real vehicles: solid, crewed on the back step, and drivable if you take one — the crew will have words. Bus-stop shelters are solid too; drive through one and both of you know it</li>
               <li>With the WebGPU look on (Controls above; the bike cockpit is desktop-only), zooming right in while riding a bicycle or Citi Bike puts you first-person over the bars — bell, speed display and your hands on the grips. Drag to look around; zoom back out and the third-person ride returns exactly as it was</li>
             </ul>
             <GuideSub>Time of day</GuideSub>
             <ul className="guide-list">
-              <li>Day is 3:30 PM and Dusk is 6:42 PM on a weekday, when shops, ticket booths and restaurants are open. Live follows the real New York clock and sun, and places keep their real hours, including Sunday closures. Tap the clock in the upper left to choose an exact time, then use Back to Live to return to the real clock</li>
+              <li>Day is 3:30 PM and Dusk is 6:42 PM on a weekday, when shops, ticket booths and restaurants are open — and by Dusk schools, banks and museums have closed, exactly as if you set 6:42 PM by hand. Live follows the real New York clock and sun, and places keep their real hours, including Sunday closures. Tap the clock in the upper left to choose an exact time, then use Back to Live to return to the real clock</li>
             </ul>
             <GuideSub>Subway, bus &amp; tram</GuideSub>
             <ul className="guide-list">
-              <li>You can enter subway stations, from the stairs and mezzanine through the turnstiles to the platform and arrival board. Ride real MTA routes, transfer inside complexes and get off anywhere</li>
+              <li>You can enter subway stations: walk down the entrance stairs themselves — green railings, treads dropping into the station — then through the mezzanine and turnstiles to the platform and arrival board. Ride real MTA routes, transfer inside complexes and get off anywhere</li>
               <li>Every MTA bus route follows its real stops and shape. Wait at a marked stop, walk aboard and walk off. The Roosevelt Island Tram takes passengers too</li>
             </ul>
             <GuideSub>Items, food &amp; fighting</GuideSub>
@@ -2884,7 +3005,7 @@ function GameScreen({
                 disabled={search.isPending}
                 className="shrink-0 rounded-full bg-[#ff2e88] px-5 py-2.5 text-sm font-extrabold text-white transition active:scale-95 disabled:opacity-50"
               >
-                {search.isPending ? "Looking…" : "Go"}
+                {search.isPending ? (searchSecs >= 4 ? `Looking… ${searchSecs}s` : "Looking…") : "Go"}
               </button>
             </form>
             {addressError && <p className="mt-2 text-xs font-bold text-[#ff9dbd]">{addressError}</p>}
@@ -3119,7 +3240,7 @@ function GameScreen({
           </div>
         )}
         {started && hud?.setback && (
-          <div className="pointer-events-none absolute inset-0 z-[60] flex items-center justify-center bg-[#12060d]/35 px-6">
+          <div className="absolute inset-0 z-[60] flex touch-none items-center justify-center bg-[#12060d]/35 px-6" onPointerDown={(e) => e.stopPropagation()} onTouchStart={(e) => e.stopPropagation()}>
             <div className="text-center">
               <div className="text-[11px] font-extrabold tracking-[0.4em] text-[#ff9dbd]">BACK TO SQUARE ONE</div>
               <div className="font-display mt-2 text-3xl font-extrabold tracking-tight text-white">{hud.setback}</div>

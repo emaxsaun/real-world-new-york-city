@@ -170,13 +170,15 @@ export interface CameraFeelPlan {
 }
 
 /**
- * Camera feel: closer to the street on foot, a bounded FOV kick
- * and gaze lead as speed builds, nothing indoors or in transit
- * where the clamps own the frame, and nothing at all under
- * reduced motion. Drag direction is untouched — this only
- * frames what the player's own orbit already chose, and the
- * persisted zoom keeps its meaning (the scale is framing, not
- * a new saved distance).
+ * Camera feel, retired to neutral (2026-12-25 retest, second
+ * failed claim): the speed FOV kick, gaze lead and distance
+ * scale each moved the frame while a direction was held and
+ * settled back on release — the turn-and-bounce-back the owner
+ * reported on foot and while driving, however carefully the
+ * eases were tuned to the feet. A camera that only moves when
+ * the player moves it cannot bounce. The plan stays as the one
+ * seam so no caller re-invents a dynamic frame; every input
+ * now returns the still frame.
  */
 export function cameraFeelPlan(input: {
   speed: number;
@@ -184,18 +186,8 @@ export function cameraFeelPlan(input: {
   enclosed: boolean;
   reduced: boolean;
 }): CameraFeelPlan {
-  if (input.enclosed || input.reduced) {
-    return { fovAdd: 0, lookAheadM: 0, distanceScale: 1 };
-  }
-  const speed = clamp(input.speed, 0, 40);
-  const run = clamp01((speed - 3) / 9);       // on foot: walk to sprint
-  const drive = clamp01((speed - 6) / 22);    // in a vehicle: street to avenue
-  const t = input.driving ? drive : run;
-  return {
-    fovAdd: t * (input.driving ? 6 : 3.5),
-    lookAheadM: t * (input.driving ? 3.2 : 1.1),
-    distanceScale: input.driving ? 0.96 : 0.93,
-  };
+  void input;
+  return { fovAdd: 0, lookAheadM: 0, distanceScale: 1 };
 }
 
 export interface Freshness {

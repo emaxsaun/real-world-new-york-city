@@ -212,15 +212,21 @@ const WGSL = /* wgsl */ `
     let peak = max(c.r, max(c.g, c.b));
     let low = min(c.r, min(c.g, c.b));
     let dusk = max(params.nightness, params.golden * 0.65);
-    let threshold = mix(0.56, 0.32, dusk);
+    // Indoors the night threshold is a trap: a lit station's white
+    // tile and the name tag are the brightest things in frame, so
+    // bloom stamped ghost copies of both up the stairwell
+    // (Broadway, 2026-12-25). Enclosed spaces keep a daytime-high
+    // threshold and refuse neutral-bright fields like sky.
+    let threshold = mix(0.56, 0.38, dusk) + params.interior * 0.2;
     var mask = smoothstep(threshold, threshold + 0.42, peak);
     let blueField = smoothstep(0.02, 0.16, c.b - max(c.r, c.g)) *
       smoothstep(0.50, 0.80, peak);
     let neutralBright = (1.0 - smoothstep(0.03, 0.14, peak - low)) *
       smoothstep(0.66, 0.90, peak);
     let skyLike = max(blueField, neutralBright * 0.9);
-    mask *= 1.0 - 0.82 * skyLike * params.dayness *
-      (1.0 - params.golden * 0.35);
+    mask *= 1.0 - 0.82 * skyLike *
+      max(params.dayness, params.interior * 0.9) *
+      (1.0 - params.golden * 0.35 * (1.0 - params.interior));
     return c * pow(mask, mix(1.6, 1.25, dusk));
   }
 
@@ -249,14 +255,24 @@ const WGSL = /* wgsl */ `
       (1.0 - params.interior * 0.45);
     c = mix(c, blur, softness);
 
-    // Bloom: two rings of eight highlight taps. Wet weather
+    // Bloom: three rings of sixteen highlight taps. Two rings of
+    // eight stamped discrete copies of every bright window and
+    // name tag at night — repeated elements, not a halo
+    // (West 92nd, 2026-12-25). Sixteen directions with a mid
+    // ring between inner and outer smears the same energy into
+    // a continuous glow; the weights fall with radius so the
+    // wide ring whispers instead of echoing. Wet weather
     // weights the vertical taps, so neon streaks down wet
     // pavement the way it does on the street.
-    var dirs = array<vec2<f32>, 8>(
+    var dirs = array<vec2<f32>, 16>(
       vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0),
       vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0),
       vec2<f32>(0.7071, 0.7071), vec2<f32>(-0.7071, 0.7071),
-      vec2<f32>(0.7071, -0.7071), vec2<f32>(-0.7071, -0.7071));
+      vec2<f32>(0.7071, -0.7071), vec2<f32>(-0.7071, -0.7071),
+      vec2<f32>(0.9239, 0.3827), vec2<f32>(-0.9239, 0.3827),
+      vec2<f32>(0.9239, -0.3827), vec2<f32>(-0.9239, -0.3827),
+      vec2<f32>(0.3827, 0.9239), vec2<f32>(-0.3827, 0.9239),
+      vec2<f32>(0.3827, -0.9239), vec2<f32>(-0.3827, -0.9239));
     var bloomColor = vec3<f32>(0.0);
     var bloomWeight = 0.0;
     // Sixth gloss phase: the outer ring doubles as the wide
@@ -268,35 +284,40 @@ const WGSL = /* wgsl */ `
     // a broad soft one at night so a tower of lit windows
     // glows as a field instead of speckling.
     let innerR = 6.5 + params.nightness * 4.5 + params.golden * 1.5;
-    let outerR = 20.0 + params.nightness * 15.0 + params.golden * 4.0;
-    for (var i = 0; i < 8; i++) {
+    let outerR = 19.0 + params.nightness * 10.0 + params.golden * 3.5;
+    let midR = (innerR + outerR) * 0.52;
+    for (var i = 0; i < 16; i++) {
       let dir = dirs[i];
       let vertical = abs(dir.y);
       let innerW = 1.0 + params.wet * vertical * 0.35;
       bloomColor += highlight(sampleFrame(
         in.uv + dir * params.texel * innerR)) * innerW;
       bloomWeight += innerW;
-      let outerW = 0.75 + params.nightness * 0.55 +
-        params.wet * vertical * 0.55;
+      let midW = 0.55 + params.wet * vertical * 0.3;
+      bloomColor += highlight(sampleFrame(
+        in.uv + dir * params.texel * midR)) * midW;
+      bloomWeight += midW;
+      let outerW = 0.34 + params.nightness * 0.22 +
+        params.wet * vertical * 0.4;
       let outerSample = sampleFrame(in.uv + dir * params.texel * outerR);
       bloomColor += highlight(outerSample) * outerW;
       bloomWeight += outerW;
       ringAverage += outerSample;
     }
     let bloomAvg = bloomColor / max(bloomWeight, 0.001);
-    c += bloomAvg * params.bloom;
+    c += bloomAvg * params.bloom * (1.0 - params.interior * 0.45);
     // Seventh gloss phase (final): warm halation — film's red
     // fringe bleeding from true highlights, measured from the
     // same bloom taps, so it costs arithmetic, not samples.
     // Signs and lamps fringe; a bright facade, already masked
     // out of bloomColor, does not.
-    c += bloomAvg * vec3<f32>(1.0, 0.52, 0.24) * params.halation;
+    c += bloomAvg * vec3<f32>(1.0, 0.52, 0.24) * params.halation * 0.7;
     // Local tone: clamped separation from the wide surround,
     // gentler than clarity and at a larger scale — a shaded
     // facade steps back from the sunlit street, a lit sign
     // steps forward from its wall, and neither halos because
     // the detail term is clamped like clarity's.
-    let wideDetail = clamp(base - ringAverage * 0.125,
+    let wideDetail = clamp(base - ringAverage * 0.0625,
       vec3<f32>(-0.16), vec3<f32>(0.16));
     c += wideDetail * params.localTone;
 

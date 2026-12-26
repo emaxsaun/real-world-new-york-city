@@ -124,7 +124,14 @@ function toTexture(c: HTMLCanvasElement, repeat = true): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(c);
   if (repeat) tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = BUDGET_DEVICE ? 2 : COMPACT_DEVICE ? 4 : 16; // enough to steady ground speckle without making every phone texture sample at desktop cost
+  // Grazing surfaces (ceiling, carpet, facade band, road) moire
+  // into regular stripes when the anisotropic footprint is
+  // starved: 8 was not enough on the owner's iPad at its starting
+  // pixel ratio (2026-12-26, fourth striping report, street
+  // included). 16 is what Apple GPUs offer and three.js clamps
+  // to the device max; the extra taps are spent only where the
+  // footprint is elongated, which is exactly where the lines were.
+  tex.anisotropy = BUDGET_DEVICE ? 4 : 16;
   return tex;
 }
 
@@ -166,34 +173,35 @@ export function detailTexture(): THREE.CanvasTexture {
     g.fillStyle = grad;
     g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
   }
-  // Fine grain at two scales
-  speckle(g, rand, 256, 256, 5200, 0.1, 1.4);
-  speckle(g, rand, 256, 256, 900, 0.07, 3.2);
-  // Scuffs and handling marks, faint and horizontal-ish
-  for (let i = 0; i < 46; i++) {
-    const x = rand() * 220, y = rand() * 256;
-    g.strokeStyle = rand() < 0.6 ? `rgba(40,36,32,${0.04 + rand() * 0.07})` : `rgba(255,255,255,${0.05 + rand() * 0.07})`;
-    g.lineWidth = 0.8 + rand() * 1.4;
-    g.beginPath();
-    g.moveTo(x, y);
-    g.quadraticCurveTo(x + 14 + rand() * 30, y + (rand() - 0.5) * 7, x + 30 + rand() * 60, y + (rand() - 0.5) * 10);
-    g.stroke();
-  }
+  // Fine grain at two scales — kept faint and sparse. Denser,
+  // stronger speckle streaked into visible striping wherever a
+  // large face wore this canvas at a grazing angle and the
+  // compact starting pixel ratio (apartment ceiling and walls,
+  // 2026-12-26 retest): each texel row averages differently, and
+  // anisotropic sampling stretches that difference into lines.
+  // The broad wear above carries the surface; grain only breaks
+  // up flatness at arm's length.
+  speckle(g, rand, 256, 256, 700, 0.018, 2.2);
+  speckle(g, rand, 256, 256, 220, 0.014, 4);
+  // No directional scuffs: stretched over a whole wall or ceiling
+  // face (box UVs are 0..1 per face) the old horizontal strokes
+  // became the long odd lines across apartment walls and the
+  // street (2026-12-25 retest, WebGL). Wear stays isotropic.
   // The foot of a thing is darker than its top: contact shade baked into
   // the v axis, which boxes, cylinders and canopies all agree on. Canvas
   // bottom is v=0, the ground end of every face.
   const foot = g.createLinearGradient(0, 256, 0, 0);
-  foot.addColorStop(0, "rgba(24,22,20,0.24)");
-  foot.addColorStop(0.14, "rgba(24,22,20,0.1)");
+  foot.addColorStop(0, "rgba(24,22,20,0.08)");
+  foot.addColorStop(0.14, "rgba(24,22,20,0.035)");
   foot.addColorStop(0.38, "rgba(24,22,20,0)");
   foot.addColorStop(0.92, "rgba(255,255,255,0)");
-  foot.addColorStop(1, "rgba(255,255,255,0.07)");
+  foot.addColorStop(1, "rgba(255,255,255,0.02)");
   g.fillStyle = foot;
   g.fillRect(0, 0, 256, 256);
   // Edge shade, stronger top and bottom than at the sides: a cylinder's
   // u seam must never draw a stripe down a lamp post.
   for (const [x0, y0, x1, y1, a] of [
-    [0, 256, 0, 228, 0.16], [0, 0, 0, 20, 0.1], [0, 0, 14, 0, 0.055], [256, 0, 242, 0, 0.055],
+    [0, 256, 0, 228, 0.05], [0, 0, 0, 20, 0.03], [0, 0, 14, 0, 0.02], [256, 0, 242, 0, 0.02],
   ] as [number, number, number, number, number][]) {
     const grad = g.createLinearGradient(x0, y0, x1, y1);
     grad.addColorStop(0, `rgba(20,18,16,${a})`);
@@ -359,7 +367,11 @@ function detailDataTexture(data: Uint8Array, size: number, rx: number, ry: numbe
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.generateMipmaps = true;
-  tex.anisotropy = BUDGET_DEVICE ? 2 : COMPACT_DEVICE ? 4 : 8;
+  // The detail normal/ORM pair at anisotropy 4 was the weakest
+  // link in the grazing chain: its formwork joints and aggregate
+  // rows aliased into the same stripes the albedo wore. Match
+  // the albedo's 16 (budget devices keep a leaner tap count).
+  tex.anisotropy = BUDGET_DEVICE ? 4 : 16;
   tex.repeat.set(rx, ry);
   tex.needsUpdate = true;
   return tex;
@@ -395,6 +407,55 @@ export function withSurfaceDetail<T extends THREE.MeshStandardMaterial>(
   mat.aoMap = maps.ormMap;
   mat.roughnessMap = maps.ormMap;
   mat.metalnessMap = maps.ormMap;
+  return mat;
+}
+
+/** Deliberate distant softness for building skins (2026-12-26):
+ * before the old earned-resolution step landed, distant towers
+ * read softer — an accidental bloom the owner preferred — while
+ * the settled frame's sharpness was the quality he wanted to
+ * keep. Both, from entry, with no minutes-long swing between
+ * them: the renderer starts at settled sharpness (leanGrade.ts)
+ * and building albedo/emissive sampling takes a distance mip
+ * bias, zero inside 60 m where detail is read, ramping to just
+ * over half a mip level by 280 m so lit windows melt into a
+ * soft glow the way bloom spreads them, silhouettes and near
+ * facades staying crisp. Inside the materials that already
+ * draw — no full-screen pass on any tier — and scoped to
+ * building skins so alpha-tested foliage never erodes. The
+ * coarser distant mip also starves grazing moire, so softness
+ * and the striping fix pull the same way. */
+export function withDistantSoftness<T extends THREE.MeshStandardMaterial>(
+  mat: T,
+): T {
+  const bias = (name: string) => `
+    #ifdef USE_FOG
+      float ${name} = 0.55 * smoothstep( 60.0, 280.0, vFogDepth );
+    #else
+      float ${name} = 0.0;
+    #endif`;
+  mat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <map_fragment>", `
+        #ifdef USE_MAP
+          ${bias("rwSoftBiasMap")}
+          vec4 sampledDiffuseColor = texture2D( map, vMapUv, rwSoftBiasMap );
+          #ifdef DECODE_VIDEO_TEXTURE
+            sampledDiffuseColor = sRGBTransferEOTF( sampledDiffuseColor );
+          #endif
+          diffuseColor *= sampledDiffuseColor;
+        #endif`)
+      .replace("#include <emissivemap_fragment>", `
+        #ifdef USE_EMISSIVEMAP
+          ${bias("rwSoftBiasEmissive")}
+          vec4 emissiveColor = texture2D( emissiveMap, vEmissiveMapUv, rwSoftBiasEmissive );
+          #ifdef DECODE_VIDEO_TEXTURE_EMISSIVE
+            emissiveColor = sRGBTransferEOTF( emissiveColor );
+          #endif
+          totalEmissiveRadiance *= emissiveColor.rgb;
+        #endif`);
+  };
+  mat.customProgramCacheKey = () => "rwnyc-distant-soft-v1";
   return mat;
 }
 
@@ -1056,7 +1117,7 @@ export function facadeMaterial(id: string, mode: LightMode): THREE.MeshStandardM
     : s.wall === "glass" ? ["glass", 3, 3]
     : s.wall === "panel" ? ["metal", 4, 4]
     : ["concrete", 4, 4];
-  const mat = withSurfaceDetail(new THREE.MeshStandardMaterial({
+  const mat = withDistantSoftness(withSurfaceDetail(new THREE.MeshStandardMaterial({
     map: facadeTex,
     ...(s.wall === "glass"
       ? {
@@ -1080,7 +1141,7 @@ export function facadeMaterial(id: string, mode: LightMode): THREE.MeshStandardM
           emissiveIntensity: windowEmissiveScale(s.wall === "glass"),
         }
       : {}),
-  }), detail[0], detail[1], detail[2]);
+  }), detail[0], detail[1], detail[2]));
   facadeCache.set(key, mat);
   return mat;
 }
@@ -1539,7 +1600,7 @@ export function storefrontMaterial(id: string, mode: LightMode): THREE.MeshStand
   // catches the sky unevenly, relief kept low enough that piers and
   // fascia do not ripple. The reflection strengthens at dusk, when
   // the lit interior and the street compete in the same pane.
-  const mat = withSurfaceDetail(new THREE.MeshStandardMaterial({
+  const mat = withDistantSoftness(withSurfaceDetail(new THREE.MeshStandardMaterial({
     map: shopTex,
     envMap: cityEnvironment() ?? undefined,
     envMapIntensity: (mode === "dusk"
@@ -1554,7 +1615,7 @@ export function storefrontMaterial(id: string, mode: LightMode): THREE.MeshStand
     ...(emissive
       ? { emissive: new THREE.Color(0xffffff), emissiveMap: toTexture(emissive), emissiveIntensity: STOREFRONT_EMISSIVE_SCALE }
       : {}),
-  }), "glass", 6, 2, 0.18);
+  }), "glass", 6, 2, 0.18));
   shopCache.set(key, mat);
   return mat;
 }
@@ -2240,6 +2301,24 @@ export function softCircleTexture(): THREE.CanvasTexture {
   grad.addColorStop(1, "rgba(255,255,255,0)");
   g.fillStyle = grad;
   g.fillRect(0, 0, 128, 128);
+  return toTexture(c, false);
+}
+
+/** The player's feet ring as light, not geometry: a radial band
+ * feathered on both edges, brightest just inside its rim and
+ * dissolving outward the way bloom does. The hard RingGeometry
+ * it replaces read as a plastic hoop (2026-12-25). */
+export function markerRingTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(256, 256);
+  const grad = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+  grad.addColorStop(0, "rgba(255,255,255,0)");
+  grad.addColorStop(0.5, "rgba(255,255,255,0)");
+  grad.addColorStop(0.64, "rgba(255,255,255,0.14)");
+  grad.addColorStop(0.76, "rgba(255,255,255,0.42)");
+  grad.addColorStop(0.88, "rgba(255,255,255,0.16)");
+  grad.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 256, 256);
   return toTexture(c, false);
 }
 
@@ -5402,13 +5481,24 @@ export function homeWallTexture(kind: HomeWallKind, variant = 0): THREE.CanvasTe
         g.ellipse(rand() * 512, rand() * 512, 30 + rand() * 90, 16 + rand() * 44, rand() * 3, 0, Math.PI * 2);
         g.fill();
       }
-      speckle(g, rand, 512, 512, 1800, 0.07, 1.8);
+      // Faint tooth only: denser speckle streaked into vertical
+      // striping down grazing walls at the starting pixel ratio
+      // (2026-12-26 retest), the trowel clouds carry the plaster.
+      speckle(g, rand, 512, 512, 250, 0.018, 2.4);
       if (kind === "wallpaper") {
-        const inks = ["rgba(122,92,58,0.5)", "rgba(63,84,74,0.5)", "rgba(110,58,64,0.46)", "rgba(63,78,104,0.5)", "rgba(140,104,62,0.5)", "rgba(90,72,104,0.46)"];
+        const inks = ["rgba(122,92,58,0.32)", "rgba(63,84,74,0.32)", "rgba(110,58,64,0.3)", "rgba(63,78,104,0.32)", "rgba(140,104,62,0.32)", "rgba(90,72,104,0.3)"];
         g.strokeStyle = inks[v] ?? inks[0] as string;
         g.fillStyle = inks[v] ?? inks[0] as string;
         for (let x = 0; x < 512; x += 64) {
-          g.globalAlpha = 0.35; g.fillRect(x, 0, 2, 512); g.globalAlpha = 1;
+          // A soft wide stripe, never a 2px pinstripe: at the
+          // phone's starting pixel ratio the hard line moired
+          // into vertical banding at grazing angles and only
+          // settled once resolution was earned (2026-12-25).
+          // Wider and fainter still after the 2026-12-26
+          // fresh-load screenshot, then gone entirely: even a
+          // 2% stripe read as vertical banding down the
+          // apartment's right wall at the starting pixel
+          // ratio. The motif alone carries the wallpaper.
           for (let y = 32; y < 512; y += 86) {
             const cx = x + 32, cy = y + ((x / 64) % 2) * 43;
             g.lineWidth = 2.2;

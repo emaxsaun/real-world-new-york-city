@@ -26,7 +26,8 @@ export type VisibleAction =
   | "pet"     // down at dog height, hand working the ears
   | "offer"   // arm out with what you are giving, a small nod
   | "scatter" // crumbs swept out in an arc for the pigeons
-  | "scrape"; // each shoe dragged on the curb in turn, poop fading
+  | "scrape"  // each shoe dragged on the curb in turn, poop fading
+  | "drink";  // bent over a Parks fountain, hand on the button, mouth to the bubbler
 
 /** Seated actions need a real seat; without one they fall back to
  * looking, never to sitting on air. */
@@ -36,7 +37,7 @@ export const SEATED_ACTIONS: ReadonlySet<VisibleAction> =
 export const ACTION_SECONDS: Record<VisibleAction, number> = {
   quiet: 9, read: 8, rest: 8, groom: 6, treat: 6, train: 7, play: 6,
   sing: 6, wash: 6, work: 7, counter: 3.2, browse: 5, talk: 5, look: 5,
-  tip: 2.8, pet: 4.6, offer: 2.8, scatter: 3.2, scrape: 3.4,
+  tip: 2.8, pet: 4.6, offer: 2.8, scatter: 3.2, scrape: 3.4, drink: 3.6,
 };
 
 /** How a place's service is staged, from its kind and the label the

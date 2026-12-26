@@ -131,9 +131,12 @@ export interface WaterPlan {
 }
 
 export function waterPlan(compact: boolean): WaterPlan {
+  // Chop roughly doubled (2026-12-25 retest): at 0.085 the
+  // phone surface read as static glass however the uniforms
+  // ticked. Still a normal perturbation, no new pass.
   return compact
-    ? { octaves: 2, chop: 0.055, fresnel: 0.34, sparkle: 0.1 }
-    : { octaves: 4, chop: 0.075, fresnel: 0.42, sparkle: 0.16 };
+    ? { octaves: 2, chop: 0.17, fresnel: 0.46, sparkle: 0.12 }
+    : { octaves: 4, chop: 0.2, fresnel: 0.52, sparkle: 0.18 };
 }
 
 /** Procedural water shading injected into the standard material both
@@ -200,6 +203,14 @@ export function waterFragmentChunks(plan: WaterPlan): {
           sin(rp.y * 0.43 - warp * 0.6 - uWaterTime * 1.1) +
           0.55 * sin(rp.x * 2.91 - rp.y * 1.13 - uWaterTime * 2.7);
         float sparkle = pow(clamp(glint * 0.5 + 0.18, 0.0, 1.0), 7.0);
+        // Daylight flow: broad warped brightness drifting across
+        // the surface so motion reads at noon too, not only in
+        // the dusk sparkle.
+        float flow = sin(sp.x * 0.62 - uWaterTime * 1.35 +
+            sin(sp.y * 0.47 + uWaterTime * 0.8) * 1.6) *
+          sin(sp.y * 0.78 + uWaterTime * 1.05 +
+            sin(sp.x * 0.39 - uWaterTime * 0.6) * 1.4);
+        diffuseColor.rgb += vec3(0.035, 0.05, 0.06) * flow * uWaterAmp;
         diffuseColor.rgb += vec3(1.0, 0.82, 0.55) * sparkle *
           uWaterGlow * ${plan.sparkle.toFixed(2)} * uWaterAmp;
       }`,

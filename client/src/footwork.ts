@@ -20,11 +20,13 @@
 // the way shipped games forgive the timing, but it is still that one
 // press spending itself once.
 
-/** Crouch-walk speed, m/s. Walk is 4.3 and run 8.6; low and quiet
- * costs more than half the walk, the trade every crouch makes. */
+/** Crouch-walk speed, m/s. Walk is 4.3 and run 9.3 (a little
+ * quicker again after the 2026-12-25 retest: "good, but maybe
+ * just a little bit faster"); low and quiet costs more than half
+ * the walk, the trade every crouch makes. */
 export const CROUCH_SPEED = 2.0;
 export const WALK_SPEED = 4.3;
-export const RUN_SPEED = 8.6;
+export const RUN_SPEED = 9.3;
 
 /** Speedy tiptoe (2026-12-21): Shift and Ctrl together — RUN and
  * CROUCH both lit on a phone. Faster than the crouch crawl and
@@ -147,6 +149,53 @@ export function crouchEvasionBonus(
   return tiptoe
     ? (speed < TIPTOE_SPEED + 0.4 ? 0.025 : 0)
     : (speed < CROUCH_SPEED + 0.4 ? 0.05 : 0);
+}
+
+// --- starting, stopping, turning -------------------------------------------
+// The feet used to teleport between velocities: full walk speed the
+// first frame W went down, a dead stop the frame it lifted, and a
+// sideways sprint the frame the stick swung — and because the
+// camera orbits the body rigidly, every one of those steps was a
+// camera jerk (2026-12-24, East 54th video: "camera jerks every
+// WASD/joystick move start", and again on every direction change).
+// The body now carries a real velocity that gathers and settles:
+// exponential approach, frame-rate independent, quick enough that
+// a tap still steps and a reversal still answers, slow enough that
+// no frame ever contains a velocity the last frame did not almost
+// have. The camera inherits the smoothness for free, which is the
+// point — smoothing the camera instead would lag the view behind
+// walls the collision already solved.
+
+export interface FootVelocity { x: number; z: number }
+
+/** Gather rate, 1/s. At 9/s a walk reaches ~63% in 0.11 s and ~95%
+ * in a third of a second: a step, not a launch. */
+export const FOOT_GATHER_RATE = 9;
+/** Settle rate, 1/s — stopping a touch quicker than starting, the
+ * way feet brake, but still a settle and never a wall. */
+export const FOOT_SETTLE_RATE = 11;
+
+/** One frame of foot velocity toward the wanted velocity. Wanted
+ * slower than current (or stopped) settles; wanted faster or
+ * turned gathers. A turn at full speed is a gather: the velocity
+ * vector swings through the arc instead of snapping to the new
+ * heading, so direction changes curve like a person turning. */
+export function stepFootVelocity(
+  current: FootVelocity,
+  want: FootVelocity,
+  dt: number,
+): FootVelocity {
+  const step = Math.max(0, Math.min(0.1, Number.isFinite(dt) ? dt : 0));
+  const curSpeed = Math.hypot(current.x, current.z);
+  const wantSpeed = Math.hypot(want.x, want.z);
+  const rate = wantSpeed < curSpeed - 0.01 ? FOOT_SETTLE_RATE : FOOT_GATHER_RATE;
+  const k = 1 - Math.exp(-step * rate);
+  const x = current.x + (want.x - current.x) * k;
+  const z = current.z + (want.z - current.z) * k;
+  // Below a shuffle the settle is done: exact zero, so standing is
+  // standing and the idle pose is not fed a phantom crawl.
+  if (wantSpeed === 0 && Math.hypot(x, z) < 0.04) return { x: 0, z: 0 };
+  return { x, z };
 }
 
 /** How long a jump press just before landing is remembered. */
