@@ -428,3 +428,41 @@ RAM tile cache, packed Overture, shared global feeds, on-device tile store, defe
   and it no longer flips off when streaming finishes. Settled sharpness
   up close, soft bloom on distant buildings, from the first second —
   web quality not reduced, phones untouched.
+
+## Accuracy arc: every place is that place
+
+- Venue identity pipeline: curated overrides, a chain/brand dictionary
+  with tier ceilings, scored open data (OSM, Overture, health grades,
+  liquor and consumer-affairs records, PLUTO, Wikidata) merged only with
+  tenant proof, then name evidence — every venue carries its archetype,
+  tier, sources, confidence and reasons. A Buffalo Wild Wings is a
+  sports bar, a comedy club is a comedy club, karaoke is not a
+  nightclub, Korean barbecue has tabletop grills and vents while Korean
+  home-style dining has banchan and no grills, and a synagogue, carrier
+  store, hotel, cosmetics shop or copy shop can no longer be re-roomed
+  by a co-tenant's record on the same lot.
+- Distinct-format interiors citywide: Korean and Japanese barbecue, hot
+  pot, teppanyaki, dim sum, buffet, conveyor sushi, sushi bar, ramen
+  counter, American barbecue, diner, taqueria, steakhouse, fried
+  chicken, poke, izakaya, food hall, seafood boil, skewer grill,
+  churrascaria, fondue, ice-cream and confectionery shops, worship
+  sanctuaries, phone stores, cosmetics stores and print shops.
+- Tier 1 landmarks as mapped recipes, not dressing: the American Museum
+  of Natural History front on Central Park West (portico, grand stair,
+  terrace, bronze doors, inscription, Rose Center glass cube and Hayden
+  Sphere solid to flight and landable on top), the Guggenheim spiral
+  rotunda and annex, and Central Park's schist perimeter wall with named
+  gates on both the Central Park West and Fifth Avenue sides.
+- Citywide audit: an offline sweep of every stored tile (43,681 places)
+  with coverage by resolution source and confidence, ranked consistency
+  flags, and a CI gate so high-severity mismatches only go down —
+  146 to 7 in this arc. In game, pause near or inside a place and use
+  "Report a problem with this place"; reports fold into the audit
+  worklist. Set `REPORT_EXPORT_TOKEN` to export them as CSV.
+- Roof falls are falls: stepping off any roof free-falls to the highest
+  surface below with impact consequences, never a teleport to the street.
+- Phone stability: the deterministic Times Square to Chinatown reload is
+  fixed (hard held-city cap, indexed geometry, pressure governor with
+  recovery), teleport arrival and minimap fill promptly even into
+  neighborhoods whose tiles predate the current recipe, and streets
+  around a venue stay resident when you go in and come back out.
