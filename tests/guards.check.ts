@@ -34,7 +34,7 @@ import {
   segmentIntersectsRect,
 } from "../server/src/guards";
 import { closureDetours, congestionZones, createOsrm, createRideQuoter, fareFor, routeClosure, scenicScore, trafficFactor, tunnelLike, type NyClock, validOsrmRoutes } from "../server/src/rides";
-import { Actions, ensureTile } from "../server/src/actions";
+import { Actions, ensureTile, staleTileServable, STALE_SERVE_MIN_VERSION as SERVER_STALE_FLOOR, tilePayloadVersion } from "../server/src/actions";
 import { cacheTileAnswer, clearTileAnswers, dropTileAnswer, tileAnswerCache, tileAnswerGeneration, tileAnswerKey } from "../server/src/tileAnswers";
 import { chooseDodgeOffset, chooseLaneChangeOffset, dodgeCandidates, dodgeCorridorClear, dodgeOffsetAt, laneChangeGoals, laneMirrorClear, queuePatienceS, type DodgeCircle, type DodgeSample } from "../client/src/rideDodge";
 import { AIRPORTS, approachFloor, runwayFrame, safeFloor, safeFloorAt, stepFlight, stickClimb } from "../client/src/flight";
@@ -3615,7 +3615,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
       === "glass and metal curtain wall" &&
     // The tile pull asks only for eligible blocks and ships the filing.
     actions.includes("enrichWithFisp(world.buildings, matchedLots, signal, deps)") &&
-    actions.includes("const TILE_VERSION = 25") &&
+    actions.includes("const TILE_VERSION = 28") &&
     game.includes('source: "fisp" as const'));
 }
 
@@ -3713,7 +3713,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   check("far phone teleport sheds the old city before fetching",
     (() => {
       const pre = game.indexOf("sheds the old neighborhood BEFORE");
-      const fetch = game.indexOf("options.fetchTile(t.tx, t.tz),");
+      const fetch = game.indexOf("options.fetchTile(t.tx, t.tz, \"current\"),");
       const main = readFileSync(new URL("../client/src/main.tsx", import.meta.url), "utf8");
       const theme = readFileSync(new URL("../client/src/theme.css", import.meta.url), "utf8");
       return pre > 0 && fetch > pre &&
@@ -4963,7 +4963,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
 // --- Characters: profile truth, LOD budgets, sculpted skinned/VAT bodies ---
 // people.ts decides who somebody is once; characterLod.ts decides how
 // much of them a tier draws; characterModel.ts builds the shared
-// skeleton, sculpted geometry (CC0 Quaternius base, see DATA-SOURCES.md)
+// skeleton, sculpted geometry (CC0 Quaternius base, see DATA-PLAN.md)
 // and VAT. Phones/tablets stay lean: small near/mid caps, crowd size
 // unchanged, no lite lens, no full-screen pass. Faces are modeled;
 // no painted face patch or atlas may return.
@@ -6079,6 +6079,28 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     game.includes("phaseF: {") &&
     game.includes("phaseFExperiment: (off) => {\n      if (!benchMode) return false;") &&
     panel.includes("Phase F: {phaseFOff ? \"ceiling off\" : \"shipped\"}"));
+  check("phaseF arrival: budget recovers to plan, never past, always progress",
+    pf.recoverTileBudget(1500, 2350) === 1765 &&
+    pf.recoverTileBudget(2350, 2350) === 2350 &&
+    pf.recoverTileBudget(3000, 2350) === 2350 &&
+    pf.recoverTileBudget(2349, 2350) === 2350 &&
+    (() => { let b = 1500; for (let i = 0; i < 6; i++) b = pf.recoverTileBudget(b, 2350); return b === 2350; })());
+  check("phaseF arrival: minimap waits for parses, not for streaming",
+    pf.minimapFetchAllowed({ compact: true, fetchInFlight: false, enclosed: false, uiHold: false, traveling: false }) &&
+    !pf.minimapFetchAllowed({ compact: true, fetchInFlight: true, enclosed: false, uiHold: false, traveling: false }) &&
+    !pf.minimapFetchAllowed({ compact: true, fetchInFlight: false, enclosed: true, uiHold: false, traveling: false }) &&
+    !pf.minimapFetchAllowed({ compact: true, fetchInFlight: false, enclosed: false, uiHold: true, traveling: false }) &&
+    !pf.minimapFetchAllowed({ compact: true, fetchInFlight: false, enclosed: false, uiHold: false, traveling: true }) &&
+    pf.minimapFetchAllowed({ compact: false, fetchInFlight: true, enclosed: true, uiHold: true, traveling: true }));
+  check("phaseF arrival: urgent slices widen briefly, shipped numbers otherwise",
+    pf.tileBuildSliceMs({ phoneOrLowPower: true, urgent: true, strained: false, arrivalBoost: true }) === 12 &&
+    pf.tileBuildSliceMs({ phoneOrLowPower: true, urgent: true, strained: true, arrivalBoost: true }) === 9 &&
+    pf.tileBuildSliceMs({ phoneOrLowPower: true, urgent: true, strained: false, arrivalBoost: false }) === 7 &&
+    pf.tileBuildSliceMs({ phoneOrLowPower: true, urgent: false, strained: true, arrivalBoost: true }) === 3.5 &&
+    pf.tileBuildSliceMs({ phoneOrLowPower: true, urgent: false, strained: false, arrivalBoost: true }) === 7 &&
+    pf.tileBuildSliceMs({ phoneOrLowPower: true, urgent: false, strained: true, arrivalBoost: false }) === 1.5 &&
+    pf.tileBuildSliceMs({ phoneOrLowPower: false, urgent: true, strained: false, arrivalBoost: true }) === 18 &&
+    pf.ARRIVAL_BOOST_MS === 6000);
   check("phaseF preserves crowd/hands/heads: no character path touched",
     game.includes("crowdPath: \"single-instanced-sculpt-parts\"") &&
     !phaseFSrc.includes('from "./character') &&
@@ -7425,7 +7447,12 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   };
   check("device tile store: version, age and label fences",
     store.storedTileUsable(entry, 3, -2, 25, now) &&
-    !store.storedTileUsable(entry, 3, -2, 26, now) &&
+    // Floor-to-current answers as revalidating scenery (the
+    // fetch mode decides); below the floor or newer than the
+    // session never answers.
+    store.storedTileUsable(entry, 3, -2, 28, now) &&
+    !store.storedTileUsable(entry, 3, -2, 24, now) &&
+    !store.storedTileUsable({ ...entry, v: 24, payload: '{"v":24,"buildings":[]}' }, 3, -2, 28, now) &&
     !store.storedTileUsable(entry, 4, -2, 25, now) &&
     !store.storedTileUsable({ ...entry, storedAt: now - store.TILE_STORE_TTL_MS - 1 }, 3, -2, 25, now) &&
     !store.storedTileUsable({ ...entry, payload: '{"v":24}' }, 3, -2, 25, now) &&
@@ -7915,7 +7942,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     tex.includes("withDistantSoftness(withSurfaceDetail(new THREE.MeshStandardMaterial({\n    map: facadeTex,") &&
     game.includes("massing: withDistantSoftness("));
   check("ring visible at spawn: ground solved before first move",
-    game.includes("groundY = validSurface(pos.x, pos.z, 0)?.y ?? 0;") &&
+    game.includes("groundY = spawnYAt(pos.x, pos.z);") &&
     game.includes("const idleSurface = validSurface(pos.x, pos.z, groundY);") &&
     game.includes("pos.x === prevX && pos.z === prevZ")); 
   check("bed legs/ankles clear the mattress both beds",
@@ -7959,5 +7986,572 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     game.includes("playgroundRide = null; sleepState = null; actAnim = null;") &&
     game.includes("teleporting to\n    // Pinky off the swing reported arrival"));
 }
+
+{
+  // 2026-12-26 phone reload route: Times Square -> Royal Seafood
+  // (Chinatown), deterministic, three reloads in a row. Root cause
+  // demonstrated by simulating the shipped streamer rules over the
+  // stored tiles' real costs: near-ground exemption + 70 m
+  // eviction protection let four dense tiles accumulate to 6,819
+  // building-equivalents against the 2,350 lean budget (3.9x the
+  // lean-reduced budget), and no governor path could shed city on
+  // iOS. The hard held-city cap (phaseF.ts), indexed batches
+  // (batches.ts), minimap parse gating and tile-store accounting
+  // are pinned here; the owner's phone is the decisive gate.
+  const pf = await import("../client/src/phaseF");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const store = readFileSync(new URL("../client/src/tileStore.ts", import.meta.url), "utf8");
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+
+  check("hard cap: cost and byte factors bind past the exemption",
+    !pf.hardCostCapExceeded({ heldCost: 2350, incomingCost: 800, budget: 2350 }) &&
+    pf.hardCostCapExceeded({ heldCost: 2350, incomingCost: 900, budget: 2350 }) &&
+    !pf.hardByteCapExceeded({ heldBytes: 200 * 1048576, projectedBytes: 30 * 1048576, ceilingMB: 205 }) &&
+    pf.hardByteCapExceeded({ heldBytes: 200 * 1048576, projectedBytes: 40 * 1048576, ceilingMB: 205 }));
+  check("hard cap: eviction order never takes underfoot or near ground",
+    JSON.stringify(pf.hardEvictionOrder([
+      { key: "here", cost: 4000, distM: 0, underfoot: true },
+      { key: "deck", cost: 2000, distM: 12, underfoot: false },
+      { key: "near", cost: 2000, distM: 40, underfoot: false },
+      { key: "far", cost: 2000, distM: 190, underfoot: false },
+      { key: "bad", cost: 2000, distM: NaN, underfoot: false },
+    ])) === JSON.stringify(["far", "near"]));
+  check("hard cap: evicted tile rebuilds only fitting or underfoot",
+    pf.budgetEvictedMayRebuild({ distM: 300, underfoot: true, heldCost: 6000, cost: 4000, budget: 2350 }) &&
+    pf.budgetEvictedMayRebuild({ distM: 300, underfoot: false, heldCost: 1000, cost: 1000, budget: 2350 }) &&
+    pf.budgetEvictedMayRebuild({ distM: 20, underfoot: false, heldCost: 2000, cost: 1000, budget: 2350 }) &&
+    !pf.budgetEvictedMayRebuild({ distM: 20, underfoot: false, heldCost: 4000, cost: 2000, budget: 2350 }) &&
+    !pf.budgetEvictedMayRebuild({ distM: 60, underfoot: false, heldCost: 2000, cost: 1000, budget: 2350 }));
+  check("held-city pressure: iOS-visible squeeze signal",
+    pf.heldCityPressure({ heldBytes: 0, ceilingMB: 205, heldCost: 6819, budget: 2350 }) &&
+    pf.heldCityPressure({ heldBytes: 300 * 1048576, ceilingMB: 205, heldCost: 1000, budget: 2350 }) &&
+    !pf.heldCityPressure({ heldBytes: 150 * 1048576, ceilingMB: 205, heldCost: 2350, budget: 2350 }));
+
+  // Route simulation over real stored tile costs (app.db snapshot,
+  // 2026-12-26; tileCost formula from game.ts), straight line
+  // Times Square (0,0) -> Royal Seafood (-1018.7, 4524.2), 5 m
+  // steps, shipped desired/cap/budget/near-ground rules, instant
+  // builds to expose peak held cost. A model, not a device proof.
+  const COST: Record<string, number> = {"0,0":1193,"0,-1":1145,"-1,0":1121,"1,0":1513,"0,1":2176,"-1,-1":1039,"1,-1":1402,"-1,1":1477,"1,1":1848,"-2,0":1190,"0,2":1495,"-2,-1":705,"-2,1":2526,"-1,2":1269,"1,2":1473,"-2,2":1112,"-3,0":530,"-3,-1":73,"-3,1":865,"-3,2":1181,"0,3":1682,"-1,3":1056,"-2,3":1246,"1,3":1362,"0,4":1422,"-1,4":1556,"1,4":1882,"-3,3":1468,"-2,4":1472,"-3,4":1545,"0,5":1644,"-1,5":1373,"1,5":3851,"-2,5":2973,"-3,5":1330,"0,6":1765,"-1,6":1525,"1,6":1441,"-2,6":1336,"0,7":1819,"-3,6":1675,"-1,7":2115,"1,7":941,"-2,7":1843,"-3,7":2240,"0,8":1172,"1,8":553,"-1,8":2364,"-2,8":4375,"-3,8":2391,"0,9":621,"-1,9":1337,"1,9":191,"-2,9":3411,"-3,9":3582};
+  const simulateRoute = (budget: number, radius: number, fix: boolean) => {
+    const TS = 600, OFF = -300, MAX = 4;
+    const bounds = (tx: number, tz: number) => ({
+      minX: OFF + tx * TS, maxX: OFF + (tx + 1) * TS,
+      minZ: OFF + tz * TS, maxZ: OFF + (tz + 1) * TS,
+    });
+    const rd = (x: number, z: number, b: ReturnType<typeof bounds>) =>
+      Math.hypot(Math.max(b.minX - x, 0, x - b.maxX),
+        Math.max(b.minZ - z, 0, z - b.maxZ));
+    const held = new Set<string>(["0,0"]);
+    const evicted = new Set<string>();
+    let peak = 0, peakEarly = 0, builds = 0;
+    const from = { x: 0, z: 0 }, to = { x: -1018.7, z: 4524.2 };
+    const dist = Math.hypot(to.x - from.x, to.z - from.z);
+    const builtCost = () => [...held].reduce((n, k) => n + (COST[k] ?? 0), 0);
+    for (let s = 0; s <= dist; s += 5) {
+      const x = from.x + (to.x - from.x) * s / dist;
+      const z = from.z + (to.z - from.z) * s / dist;
+      const cx = x + (to.x - from.x) / dist * 48;
+      const cz = z + (to.z - from.z) / dist * 48;
+      const hereTx = Math.floor((x - OFF) / TS);
+      const hereTz = Math.floor((z - OFF) / TS);
+      const hereKey = `${hereTx},${hereTz}`;
+      const distOf = (k: string) => {
+        const [tx = 0, tz = 0] = k.split(",").map(Number);
+        return rd(x, z, bounds(tx, tz));
+      };
+      const out: { key: string; dist: number }[] = [];
+      for (let tz = hereTz - 2; tz <= hereTz + 2; tz++)
+        for (let tx = hereTx - 2; tx <= hereTx + 2; tx++) {
+          const b = bounds(tx, tz), key = `${tx},${tz}`;
+          if (!(key in COST)) continue;
+          const d = Math.min(rd(x, z, b), rd(cx, cz, b) - 60) -
+            (held.has(key) ? 60 : 0);
+          if (rd(cx, cz, b) <= radius || rd(x, z, b) <= radius * 0.82)
+            out.push({ key, dist: d });
+        }
+      if (!out.some((t) => t.key === hereKey))
+        out.push({ key: hereKey, dist: -1000 });
+      const wanted = out.sort((a, b) => a.dist - b.dist).slice(0, MAX);
+      const desired = new Set(wanted.map((t) => t.key));
+      for (const k of [...held]) {
+        if (k === hereKey) continue;
+        if (distOf(k) > radius + 175) held.delete(k);
+      }
+      while (held.size > MAX) {
+        const far = [...held].filter((k) => k !== hereKey && distOf(k) > 70)
+          .sort((a, b) => distOf(b) - distOf(a))[0];
+        if (!far) break;
+        held.delete(far);
+      }
+      const hardEvict = (incoming: number, keep: string) => {
+        if (!fix) return;
+        while (pf.hardCostCapExceeded({
+          heldCost: builtCost(), incomingCost: incoming, budget,
+        })) {
+          const order = pf.hardEvictionOrder([...held]
+            .filter((k) => k !== keep)
+            .map((k) => ({
+              key: k, cost: COST[k] ?? 0, distM: distOf(k),
+              underfoot: k === hereKey,
+            })));
+          const victim = order[0];
+          if (!victim) break;
+          held.delete(victim);
+          evicted.add(victim);
+        }
+      };
+      hardEvict(0, "");
+      for (let iter = 0; iter < 8; iter++) {
+        const cand = wanted.filter((t) => !held.has(t.key))
+          .filter((t) => !fix || !evicted.has(t.key) ||
+            pf.budgetEvictedMayRebuild({
+              distM: distOf(t.key), underfoot: t.key === hereKey,
+              heldCost: builtCost(), cost: COST[t.key] ?? 0, budget,
+            }))
+          .sort((a, b) => distOf(a.key) - distOf(b.key))[0];
+        if (!cand) break;
+        const nd = distOf(cand.key);
+        if (held.size >= MAX) {
+          const ev = [...held]
+            .filter((k) => k !== hereKey && k !== cand.key && distOf(k) > 70)
+            .sort((a, b) =>
+              (Number(desired.has(a)) - Number(desired.has(b))) ||
+              distOf(b) - distOf(a))[0];
+          if (ev && (nd < 120 || !desired.has(ev) || distOf(ev) > nd + 12))
+            held.delete(ev);
+          else if (!fix) break;
+          else {
+            hardEvict(COST[cand.key] ?? 0, cand.key);
+            if (held.size >= MAX) break;
+          }
+        }
+        while (builtCost() + (COST[cand.key] ?? 0) > budget) {
+          const far = [...held]
+            .filter((k) => k !== hereKey && k !== cand.key && distOf(k) > 70 &&
+              (!desired.has(k) || distOf(k) > nd + 12))
+            .sort((a, b) => distOf(b) - distOf(a))[0];
+          if (!far) break;
+          held.delete(far);
+        }
+        hardEvict(COST[cand.key] ?? 0, cand.key);
+        if (builtCost() + (COST[cand.key] ?? 0) > budget && nd > 70 &&
+            held.size > 0) break;
+        held.add(cand.key);
+        evicted.delete(cand.key);
+        builds++;
+        const bc = builtCost();
+        if (bc > peak) peak = bc;
+        if (z < 4300 && bc > peakEarly) peakEarly = bc;
+      }
+    }
+    return { peak, peakEarly, builds };
+  };
+  const leanOld = simulateRoute(2350, 275, false);
+  const leanFix = simulateRoute(2350, 275, true);
+  const reducedOld = simulateRoute(1750, 240, false);
+  const reducedFix = simulateRoute(1750, 240, true);
+  check("reload route: shipped rules peaked at 2.9x lean budget (regression pinned)",
+    leanOld.peak >= 6500 && reducedOld.peak >= 6500);
+  check("reload route: hard cap cuts the corner peak, Royal pair is the remainder",
+    leanFix.peakEarly <= 4100 && reducedFix.peakEarly <= 4100 &&
+    leanFix.peak < leanOld.peak && reducedFix.peak < reducedOld.peak &&
+    leanFix.builds < 80 && reducedFix.builds < 40);
+
+  // Indexed batches: same triangles, fewer held bytes.
+  const batches = await import("../client/src/batches");
+  const THREE = await import("three");
+  const geoBytes = (g: InstanceType<typeof THREE.BufferGeometry>) => {
+    let n = g.index ? g.index.array.byteLength : 0;
+    for (const name of Object.keys(g.attributes))
+      n += g.getAttribute(name).array.byteLength;
+    return n;
+  };
+  const quad = new batches.QuadBatch();
+  for (let i = 0; i < 100; i++)
+    quad.quad([i, 0, 0], [i + 1, 0, 0], [i + 1, 3, 0], [i, 3, 0],
+      0, 0, 1, 1, new THREE.Color(0.5, 0.4, 0.3));
+  const quadGeo = quad.build(new THREE.MeshBasicMaterial()).geometry;
+  check("batches: quad batch indexed, flat normals, winding kept",
+    quadGeo.index?.count === 600 &&
+    quadGeo.getAttribute("position").count === 400 &&
+    Math.abs(quadGeo.getAttribute("normal").getZ(0) - 1) < 1e-6 &&
+    geoBytes(quadGeo) < 100 * 6 * 44 * 0.75);
+  const geo = new batches.GeoBatch();
+  for (let i = 0; i < 50; i++) {
+    geo.box(i * 2, 1, 0, 1, 2, 1, new THREE.Color(0.6, 0.5, 0.4));
+    geo.cyl(i * 2, 1, 3, 0.3, 2, new THREE.Color(0.3, 0.3, 0.3), 10);
+  }
+  const geoGeo = geo.geometry();
+  check("batches: merged primitives keep their index (box 24 verts, not 36)",
+    geoGeo.getAttribute("position").count < 50 * (36 + 72) &&
+    (geoGeo.index?.count ?? 0) > 0);
+  const decal = new batches.DecalBatch();
+  decal.quad([0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1],
+    new THREE.Color(0, 0, 0), [0.5, 0.5, 0, 0]);
+  const decalGeo = decal.build(new THREE.MeshBasicMaterial()).geometry;
+  check("batches: decal batch indexed, no unused normals stored",
+    decalGeo.getAttribute("position").count === 4 &&
+    decalGeo.getAttribute("normal") === undefined &&
+    decalGeo.index?.count === 6);
+  check("batches: game imports the shared indexed batches",
+    game.includes('from "./batches"') &&
+    !game.includes("class QuadBatch") &&
+    !game.includes("toNonIndexed() : geometry;\n    if (matrix) geo.applyMatrix4(matrix);\n    const p = geo.getAttribute(\"position\");\n    const n = geo.getAttribute(\"normal\");\n    const t = geo.getAttribute(\"uv\");"));
+
+  // Tile-store accounting: no full-store clone per download.
+  const ts = await import("../client/src/tileStore");
+  const acc0 = ts.storeAccountingFromEntries([
+    { key: "0,0", bytes: 500_000 }, { key: "-2,8", bytes: 800_000 },
+  ]);
+  const acc1 = ts.storeAccountingAfterWrite(acc0, "0,0", 600_000);
+  const acc2 = ts.storeAccountingFromEntries(
+    [{ key: "0,0", bytes: 600_000 }, { key: "-2,8", bytes: 800_000 }],
+    ["-2,8"]);
+  check("tileStore: accounting arithmetic replaces getAll per write",
+    acc0.total === 1_300_000 && acc1.total === 1_400_000 &&
+    acc2.total === 600_000 && !acc2.sizes.has("-2,8") &&
+    store.includes("storeAccountingAfterWrite(accounting, entry.key, entry.bytes)") &&
+    store.includes("TILE_STORE_RECONCILE_WRITES"));
+
+  check("reload route wiring: hard eviction, governor, aerial shed, minimap gate",
+    game.includes("const hardEvictToCap = (incomingCost: number, incomingBytes: number,") &&
+    game.includes("if (!flightState && !superFlyTrip) hardEvictToCap(0, 0, \"\");") &&
+    game.includes("budgetEvictedMayRebuild({") &&
+    game.includes("heldCityPressure({") &&
+    game.includes("for (const key of [...aerialTiles.keys()]) removeAerialTile(key);") &&
+    app.includes("minimapFetchAllowed({") &&
+    !app.includes("(at.streaming ?? 0) > 0") &&
+    game.includes("recoverTileBudget(") &&
+    game.includes("teleportArrivalAt = performance.now()") &&
+    game.includes("arrivalBoost() ? plan.aerialGroundCap : 1"));
+  check("package scripts: bun run test and check exist and cover the suites",
+    typeof pkg.scripts?.test === "string" &&
+    pkg.scripts.test.includes("tests/guards.check.ts") &&
+    pkg.scripts.test.includes("tests/accuracy-phase4.check.ts") &&
+    pkg.scripts.test.includes("tests/venue-formats.check.ts") &&
+    typeof pkg.scripts?.check === "string" &&
+    pkg.scripts.check.includes("bun run test") &&
+    pkg.scripts.check.includes("typecheck"));
+}
+
+{
+  // 2026-12-26 owner retest: teleport to the Upper West Side,
+  // streets populate, enter Copy Experts, exit — streets not
+  // fully loaded and populate again. Root cause in code: every
+  // enclosed entry on a phone kept exactly one built tile,
+  // deleted the others' parsed copies, removed all massing,
+  // cleared both queues and disposed every name pill, and exit
+  // held streaming 950 ms with no arrival boost. The exterior
+  // that fits the soft budget/ceiling now stays resident
+  // (phaseF.ts enclosedResidentKeep); only over-budget scenery
+  // sheds, to parsed copy + massing + kept queues, and exit
+  // restores under the teleport arrival boost. Caps, hard cap,
+  // anti-thrash and graphics unchanged; owner phone retest is
+  // the gate, including the Royal Seafood route staying good.
+  const pf = await import("../client/src/phaseF");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const MB = 1_048_576;
+  const tile = (key: string, cost: number, mb: number, distM: number) =>
+    ({ key, cost, bytes: mb * MB, distM });
+  // A populated neighborhood that fits the lean soft ceilings
+  // stays whole: exit is the same streets, no re-population.
+  check("resident exterior: fitting neighborhood stays resident whole",
+    JSON.stringify(pf.enclosedResidentKeep({
+      tiles: [tile("door", 800, 45, 0), tile("west", 700, 40, 60),
+        tile("north", 600, 35, 140), tile("far", 200, 15, 320)],
+      budget: 2350, ceilingMB: 205,
+    })) === JSON.stringify(["door", "west", "north", "far"]));
+  // Prefix rule: the first tile that does not fit sheds with
+  // everything farther, even a smaller tile that would fit —
+  // no hole beside the door kept open for distant scenery.
+  check("resident exterior: first non-fit ends the prefix",
+    JSON.stringify(pf.enclosedResidentKeep({
+      tiles: [tile("door", 1200, 60, 0), tile("near", 1300, 60, 40),
+        tile("small-far", 100, 10, 300)],
+      budget: 2350, ceilingMB: 205,
+    })) === JSON.stringify(["door"]));
+  // Byte ceiling binds beside the cost budget, and kept
+  // massing bytes (baseBytes) count against it.
+  check("resident exterior: byte ceiling and massing bytes bind",
+    JSON.stringify(pf.enclosedResidentKeep({
+      tiles: [tile("door", 500, 120, 0), tile("near", 500, 100, 40)],
+      budget: 2350, ceilingMB: 205,
+    })) === JSON.stringify(["door"]) &&
+    JSON.stringify(pf.enclosedResidentKeep({
+      tiles: [tile("door", 500, 90, 0), tile("near", 500, 90, 40)],
+      budget: 2350, ceilingMB: 205, baseBytes: 40 * MB,
+    })) === JSON.stringify(["door"]));
+  // The nearest tile always stays, however dense: a Royal
+  // Seafood-scale tile alone over budget keeps exactly the
+  // one-tile shed that route was verified with, and its
+  // predecessor sheds to parsed copy + massing restore.
+  check("resident exterior: dense door tile keeps the verified one-tile shed",
+    JSON.stringify(pf.enclosedResidentKeep({
+      tiles: [tile("royal", 4375, 150, 0), tile("predecessor", 1843, 80, 30)],
+      budget: 2350, ceilingMB: 205,
+    })) === JSON.stringify(["royal"]));
+  // Lean-reduced (died session / pressure stamp) keeps less:
+  // the same streets that fit lean shed under reduced numbers.
+  check("resident exterior: lean-reduced keeps a shorter prefix",
+    JSON.stringify(pf.enclosedResidentKeep({
+      tiles: [tile("door", 800, 45, 0), tile("west", 700, 40, 60),
+        tile("north", 600, 35, 140)],
+      budget: 1750, ceilingMB: 160,
+    })) === JSON.stringify(["door", "west"]));
+  // Bad arithmetic sheds past the nearest, never keeps on a
+  // guess; empty and single-tile cities are themselves.
+  check("resident exterior: non-finite sheds, empty/single stand",
+    JSON.stringify(pf.enclosedResidentKeep({
+      tiles: [tile("door", 800, 45, 0), tile("bad", NaN, 40, 60),
+        tile("far", 100, 10, 300)],
+      budget: 2350, ceilingMB: 205,
+    })) === JSON.stringify(["door"]) &&
+    pf.enclosedResidentKeep({ tiles: [], budget: 2350, ceilingMB: 205 }).length === 0 &&
+    JSON.stringify(pf.enclosedResidentKeep({
+      tiles: [tile("only", 9000, 400, 0)], budget: 2350, ceilingMB: 205,
+    })) === JSON.stringify(["only"]));
+  check("resident exterior: exit hold and sign keep are the shipped numbers",
+    pf.ENCLOSED_EXIT_HOLD_MS === 260 && pf.ENCLOSED_SIGN_KEEP === 8);
+  // Wiring: every enclosed entry shares the resident plan (no
+  // fixed one-tile keep remains), shed tiles keep parsed
+  // copies, queues/massing/signs for the neighborhood survive,
+  // and both street exits (venue, station) get the arrival
+  // boost with immediate massing. Teleport's own shed is a
+  // different transition and stays.
+  check("resident exterior wiring: door keeps, shed restores, exit boosts",
+    game.includes("const prepareEnclosedMemory = (x: number, z: number) => {") &&
+    !game.includes("prepareEnclosedMemory(anchorX, anchorZ, 1)") &&
+    !game.includes("prepareEnclosedMemory(door.x, door.z, 1)") &&
+    game.includes("enclosedResidentKeep({") &&
+    game.includes("budget: PHONE_TILE_BUDGET,") &&
+    game.includes("for (const tile of sorted) if (!keep.has(tile.key)) unloadTile(tile, true);") &&
+    game.includes("parsed.slice(plan.parsedCacheCap)") &&
+    game.includes("while (parsedCacheCount() > plan.parsedCacheCap) {") &&
+    game.includes("i < ENCLOSED_SIGN_KEEP") &&
+    game.includes("while (keep.size > 1 && heldBytesTotal() > ceilingBytes)") &&
+    !game.includes("performance.now() + 950") &&
+    game.includes("streamingHoldUntil = performance.now() + ENCLOSED_EXIT_HOLD_MS;") &&
+    (game.match(/teleportArrivalAt = performance\.now\(\);/g) ?? []).length >= 3 &&
+    (game.match(/updateAerialTiles\(\);/g) ?? []).length >= 3);
+}
+
+{
+  // 2026-12-26 pre-zip arrival investigation. Owner: streets
+  // around a teleport landing build slower than earlier pane
+  // builds, minimap empty spots, maybe network; later comparison
+  // pane/Render/Fly seemed ok. Measured: only 60 of 871 stored
+  // tiles were at the current recipe (v28) after the accuracy
+  // arc's bumps, and a stale tile's first approach was a
+  // blocking live re-pull of 4.4-10.9 s against 14 ms stored —
+  // destination plus three serial neighbour pulls on the phone.
+  // Once a neighbourhood migrated it felt fine again (the later
+  // comparison), and Render/Fly never paid it because they run
+  // the pre-arc recipe; the zip would have shipped the storm.
+  // Fix: stale-while-revalidate scenery (destination current),
+  // governor recovery against plan numbers with ceiling
+  // recovery and no pressure stamp on a dense corner, minimap
+  // completion re-check + span-first retention, arrival fetch
+  // lane. Caps, hard cap, anti-thrash and graphics unchanged;
+  // owner phone retest is the gate, Royal Seafood route included.
+  const pf = await import("../client/src/phaseF");
+  const ts = await import("../client/src/tileStore");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const MB = 1_048_576;
+
+  check("arrival: stale floor agrees across server, shell and device store",
+    SERVER_STALE_FLOOR === 25 &&
+    pf.STALE_SERVE_MIN_VERSION === SERVER_STALE_FLOOR &&
+    ts.TILE_STORE_MIN_VERSION === SERVER_STALE_FLOOR &&
+    tilePayloadVersion('{"v":25,"x":1}') === 25 &&
+    tilePayloadVersion('{"x":1}') === null &&
+    staleTileServable('{"v":25,', 28) &&
+    staleTileServable('{"v":27,', 28) &&
+    !staleTileServable('{"v":24,', 28) &&
+    !staleTileServable('{"v":28,', 28) &&
+    !staleTileServable('{"v":29,', 28) &&
+    pf.tileNeedsRevalidation(25, 28) &&
+    !pf.tileNeedsRevalidation(28, 28) &&
+    !pf.tileNeedsRevalidation(24, 28) &&
+    !pf.tileNeedsRevalidation(undefined, 28));
+  check("arrival: fetch lanes — phone one, arrival two, desktop shipped",
+    pf.tileFetchConcurrency({ phone: true, superFly: false, arrivalBoost: false }) === 1 &&
+    pf.tileFetchConcurrency({ phone: true, superFly: false, arrivalBoost: true }) === 2 &&
+    pf.tileFetchConcurrency({ phone: false, superFly: false, arrivalBoost: true }) === 3 &&
+    pf.tileFetchConcurrency({ phone: false, superFly: true, arrivalBoost: false }) === 4);
+  // Minimap retention: span tiles outrank a just-arrived
+  // lookahead tile, so a four-tile phone memory keeps the whole
+  // span; the lookahead tile is the one that drops.
+  const span = [0, 1, 2, 3].map((i) => ({
+    key: `span${i}`, dist: 100 + i * 100, inSpan: true, justArrived: false,
+  }));
+  const lookahead = { key: "look", dist: 50, inSpan: false, justArrived: true };
+  check("arrival: minimap retention never evicts span for lookahead",
+    JSON.stringify(pf.minimapRetentionOrder([...span, lookahead])
+      .slice(0, 4).map((t) => t.key)) ===
+      JSON.stringify(["span0", "span1", "span2", "span3"]) &&
+    pf.minimapRetentionOrder([lookahead,
+      { key: "dest", dist: 3000, inSpan: false, justArrived: true }])[0]?.key === "look");
+  // Governor recovery simulation with the shipped equations:
+  // a Royal-scale held city walks budget and ceiling to the
+  // floor; once the player leaves it for an ordinary dense
+  // neighbourhood, plan-referenced recovery restores both.
+  // Against the cut budget the gate never opened (held 2,600 >
+  // 1.6 x 1,500) and the ceiling never recovered at all.
+  const governorSim = (heldCost: number, heldMB: number, secs: number,
+    budget0: number, ceiling0: number) => {
+    let budget = budget0, ceiling = ceiling0, last = -99_999;
+    for (let t = 0; t <= secs * 1000; t += 250) {
+      if (t - last > 5000 &&
+          pf.heldCityPressure({ heldBytes: heldMB * MB, ceilingMB: ceiling, heldCost, budget }) &&
+          (budget > 1500 || ceiling > 160)) {
+        last = t;
+        budget = Math.max(1500, Math.round(budget * 0.85));
+        ceiling = pf.cutByteCeiling(ceiling, 160);
+      }
+      if ((budget < 2350 || ceiling < 205) && t - last > 20_000 &&
+          !pf.heldCityPressure({ heldBytes: heldMB * MB, ceilingMB: 205, heldCost, budget: 2350 })) {
+        last = t - 15_000;
+        budget = pf.recoverTileBudget(budget, 2350);
+        ceiling = pf.recoverTileBudget(ceiling, 205);
+      }
+    }
+    return { budget, ceiling };
+  };
+  const royal = governorSim(3958, 210, 30, 2350, 205);
+  const after = governorSim(2600, 170, 60, royal.budget, royal.ceiling);
+  check("arrival: governor cuts at Royal scale, recovers to plan after",
+    royal.budget === 1500 && royal.ceiling === 160 &&
+    after.budget === 2350 && after.ceiling === 205 &&
+    // The old gate, for the record: pressure against the cut
+    // budget stays true in the same ordinary neighbourhood.
+    pf.heldCityPressure({ heldBytes: 170 * MB, ceilingMB: 160, heldCost: 2600, budget: 1500 }) &&
+    !pf.heldCityPressure({ heldBytes: 170 * MB, ceilingMB: 205, heldCost: 2600, budget: 2350 }) &&
+    // And the cut ceiling blocked far tiles the plan admits.
+    pf.byteCeilingBlocks({ heldBytes: 150 * MB, projectedBytes: 42_000_000, ceilingMB: 160, distanceM: 100, heldTiles: 2, replacement: false }) &&
+    !pf.byteCeilingBlocks({ heldBytes: 150 * MB, projectedBytes: 42_000_000, ceilingMB: 205, distanceM: 100, heldTiles: 2, replacement: false }));
+
+  // ensureTile stale-while-revalidate against a stub upstream:
+  // a stale-ok request answers the stored tile at once while
+  // the re-pull runs behind it and saves the current recipe;
+  // a current request waits for the pull; below-floor waits too.
+  const MPLAT = 111_320, MPLON = 111_320 * Math.cos((40.758 * Math.PI) / 180);
+  const latLon = (x: number, z: number) => ({
+    lat: 40.758 - z / MPLAT, lon: -73.9855 + x / MPLON,
+  });
+  const osmFixture = (tx: number, tz: number) => {
+    const cx = tx * 600, cz = tz * 600;
+    const corners = [[-20, -15], [20, -15], [20, 15], [-20, 15], [-20, -15]]
+      .map(([dx, dz], i) => ({ type: "node", id: i + 1, ...latLon(cx + (dx ?? 0), cz + (dz ?? 0)) }));
+    return { elements: [...corners,
+      { type: "way", id: 10, nodes: [1, 2, 3, 4, 5],
+        tags: { building: "yes", name: "Test House", "building:levels": "4" } }] };
+  };
+  interface SavedRow { areaId: string; payload: string; source: string;
+    osmTimestamp: string | null; fetchedAt: Date }
+  const fakeCtx = (stored?: SavedRow) => {
+    const saved: SavedRow[] = [];
+    const db = {
+      select: () => ({ from: () => ({ where: async () => (stored ? [stored] : []) }) }),
+      insert: () => ({ values: (row: SavedRow) => ({
+        onConflictDoUpdate: async () => { saved.push(row); },
+      }) }),
+    };
+    return { ctx: { db: () => db } as never, saved };
+  };
+  const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const slowStub = (tx: number, tz: number, counter: { osm: number }) =>
+    async (url: string) => {
+      await sleepMs(60);
+      const host = new URL(url).hostname;
+      if (host === "api.openstreetmap.org") {
+        counter.osm++;
+        return new Response(JSON.stringify(osmFixture(tx, tz)),
+          { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response("[]",
+        { status: 200, headers: { "content-type": "application/json" } });
+    };
+  const deps = (fetchFn: unknown) =>
+    ({ fetchFn: fetchFn as never, retryDelayMs: 1, deadlineMs: 5000 });
+  const staleRow = (tx: number, tz: number, v: number): SavedRow => ({
+    areaId: `tile:${tx},${tz}`, payload: `{"v":${v},"old":true}`,
+    source: "osm-api", osmTimestamp: null,
+    fetchedAt: new Date(Date.now() - 86_400_000),
+  });
+  {
+    const counter = { osm: 0 };
+    const { ctx, saved } = fakeCtx(staleRow(11, 3, 25));
+    const t0 = Date.now();
+    const served = await ensureTile(ctx, 11, 3,
+      deps(slowStub(11, 3, counter)), { staleOk: true });
+    const answeredMs = Date.now() - t0;
+    await sleepMs(400);
+    check("arrival: stale scenery answers at once, current saves behind it",
+      served?.payload === '{"v":25,"old":true}' && answeredMs < 60 &&
+      counter.osm === 1 && saved.length === 1 &&
+      (tilePayloadVersion(saved[0]?.payload ?? "") ?? 0) > 25);
+  }
+  {
+    const counter = { osm: 0 };
+    const { ctx, saved } = fakeCtx(staleRow(12, 3, 25));
+    const t0 = Date.now();
+    const served = await ensureTile(ctx, 12, 3, deps(slowStub(12, 3, counter)));
+    check("arrival: destination ground waits for the current recipe",
+      Date.now() - t0 >= 60 && saved.length === 1 &&
+      (tilePayloadVersion(served?.payload ?? "") ?? 0) > 25);
+  }
+  {
+    const counter = { osm: 0 };
+    const { ctx, saved } = fakeCtx(staleRow(13, 3, 24));
+    const t0 = Date.now();
+    const served = await ensureTile(ctx, 13, 3,
+      deps(slowStub(13, 3, counter)), { staleOk: true });
+    check("arrival: below-floor scenery still blocks on the re-pull",
+      Date.now() - t0 >= 60 && saved.length === 1 &&
+      (tilePayloadVersion(served?.payload ?? "") ?? 0) > 25);
+  }
+  {
+    // Concurrent modes never share a flight: scenery answers
+    // stale at once, arrival ground waits for current, and the
+    // pull itself still happens once.
+    const counter = { osm: 0 };
+    const { ctx, saved } = fakeCtx(staleRow(14, 3, 25));
+    const stub = slowStub(14, 3, counter);
+    const t0 = Date.now();
+    const stalePromise = ensureTile(ctx, 14, 3, deps(stub), { staleOk: true });
+    const currentPromise = ensureTile(ctx, 14, 3, deps(stub));
+    const staleServed = await stalePromise;
+    const staleMs = Date.now() - t0;
+    const currentServed = await currentPromise;
+    await sleepMs(300);
+    check("arrival: concurrent stale and current flights stay separate",
+      staleServed?.payload === '{"v":25,"old":true}' && staleMs < 60 &&
+      (tilePayloadVersion(currentServed?.payload ?? "") ?? 0) > 25 &&
+      counter.osm === 1 && saved.length === 1);
+  }
+  check("arrival wiring: modes, revalidation, governor, minimap re-check",
+    game.includes("options.fetchTile(next.tx, next.tz, \"stale-ok\")") &&
+    game.includes("options.fetchTile(t.tx, t.tz, \"current\")") &&
+    game.includes("options.fetchTile(tx, tz, \"force\")") &&
+    game.includes("tileFetchConcurrency({") &&
+    game.includes("ceilingMB: BYTE_CEILING_HOME_MB") &&
+    game.includes("byteCeilingMB = recoverTileBudget(") &&
+    // Held-city cut no longer stamps: died session, context
+    // loss and heap squeeze are the three stamps that remain.
+    (game.match(/noteMemoryPressure\(\);/g) ?? []).length === 3 &&
+    app.includes("staleOk: mode === \"stale-ok\"") &&
+    // Dedupe never lets arrival ground join a stale-ok fetch.
+    app.includes("mode === \"current\" && inFlight.mode !== \"stale-ok\"") &&
+    app.includes("mode === \"force\" && inFlight.mode === \"force\"") &&
+    app.includes("tileNeedsRevalidation(parsed.v, world.v)") &&
+    app.includes("replaceTiles([{ tx, tz }], true)") &&
+    app.includes("minimapRetentionOrder(") &&
+    app.includes("minimapEnsureRef.current?.()") &&
+    app.includes("window.setInterval(ensure, 900)"));
+}
+
 clearInterval(keepAlive);
 console.log(`guards.check: ${checks} checks passed`);

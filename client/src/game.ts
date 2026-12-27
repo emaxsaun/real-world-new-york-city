@@ -28,6 +28,7 @@
 // does not move — answers with a thud, a shake and a bent front end.
 
 import * as THREE from "three";
+import { DecalBatch, GeoBatch, QuadBatch, type V3 } from "./batches";
 import { PHOTO_BUILDINGS, PHOTO_FACADES, PHOTO_HOST_BUILDINGS } from "./landmarks";
 import { fitPhotoFront, furnitureCoversPhotoFront, mountWallSupported, photoPixelsLookReal, planTimesSquareScreen, screenCoversPhotoFront, shutterForKind, squareTextureCrop, type MountWallVolume } from "./fronts";
 import {
@@ -40,6 +41,20 @@ vehicleExitOffsets,
 type SurfaceBody,
 } from "./surfaces";
 import { ISLAND_RING } from "./island";
+import { edgeTransition, fallDamage, groundedForStreet, isAirborne } from "./falling";
+import {
+  isComedyClub, matchChain, matchCuratedOverride,
+  resolveVenueIdentity, scoreVenueMatch, type VenueArchetype,
+} from "./venueIdentity";
+import { restaurantTier } from "../../server/src/restaurantTier";
+import {
+  LANDMARK_WISHES, canonicalWish,
+  normalizeLandmarkWishName as normalizeName,
+} from "./landmarkWishes";
+export { LANDMARK_TOTAL, canonicalLandmarkName } from "./landmarkWishes";
+import {
+  ADDITIVE_PART_KINDS, planInterior, type RoomPart,
+} from "./interiorArchetypes";
 import { facingAim, pickHoop } from "./aiming";
 import { rampsBlock, roomFloorY, theatreAisleRamps, type RoomRamp } from "./roomStairs";
 import { TRAM_AISLE, TRAM_POLES, TRAM_RIDERS, TRAM_SEAT, seatPose } from "./seating";
@@ -231,8 +246,13 @@ import {
   type CarArchetype,
 } from "./phaseE";
 import {
-  byteCeilingBlocks, cutByteCeiling, estimateTileBytes, farTileDrawn,
-  memoryPlan, pressureStampFresh, previousSessionDied, textureGpuBytes,
+  ARRIVAL_BOOST_MS, budgetEvictedMayRebuild, byteCeilingBlocks,
+  cutByteCeiling, ENCLOSED_EXIT_HOLD_MS, ENCLOSED_SIGN_KEEP,
+  enclosedResidentKeep, estimateTileBytes, farTileDrawn,
+  hardByteCapExceeded, hardCostCapExceeded, hardEvictionOrder,
+  heldCityPressure, memoryPlan, pressureStampFresh,
+  previousSessionDied, recoverTileBudget, textureGpuBytes,
+  tileBuildSliceMs, tileFetchConcurrency, type TileFetchMode,
 } from "./phaseF";
 import {
   ceilingPanelXs, interiorLightEase, interiorLightPlan, interiorPoolRadius,
@@ -346,6 +366,7 @@ stationCeilingTexture,
 tunnelWallTexture,
 streetSignTexture,
 stadiumWallTexture,
+schistWallTexture,
 landmarkFallbackTexture,
 grandCentralWallTexture,
 empireLobbyWallTexture,
@@ -378,6 +399,25 @@ type BrandDef,
 type LightMode,
 } from "./textures";
 import { fispFacadeStyle, glassStyleForColour, type FispFiling } from "./facadeMaterials";
+import { classifyLandmarkTier, tier2BlocksModernSlab } from "./landmarkTiers";
+import { planParkEnclosure, parkBoundaryEdges, walledPark } from "./parkEnclosure";
+import {
+  AMNH_FRAME, AMNH_STEPS, AMNH_MASSES, AMNH_COLUMNS_U, AMNH_COLUMN_V,
+  AMNH_TELEPORT_ANCHOR, AMNH_EXIT_ANCHOR,
+  localToWorld, massColliders, resolveSpawnY, stairRampTopAt,
+  stepColliders, stepSurfaceY, stepTopAt,
+} from "./entranceSteps";
+import {
+  AMNH_COMPLEX_HEIGHT, ROSE_CENTER, AMNH_TURRET,
+  footprintGrid, roseCenterHole, amnhTurretCenters,
+  pavilionRoofTriangles,
+} from "./amnhMassing";
+import {
+  GUGGENHEIM, UNISPHERE, crownVolume, guggenheimVolumes,
+  haydenSphereVolume, pavilionRoofVolume, perimeterColliders,
+  roseCenterVolume, unisphereVolume, volumePush, volumeTopAt,
+  type FlightVolume,
+} from "./landmarkVolumes";
 
 export type { LightMode };
 /** What the player picks; Live resolves to real New York time continuously. */
@@ -486,6 +526,12 @@ export interface WorldData {
   props?: Prop[];
   /** Parks, lawns and water the map records, clipped to the tile. */
   areas?: GroundArea[];
+  /** Mapped park barriers (wall/fence/hedge/retaining wall),
+   * clipped to the tile core. Absent/empty on pre-v28 stale tiles
+   * (v27 asked only the Overpass fallback for them). */
+  barriers?: { kind: string; name: string | null; pts: number[] }[];
+  /** Mapped gates and named park entrances in the tile core. */
+  entrances?: { name: string | null; kind: string; x: number; z: number }[];
 }
 
 /** The tile grid. server/src/actions.ts carries the same numbers; the two
@@ -555,6 +601,16 @@ export interface HudUpdate {
    * Square from a runway in Queens. */
   area: string;
   nearest: { name: string; kind: string; dist: number } | null;
+  /** The place a "Report a problem with this place" would name
+   * (accuracy Phase 4): the venue the player is inside, else the
+   * nearest mapped place within a short walk. Carries the
+   * resolved archetype and its reasons[] so the report records
+   * what the game thought the place was. Null out in the open. */
+  reportPlace: {
+    placeId: string; name: string; kind: string;
+    archetype: string; reasons: string[];
+    x: number; z: number; inside: boolean; dist: number;
+  } | null;
   atEdge: boolean;
   /** A car close enough to get into: parked, in traffic, or stopping for you. */
   nearCar: "taxi" | "car" | "trafficTaxi" | "trafficCar" | "stopping" | "scooter" | "motorcycle" | "bicycle" | "citibike" | "dock" | "cyclone" | "police" | null;
@@ -789,7 +845,7 @@ function modeledClearZone(x: number, z: number, pad = 0): boolean {
     // Empire State's Fifth Avenue portal (OSM way 34633854's east wall),
     // the museum's Central Park West front and the Rose Center door:
     // generic tenants and furniture may not cover a signed entrance.
-    [43, 1096, 15], [1085, -2572, 16], [1027, -2690, 15],
+    [43, 1096, 15], [1075, -2568, 19], [1027, -2690, 15],
   ];
   if (doors.some(([dx, dz, r]) => Math.hypot(x - dx, z - dz) <= r + pad)) return true;
   const cyclone = ((x - 657) / (53 + pad)) ** 2 + ((z - 20424) / (40 + pad)) ** 2 <= 1;
@@ -976,7 +1032,7 @@ function yieldThread(): Promise<void> {
 const KIND_COLORS: Record<string, string> = {
   theatre: "#ff2e88", cinema: "#ff2e88", arts_centre: "#ff2e88",
   restaurant: "#ffb020", fast_food: "#ffb020", cafe: "#ffd166",
-  bar: "#c084fc", pub: "#c084fc", nightclub: "#c084fc",
+  bar: "#c084fc", pub: "#c084fc", nightclub: "#c084fc", comedy_club: "#ff2e88",
   hotel: "#22d3ee", hostel: "#22d3ee", station: "#34d399",
   pharmacy: "#34d399", bank: "#93c5fd",
 };
@@ -988,10 +1044,93 @@ export function kindColor(kind: string): string {
  * beauty=nails (or a name that plainly says nails) is a nail salon.
  * Explicit mapped subtypes win; unmistakable business words in the real
  * name repair generic or mismatched legacy snapshot kinds. */
-export function normalizedPlaceKind(place: Pick<Place, "name" | "kind" | "sub">): string {
+export function normalizedPlaceKind(
+  place: Pick<Place, "name" | "kind" | "sub"> &
+    Partial<Pick<Place, "id" | "address" | "brand" | "traits">>,
+): string {
   const n = place.name.toLowerCase();
   const sub = (place.sub ?? "").toLowerCase();
   let kind = place.kind.toLowerCase();
+  // Venue identity first (Phase 2): a curated override or a known
+  // brand names the room before category heuristics guess at it —
+  // CVS is a pharmacy, Target a department store, Barnes & Noble
+  // a bookstore, whatever broad kind the map recorded. Lightweight
+  // map lookups only: this runs for every place in a tile.
+  const override = matchCuratedOverride({
+    id: place.id ?? null, name: place.name, address: place.address ?? null,
+  });
+  if (override) return override.kind;
+  const brandWikidata = (place.traits ?? [])
+    .find((t) => t.startsWith("brand:wikidata:"))
+    ?.slice("brand:wikidata:".length);
+  const chainHit = matchChain(place.name, place.brand ?? null, brandWikidata);
+  if (chainHit && !["sports_bar", "casual_dining", "fast_food", "cafe"]
+      .includes(chainHit.archetype)) {
+    return chainHit.kind;
+  }
+  // Identity classes (owner spot-check, 2026-12-26): a house of
+  // worship under any building value, a carrier store, a
+  // cosmetics store and a copy/print shop name their room in
+  // kind or name, before category heuristics re-room them.
+  if (["place_of_worship", "church", "chapel", "mosque",
+        "synagogue", "temple", "cathedral"].includes(kind)) {
+    return "place_of_worship";
+  }
+  const foodKind = ["restaurant", "cafe", "fast_food", "bar",
+    "pub", "bakery", "deli", "food_court"].includes(kind);
+  // Same worship-name rule as the server resolver: church/
+  // temple/chapel names count too, but a specific own kind
+  // keeps its room (Grace Church School, Church Street Boxing,
+  // Museum at Eldridge Street) and food branding stays food.
+  const specificKind = ["school", "college", "university",
+    "kindergarten", "museum", "gallery", "theatre", "cinema",
+    "fitness_centre", "sports_centre", "gymnasium", "library",
+    "hospital", "clinic", "bank", "hotel", "hostel", "stadium",
+    "arena", "concert_hall", "music_venue", "comedy_club",
+    "karaoke_bar", "police", "fire_station", "courthouse",
+    "townhall", "post_office", "community_centre"].includes(kind);
+  const worshipName = n
+    .replace(/\bchurch (street|st|avenue|ave|place|pl|road|rd)\b/g, " ")
+    .replace(/\bchurch school\b/g, "school");
+  if (!foodKind && !specificKind &&
+      /\b(congregation|synagogue|masjid|mosque|cathedral|basilica|parish|shul|mandir|gurdwara|church|temple|chapel)\b/.test(worshipName)) {
+    return "place_of_worship";
+  }
+  if (kind === "mobile_phone" ||
+      /\b(t-?mobile|verizon|at&t|metro by t-?mobile|metropcs|cricket wireless|boost mobile|uscellular|spectrum mobile|xfinity mobile)\b/.test(n)) {
+    return "mobile_phone";
+  }
+  if (["cosmetics", "perfumery"].includes(kind) ||
+      /\b(sephora|ulta|sally beauty|mac cosmetics)\b/.test(n)) {
+    return "cosmetics";
+  }
+  if (["copyshop", "copy_shop", "print_shop", "printing"].includes(kind) ||
+      (/\b(copy|printing|print shop|fedex office|ups store|staples)\b/.test(n) &&
+        !["place_of_worship", "hotel", "theatre", "cinema",
+          "museum", "school", "hospital", "bank"].includes(kind))) {
+    return "copyshop";
+  }
+  // Karaoke: a mapped karaoke subtype, or a karaoke name in a
+  // nightlife context (drinking kind, or Overture's nightclub
+  // category for it) — the same evidence rule as the resolver,
+  // so tile-load kind and interior identity cannot disagree.
+  const overtureKind = (place.traits ?? [])
+    .find((t) => t.startsWith("overture_kind:"))
+    ?.slice("overture_kind:".length);
+  if (/karaoke/.test(sub) ||
+      (/karaoke/.test(n) &&
+        (["bar", "pub", "nightclub", "restaurant", "cafe",
+          "arts_centre", "theatre"].includes(kind) ||
+          ["nightclub", "bar", "pub"].includes(overtureKind ?? "")))) {
+    return "bar";
+  }
+  if (/concert[_ ]?hall/.test(sub) || /\b(concert hall|philharmonic)\b/.test(n)) {
+    return "theatre";
+  }
+  if (/music[_ ]?venue/.test(sub) ||
+      /\b(music hall|live music|jazz club|blues club)\b/.test(n)) {
+    return "nightclub";
+  }
   const kindFixed = interiorKindFix(kind, place.name);
   if (kindFixed) return kindFixed;
   if (/nail|manicure|pedicure/.test(sub)) return "nail_salon";
@@ -1024,6 +1163,12 @@ export function normalizedPlaceKind(place: Pick<Place, "name" | "kind" | "sub">)
   if (/\b(pharmacy|drugstore|chemist)\b/.test(n)) return "pharmacy";
   if (/\b(dental|dentist|orthodont)/.test(n)) return "dentist";
   if (/\b(gym|fitness|yoga|pilates|crossfit)\b/.test(n) && !["restaurant","cafe","bar"].includes(kind)) return "fitness_centre";
+  // A comedy club is a performance room, whatever kind won in the
+  // map data: Broadway Comedy Club is mapped bar + sub comedy, and
+  // nine of fourteen comedy-named places are theatre while four are
+  // bar and one pub (Phase 0 census). Evidence, not the OSM coin
+  // flip, decides (venueIdentity.ts).
+  if (isComedyClub({ name: place.name, kind, sub })) return "comedy_club";
   if (/\b(theatre|theater|playhouse)\b/.test(n) && !["cinema","restaurant","cafe","bar"].includes(kind)) return "theatre";
   if (/\b(cinema|movie theater|multiplex)\b/.test(n)) return "cinema";
   if (/\b(library)\b/.test(n) && ["library","public_building","community_centre","yes","books"].includes(kind)) return "library";
@@ -1038,7 +1183,7 @@ export function normalizedPlaceKind(place: Pick<Place, "name" | "kind" | "sub">)
     it: "office", coworking: "office", ngo: "office", association: "office",
     car: "car_dealership", motorcycle: "car_dealership", second_hand: "clothes",
     fashion: "clothes", boutique: "clothes", grocery: "supermarket", food: "deli",
-    pastry: "bakery", beverages: "alcohol", wine: "alcohol", mobile_phone: "electronics",
+    pastry: "bakery", beverages: "alcohol", wine: "alcohol",
     computer: "electronics", hifi: "electronics", camera: "electronics", video_games: "electronics",
     doityourself: "hardware", building_materials: "hardware", trade: "hardware",
     musical_instrument: "music", ticket: "ticket_office", travel_agency: "ticket_office",
@@ -1054,7 +1199,13 @@ export function normalizedPlaceKind(place: Pick<Place, "name" | "kind" | "sub">)
     toy: "toys", games: "electronics", video: "electronics", anime: "electronics",
     comic: "books", art: "gallery", craft: "gallery", antiques: "gallery",
     furniture: "hardware", appliance: "electronics", electrical: "hardware",
-    garden_centre: "florist", cosmetics: "beauty_salon", perfumery: "beauty_salon",
+    garden_centre: "florist", perfumery: "cosmetics",
+    church: "place_of_worship", chapel: "place_of_worship",
+    mosque: "place_of_worship", synagogue: "place_of_worship",
+    temple: "place_of_worship", cathedral: "place_of_worship",
+    gymnasium: "fitness_centre", public: "public_building",
+    civic: "public_building", parking: "parking_garage",
+    garage: "parking_garage", industrial: "warehouse",
     bag: "clothes", leather: "clothes", baby_goods: "clothes", charity: "clothes",
     pawnbroker: "variety_store", lottery: "variety_store", copyshop: "copyshop",
     storage: "office", casino: "amusement_arcade", gambling: "amusement_arcade",
@@ -1075,226 +1226,10 @@ export function kindLabel(kind: string): string {
   return ({ nail_salon:"nail salon", beauty_salon:"beauty salon", fitness_centre:"gym",
     fast_food:"fast food", place_of_worship:"place of worship", ticket_office:"ticket office",
     car_repair:"auto repair", car_dealership:"car dealership", photo_studio:"photo studio",
-    department_store:"department store", arts_centre:"arts centre" } as Record<string,string>)[kind]
+    department_store:"department store", arts_centre:"arts centre", comedy_club:"comedy club",
+    mobile_phone:"phone store", cosmetics:"cosmetics store", copyshop:"copy/print shop",
+    karaoke_bar:"karaoke bar", music_venue:"music venue", concert_hall:"concert hall" } as Record<string,string>)[kind]
     ?? kind.replace(/_/g, " ");
-}
-
-// ---------------------------------------------------------------------------
-// Merged-geometry batches: the whole city in a few dozen draw calls
-// ---------------------------------------------------------------------------
-
-type V3 = [number, number, number];
-
-/** Quads and triangles with UVs and vertex colors, merged into one mesh. */
-class QuadBatch {
-  pos: number[] = [];
-  uv: number[] = [];
-  col: number[] = [];
-
-  private vert(p: V3, u: number, v: number, c: THREE.Color) {
-    this.pos.push(p[0], p[1], p[2]);
-    this.uv.push(u, v);
-    this.col.push(c.r, c.g, c.b);
-  }
-  triangle(a: V3, b: V3, c: V3, uvs: [number, number][], color: THREE.Color) {
-    this.vert(a, uvs[0]?.[0] ?? 0, uvs[0]?.[1] ?? 0, color);
-    this.vert(b, uvs[1]?.[0] ?? 0, uvs[1]?.[1] ?? 0, color);
-    this.vert(c, uvs[2]?.[0] ?? 0, uvs[2]?.[1] ?? 0, color);
-  }
-  quad(a: V3, b: V3, c: V3, d: V3, u0: number, v0: number, u1: number, v1: number, color: THREE.Color) {
-    this.triangle(a, b, c, [[u0, v0], [u1, v0], [u1, v1]], color);
-    this.triangle(a, c, d, [[u0, v0], [u1, v1], [u0, v1]], color);
-  }
-  /** Per-vertex colours: baked AO bands (Phase B). The gradient is
-   * only honest across the band it was split for — callers split
-   * walls at the band edges instead of stretching shade over a
-   * whole facade. */
-  triangleColors(a: V3, b: V3, c: V3, uvs: [number, number][],
-    colors: [THREE.Color, THREE.Color, THREE.Color]) {
-    this.vert(a, uvs[0]?.[0] ?? 0, uvs[0]?.[1] ?? 0, colors[0]);
-    this.vert(b, uvs[1]?.[0] ?? 0, uvs[1]?.[1] ?? 0, colors[1]);
-    this.vert(c, uvs[2]?.[0] ?? 0, uvs[2]?.[1] ?? 0, colors[2]);
-  }
-  quadColors(a: V3, b: V3, c: V3, d: V3, u0: number, v0: number, u1: number, v1: number,
-    colors: [THREE.Color, THREE.Color, THREE.Color, THREE.Color]) {
-    this.triangleColors(a, b, c, [[u0, v0], [u1, v0], [u1, v1]],
-      [colors[0], colors[1], colors[2]]);
-    this.triangleColors(a, c, d, [[u0, v0], [u1, v1], [u0, v1]],
-      [colors[0], colors[2], colors[3]]);
-  }
-  /** A wall band whose foot and head wear different AO factors. */
-  wallBand(a: [number, number], b: [number, number], y0: number, y1: number,
-    u0: number, v0: number, u1: number, v1: number,
-    color: THREE.Color, footFactor: number, headFactor: number) {
-    const foot = color.clone().multiplyScalar(footFactor);
-    const head = color.clone().multiplyScalar(headFactor);
-    this.quadColors(
-      [a[0], y0, a[1]], [b[0], y0, b[1]], [b[0], y1, b[1]], [a[0], y1, a[1]],
-      u0, v0, u1, v1, [foot, foot, head, head]);
-  }
-  /** A vertical wall between two ground points. */
-  wall(a: [number, number], b: [number, number], y0: number, y1: number, u0: number, v0: number, u1: number, v1: number, color: THREE.Color) {
-    this.quad([a[0], y0, a[1]], [b[0], y0, b[1]], [b[0], y1, b[1]], [a[0], y1, a[1]], u0, v0, u1, v1, color);
-  }
-  /** A freestanding sign readable from BOTH sides: two faces a few
-   * centimetres apart, each wound and UV-mapped for its own viewer.
-   * One DoubleSide plane is how "Grand Central Terminal" came back
-   * mirrored on the back — text never rides a single plane again. */
-  signWall(a: [number, number], b: [number, number], y0: number, y1: number, u0: number, v0: number, u1: number, v1: number, color: THREE.Color) {
-    const dx = b[0] - a[0];
-    const dz = b[1] - a[1];
-    const len = Math.hypot(dx, dz) || 1;
-    const nx = (-dz / len) * 0.03;
-    const nz = (dx / len) * 0.03;
-    this.wall([a[0] + nx, a[1] + nz], [b[0] + nx, b[1] + nz], y0, y1, u0, v0, u1, v1, color);
-    this.wall([b[0] - nx, b[1] - nz], [a[0] - nx, a[1] - nz], y0, y1, u0, v0, u1, v1, color);
-  }
-  /** A flat ground quad whose UVs are given per corner, in meters. */
-  flat(pts: [number, number][], y: number, uvs: [number, number][], color: THREE.Color) {
-    const [a, b, c, d] = pts;
-    if (!a || !b || !c || !d) return;
-    this.triangle([a[0], y, a[1]], [b[0], y, b[1]], [c[0], y, c[1]], [uvs[0] ?? [0, 0], uvs[1] ?? [0, 0], uvs[2] ?? [0, 0]], color);
-    this.triangle([a[0], y, a[1]], [c[0], y, c[1]], [d[0], y, d[1]], [uvs[0] ?? [0, 0], uvs[2] ?? [0, 0], uvs[3] ?? [0, 0]], color);
-  }
-  get empty() {
-    return this.pos.length === 0;
-  }
-  build(material: THREE.Material, cast = false, receive = true): THREE.Mesh {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(this.pos, 3));
-    geo.setAttribute("uv", new THREE.Float32BufferAttribute(this.uv, 2));
-    geo.setAttribute("color", new THREE.Float32BufferAttribute(this.col, 3));
-    geo.computeVertexNormals();
-    const mesh = new THREE.Mesh(geo, material);
-    mesh.castShadow = cast;
-    mesh.receiveShadow = receive;
-    return mesh;
-  }
-}
-
-/** Alpha-gradient decals merged into one mesh: building-base AO,
- * inside-corner shade and pooled emissive spill (Phase B). Colour
- * and alpha ride a 4-component vertex colour, so one draw call per
- * tile per kind carries every gradient — no textures, no lights. */
-class DecalBatch {
-  pos: number[] = [];
-  col: number[] = [];
-  quads = 0;
-
-  private vert(p: V3, color: THREE.Color, alpha: number) {
-    this.pos.push(p[0], p[1], p[2]);
-    this.col.push(color.r, color.g, color.b,
-      Math.max(0, Math.min(1, Number.isFinite(alpha) ? alpha : 0)));
-  }
-  /** Corners in order a-b-c-d around the quad, alpha per corner. */
-  quad(a: V3, b: V3, c: V3, d: V3, color: THREE.Color,
-    alphas: [number, number, number, number]) {
-    this.vert(a, color, alphas[0]);
-    this.vert(b, color, alphas[1]);
-    this.vert(c, color, alphas[2]);
-    this.vert(a, color, alphas[0]);
-    this.vert(c, color, alphas[2]);
-    this.vert(d, color, alphas[3]);
-    this.quads++;
-  }
-  get empty() {
-    return this.pos.length === 0;
-  }
-  build(material: THREE.Material): THREE.Mesh {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(this.pos, 3));
-    geo.setAttribute("color", new THREE.Float32BufferAttribute(this.col, 4));
-    geo.computeVertexNormals();
-    const mesh = new THREE.Mesh(geo, material);
-    mesh.castShadow = false;
-    mesh.receiveShadow = false;
-    return mesh;
-  }
-}
-
-/** Boxes, cylinders and rods with vertex colors, merged into one mesh. */
-class GeoBatch {
-  pos: number[] = [];
-  norm: number[] = [];
-  uv: number[] = [];
-  col: number[] = [];
-
-  add(geometry: THREE.BufferGeometry, color: THREE.Color, matrix?: THREE.Matrix4,
-    tint?: (x: number, y: number, z: number) => number) {
-    const geo = geometry.index ? geometry.toNonIndexed() : geometry;
-    if (matrix) geo.applyMatrix4(matrix);
-    const p = geo.getAttribute("position");
-    const n = geo.getAttribute("normal");
-    const t = geo.getAttribute("uv");
-    const c = geo.getAttribute("color");
-    for (let i = 0; i < p.count; i++) {
-      this.pos.push(p.getX(i), p.getY(i), p.getZ(i));
-      this.norm.push(n ? n.getX(i) : 0, n ? n.getY(i) : 1, n ? n.getZ(i) : 0);
-      this.uv.push(t ? t.getX(i) : 0, t ? t.getY(i) : 0);
-      // A canopy or a rock is never one value: the tint lets a caller
-      // shade a merged part by where each vertex actually sits. A
-      // source geometry that already carries vertex colours (a wheel
-      // merging into parked trim) keeps them, multiplied by the
-      // caller's colour.
-      const f = tint ? tint(p.getX(i), p.getY(i), p.getZ(i)) : 1;
-      this.col.push(
-        color.r * f * (c ? c.getX(i) : 1),
-        color.g * f * (c ? c.getY(i) : 1),
-        color.b * f * (c ? c.getZ(i) : 1));
-    }
-  }
-  private place(x: number, y: number, z: number, rotY = 0, rotX = 0, rotZ = 0): THREE.Matrix4 {
-    return new THREE.Matrix4().compose(
-      new THREE.Vector3(x, y, z),
-      new THREE.Quaternion().setFromEuler(new THREE.Euler(rotX, rotY, rotZ)),
-      new THREE.Vector3(1, 1, 1),
-    );
-  }
-  box(x: number, y: number, z: number, sx: number, sy: number, sz: number, color: THREE.Color, rotY = 0) {
-    this.add(new THREE.BoxGeometry(sx, sy, sz), color, this.place(x, y, z, rotY));
-  }
-  cyl(x: number, y: number, z: number, r: number, h: number, color: THREE.Color, seg = 10, rTop = r) {
-    this.add(new THREE.CylinderGeometry(rTop, r, h, seg), color, this.place(x, y, z));
-  }
-  cone(x: number, y: number, z: number, r: number, h: number, color: THREE.Color, seg = 12) {
-    this.add(new THREE.ConeGeometry(r, h, seg), color, this.place(x, y, z));
-  }
-  sphere(x: number, y: number, z: number, r: number, color: THREE.Color, squash = 1) {
-    const geo = new THREE.SphereGeometry(r, 12, 9);
-    geo.scale(1, squash, 1);
-    this.add(geo, color, this.place(x, y, z));
-  }
-  /** A rod between two points — railings, braces, mast arms, legs. */
-  rod(a: V3, b: V3, r: number, color: THREE.Color) {
-    const from = new THREE.Vector3(...a);
-    const to = new THREE.Vector3(...b);
-    const dir = to.clone().sub(from);
-    const len = dir.length();
-    if (len < 0.01) return;
-    const matrix = new THREE.Matrix4().compose(
-      from.add(to).multiplyScalar(0.5),
-      new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize()),
-      new THREE.Vector3(1, 1, 1),
-    );
-    this.add(new THREE.CylinderGeometry(r, r, len, 7), color, matrix);
-  }
-  geometry(): THREE.BufferGeometry {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(this.pos, 3));
-    geo.setAttribute("normal", new THREE.Float32BufferAttribute(this.norm, 3));
-    geo.setAttribute("uv", new THREE.Float32BufferAttribute(this.uv, 2));
-    geo.setAttribute("color", new THREE.Float32BufferAttribute(this.col, 3));
-    return geo;
-  }
-  get empty() {
-    return this.pos.length === 0;
-  }
-  build(material: THREE.Material, cast = true, receive = true): THREE.Mesh {
-    const mesh = new THREE.Mesh(this.geometry(), material);
-    mesh.castShadow = cast;
-    mesh.receiveShadow = receive;
-    return mesh;
-  }
 }
 
 /** Break a smooth primitive into a natural surface: every vertex pushed
@@ -2412,195 +2347,6 @@ class CityAudio {
 // Landmarks: famous names, but only ones the live data actually contains
 // ---------------------------------------------------------------------------
 
-const LANDMARK_WISHES = [
-  "One Times Square",
-  "New York Marriott Marquis",
-  "Minskoff Theatre",
-  "Winter Garden Theatre",
-  "New Amsterdam Theatre",
-  "Bank of America Tower",
-  "Bryant Park",
-  "New York Public Library",
-  "Grand Central Terminal",
-  "Chrysler Building",
-  "Empire State Building",
-  "Radio City Music Hall",
-  "Rockefeller Center",
-  "St. Patrick's Cathedral",
-  "Carnegie Hall",
-  "Central Park",
-  "Moynihan Train Hall",
-  "Pennsylvania Station",
-  "Madison Square Garden",
-  "The Museum of Modern Art",
-  "Hard Rock Cafe",
-  "Morgan Stanley Building",
-  "Times Square Tower",
-  "4 Times Square",
-  "Stephen Sondheim Theatre",
-  "Palace Theater",
-  "Bertelsmann Building",
-  "The Hotel Edison NYC",
-  "Lincoln Center",
-  "Hudson Yards",
-  // The rest of Manhattan, found the same way: only ever under the name
-  // OpenStreetMap actually maps, the moment their tile streams in.
-  "Flatiron Building",
-  "Madison Square Park",
-  "Union Square",
-  "Union Square Park",
-  "Alamo",
-  "Washington Square Park",
-  "Washington Square Arch",
-  "Hotel Chelsea",
-  "Chelsea Market",
-  "Whitney Museum of American Art",
-  "Little Island",
-  "Jacob K. Javits Convention Center",
-  "Intrepid Sea, Air & Space Museum",
-  "United Nations Headquarters",
-  "One Vanderbilt",
-  "The Plaza",
-  "Tompkins Square Park",
-  "Katz's Delicatessen",
-  "Lower East Side Tenement Museum",
-  "Woolworth Building",
-  "New York City Hall",
-  "Manhattan Municipal Building",
-  "Brooklyn Bridge",
-  "South Street Seaport",
-  "Fraunces Tavern",
-  "New York Stock Exchange",
-  "Federal Hall",
-  "Trinity Church",
-  "Charging Bull",
-  "One World Trade Center",
-  "National September 11 Memorial",
-  "Castle Clinton",
-  "The Battery",
-  "Battery Park",
-  "The Metropolitan Museum of Art",
-  "Solomon R. Guggenheim Museum",
-  "American Museum of Natural History",
-  "The Dakota",
-  "Belvedere Castle",
-  "Bethesda Terrace",
-  "Strawberry Fields",
-  "Apollo Theater",
-  "Sylvia's",
-  "Schomburg Center for Research in Black Culture",
-  "Columbia University",
-  "Cathedral of St. John the Divine",
-  "Riverside Church",
-  "General Grant National Memorial",
-  "Hamilton Grange National Memorial",
-  "Morris-Jumel Mansion",
-  "The Cloisters",
-  "Met Cloisters",
-  "Fort Tryon Park",
-  "Inwood Hill Park",
-  "Dyckman Farmhouse Museum",
-  "United Palace",
-  "El Museo del Barrio",
-  "Marcus Garvey Park",
-  "Morningside Park",
-  "Riverside Park",
-  // The other boroughs and the crossings, same rule: only under the name
-  // OpenStreetMap actually maps, the moment their tile streams in.
-  "Vessel",
-  "THE VESSEL",
-  "Statue of Liberty",
-  "George Washington Bridge",
-  "Williamsburg Bridge",
-  "Manhattan Bridge",
-  "Queensboro Bridge",
-  "Robert F. Kennedy Bridge",
-  "Verrazzano–Narrows Bridge",
-  "Yankee Stadium",
-  "New York Botanical Garden",
-  "Bronx Zoo",
-  "Pelham Bay Park",
-  "City Island",
-  "Arthur Avenue",
-  "Grand Concourse",
-  "Prospect Park",
-  "Brooklyn Museum",
-  "Brooklyn Botanic Garden",
-  "Coney Island Cyclone",
-  "Parachute Jump",
-  "Nathan's Famous",
-  "New York Aquarium",
-  "Barclays Center",
-  "Brooklyn Academy of Music",
-  "Domino Park",
-  "McCarren Park",
-  "Green-Wood Cemetery",
-  "Fort Greene Park",
-  "Brooklyn Heights Promenade",
-  "DUMBO",
-  "Industry City",
-  "Unisphere",
-  "Citi Field",
-  "Arthur Ashe Stadium",
-  "Flushing Meadows Corona Park",
-  "Queens Museum",
-  "Museum of the Moving Image",
-  "Gantry Plaza State Park",
-  "Astoria Park",
-  "Jackson Heights",
-  "Flushing",
-  "Jamaica Bay Wildlife Refuge",
-  "Rockaway Beach",
-  "John F. Kennedy International Airport",
-  "LaGuardia Airport",
-  "Snug Harbor Cultural Center",
-  "Staten Island Ferry",
-  "St. George Theatre",
-  "Historic Richmond Town",
-  "Conference House",
-  "Silver Lake Park",
-  "Clove Lakes Park",
-  "Fort Wadsworth",
-  "Socrates Sculpture Park",
-  "Roosevelt Island",
-  "Governors Island",
-  "Ellis Island",
-  "Little Red Lighthouse",
-  "Fort Lee",
-];
-
-const normalizeName = (name: string) =>
-  name.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-
-/** One hunt, one name per place. The wish list carries spelling
- * variants because the map does ("Vessel" / "THE VESSEL", the two
- * Cloisters, Palace Theater/Theatre); the hunt counts each place
- * once, under one canonical name, and the denominator is this fixed
- * list — never however many tiles happen to have streamed in. */
-const LANDMARK_ALIASES: Record<string, string> = {
-  "vessel": "Vessel",
-  "the vessel": "Vessel",
-  "the cloisters": "The Cloisters",
-  "met cloisters": "The Cloisters",
-  "palace theater": "Palace Theatre",
-  "palace theatre": "Palace Theatre",
-};
-const canonicalWish = (wish: string) =>
-  LANDMARK_ALIASES[normalizeName(wish)] ?? wish;
-export const LANDMARK_TOTAL = new Set(LANDMARK_WISHES.map(canonicalWish)).size;
-/** A stored discovery name, read back as the canonical place it
- * found: exact wish, alias spelling, or the long mapped name a
- * fuzzy match once stored ("New York Public Library - Stephen A.
- * Schwarzman Building"). Null for anything not on the hunt. */
-export function canonicalLandmarkName(name: string): string | null {
-  const n = normalizeName(name);
-  if (LANDMARK_ALIASES[n]) return LANDMARK_ALIASES[n];
-  for (const wish of LANDMARK_WISHES) {
-    const want = normalizeName(wish);
-    if (n === want || n.startsWith(`${want} `)) return canonicalWish(wish);
-  }
-  return null;
-}
 
 /** Landmarks from every tile loaded so far. The hunt is the fixed
  * wish list above; a place joins the mapped list the moment its tile
@@ -2827,7 +2573,7 @@ interface FacadeIdentity {
    * tag chose glass-black), so the tint must not apply it twice —
    * the tint's near-black floor would lift black glass to grey. */
   ignoreMappedColour?: boolean;
-  source: "verified-commons" | "fisp" | "commons" | "mapped" | "context";
+  source: "verified-commons" | "fisp" | "commons" | "tier2-notable" | "mapped" | "context";
   sourceUrl?: string;
 }
 
@@ -3092,7 +2838,7 @@ function facadeIdentity(b: Building, ctx: BuildingContext): FacadeIdentity {
   const key = [b.id, b.name ?? "", b.kind, b.material ?? "", b.colour ?? "",
     b.year ?? "", b.levels ?? "", b.architecture ?? "", b.roofColour ?? "",
     b.cls ?? "", b.hist ? 1 : 0, b.fisp?.m ?? "", b.fisp?.w ?? "", b.fisp?.o ?? "",
-    b.commons?.file ?? "", b.commons?.material ?? "", b.commons?.style ?? "",
+    b.commons?.file ?? "", b.commons?.material ?? "", b.commons?.style ?? "", b.lpc?.name ?? "",
     ctx.urban ? 1 : 0, ctx.house ? 1 : 0, ctx.commercial ? 1 : 0].join("|");
   const cached = facadeIdentityCache.get(key);
   if (cached) return cached;
@@ -3152,10 +2898,39 @@ function facadeIdentity(b: Building, ctx: BuildingContext): FacadeIdentity {
     source: "commons" as const,
     sourceUrl: cm.pageUrl,
   } : (() => {
-    const styleId = pickFacade(b, ctx);
+    let styleId = pickFacade(b, ctx);
+    // Tier 2 notable (Phase 3): an LPC-designated or historic-lot
+    // building with no FISP/Commons/mapped-material evidence must
+    // not be dressed as a modern glass/panel slab by era or
+    // neighbourhood context alone. Era masonry with its cornice
+    // instead; designated glass with real evidence (FISP, mapped
+    // material/colour) never reaches this branch.
+    const tierEvidence = {
+      name: b.name, lpc: b.lpc ?? null, hist: b.hist,
+      commonsStyle: b.commons?.style ?? null, commonsMaterial: b.commons?.material ?? null,
+      fispMaterial: b.fisp?.m ?? null, architecture: b.architecture,
+      material: b.material, colour: b.colour, year: b.year,
+      cls: b.cls, height: b.height,
+    };
+    const tier = classifyLandmarkTier(tierEvidence);
+    if (tier2BlocksModernSlab(tierEvidence) &&
+        (styleId.startsWith("glass-") || styleId === "panel" || styleId === "concrete")) {
+      styleId = b.year != null && b.year < 1900 ? "brick-brown"
+        : b.year != null && b.year >= 1930 && b.year < 1946 ? "deco"
+        : "limestone";
+      return {
+        styleId,
+        corniceColour: "#4a4038",
+        bayW: 2.2,
+        roofColour: b.roofColour ?? undefined,
+        source: "tier2-notable" as const,
+      };
+    }
     return {
       styleId,
       ignoreMappedColour: colourWorn(styleId),
+      corniceColour: tier.tier === 2 && tier.signature.includes("cornice") &&
+        !styleId.startsWith("glass-") ? "#4a4038" : undefined,
       roofColour: b.roofColour ?? undefined,
       source: mapped ? "mapped" as const : "context" as const,
     };
@@ -4404,7 +4179,7 @@ export interface LiveCityData {
     calls311: { total: number; noise: number; rodent: number;
       top: { type: string; count: number }[];
       recent: { type: string; descriptor: string | null; address: string | null; date: string; status: string | null }[] } | null;
-    foodGrades: { name: string; grade: string; score: number | null; cuisine: string | null; date: string; x: number; z: number }[];
+    foodGrades: { name: string; grade: string; score: number | null; cuisine: string | null; date: string; x: number; z: number; address?: string | null; bbl?: string | null }[];
     trees: { count: number; top: { name: string; count: number }[];
       points: { x: number; z: number; dbh: number }[] } | null;
     trafficSpeeds: { asOf: string | null; averageMph: number; links: { name: string; speed: number }[] } | null;
@@ -4649,8 +4424,11 @@ export interface GameHandle {
    * False when the spot is past the mapped region or its tile won't load. */
   teleport: (x: number, z: number, signal?: AbortSignal, destination?: string | TravelDestination, via?: "jump" | "gps") => Promise<boolean>;
   /** Swap freshly re-pulled tiles in one at a time, in the same small
-   * slices as streaming — never a whole-game rebuild for one area. */
-  replaceTiles: (list: { tx: number; tz: number }[]) => void;
+   * slices as streaming — never a whole-game rebuild for one area.
+   * fetchUnbuilt also fetches tiles that are not built (a stale
+   * minimap tile revalidating), so the map and the parsed cache
+   * hold the current recipe even where no street stands yet. */
+  replaceTiles: (list: { tx: number; tz: number }[], fetchUnbuilt?: boolean) => void;
   /** A phone panel/keyboard is up: streaming waits instead of peaking under it. */
   setUiHold: (held: boolean, explicitPause?: boolean) => void;
   /** Mouse capture on or off (the player's switch); off releases now. */
@@ -4758,8 +4536,12 @@ export interface GameOptions {
    * Ignored on lean/coarse/software tiers, which never allocate
    * WebGPU; the City Guide toggle is the persisted form. */
   webgpu?: boolean;
-  /** Fetch one tile of the city by grid coordinate, null outside the region. */
-  fetchTile?: (tx: number, tz: number, fresh?: boolean) => Promise<WorldData | null>;
+  /** Fetch one tile of the city by grid coordinate, null outside the
+   * region. Mode (phaseF.ts TileFetchMode): "current" for the ground
+   * a teleport lands on, "stale-ok" for neighbour scenery that may
+   * stand from a recent recipe while it revalidates, "force" for a
+   * replacement copy. */
+  fetchTile?: (tx: number, tz: number, mode?: TileFetchMode) => Promise<WorldData | null>;
   /** The open-data public record of the building at a game position. */
   fetchBuilding?: (x: number, z: number,
     hint?: { name: string | null; address: string | null; height: number }) => Promise<BuildingRecord | null>;
@@ -5017,6 +4799,12 @@ interface TileRuntime {
   segments: Segment[];
   roadLines: RoadLine[];
   colliders: Collider[];
+  /** Modeled landmark volumes drawn in this tile (Rose Center
+   * cube, Guggenheim rotunda/annex, Unisphere, crowns):
+   * solid to flight, landable on top where the spec says so
+   * (landmarkVolumes.ts). Registered where drawn, spent by
+   * collideFreeFlyBody, supportBelow and surfaceAt. */
+  flightVolumes: FlightVolume[];
   /** Detail-layer street boxes (bundles, crates, planters):
    * solid only while the layer is visible, so the collision
    * and the drawing arrive and leave together. */
@@ -5728,6 +5516,10 @@ export function createGame(
   const plan = memoryPlan({ phone, coarse, lowPower, leanReduced, desktopGloss });
   MAX_TILES = plan.maxTiles;
   let byteCeilingMB = plan.heldCeilingMB;
+  /** The plan ceiling governor cuts recover toward, beside
+   * PHONE_TILE_BUDGET_HOME: recovery only ever returns to the
+   * plan numbers the reload route was verified at. */
+  const BYTE_CEILING_HOME_MB = plan.heldCeilingMB;
   /** Bench-only Phase F A/B: true lifts the byte ceiling so the
    * held-bytes cost of the unguarded city can be measured. */
   let benchByteCeilingOff = false;
@@ -7210,6 +7002,21 @@ export function createGame(
     }
     return null;
   };
+  /** The modeled landmark volume whose landable top the feet
+   * are on (landmarkVolumes.ts), or null. Touchdown copy and
+   * trespass ask this because buildingAt cannot see the Rose
+   * cube (it stands in the footprint's hole) and the
+   * Guggenheim cap sits above its footprint's height. */
+  const modeledRoofAt = (x: number, z: number, surfaceY: number) => {
+    if (surfaceY <= 4) return null;
+    for (const tile of tilesNear(x, z, 45))
+      for (const v of tile.flightVolumes) {
+        if (!v.landable) continue;
+        const top = volumeTopAt(v, x, z);
+        if (top != null && Math.abs(top - surfaceY) < 0.35) return v;
+      }
+    return null;
+  };
   const nearestSegmentIn = (
     segments: Segment[], x: number, z: number, accept: (s: Segment) => boolean = () => true,
   ) => {
@@ -7433,6 +7240,21 @@ export function createGame(
     // A roof reached by fire escape is ground, but only from roof height:
     // street walkers never get lifted by a footprint overhead.
     let vehicleRoofY: number | null = null;
+    // A modeled landmark top the feet are already on (glass
+    // cube roof, Guggenheim cap/skylight/annex, Unisphere) is
+    // ground at its drawn height, asked before the footprint
+    // roof: the cap sits above its poly's height, and pricing
+    // feet from the poly sank them into the cream rings.
+    // Continuity-gated like every roof: street feet never lift.
+    if (!anyLevel && currentY > 3) {
+      for (const tile of tilesNear(x, z, 45))
+        for (const v of tile.flightVolumes) {
+          if (!v.landable) continue;
+          const top = volumeTopAt(v, x, z);
+          if (top != null && Math.abs(top - currentY) <= 1.05)
+            return { y: top, seg: null, dist: 0 };
+        }
+    }
     if (!anyLevel && currentY > 4) {
       for (const tile of tilesNear(x,z,SEAM_REACH)) for (const q of polysNear(tile,x,z)) {
         if (q.hidden || (q.minHeight??0)>3.5 || Math.abs(q.height-currentY)>3.2) continue;
@@ -7546,6 +7368,19 @@ export function createGame(
         }
         if (y != null && currentY > y - 1.8 && currentY < y + 2.7) return { y, seg: null, dist: 0 };
       }
+    }
+    // The AMNH Roosevelt Memorial steps and terrace are ground,
+    // tread by tread (entranceSteps.ts owns the boxes the builder
+    // draws). Continuity-gated like every modeled stair: from the
+    // sidewalk you climb 0.3 m at a time to the terrace and the
+    // door; from the side at street level the terrace never lifts
+    // you — its cheek colliders stop that walk instead. They were
+    // drawn with neither surface nor colliders and clipped
+    // straight through (owner playtest 2026-12-26).
+    if (vehicle !== true && currentY < 3.2 &&
+        x > 1058 && x < 1096 && z > -2598 && z < -2542) {
+      const y = stepSurfaceY(AMNH_FRAME, AMNH_STEPS, x, z, currentY);
+      if (y != null) return { y, seg: null, dist: 0 };
     }
     // Modeled entrance stairs are ground: a smooth ramp over the drawn
     // treads for feet and two-wheelers (a car body does not fit the
@@ -7680,13 +7515,63 @@ export function createGame(
         if (q.hidden || (q.minHeight ?? 0) > 3.5 || q.height < 3) continue;
         if (pointInBuilding(x, z, q)) offer(q.height, null);
       }
+      // Modeled landmark tops are landing surfaces at their
+      // drawn height: the glass cube roof over the footprint
+      // hole, the Guggenheim cap above its poly, the
+      // Unisphere. Sides are solid (collideFreeFlyBody);
+      // the top is a roof like any other (owner 2026-12-26).
+      for (const v of tile.flightVolumes) {
+        if (!v.landable) continue;
+        const top = volumeTopAt(v, x, z);
+        if (top != null) offer(top, null);
+      }
     }
     if (x >= 655 && x <= 678 && z >= 20448.5 && z <= 20453.5) offer(6.1, null);
+    // A fall onto the AMNH steps lands on the tread it hits.
+    if (x > 1058 && x < 1096 && z > -2598 && z < -2542) {
+      const top = stepTopAt(AMNH_FRAME, AMNH_STEPS, x, z);
+      if (top != null) offer(top, null);
+    }
     const modeledY = modeledSurfaceY(x, z, body);
     if (modeledY != null) offer(modeledY, null);
     if (best) return best;
     return isDry(x, z) && !buildingAt(x, z) ? { y: 0, seg: null } : null;
   };
+
+  /** The top of raised entrance geometry at a point, with no
+   * continuity gate: the AMNH terrace/treads, every modeled
+   * entrance stair the tiles carry (stoops, institutional
+   * porticos, porches, subway stairwells), mapped plaza paving
+   * and low modeled ground. This is the surface a placed body
+   * stands on; walking keeps its one-riser window in surfaceAt,
+   * so a side approach at street level still meets the cheek
+   * colliders instead of being lifted onto the stone. */
+  const entranceTopAt = (x: number, z: number): number | null => {
+    let top: number | null = null;
+    const offer = (y: number | null) => {
+      if (y != null && (top == null || y > top)) top = y;
+    };
+    if (x > 1058 && x < 1096 && z > -2598 && z < -2542)
+      offer(stepTopAt(AMNH_FRAME, AMNH_STEPS, x, z));
+    // Plaza paving needs no offer here: surfaceAt already
+    // answers it unconditionally at grade, and spawnYAt folds
+    // that answer in. The gated surfaces are the stairs.
+    for (const tile of tilesNear(x, z, 25))
+      for (const st of tile.stairs) offer(stairRampTopAt(st, x, z));
+    offer(modeledSurfaceY(x, z));
+    return top;
+  };
+
+  /** Spawn/exit resolution: a placement (teleport arrival,
+   * interior exit, respawn, recovery) stands on the highest
+   * valid surface at its point — the terrace in front of the
+   * bronze doors, the top of a stoop, a plaza — never priced
+   * from street level inside the steps (owner playtest
+   * 2026-12-26, Fred waist-deep in the AMNH grand stair on both
+   * teleport and exit). `baseY` is what the placement already
+   * knows (deck, roof, road); entrance tops only raise it. */
+  const spawnYAt = (x: number, z: number, baseY = 0): number =>
+    resolveSpawnY(baseY, [entranceTopAt(x, z), surfaceAt(x, z, 0)?.y]);
 
   /** Where a knockable prop is right now: standing, toppling around its
    * base toward the hit, or down where it landed. */
@@ -7784,7 +7669,13 @@ export function createGame(
     // 30 m north of the wall's middle on a rotated grid, close enough to
     // the West 34th facade for the snap to argue about it.
     { id: "empire", name: "Empire State Building", kind: "empire", x: 43.2, z: 1095.5, cx: -13, cz: 1064, w: 58, d: 46, h: 11, detail: "350 Fifth Avenue · Art Deco lobby · observatory elevators", nx: 0.87, nz: 0.48, snapped: false },
-    { id: "amnh", name: "American Museum of Natural History", kind: "amnh", x: 1085, z: -2572, cx: 950, cz: -2572, w: 64, d: 50, h: 14, detail: "200 Central Park West · Theodore Roosevelt Memorial Hall · dinosaurs", nx: 1, nz: 0, snapped: false },
+    // On the mapped pavilion front itself (entranceSteps.ts
+    // AMNH_FRAME/AMNH_DOOR), facing Central Park West along the
+    // facade normal. snapped: the Tier 1 recipe owns this entrance
+    // — no generic portal mesh, no snap onto a neighbouring wall
+    // segment; the old seed sat 14 m east of the facade, which is
+    // where the disconnected column row came from.
+    { id: "amnh", name: "American Museum of Natural History", kind: "amnh", x: 1069, z: -2571.4, cx: 950, cz: -2572, w: 64, d: 50, h: 14, detail: "200 Central Park West · Theodore Roosevelt Memorial Hall · dinosaurs", nx: 0.872, nz: 0.489, snapped: true },
     { id: "hayden", name: "Hayden Planetarium", kind: "hayden", x: 1027, z: -2690, cx: 1027, cz: -2605, w: 46, d: 40, h: 16, detail: "Rose Center for Earth and Space · glass cube · planetarium sphere", nx: 0, nz: -1, snapped: false },
   ];
 
@@ -7796,9 +7687,13 @@ export function createGame(
     // Safe whatever recipe stored the tile: degenerate footprints out,
     // absurd levels nulled, min_height below the roof (see guards.ts).
     data = sanitizeTileData(data);
-    // OSM's 46 m for AMNH is its towers, not a 46 m slab over the whole
-    // 33,473 m2 complex. The mapped footprint stands at museum height;
-    // the icon pass adds the towers and the Rose Center cube and sphere.
+    // OSM's 46 m for AMNH is its West 77th Street corner turrets, not
+    // a 46 m slab over the whole 33,473 m2 complex. The mapped
+    // footprint stands at museum-wing height, holed where the Rose
+    // Center cube stands so no roof plane crosses the glass or the
+    // Hayden Sphere (owner aerial playtest 2026-12-26: frame and
+    // sphere sliced by the roof); the icon pass adds the turrets and
+    // the cube and sphere at their real dimensions (amnhMassing.ts).
     data = { ...data, buildings: data.buildings
       // The tram terminals are modeled — platform, canopy, stairs to the
       // street. The mapped station house under the Roosevelt Island one
@@ -7807,7 +7702,10 @@ export function createGame(
       // up (2026-12-21). The modeled terminal is the building.
       .filter((b) => !/^roosevelt island tramway$/i.test(b.name ?? ""))
       .map((b) =>
-      /american museum of natural history/i.test(b.name ?? "") ? { ...b, height: Math.min(b.height, 26) }
+      /american museum of natural history/i.test(b.name ?? "")
+        ? { ...b, height: Math.min(b.height, AMNH_COMPLEX_HEIGHT),
+            holes: [...(b.holes ?? []),
+              ...[roseCenterHole(pairs(b.pts))].filter((h): h is number[] => h != null)] }
       // Grand Central's outline carries the Park Avenue Viaduct apron
       // with it (structures.ts): inset to the facade, the deck wraps
       // the terminal in the open and every door fronts walkable ground.
@@ -7985,6 +7883,7 @@ export function createGame(
     yield;
     const props = data.props ?? [];
     const colliders: Collider[] = [];
+    const flightVolumes: FlightVolume[] = [];
     const detailColliders: StreetBoxCollider[] = [];
     const boxProps: TileRuntime["boxProps"] = [];
     /** Street tree pits the detail layer may grate (fifth gloss
@@ -10360,6 +10259,17 @@ export function createGame(
                 solid.sphere(x1, 1.12, z1, 0.09, C(0x1e2024));
               }
               stairSurfaces.push({ x: cx, z: cz, dx: edge.dx, dz: edge.dz, nx: edge.nx, nz: edge.nz, half: 1.02, top: 1.3, bottom: 0.16, topOut: 0.3, bottomOut: 2.15 });
+              // Cheek colliders under the iron rails: the ramp
+              // surface only answers within continuity of the feet,
+              // so without these a side approach at street level
+              // walked through the stoop stone (the AMNH steps
+              // class, audited citywide 2026-12-26).
+              for (const side of [-1.08, 1.08]) {
+                for (const out of [0.45, 1.25, 2.05]) {
+                  const [rx2, rz2] = at(side, out);
+                  colliders.push({ x: rx2, z: rz2, r: 0.3, y: 0, h: Math.max(0.3, 1.42 - out * 0.55) });
+                }
+              }
               for (const side of [-1.08, 1.08]) { const [rx2, rz2] = at(side, 2.15); colliders.push({ x: rx2, z: rz2, r: 0.12, y: 0, h: 1.15 }); }
               // Iron fence along the front garden
               for (let d = -edge.len / 2 + 0.5; d < edge.len / 2; d += 1.15) {
@@ -10410,6 +10320,17 @@ export function createGame(
               const [sx, sz] = at(0, 2.55);
               solid.box(sx, 0.09, sz, 1.5, 0.18, 0.55, C(0x9a948a), rot);
               stairSurfaces.push({ x: cx, z: cz, dx: edge.dx, dz: edge.dz, nx: edge.nx, nz: edge.nz, half: 0.8, top: 0.3, bottom: 0.06, topOut: 0.1, bottomOut: 2.9 });
+              // Porch platform cheeks: the 0.28 m slab had no
+              // colliders, so a side approach walked through its
+              // edge (entrance-geometry audit, 2026-12-26). Its
+              // back is the house wall; the front is the step up.
+              for (const side of [-1, 1]) {
+                const halfW = Math.min(6.5, edge.len * 0.72) / 2;
+                for (const out of [0.3, 1.15, 2.0]) {
+                  const [rx2, rz2] = at(side * (halfW - 0.25), out);
+                  colliders.push({ x: rx2, z: rz2, r: 0.3, y: 0, h: 0.3 });
+                }
+              }
             } else {
               const [px, pz] = at(0, 1.0);
               solid.box(px, 3.15, pz, 3.4, 0.14, 2.0, C(0x2e3438), rot);
@@ -10444,6 +10365,15 @@ export function createGame(
               solid.box(x, 1.05 - i * 0.21, z, 6.5, 0.22, 0.5, C(0xb8ae9c), rot);
             }
             stairSurfaces.push({ x: cx, z: cz, dx: edge.dx, dz: edge.dz, nx: edge.nx, nz: edge.nz, half: 3.2, top: 1.18, bottom: 0.14, topOut: 0.35, bottomOut: 2.75 });
+            // Cheek colliders at both ends of the stair run, tops
+            // following the treads: climbable from the front,
+            // solid from the side (AMNH steps class audit).
+            for (const side of [-3.25, 3.25]) {
+              for (const out of [0.6, 1.5, 2.4]) {
+                const [rx2, rz2] = at(side, out);
+                colliders.push({ x: rx2, z: rz2, r: 0.42, y: 0, h: Math.max(0.35, 1.32 - out * 0.42) });
+              }
+            }
             for (const side of [-3.4, -1.15, 1.15, 3.4]) {
               const [x, z] = at(side, 0.85);
               solid.cyl(x, 3.4, z, 0.24, 4.6, C(0xd8cbb2), 12);
@@ -11385,6 +11315,12 @@ export function createGame(
           const found = buildingNear(x, z, anchor.id === "empire" ? "empire state" : anchor.id === "chrysler" ? "chrysler" : "one world trade");
           if (!found) continue;
           const { poly } = found;
+          // Crown + mast/spire rise past the footprint's
+          // promised height: solid to flight, not landable
+          // (landmarkVolumes.ts audit). OWTC needs none — the
+          // restricted keep-out cylinder owns that airspace.
+          if (anchor.id === "empire" || anchor.id === "chrysler")
+            flightVolumes.push(crownVolume(anchor.id, poly.cx, poly.cz));
           if (anchor.id === "empire") {
             const batch = iconBatch("limestone");
             const tint = C(0xf2e8d8);
@@ -11794,99 +11730,349 @@ export function createGame(
           solid.cyl(x, 0.45, z, 0.55, 0.7, C(0x2c2e33), 14);
           colliders.push({ x, z, r: 1.7, y: 0, h: 4.5 });
         } else if (anchor.id === "amnh") {
-          // The Rose Center at the mapped Hayden node: a glass cube with
-          // the planetarium sphere inside it, over the real complex
-          // footprint the tile now carries again. Bounded merged rods and
-          // one transparent box; no new textures, no phone peak.
-          //
-          // Everything here is footprint-framed and containment-checked.
-          // The towers used to stand at axis-aligned bounding-box
-          // coordinates (maxX - 13, cz +/- 58) on a rotated, irregular
-          // 224-point complex, which put a 40 m stone tower in the middle
-          // of Central Park West at 81st (2026-12-17 screenshot). A
-          // bounding box is not a building: candidates are sampled
-          // inside the footprint with real clearance from every wall,
-          // boxes turn to the footprint's own grid, and a piece that
-          // cannot be verified inside is omitted, never parked in a road.
+          // The Rose Center at the mapped Hayden node and the West
+          // 77th Street corner turrets, at their real dimensions
+          // (amnhMassing.ts). Owner aerial playtest 2026-12-26:
+          // two plain square towers with pyramid caps rising
+          // through the east-front roof, a pyramid slab floating
+          // behind the pavilion, and the glass frame + sphere
+          // sliced by the generic roof plane. Root causes, all
+          // measured: the towers were sampled at the easternmost
+          // owned ground north and south (the real 46 m turrets
+          // are the rounded corners of the 77th Street range), the
+          // "central pavilion" box bottom sat at 26 m over a lower
+          // roof, and the 38 m cube / sphere were drawn over a
+          // 26 m extrusion that filled the cube's volume. Now the
+          // extrusion is holed where the cube stands (tile data
+          // map above), the cube is 29 m with the 26.5 m sphere
+          // inside it on its legs, the turrets form the south
+          // corners grounded in the range, and the floating
+          // pavilion is deleted. Nothing here draws unless the
+          // mapped footprint verifies it inside the complex.
           const found = buildingNear(x, z, "american museum of natural history");
-          let gx = 1, gz = 0; // footprint grid direction (its longest wall)
-          if (found) {
-            let longest = 0;
-            const pts = found.poly.pts;
-            for (let i = 0; i < pts.length; i++) {
-              const q = pts[i] as [number, number], r = pts[(i + 1) % pts.length] as [number, number];
-              const len = Math.hypot(r[0] - q[0], r[1] - q[1]);
-              if (len > longest) { longest = len; gx = (r[0] - q[0]) / len; gz = (r[1] - q[1]) / len; }
+          if (found && roseCenterHole(found.poly.pts)) {
+            // Cube + sphere only where the opening was carved.
+            const { gx, gz } = footprintGrid(found.poly.pts);
+            const rot = Math.atan2(-gz, gx);
+            const local = (u: number, v: number): [number, number] =>
+              [x + gx * u - gz * v, z + gz * u + gx * v];
+            const half = ROSE_CENTER.cubeSide / 2;
+            const top = ROSE_CENTER.cubeHeight;
+            const glassCube = new THREE.Mesh(
+              new THREE.BoxGeometry(ROSE_CENTER.cubeSide, top, ROSE_CENTER.cubeSide),
+              new THREE.MeshStandardMaterial({ color: 0x9fc4d8, transparent: true, opacity: 0.16,
+                roughness: 0.12, metalness: 0.1, side: THREE.DoubleSide, depthWrite: false }));
+            glassCube.position.set(x, top / 2, z); glassCube.rotation.y = rot;
+            group.add(glassCube); ownedMats.push(glassCube.material as THREE.Material);
+            // Tension-truss frame: corner posts, wall trusses and a
+            // roof ring, all inside the carved opening.
+            const steel = C(0x8b959c);
+            for (let o = -half; o <= half + 0.01; o += 5) {
+              for (const v of [-half, half]) { const [px, pz] = local(o, v); solid.rod([px, 0, pz], [px, top, pz], Math.abs(Math.abs(o) - half) < 0.01 ? 0.22 : 0.09, steel); }
+              for (const u of [-half, half]) { const [px, pz] = local(u, o); solid.rod([px, 0, pz], [px, top, pz], Math.abs(Math.abs(o) - half) < 0.01 ? 0.22 : 0.09, steel); }
+            }
+            for (let y = 0; y <= top + 0.01; y += top / 5) {
+              const c = [local(-half, -half), local(half, -half), local(half, half), local(-half, half)];
+              for (let i = 0; i < 4; i++) {
+                const q = c[i] as [number, number], r = c[(i + 1) % 4] as [number, number];
+                solid.rod([q[0], y, q[1]], [r[0], y, r[1]], y === 0 || y >= top - 0.01 ? 0.18 : 0.1, steel);
+              }
+            }
+            // Solid glass (owner retest 2026-12-26: free-fly
+            // passed straight through the cube, which stands
+            // in the footprint's hole with no colliders of its
+            // own): the flight volume blocks the sides and
+            // offers the cube roof as a landing, perimeter
+            // colliders stop a museum-roof walker at the
+            // glass, and the sphere is solid inside it. Feet
+            // on the cube roof pass every top gate.
+            flightVolumes.push(roseCenterVolume(gx, gz), haydenSphereVolume());
+            colliders.push(...perimeterColliders(
+              x, z, gx, gz, half, half, top));
+            colliders.push({ x, z, r: ROSE_CENTER.sphereR,
+              y: ROSE_CENTER.sphereY - ROSE_CENTER.sphereR,
+              h: ROSE_CENTER.sphereR * 2 });
+            // Hall floor the sphere's legs stand on, inside the cube.
+            solid.box(x, 0.25, z, ROSE_CENTER.cubeSide - 0.4, 0.5,
+              ROSE_CENTER.cubeSide - 0.4, C(0x8d867c), rot);
+            solid.sphere(x, ROSE_CENTER.sphereY, z, ROSE_CENTER.sphereR, C(0xd8dee6));
+            solid.sphere(x, ROSE_CENTER.sphereY, z, ROSE_CENTER.sphereR + 0.15, C(0x31556b), 0.08);
+            // Three pairs of tapered legs carry the sphere, as built.
+            for (const [ou, ov] of [[-10, -6], [10, -6], [-10, 6], [10, 6], [-6, 0], [6, 0]] as [number, number][]) {
+              const [px, pz] = local(ou, ov), [qx, qz] = local(ou * 0.55, ov * 0.55);
+              solid.rod([px, 0.5, pz], [qx, ROSE_CENTER.sphereY - ROSE_CENTER.sphereR * 0.72, qz], 0.38, C(0x6d767e));
             }
           }
-          const rot = Math.atan2(-gz, gx);
-          const local = (u: number, v: number): [number, number] =>
-            [x + gx * u - gz * v, z + gz * u + gx * v];
-          const glass = new THREE.Mesh(new THREE.BoxGeometry(36, 38, 36),
-            new THREE.MeshStandardMaterial({ color: 0x9fc4d8, transparent: true, opacity: 0.16,
-              roughness: 0.12, metalness: 0.1, side: THREE.DoubleSide, depthWrite: false }));
-          glass.position.set(x, 19, z); glass.rotation.y = rot;
-          group.add(glass); ownedMats.push(glass.material as THREE.Material);
-          const steel = C(0x8b959c);
-          for (let o = -18; o <= 18; o += 6) {
-            for (const v of [-18, 18]) { const [px, pz] = local(o, v); solid.rod([px, 0, pz], [px, 38, pz], Math.abs(o) === 18 ? 0.22 : 0.1, steel); }
-            for (const u of [-18, 18]) { const [px, pz] = local(u, o); solid.rod([px, 0, pz], [px, 38, pz], Math.abs(o) === 18 ? 0.22 : 0.1, steel); }
-          }
-          for (let y = 0; y <= 38; y += 6.33) {
-            const c = [local(-18, -18), local(18, -18), local(18, 18), local(-18, 18)];
-            for (let i = 0; i < 4; i++) {
-              const q = c[i] as [number, number], r = c[(i + 1) % 4] as [number, number];
-              solid.rod([q[0], y, q[1]], [r[0], y, r[1]], 0.12, steel);
+          if (found) {
+            // The 77th Street corner turrets: rounded stone shafts
+            // forming the south corners of the range, window bands,
+            // cornice and slate caps to the real 46 m. Grounded and
+            // embedded for their whole height; collided so a roof
+            // walk meets the same stone the eye does.
+            for (const t of amnhTurretCenters(found.poly.pts)) {
+              const stone = C(0x9a6a58), stoneDark = C(0x7d5346);
+              solid.cyl(t.x, AMNH_TURRET.shaftTop / 2, t.z, AMNH_TURRET.r,
+                AMNH_TURRET.shaftTop, stone, 20);
+              for (const y of [10, 19, 28, 35]) {
+                solid.cyl(t.x, y, t.z, AMNH_TURRET.r + 0.07, 1.5, C(0x2c343c), 20);
+                solid.cyl(t.x, y + 1.05, t.z, AMNH_TURRET.r + 0.16, 0.35, stoneDark, 20);
+              }
+              solid.cyl(t.x, AMNH_TURRET.shaftTop - 0.4, t.z, AMNH_TURRET.r + 0.45, 0.8, stoneDark, 20);
+              solid.cone(t.x, (AMNH_TURRET.shaftTop + AMNH_TURRET.capTop) / 2, t.z,
+                AMNH_TURRET.r + 0.3, AMNH_TURRET.capTop - AMNH_TURRET.shaftTop, C(0x4a4038), 20);
+              colliders.push({ x: t.x, z: t.z, r: AMNH_TURRET.r, y: 0, h: AMNH_TURRET.capTop });
             }
           }
-          solid.sphere(x, 21, z, 13.2, C(0xd8dee6));
-          solid.sphere(x, 21, z, 13.35, C(0x31556b), 0.08); // equator band
-          for (const [ou, ov] of [[-9, -9], [9, -9], [-9, 9], [9, 9]] as [number, number][]) {
-            const [px, pz] = local(ou, ov), [qx, qz] = local(ou * 0.45, ov * 0.45);
-            solid.rod([px, 0, pz], [qx, 11, qz], 0.4, C(0x6d767e));
-          }
-          solid.cyl(x, 0.4, z, 15, 0.8, C(0x8d867c), 24);
-          if (found) {
-            const poly = found.poly;
-            // Sampled ground the museum actually owns, with clearance.
-            const owned = (clearance: number) => {
-              const out: [number, number][] = [];
-              for (let px = poly.minX + 2; px <= poly.maxX; px += 4)
-                for (let pz = poly.minZ + 2; pz <= poly.maxZ; pz += 4)
-                  if (pointInBuilding(px, pz, poly) && closestOnBuilding(px, pz, poly).dist >= clearance)
-                    out.push([px, pz]);
-              return out;
+          // Theodore Roosevelt Memorial entrance on the Central Park
+          // West front (reference sheet
+          // docs/landmarks/american-museum-of-natural-history.md),
+          // rebuilt 2026-12-26 as one connected Tier 1 recipe after
+          // the owner found the portico reading as a disconnected
+          // column between street and entrance, clippable from
+          // behind. Root cause, measured against OSM way 388436810:
+          // the old recipe was axis-aligned at x=1085, ~14 m east
+          // of the mapped pavilion front (~1068,-2572) on a facade
+          // that runs on the Central Park West diagonal, with open
+          // air behind the terrace and no back-face colliders.
+          // Now everything stands in the facade's own frame
+          // (entranceSteps.ts AMNH_FRAME): pavilion and brick-wing
+          // masses embedded into the mapped footprint, terrace
+          // back inside the pavilion, columns carrying entablature
+          // segments back into the front, arch glass and doors in
+          // the facade plane, steps landing on the mapped entrance
+          // path. One box list draws, surfaces and collides the
+          // steps; one mass list draws and collides the front, so
+          // it is solid from the front, the sides and behind.
+          {
+            // The copper pyramid over the pavilion is solid
+            // to flight (apex 22.4 over the 20 m complex);
+            // not landable — a descending body slides off.
+            flightVolumes.push(pavilionRoofVolume());
+            const F = AMNH_FRAME;
+            const rotY = Math.atan2(F.nx, F.nz);
+            const at = (u: number, v: number) => localToWorld(F, u, v);
+            const box = (u: number, y: number, v: number,
+              su: number, sy: number, sv: number, color: THREE.Color) => {
+              const p = at(u, v);
+              solid.box(p.x, y, p.z, su, sy, sv, color, rotY);
             };
-            const cornersIn = (cx2: number, cz2: number, hu: number, hv: number) =>
-              ([[-hu, -hv], [hu, -hv], [hu, hv], [-hu, hv]] as [number, number][]).every(([u, v]) =>
-                pointInBuilding(cx2 + gx * u - gz * v, cz2 + gz * u + gx * v, poly));
-            // Stone towers on the Central Park West (east) front, to
-            // OSM's 46 m: the easternmost owned ground in the north and
-            // south reaches, whole 15 m square verified inside.
-            const towerGround = owned(8.5).filter(([px, pz]) => cornersIn(px, pz, 7.5, 7.5));
-            for (const reach of [-1, 1]) {
-              const cands = towerGround
-                .filter(([, pz]) => reach < 0 ? pz < poly.cz - 24 : pz > poly.cz + 24)
-                .sort((q, r) => r[0] - q[0]);
-              const spot = cands[0];
-              if (!spot) continue;
-              solid.box(spot[0], 20, spot[1], 15, 40, 15, C(0xb8a888), rot);
-              solid.cone(spot[0], 43.5, spot[1], 10.5, 7, C(0x4a4038), 4);
+            // A disc facing out of the facade (arch tops, window
+            // arches): cylinder axis turned onto the facade normal.
+            const disc = (u: number, y: number, v: number,
+              r: number, depth: number, color: THREE.Color) => {
+              const p = at(u, v);
+              const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, rotY, 0))
+                .multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI / 2, 0, 0)));
+              solid.add(new THREE.CylinderGeometry(r, r, depth, 24), color,
+                new THREE.Matrix4().compose(
+                  new THREE.Vector3(p.x, y, p.z), q, new THREE.Vector3(1, 1, 1)));
+            };
+            const granite = C(0xc09a82), graniteDark = C(0xa37a63);
+            const pale = C(0xd3b498), brick = C(0x71413a);
+            const glass = C(0x22333d), bronze = C(0x4a3a2c);
+            // Pavilion + wings: mass first, dressing on its faces.
+            for (const m of AMNH_MASSES) {
+              box((m.minU + m.maxU) / 2, m.h / 2, (m.minV + m.maxV) / 2,
+                m.maxU - m.minU, m.h, m.maxV - m.minV,
+                m.kind === "pavilion" ? granite : brick);
             }
-            // Central pavilion roof only where the complex can carry it.
-            const pav = owned(13)
-              .filter(([px, pz]) => cornersIn(px, pz, 20, 13))
-              .sort((q, r) => Math.hypot(q[0] - poly.cx, q[1] - poly.cz) - Math.hypot(r[0] - poly.cx, r[1] - poly.cz))[0];
-            if (pav) {
-              solid.box(pav[0], 29, pav[1], 40, 6, 26, C(0xa89880), rot);
-              solid.cone(pav[0], 35.5, pav[1], 15, 7, C(0x5a4a3c), 4);
+            colliders.push(...massColliders(F, [...AMNH_MASSES]));
+            // Terrace and grand stair, drawn from the same boxes
+            // surfaceAt stands feet on.
+            for (const s of AMNH_STEPS) {
+              box((s.minU + s.maxU) / 2, s.top / 2, (s.minV + s.maxV) / 2,
+                s.maxU - s.minU, s.top, s.maxV - s.minV,
+                s.kind === "terrace" ? granite : graniteDark);
+              if (s.kind === "tread") {
+                // Pale nosing: the riser line a climber reads.
+                box((s.minU + s.maxU) / 2, s.top + 0.015, s.maxV - 0.09,
+                  s.maxU - s.minU, 0.03, 0.18, pale);
+                // Stepped cheek stones at both ends of the tread.
+                for (const side of [-1, 1])
+                  box(side * (s.maxU + 0.35), (s.top + 0.5) / 2,
+                    (s.minV + s.maxV) / 2, 0.7, s.top + 0.5,
+                    s.maxV - s.minV, graniteDark);
+              }
+            }
+            colliders.push(...stepColliders(F, AMNH_STEPS));
+            // Terrace cheek walls with caps and lamps: the terrace
+            // edge is architecture, not a platform rim to clip off.
+            for (const side of [-1, 1]) {
+              box(side * 18.4, 1.0, 6.5, 0.8, 2.0, 15, graniteDark);
+              box(side * 18.4, 2.06, 6.5, 1.0, 0.12, 15.2, pale);
+              for (let v = 0; v <= 13; v += 1.1) {
+                const p = at(side * 18.4, v);
+                colliders.push({ x: p.x, z: p.z, r: 0.45, y: 0, h: 2.1 });
+              }
+              const lamp = at(side * 18.4, 12.2);
+              solid.rod([lamp.x, 2.1, lamp.z], [lamp.x, 4.6, lamp.z], 0.07, bronze);
+              glowSolid.sphere(lamp.x, 4.85, lamp.z, 0.32, C(0xffd9a0));
+              colliders.push({ x: lamp.x, z: lamp.z, r: 0.3, y: 0, h: 4.6 });
+            }
+            // Pavilion dressing: plinth, string courses, pilasters.
+            box(0, 0.75, 1.15, 38, 1.5, 0.5, graniteDark);
+            for (const y of [5.2, 10.2])
+              for (const side of [-1, 1])
+                box(side * 12.75, y, 1.08, 12.5, 0.35, 0.25, pale);
+            for (const side of [-1, 1]) {
+              box(side * 16.8, 8.5, 1.15, 1.3, 14, 0.4, graniteDark);
+              box(side * 16.8, 15.7, 1.15, 1.7, 0.5, 0.55, pale);
+            }
+            // The great arch: stone surround, arched glass with
+            // mullions, bronze doors at terrace level.
+            disc(0, 10, 1.05, 7.3, 0.5, graniteDark);
+            disc(0, 10, 1.12, 6.5, 0.65, glass);
+            box(0, 6, 1.12, 13, 9, 0.65, glass);
+            for (const side of [-1, 1])
+              box(side * 7.15, 6, 1.1, 1.5, 9.5, 0.6, graniteDark);
+            for (const [u, h] of [[-4.33, 11], [0, 13.5], [4.33, 11]] as [number, number][])
+              box(u, 1.5 + h / 2, 1.5, 0.18, h, 0.15, bronze);
+            box(0, 6, 1.5, 12.6, 0.18, 0.15, bronze);
+            box(0, 10, 1.5, 12.6, 0.18, 0.15, bronze);
+            box(0, 13, 1.5, 10, 0.18, 0.15, bronze);
+            for (const u of [-2.6, 0, 2.6]) {
+              box(u, 3.4, 1.45, 2.3, 3.8, 0.25, C(0x3a2f24));
+              box(u, 3.9, 1.6, 1.7, 2.6, 0.1, C(0x2e4a5e));
+              box(u + (u < 0 ? 0.85 : -0.85), 3.2, 1.65, 0.08, 1.3, 0.08, C(0xc7ccd3));
+            }
+            const nameSign = textSign(
+              ["AMERICAN MUSEUM OF NATURAL HISTORY"], 11, 0.8,
+              "#20242c", "#e8c987");
+            const nameAt = at(0, 1.7);
+            nameSign.position.set(nameAt.x, 5.75, nameAt.z);
+            nameSign.rotation.y = rotY;
+            group.add(nameSign);
+            // Columns in two pairs flanking the arch, carrying
+            // entablature segments that run back into the facade.
+            for (const u of AMNH_COLUMNS_U) {
+              const p = at(u, AMNH_COLUMN_V);
+              box(u, 1.7, AMNH_COLUMN_V, 2.2, 0.4, 2.2, graniteDark);
+              solid.cyl(p.x, 8.1, p.z, 0.82, 12.4, granite, 14);
+              box(u, 14.5, AMNH_COLUMN_V, 2.2, 0.45, 2.2, graniteDark);
+              colliders.push({ x: p.x, z: p.z, r: 0.95, y: 0, h: 14.7 });
+            }
+            for (const side of [-1, 1]) {
+              box(side * 11, 15.15, 1.7, 9.5, 0.9, 3.6, granite);
+              box(side * 11, 14.62, 1.7, 9.5, 0.25, 3.8, pale);
+              // Museum banners on the facade between the columns
+              // and the pilasters.
+              box(side * 14.8, 9.2, 1.25, 2.6, 7, 0.18, C(0x14555e));
+              box(side * 14.8, 12.2, 1.38, 2.6, 0.5, 0.1, C(0xc8a45c));
+            }
+            // Frieze inscription, cornice and the green copper roof
+            // behind it — the silhouette the benchmark screenshot
+            // reads from Central Park West.
+            box(0, 17.4, 0.6, 34, 1.5, 1.2, graniteDark);
+            const frieze = textSign(
+              ["TRUTH · KNOWLEDGE · VISION"], 20, 1.05,
+              "#a37a63", "#3d2f28");
+            const friezeAt = at(0, 1.28);
+            frieze.position.set(friezeAt.x, 17.4, friezeAt.z);
+            frieze.rotation.y = rotY;
+            group.add(frieze);
+            box(0, 18.55, 0.2, 39.5, 0.7, 2.6, pale);
+            // Copper roof as a rectangular pyramid inside the
+            // pavilion plan (amnhMassing.ts): the old 4-sided cone
+            // scaled (25, 8.5) was a rhombus whose points stuck out
+            // past both wings in the owner's aerial shot.
+            {
+              const tris = pavilionRoofTriangles();
+              const pos: number[] = [];
+              for (const tri of tris) for (const [u, y, v] of tri) {
+                const p = at(u, v);
+                pos.push(p.x, y, p.z);
+              }
+              const geo = new THREE.BufferGeometry();
+              geo.setAttribute("position",
+                new THREE.Float32BufferAttribute(pos, 3));
+              geo.setAttribute("uv", new THREE.Float32BufferAttribute(
+                new Array((pos.length / 3) * 2).fill(0), 2));
+              geo.computeVertexNormals();
+              solid.add(geo, C(0x3f6b5c), new THREE.Matrix4());
+            }
+            // Brick wings: cornice, string course, arched windows.
+            for (const side of [-1, 1]) {
+              box(side * 27, 14.7, -3.7, 17, 0.55, 7.4, pale);
+              box(side * 27, 10.5, -0.45, 16, 0.3, 0.3, graniteDark);
+              box(side * 27, 0.75, -0.45, 16, 1.5, 0.4, graniteDark);
+              for (const off of [22.5, 27, 31.5]) {
+                const u = side * off;
+                box(u, 6.8, -0.5, 3, 8.6, 0.35, graniteDark);
+                disc(u, 10.8, -0.5, 1.5, 0.35, graniteDark);
+                box(u, 6.8, -0.36, 2.4, 8, 0.3, glass);
+                disc(u, 10.8, -0.36, 1.2, 0.3, glass);
+                box(u, 7.4, -0.18, 0.14, 7.2, 0.1, bronze);
+              }
             }
           }
+        } else if (anchor.id === "guggenheim") {
+          // Wright's spiral rotunda (reference sheet
+          // docs/landmarks/solomon-r-guggenheim-museum.md): stacked
+          // cream rings widening as they rise, over the mapped
+          // footprint, with the annex tower behind (east). The
+          // footprint extrusion alone read as a generic slab — the
+          // one building in the city that must never be generic.
+          const found = buildingNear(x, z, "guggenheim");
+          const cx = found ? found.poly.cx : x;
+          const cz = found ? found.poly.cz : z;
+          const cream = C(0xe9e1cf), creamShade = C(0xd9cdb2);
+          // Drawn from the GUGGENHEIM spec the flight volumes
+          // derive from (landmarkVolumes.ts), so the rings
+          // flight meets are the rings the eye meets. Sides
+          // solid, cap/skylight/annex roofs landable (owner
+          // spot-check 2026-12-26). No walking perimeter on
+          // the rotunda: the footprint poly guards the street
+          // and the Fifth Avenue entrance must stay open.
+          for (let i = 0; i < GUGGENHEIM.tiers; i++) {
+            const r = GUGGENHEIM.tierBaseR + i * GUGGENHEIM.tierStepR;
+            solid.cyl(cx, GUGGENHEIM.tierH / 2 + i * GUGGENHEIM.tierH, cz,
+              r, GUGGENHEIM.tierH, i % 2 ? creamShade : cream, 28);
+            // The spiral ramp's shadow line between rings.
+            solid.cyl(cx, 4.55 + i * GUGGENHEIM.tierH, cz, r + 0.18, 0.32, C(0xb9ab8d), 28);
+          }
+          solid.cyl(cx, GUGGENHEIM.capY, cz, GUGGENHEIM.capR, GUGGENHEIM.capH, cream, 28);
+          solid.cyl(cx, GUGGENHEIM.skylightY, cz, GUGGENHEIM.skylightR, GUGGENHEIM.skylightH, C(0xcfc2a4), 24);
+          // Entrance notch on the Fifth Avenue (west) face.
+          solid.box(cx - 17.5, 2.6, cz, 3.2, 5.2, 9, C(0x2c2c30));
+          const gSign = textSign(["GUGGENHEIM"], 11, 1.15, "#e9e1cf", "#33302a");
+          gSign.position.set(cx - 19.4, 6.6, cz);
+          gSign.rotation.y = -Math.PI / 2;
+          group.add(gSign);
+          // Annex tower behind the rotunda, same cream skin, banded
+          // windows; omitted if it would stand outside the footprint
+          // the tile actually carries.
+          const annexX = cx + GUGGENHEIM.annexOffX;
+          const annexDrawn = !found || pointInBuilding(annexX, cz, found.poly);
+          if (annexDrawn) {
+            solid.box(annexX, GUGGENHEIM.annexH / 2, cz,
+              GUGGENHEIM.annexW, GUGGENHEIM.annexH, GUGGENHEIM.annexD, cream);
+            for (let f = 0; f < 8; f++) {
+              solid.box(annexX - 8.6, 4 + f * 4, cz, 0.3, 1.7, 17, C(0x3a4148));
+            }
+            // A rotunda-roof walker meets the annex wall, not
+            // its interior — but only where the whole annex
+            // plan verifies inside the footprint, so no
+            // collider ever stands on a sidewalk the poly
+            // does not already guard.
+            if (found && [[-1, -1], [1, -1], [1, 1], [-1, 1]].every(
+              ([su, sv]) => pointInBuilding(
+                annexX + (su as number) * GUGGENHEIM.annexW / 2,
+                cz + (sv as number) * GUGGENHEIM.annexD / 2, found.poly)))
+              colliders.push(...perimeterColliders(
+                annexX, cz, 1, 0,
+                GUGGENHEIM.annexW / 2, GUGGENHEIM.annexD / 2,
+                GUGGENHEIM.annexH));
+          }
+          flightVolumes.push(...guggenheimVolumes(cx, cz, annexDrawn));
         } else if (anchor.id === "unisphere") {
           const steel = C(0xaeb8c0);
           const steelDark = C(0x77828c);
-          const cy = 24;
-          const r = 18;
+          const cy = UNISPHERE.cy;
+          const r = UNISPHERE.r;
+          // The globe itself is solid to flight and its top
+          // landable; the basin collider below only ever
+          // guarded the fountain rim (audit 2026-12-26).
+          flightVolumes.push(unisphereVolume(x, z));
           const tilt = 0.41;
           const point = (lat: number, lon: number): [number, number, number] => {
             const px = Math.cos(lat) * Math.sin(lon) * r;
@@ -14191,6 +14377,162 @@ export function createGame(
     }
 
     yield;
+    // --- park enclosure: the mapped perimeter itself ---------------------
+    // Central Park's schist wall and named gates, Prospect Park's
+    // fences and hedges, every mapped park alike: OSM barrier ways
+    // and gate/entrance nodes ride the tile (v28; v27 asked only
+    // the Overpass fallback and the primary OSM API pull dropped
+    // them, so no wall rendered on either side of Central Park —
+    // owner playtest 2026-12-26). The pure planner cuts passable
+    // gaps at gates and at every path/road crossing, and instanced
+    // segments draw inside this tile's group so unload disposes
+    // them with it. For a curated walled park (parkEnclosure.ts)
+    // the mapped park boundary carries the wall where OSM barrier
+    // coverage is fragmentary, yielding to mapped barriers on the
+    // line; every other park gets exactly its mapped barriers.
+    {
+      const boundary = (data.areas ?? [])
+        .filter((a) => a.kind === "park" && walledPark(a.name))
+        .map((a) => ({
+          name: a.name ?? "",
+          edges: parkBoundaryEdges(a.pts, data.bounds),
+        }))
+        .filter((a) => a.edges.length);
+      const crossings = data.roads.flatMap((road) => {
+        if (road.cls === "runway" || road.cls === "taxiway") return [];
+        const ped = PED_CLASSES.has(road.cls);
+        const half = ped
+          ? Math.max(2, road.width / 2 + 0.7)
+          : road.width / 2 + 0.8;
+        const out: { ax: number; az: number; bx: number; bz: number; half: number }[] = [];
+        for (let i = 0; i + 3 < road.pts.length; i += 2) {
+          out.push({
+            ax: road.pts[i] ?? 0, az: road.pts[i + 1] ?? 0,
+            bx: road.pts[i + 2] ?? 0, bz: road.pts[i + 3] ?? 0, half,
+          });
+        }
+        return out;
+      });
+      const plan = planParkEnclosure(
+        data.barriers ?? [], data.entrances ?? [], phone ? 700 : 1400,
+        { boundary, crossings });
+      if (plan.segments.length) {
+        const stoneSegs = plan.segments.filter(
+          (q) => q.kind === "wall" || q.kind === "retaining_wall");
+        const hedgeSegs = plan.segments.filter((q) => q.kind === "hedge");
+        const fenceSegs = plan.segments.filter((q) => q.kind === "fence");
+        const unitBox = new THREE.BoxGeometry(1, 1, 1);
+        const m4 = new THREE.Matrix4();
+        const quat = new THREE.Quaternion();
+        const euler = new THREE.Euler();
+        const place = (mesh: THREE.InstancedMesh, i: number,
+          x: number, y: number, z: number, angle: number,
+          sx: number, sy: number, sz: number, colour: string) => {
+          euler.set(0, -angle, 0);
+          quat.setFromEuler(euler);
+          m4.compose(new THREE.Vector3(x, y, z), quat,
+            new THREE.Vector3(sx, sy, sz));
+          mesh.setMatrixAt(i, m4);
+          mesh.setColorAt(i, new THREE.Color(colour));
+        };
+        if (stoneSegs.length) {
+          // Coursed schist, not a flat grey slab: one shared
+          // canvas on every stone segment, per-instance tone so
+          // the run weathers along its length, and a pale
+          // capstone strip the eye reads as the wall's top edge.
+          const schistMat = new THREE.MeshStandardMaterial({
+            map: schistWallTexture(), roughness: 0.94, metalness: 0,
+          });
+          ownedMats.push(schistMat);
+          const mesh = new THREE.InstancedMesh(unitBox, schistMat, stoneSegs.length);
+          mesh.castShadow = true; mesh.receiveShadow = true;
+          const caps = new THREE.InstancedMesh(unitBox, shared.solid, stoneSegs.length);
+          caps.castShadow = true; caps.receiveShadow = true;
+          stoneSegs.forEach((seg, i) => {
+            const len = Math.hypot(seg.x2 - seg.x1, seg.z2 - seg.z1);
+            const angle = Math.atan2(seg.z2 - seg.z1, seg.x2 - seg.x1);
+            const tone = ["#ffffff", "#e8e2d6", "#d8d2c6", "#f2ece0"][i % 4] ?? "#ffffff";
+            place(mesh, i, (seg.x1 + seg.x2) / 2, seg.height / 2,
+              (seg.z1 + seg.z2) / 2, angle,
+              len + seg.thickness * 0.6, seg.height, seg.thickness, tone);
+            place(caps, i, (seg.x1 + seg.x2) / 2, seg.height + 0.07,
+              (seg.z1 + seg.z2) / 2, angle,
+              len + seg.thickness * 0.6, 0.14, seg.thickness + 0.18,
+              "#a49a8a");
+          });
+          group.add(mesh);
+          group.add(caps);
+        }
+        if (hedgeSegs.length) {
+          const mesh = new THREE.InstancedMesh(unitBox, shared.solid, hedgeSegs.length);
+          mesh.castShadow = true; mesh.receiveShadow = true;
+          hedgeSegs.forEach((seg, i) => {
+            const len = Math.hypot(seg.x2 - seg.x1, seg.z2 - seg.z1);
+            place(mesh, i, (seg.x1 + seg.x2) / 2, seg.height / 2,
+              (seg.z1 + seg.z2) / 2,
+              Math.atan2(seg.z2 - seg.z1, seg.x2 - seg.x1),
+              len + seg.thickness * 0.6, seg.height, seg.thickness,
+              i % 3 ? "#3d5c33" : "#46683a");
+          });
+          group.add(mesh);
+        }
+        if (fenceSegs.length) {
+          // Park railing reads as rails and posts, not a solid slab.
+          const rails = new THREE.InstancedMesh(
+            unitBox, shared.solid, fenceSegs.length * 3);
+          rails.castShadow = true; rails.receiveShadow = true;
+          fenceSegs.forEach((seg, i) => {
+            const len = Math.hypot(seg.x2 - seg.x1, seg.z2 - seg.z1);
+            const angle = Math.atan2(seg.z2 - seg.z1, seg.x2 - seg.x1);
+            for (const [j, y] of [[0, 0.5], [1, 1.05]] as const) {
+              place(rails, i * 3 + j, (seg.x1 + seg.x2) / 2, y,
+                (seg.z1 + seg.z2) / 2, angle, len, 0.09, 0.07, "#22302a");
+            }
+            place(rails, i * 3 + 2, seg.x1, seg.height / 2, seg.z1,
+              angle, 0.09, seg.height, 0.09, "#22302a");
+          });
+          group.add(rails);
+        }
+        // Segment collision exactly where segments stand, through
+        // the railing system feet and bumpers already obey. The
+        // first version used collider circles every 2.5 m, whose
+        // blocked discs left a walk-through gap between circles —
+        // a wall you could stroll through even where it drew.
+        // Gates and crossings stay open: no segment, no railing.
+        for (const seg of plan.segments) {
+          railings.push({
+            ax: seg.x1, az: seg.z1, bx: seg.x2, bz: seg.z2,
+            ay: 0, by: 0, top: seg.height + 0.14,
+          });
+        }
+        // Named gates get stone posts and their mapped name.
+        const named = plan.gates.filter((g) => g.name && g.onWall).slice(0, phone ? 8 : 14);
+        if (named.length) {
+          const posts = new THREE.InstancedMesh(unitBox, shared.solid, named.length * 2);
+          posts.castShadow = true; posts.receiveShadow = true;
+          named.forEach((gate, i) => {
+            const dx = Math.cos(gate.angle), dz = Math.sin(gate.angle);
+            for (const side of [-1, 1] as const) {
+              place(posts, i * 2 + (side + 1) / 2,
+                gate.x + dx * 2.45 * side, 0.75, gate.z + dz * 2.45 * side,
+                gate.angle, 0.55, 1.5, 0.55, "#7d766b");
+              colliders.push({
+                x: gate.x + dx * 2.45 * side, z: gate.z + dz * 2.45 * side,
+                r: 0.42, y: 0, h: 1.5,
+              });
+            }
+            for (const flip of [0, Math.PI]) {
+              const sign = textSign([gate.name ?? ""], 3.4, 0.55, "#1d2b22", "#f2ead8");
+              sign.position.set(gate.x, 1.85, gate.z);
+              sign.rotation.y = -gate.angle + Math.PI / 2 + flip;
+              group.add(sign);
+            }
+          });
+          group.add(posts);
+        }
+      }
+    }
+    yield;
     // --- parks as the places they actually are -------------------------------
     // Central Park was a void because only individually mapped tree nodes
     // stood on one flat green polygon and the unnamed path network never
@@ -15612,7 +15954,7 @@ export function createGame(
       minZ: Math.min(...drawn.map((q) => q.minZ)), maxZ: Math.max(...drawn.map((q) => q.maxZ)),
     } : null;
     return {
-      key, tx, tz, data, group, polys, segments, roadLines, colliders, detailColliders, boxProps,
+      key, tx, tz, data, group, polys, segments, roadLines, colliders, flightVolumes, detailColliders, boxProps,
       knockables, parked, parkedCars, pedRoutes, pedSamples, trafficRoutes,
       places, facadeMeshes, shopMeshes, screenMats, photoMats, photoFronts, fronts: builtFronts, ownedMats,
       lampGlow, lampPools, spill, spillGlow, steam, landCells, dryPolys, subwayEntrances,
@@ -15625,6 +15967,14 @@ export function createGame(
 
   // --- streaming: the city arrives before you do ------------------------------
   const tileCache = new Map<string, WorldData>();
+  /** Parsed-but-unbuilt copies held, against plan.parsedCacheCap.
+   * A built tile's cache entry is the same object as its
+   * tile.data — counting it against the cap starved the restore
+   * cache: three resident tiles left no room for the shed
+   * neighbor's parsed copy, and a fetch completing indoors
+   * evicted it before exit could rebuild from it. */
+  const parsedCacheCount = () =>
+    [...tileCache.keys()].filter((k) => !tiles.has(k)).length;
   /** Phase F held bytes: distinct texture + geometry bytes of the
    * built tiles and aerial massing, shared resources counted once
    * the way the GPU holds them. Measured on install, unload,
@@ -15725,6 +16075,12 @@ export function createGame(
   const badTiles = new Map<string, number>();
   let disposed = false;
   let streamTimer = 0;
+  /** When the last teleport landed: arrival boost (phaseF.ts)
+   * widens urgent build slices and stands ground massing up
+   * together for a few seconds, same memory, sooner streets. */
+  let teleportArrivalAt = -Infinity;
+  const arrivalBoost = () =>
+    performance.now() - teleportArrivalAt < ARRIVAL_BOOST_MS;
   const playerVel = { x: 0, z: 0 };
   /** Velocity carried out of a moving vehicle (exitMomentum.ts): the
    * player's whole velocity while it lasts, run off against whatever
@@ -16107,7 +16463,7 @@ export function createGame(
     disposePartialBuilds(key);
     sweepSharedCaches();
   };
-  const unloadTile = (tile: TileRuntime) => {
+  const unloadTile = (tile: TileRuntime, keepParsed = false) => {
     // A tile leaving mid-fade gives its shared originals back
     // before the disposal walk judges what it owns.
     finishTileFade(tile);
@@ -16187,11 +16543,70 @@ export function createGame(
     // Nothing outlives its neighborhood: the parsed tile goes (the server
     // store still has it), and photo fronts and subway signs no loaded
     // tile uses are freed instead of accumulating across the island.
-    if (phone && current === tile) tileCache.delete(tile.key);
+    // A hard-cap eviction is the exception: the parsed copy stays so
+    // the tile can stand as aerial massing instead of open water,
+    // bounded by the parsed-cache cap the eviction helper enforces.
+    if (phone && current === tile && !keepParsed) tileCache.delete(tile.key);
     if (current === tile) tileTallestM.delete(tile.key);
     sweepSharedCaches();
     measureHeldBytes();
     signsDirty = true;
+  };
+
+  /** Tiles the hard held-city cap evicted (phaseF.ts): key -> when.
+   * They stand as massing and may not rebuild until they fit or the
+   * player is nearly on them — without this, a dense corner evicts
+   * and rebuilds the same streets in a loop, spending in churn
+   * what the cap saved. Cleared when the tile installs or the
+   * player leaves its neighborhood for real. */
+  const budgetEvicted = new Map<string, number>();
+  /** Shed scenery until the held city fits the hard cap, farthest
+   * first, never the tile underfoot or the ground within a few
+   * steps. Returns how many tiles went. Phone/low-power only: the
+   * desktop city was never the reload. */
+  const hardEvictToCap = (incomingCost: number, incomingBytes: number,
+    keepKey: string) => {
+    if (!phone && !lowPower) return 0;
+    // Elevated ground (bridge deck, roof, ramp) may be built by a
+    // tile whose core bounds are more than the protection radius
+    // away — the old 70 m rule existed for exactly that deck.
+    // The cap waits until the player is back at street level;
+    // a bridge crossing is brief, a dropped deck is not.
+    if (groundY > 4) return 0;
+    let evicted = 0;
+    for (;;) {
+      const over = hardCostCapExceeded({
+        heldCost: builtCost(), incomingCost, budget: PHONE_TILE_BUDGET,
+      }) || (!benchByteCeilingOff && hardByteCapExceeded({
+        heldBytes: heldBytesTotal(), projectedBytes: incomingBytes,
+        ceilingMB: byteCeilingMB,
+      }));
+      if (!over) break;
+      const here = tileAt(pos.x, pos.z);
+      const order = hardEvictionOrder([...tiles.values()]
+        .filter((t) => t.key !== keepKey && !replacements.has(t.key) &&
+          building?.key !== t.key)
+        .map((t) => ({
+          key: t.key, cost: tileCost(t.data),
+          distM: rectDist(pos.x, pos.z, t.data.bounds),
+          underfoot: t.tx === here.tx && t.tz === here.tz,
+        })));
+      const victimKey = order[0];
+      const victim = victimKey ? tiles.get(victimKey) : undefined;
+      if (!victim) break;
+      budgetEvicted.set(victim.key, performance.now());
+      unloadTile(victim, true);
+      evicted++;
+      // The kept parsed copies stay bounded: massing for the
+      // nearest evicted tiles, not a second city in JSON form.
+      while (parsedCacheCount() > plan.parsedCacheCap) {
+        const old = [...tileCache.keys()].find((k) =>
+          !tiles.has(k) && k !== victim.key && k !== keepKey);
+        if (!old) break;
+        tileCache.delete(old);
+      }
+    }
+    return evicted;
   };
 
   /** The tiles that should be built: everything within the load radius of
@@ -16334,6 +16749,9 @@ export function createGame(
    * 1,700; dense Brooklyn reaches this in three, and the fourth waits
    * until the player is actually near it and something behind has gone. */
   let PHONE_TILE_BUDGET = plan.tileBudget; // measured: Times Square ~1,150, Sullivan/Washington Sq ~2,940 alone
+  /** The plan budget governor cuts recover toward (phaseF.ts):
+   * a squeeze answer, not a session sentence. */
+  const PHONE_TILE_BUDGET_HOME = plan.tileBudget;
 
   /** Cars the player has touched used to live for the whole session —
    * every shoved parked car and every cab taken kept its own fresh
@@ -16593,7 +17011,13 @@ export function createGame(
     // One per tick ordinarily; the super-speed arc crosses a
     // tile in seconds, so its corridor massing builds three at
     // a time and the horizon is city, not ocean (2026-12-23).
-    for (let builtNow = 0; builtNow < (superFlyTrip ? 4 : 1); builtNow++) {
+    // A teleport arrival stands its ground stand-ins up together
+    // (phaseF.ts arrival boost): shed on the jump, they used to
+    // return one per 0.3 s tick while the player watched water.
+    for (let builtNow = 0;
+        builtNow < (superFlyTrip ? 4
+          : arrivalBoost() ? plan.aerialGroundCap : 1);
+        builtNow++) {
       if (aerialTiles.size >= MAX_TILES) break;
       // Four ground stand-ins, not two: a teleport arrival whose
       // neighbors were still fetching stood on navy water at Van
@@ -16669,6 +17093,24 @@ export function createGame(
         if ((badTiles.get(want.key) ?? 0) >= 3) continue;
         if (now < (retryAt.get(want.key) ?? 0)) continue;
         const cached = tileCache.get(want.key);
+        // Anti-thrash (phaseF.ts): a tile the hard cap evicted
+        // stands as massing and does not re-queue until it fits
+        // without evicting protected ground, or the player is
+        // nearly on it. Without this the corner that evicted it
+        // rebuilds it a tick later and evicts its neighbor.
+        if (budgetEvicted.has(want.key) && !replacements.has(want.key)) {
+          const here = tileAt(pos.x, pos.z);
+          const distM = rectDist(pos.x, pos.z, tileBounds(want.tx, want.tz));
+          if (!cached) {
+            // Its parsed copy aged out of the cache: refetching a
+            // far evicted tile is the same peak in JSON form.
+            if (distM > 70) continue;
+          } else if (!budgetEvictedMayRebuild({
+            distM, underfoot: want.tx === here.tx && want.tz === here.tz,
+            heldCost: builtCost(), cost: tileCost(cached),
+            budget: PHONE_TILE_BUDGET,
+          })) continue;
+        }
         if (cached) buildQueue.push(cached);
         else if (options.fetchTile) fetchQueue.push(want);
       }
@@ -16706,6 +17148,23 @@ export function createGame(
         if (!far) break;
         unloadTile(far);
       }
+      // Hard held-city cap (phaseF.ts, 2026-12-26 reload route):
+      // crossing into the Royal Seafood tile left its dense
+      // predecessor held beside it at 2.6x the lean budget, and
+      // nothing ever shed it — eviction protected 70 m and the
+      // budget only refused far tiles. Once the player is a few
+      // steps past the boundary the predecessor is scenery and
+      // yields to massing. Flight keeps its corridor: altitude
+      // massing and the cap already price that city.
+      if (!flightState && !superFlyTrip) hardEvictToCap(0, 0, "");
+      // Budget-evicted marks for ground long left behind are
+      // archaeology; a return visit streams normally.
+      for (const key of [...budgetEvicted.keys()]) {
+        const [etx = 0, etz = 0] = key.split(",").map(Number);
+        if (tiles.has(key) ||
+            rectDist(pos.x, pos.z, tileBounds(etx, etz)) > LOAD_RADIUS + 300)
+          budgetEvicted.delete(key);
+      }
       pruneDynamicCars();
       // Queues follow the player: nearest first, stale requests dropped
       const byDist = (a: { tx: number; tz: number }, b: { tx: number; tz: number }) =>
@@ -16734,12 +17193,19 @@ export function createGame(
     // megabyte of JSON to parse on the same thread that draws the game.
     // Desktop takes three: on a hosted copy (Render) the wire, not the
     // thread, was the slow part, and two requests left it idle between
-    // parses. Phone stays at one large parse at a time.
-    while (fetching.size < (phone ? 1 : superFlyTrip ? 4 : 3) && fetchQueue.length && options.fetchTile) {
+    // parses. A teleport arrival lends the phone a second lane
+    // (phaseF.ts tileFetchConcurrency): neighbour first-pulls are
+    // independent network waits measured at seconds each, and the
+    // parses still land one at a time. Neighbour scenery may stand
+    // from a recent recipe while it revalidates ("stale-ok"); the
+    // destination tile never does.
+    while (fetching.size < tileFetchConcurrency({
+        phone, superFly: !!superFlyTrip, arrivalBoost: arrivalBoost(),
+      }) && fetchQueue.length && options.fetchTile) {
       const next = fetchQueue.shift() as { tx: number; tz: number; key: string };
       if (tiles.has(next.key)) continue;
       fetching.add(next.key);
-      options.fetchTile(next.tx, next.tz)
+      options.fetchTile(next.tx, next.tz, "stale-ok")
         .then((data) => {
           fetching.delete(next.key);
           if (disposed) return;
@@ -16753,7 +17219,7 @@ export function createGame(
           fetchStrikes.delete(next.key);
           retryAt.delete(next.key);
           tileCache.set(next.key, data);
-          while (tileCache.size > plan.parsedCacheCap) {
+          while (parsedCacheCount() > plan.parsedCacheCap) {
             const old = [...tileCache.keys()].find((k) => !tiles.has(k) && k !== next.key);
             if (!old) break;
             tileCache.delete(old);
@@ -16856,6 +17322,18 @@ export function createGame(
           if (!far) break;
           unloadTile(far);
         }
+        // Near ground still always builds — but not on top of a
+        // city already past the hard cap. Scenery beyond a few
+        // steps yields to massing first (phaseF.ts), so the peak
+        // is underfoot + incoming, never four dense tiles.
+        if (!flightState && !superFlyTrip) {
+          hardEvictToCap(tileCost(data), estimateTileBytes({
+            cost: tileCost(data), heldBytes: heldBytesTotal(),
+            heldCost: builtCost(),
+            fallbackBytesPerCost: plan.fallbackBytesPerCost,
+            replacement: false,
+          }), k);
+        }
         if ((builtCost() + tileCost(data) > PHONE_TILE_BUDGET && newDist > 70 && tiles.size > 0) ||
             byteBlocked()) {
           room = false;
@@ -16907,9 +17385,10 @@ export function createGame(
       // frames were already slow stretched one tile build across
       // minutes of navy water on a weak GPU. A few longer frames
       // finish the streets; scenery tiles keep the small slice.
-      const budget = phone || lowPower
-        ? strained ? (urgent ? 6 : 1.5) : urgent ? 7 : 3.5
-        : urgent ? 18 : 9;
+      const budget = tileBuildSliceMs({
+        phoneOrLowPower: phone || lowPower, urgent, strained,
+        arrivalBoost: arrivalBoost(),
+      });
       const current = building;
       try {
         const step = advanceBuild(current.gen, stepGen, budget);
@@ -16972,7 +17451,7 @@ export function createGame(
     // ~0.23 m sidewalk and only appeared once he moved
     // (2026-12-26). The idle solve in the frame loop keeps this
     // true after teleports and tile arrivals too.
-    groundY = validSurface(pos.x, pos.z, 0)?.y ?? 0;
+    groundY = spawnYAt(pos.x, pos.z);
     groundYFallback = groundY;
     // "Any car is yours to drive" should be true at the spawn corner:
     // if the tile parked nothing within reach, one cab waits at the
@@ -20794,13 +21273,12 @@ export function createGame(
   let impactCooldown = 0;
   let evasionT = 0;
   let bustT = 0;
-  let lastGroundY = 0;
   let fallGraceUntil = 0;
   /** Scripted arrivals are not falls: ferry gangways, ride platforms,
    * train/bus/tram doors, interior exits and teleports all land the
    * player safely and reset the fall baseline. Genuine drops in free
    * movement still hurt. */
-  const safeLanding = () => { lastGroundY = groundY; fallGraceUntil = gameplayTime + 1.5; };
+  const safeLanding = () => { fallGraceUntil = gameplayTime + 1.5; };
   let attackAnim: { kind: "punch" | "kick"; t: number } | null = null;
   let eatT = 0;
   let mealT = 0;
@@ -20854,6 +21332,7 @@ export function createGame(
     vape: { label: "vape", price: 18, heal: 0, damage: 5, wanted: 0.2, color: 0x31556b, edible: false },
     cannabis: { label: "cannabis", price: 24, heal: 0, damage: 4, wanted: 0.2, color: 0x2f5a3a, edible: false },
     prints: { label: "prints", price: 8, heal: 0, damage: 4, wanted: 0.2, color: 0xe4e0d4, edible: false },
+    cosmetics: { label: "cosmetics", price: 18, heal: 0, damage: 5, wanted: 0.25, color: 0xc2184d, edible: false },
     "traffic-cone": { label: "traffic cone", price: 0, heal: 0, damage: 24, wanted: 0.45, color: 0xd96a1e, edible: false },
     "cardboard-box": { label: "cardboard box", price: 0, heal: 0, damage: 10, wanted: 0.2, color: 0xa8845c, edible: false },
     "crate": { label: "crate", price: 0, heal: 0, damage: 16, wanted: 0.25, color: 0x2c463a, edible: false },
@@ -21343,6 +21822,9 @@ export function createGame(
     // so a cone set down on a bridge walkway or roof can be picked back
     // up. Tile knockables are grade furniture and stay grade-only below.
     if (driving || interiorState || transitState || swimming) return null;
+    // Not mid-fall: groundY is already the street during a fall,
+    // so height-blind pickup offers fired on the way down.
+    if (!groundedForStreet(pos.y)) return null;
     const found: StreetPickup[] = [];
     for (const p of looseProps) {
       const d = Math.hypot(p.x - pos.x, p.z - pos.z);
@@ -24953,34 +25435,136 @@ export function createGame(
     rest: { u: number; v: number }; ball: THREE.Object3D; label: string; stat: string; floor: number;
   } | null = null;
   /** Make room before a phone builds an interior, not after it dies
-   * trying. Hidden exterior tiles still own GPU buffers and canvases;
-   * entering a Times Square store used to add hundreds of interior
-   * meshes and sign canvases on top of four dense tiles, a partial tile
-   * build, queued fetches and every name pill seen lately. The ground
-   * under the door stays, so exit is always real; scenery streams back. */
-  const prepareEnclosedMemory = (x: number, z: number, keepTiles = 2) => {
+   * trying — but only the room the budgets say it needs
+   * (phaseF.ts enclosedResidentKeep, 2026-12-26 owner retest:
+   * teleport to Copy Experts, streets populate, enter, exit,
+   * streets populate again). Hidden exterior tiles still own
+   * GPU buffers and canvases, and entering a Times Square store
+   * on top of four dense tiles, a partial tile build and every
+   * name pill seen lately was a real peak; the old answer kept
+   * exactly one tile and deleted everything else, so every exit
+   * refetched, reparsed and rebuilt the neighborhood. Now the
+   * exterior that fits the soft density budget and byte
+   * ceiling — the city the phone already held safely on the
+   * street, hard-cap slack unspent as the room's headroom —
+   * stays resident and exit is the same streets, instantly.
+   * Only over-budget scenery sheds, and it sheds to held state:
+   * parsed copy kept, massing kept, neighborhood queues kept,
+   * so exit restores it under the arrival boost instead of
+   * starting the neighborhood over. The nearest tile always
+   * stays, so a Royal Seafood-scale tile keeps the verified
+   * one-tile shed. Every enclosed entry shares this: shop,
+   * landmark, office, home, station and train alike. */
+  const prepareEnclosedMemory = (x: number, z: number) => {
     if (!phone && !lowPower) return;
     streamingPaused = true;
     streamingHoldUntil = Math.max(streamingHoldUntil, performance.now() + 1500);
-    fetchQueue.length = 0;
-    buildQueue.length = 0;
-    cancelStreamerBuild();
+    // Queues for this neighborhood survive the visit: the
+    // streamer is paused indoors, so they cost references, not
+    // parses, and exit resumes them instead of re-asking.
+    // Stale work for ground far from the door still goes.
+    for (let i = fetchQueue.length - 1; i >= 0; i--) {
+      const q = fetchQueue[i] as { tx: number; tz: number };
+      if (rectDist(x, z, tileBounds(q.tx, q.tz)) > LOAD_RADIUS + 200)
+        fetchQueue.splice(i, 1);
+    }
+    for (let i = buildQueue.length - 1; i >= 0; i--) {
+      const queued = buildQueue[i] as WorldData;
+      if (rectDist(x, z, queued.bounds) > LOAD_RADIUS + 200)
+        buildQueue.splice(i, 1);
+    }
+    // A half-built tile is peak geometry with no street to show
+    // for it: cancel and dispose it as before, but requeue its
+    // parsed copy when it belongs to this neighborhood, so
+    // exit rebuilds it under the boost rather than refetching.
+    if (building) {
+      const buildingKey = building.key;
+      const buildingData = tileCache.get(buildingKey);
+      cancelStreamerBuild();
+      if (buildingData && !tiles.has(buildingKey) &&
+          rectDist(x, z, buildingData.bounds) <= LOAD_RADIUS + 200 &&
+          !buildQueue.some((d) => tileKey(d.tx ?? 0, d.tz ?? 0) === buildingKey))
+        buildQueue.push(buildingData);
+    }
     replacements.clear();
+    // Massing for the desired neighborhood stays standing
+    // (invisible indoors, instant on exit); stand-ins for
+    // ground the streamer no longer wants still go. Kept
+    // massing bytes count against the resident ceiling below.
+    for (const key of [...aerialTiles.keys()]) {
+      const [atx = 0, atz = 0] = key.split(",").map(Number);
+      if (!desiredKeys.has(key) &&
+          rectDist(x, z, tileBounds(atx, atz)) > LOAD_RADIUS)
+        removeAerialTile(key);
+    }
+    measureHeldBytes();
     const sorted = [...tiles.values()]
       .sort((a, b) => rectDist(x, z, a.data.bounds) - rectDist(x, z, b.data.bounds));
-    const keep = new Set(sorted.slice(0, keepTiles).map((t) => t.key));
-    for (const tile of sorted) if (!keep.has(tile.key)) unloadTile(tile);
-    for (const key of [...tileCache.keys()]) if (!keep.has(key)) tileCache.delete(key);
+    const keep = new Set(enclosedResidentKeep({
+      tiles: sorted.map((t) => ({
+        key: t.key, cost: tileCost(t.data),
+        bytes: tileHeldBytes.get(t.key) ?? 0,
+        distM: rectDist(x, z, t.data.bounds),
+      })),
+      budget: PHONE_TILE_BUDGET,
+      ceilingMB: benchByteCeilingOff ? 100_000 : byteCeilingMB,
+      baseBytes: aerialHeldBytes,
+    }));
+    // Shed scenery keeps its parsed copy for the massing +
+    // boost restore on exit. No budgetEvicted mark: this shed
+    // is the door's, not the hard cap's, and anti-thrash must
+    // not keep the streets around the venue as massing.
+    for (const tile of sorted) if (!keep.has(tile.key)) unloadTile(tile, true);
+    // Per-tile byte attribution charges shared textures to the
+    // first tile that wears them, so a resident prefix can
+    // undercount what actually stays. Enforce the ceiling on
+    // the measured resident total: farthest resident scenery
+    // sheds (to the same parsed restore) until it fits, never
+    // the door tile.
+    if (!benchByteCeilingOff) {
+      const ceilingBytes = byteCeilingMB * 1_048_576;
+      measureHeldBytes();
+      while (keep.size > 1 && heldBytesTotal() > ceilingBytes) {
+        const farthest = [...sorted].reverse()
+          .find((t) => keep.has(t.key) && t.key !== sorted[0]?.key);
+        if (!farthest) break;
+        keep.delete(farthest.key);
+        unloadTile(farthest, true);
+        measureHeldBytes();
+      }
+    }
+    // Parsed copies stay bounded: resident tiles plus the
+    // nearest shed/desired neighborhoods, parsedCacheCap of
+    // them — a restore cache, not a second city in JSON form.
+    {
+      const parsed = [...tileCache.entries()]
+        .filter(([key]) => !keep.has(key))
+        .sort((a, b) => rectDist(x, z, a[1].bounds) - rectDist(x, z, b[1].bounds));
+      for (const [key] of parsed.slice(plan.parsedCacheCap))
+        tileCache.delete(key);
+      // Queued builds whose parsed copy just aged out go too:
+      // the queue must not hold what the cache bound released.
+      for (let i = buildQueue.length - 1; i >= 0; i--) {
+        const queued = buildQueue[i] as WorldData;
+        const qk = tileKey(queued.tx ?? 0, queued.tz ?? 0);
+        if (!tileCache.has(qk) && !keep.has(qk)) buildQueue.splice(i, 1);
+      }
+    }
+    // The name pills the street was showing stay (phaseF.ts);
+    // the rest of the cache is still not luggage indoors.
     const signs = [...signCache.entries()].sort((a, b) =>
       Math.hypot(a[1].position.x - x, a[1].position.z - z) -
       Math.hypot(b[1].position.x - x, b[1].position.z - z));
-    for (const [id, sprite] of signs.slice(0)) { // no name pills are visible indoors
+    signs.forEach(([id, sprite], i) => {
+      const shown = i < ENCLOSED_SIGN_KEEP &&
+        Math.hypot(sprite.position.x - x, sprite.position.z - z) <= 58;
+      if (shown) return;
       scene.remove(sprite);
       const mat = sprite.material as THREE.SpriteMaterial;
       mat.map?.dispose();
       mat.dispose();
       signCache.delete(id);
-    }
+    });
     const liveSigns = new Set(signCache.values());
     shownSigns = shownSigns.filter((sprite) => liveSigns.has(sprite));
     signsDirty = true;
@@ -25050,11 +25634,19 @@ export function createGame(
     disposeGroup(s.group);
     interiorState = null; gardenShot = null;
     interiorCooldown = gameplayTime + 1.2;
-    if (phone || lowPower) {
-      // Let the room's buffers actually go before the street streams back.
-      streamingHoldUntil = Math.max(streamingHoldUntil, performance.now() + 950);
-      streamTimer = 0;
-    }
+    // Exit is an arrival (phaseF.ts): the resident exterior is
+    // already standing, and shed scenery restores from parsed
+    // copy + massing under the same boost a teleport landing
+    // gets — stand-ins together, wider urgent slices — instead
+    // of the old 950 ms hold during which nothing could even
+    // re-mass (2026-12-26 Copy Experts retest). The room's
+    // buffers still get their reclaim frame before detail
+    // builds resume, and a quick in-and-out caps the entry
+    // hold at the same window rather than stacking holds.
+    teleportArrivalAt = performance.now();
+    if (phone || lowPower)
+      streamingHoldUntil = performance.now() + ENCLOSED_EXIT_HOLD_MS;
+    streamTimer = 1;
     // Out the door, facing the street, camera settled behind at a
     // distance the facade can actually clear. The exit used to inherit
     // the room's yaw — axis-aligned for a landmark behind a rotated
@@ -25069,10 +25661,13 @@ export function createGame(
     for (let step = 0; step < 8 && buildingAt(pos.x, pos.z); step++) {
       pos.x += ox * 0.8; pos.z += oz * 0.8;
     }
-    groundY = surfaceAt(pos.x, pos.z, 0)?.y ?? 0;
+    // Out onto the entrance surface itself: a terrace, stoop or
+    // portico top, not street level inside its steps.
+    groundY = spawnYAt(pos.x, pos.z);
     safeLanding();
     blob.visible = true;
     collide();
+    groundY = spawnYAt(pos.x, pos.z);
     facing = outward;
     camYaw = outward + Math.PI;
     // Movement reads the actual camera yaw, and the first frame out
@@ -25092,6 +25687,11 @@ export function createGame(
     exteriorCamera.lastWant = undefined;
     exteriorCamera.sinceTurn = 0;
     lookHoldUntil = 0;
+    // Shed scenery stands as massing in the first frame out,
+    // from its kept parsed copy; detail rebuilds under the
+    // arrival boost once the reclaim hold passes. Resident
+    // streets never left, so this only fills what shed.
+    if (phone || lowPower) updateAerialTiles();
   };
   const moveInInterior = (vx: number, vz: number, dt: number, speed: number) => {
     if (!interiorState || mealT > 0 || showT > 0) return; // seated at the table / in the house until the meal is done
@@ -25479,7 +26079,8 @@ export function createGame(
     if (kind === "bakery") return "croissant";
     if (["restaurant", "fast_food", "deli", "food_court", "butcher", "seafood"].includes(kind)) return "meal";
     if (kind === "ice_cream" || kind === "confectionery" || kind === "chocolate") return "snack";
-    if (kind === "copyshop" || /copy shop|printing|print shop|fedex office|ups store|staples/.test(n)) return "prints";
+    if (kind === "copyshop" || /copy|printing|print shop|fedex office|ups store|staples/.test(n)) return "prints";
+    if (["cosmetics", "perfumery"].includes(kind)) return "cosmetics";
     if (kind === "cannabis" || /dispensary|cannabis|weed/.test(n) && ["cannabis","tobacco","e-cigarette","convenience","general"].includes(kind)) return "cannabis";
     if (["tobacco","e-cigarette"].includes(kind) || /vape|smoke shop|smokeshop|tobacco/.test(n)) return "vape";
     if (["bar", "pub", "nightclub", "alcohol", "wine", "beverages"].includes(kind)) return "alcohol";
@@ -25496,7 +26097,7 @@ export function createGame(
     if (["electronics", "mobile_phone", "computer", "video_games", "camera", "hifi"].includes(kind)) return "gadget";
     if (kind === "music" || kind === "musical_instrument") return "record";
     if (["furniture","interior_decoration","kitchen","bathroom_furnishing","carpet","curtain","lighting","houseware","appliance","electrical","paint","glaziery","doors","windows","bed","fireplace"].includes(kind)) return "gear";
-    if (["baby_goods","bag","leather","perfumery","cosmetics","jewelry","watches","antiques","art","craft","hobby","model","games","video","anime","comic"].includes(kind)) return "souvenir";
+    if (["baby_goods","bag","leather","jewelry","watches","antiques","art","craft","hobby","model","games","video","anime","comic"].includes(kind)) return "souvenir";
     if (["medical_supply","hearing_aids","mobility","orthopedic","optician"].includes(kind)) return "remedy";
     if (["car","motorcycle","boat","car_parts","tyres","fuel"].includes(kind)) return "tool";
     if (["general","variety_store","kiosk","newsagent","lottery","pawnbroker","second_hand","charity","outdoor","sports","pet","toys"].includes(kind)) return "souvenir";
@@ -25509,6 +26110,9 @@ export function createGame(
     if (kind === "laundry" || kind === "dry_cleaning") return { label: "Wash and fold", price: 9, score: 60, health: 4, note: "Clean clothes, warm from the dryer" };
     if (kind === "nail_salon") return { label: "Get a manicure", price: 16, score: 90, health: 6, note: "Manicure done, polish still shining" };
     if (kind === "beauty_salon") return { label: "Get a beauty treatment", price: 20, score: 90, health: 8, note: "You leave looking like the city agrees with you" };
+    if (kind === "cosmetics") return { label: "Get matched to a shade", price: 0, score: 60, health: 4, note: "Testers, a mirror, and the exact shade found" };
+    if (kind === "mobile_phone") return { label: "Ask about a phone plan", price: 0, score: 50, health: 0, note: "Plans compared at the counter, no snack sold" };
+    if (kind === "copyshop") return { label: "Print and bind a job", price: 8, score: 70, health: 0, note: "Warm pages, squared and bound" };
     if (kind === "hairdresser") return { label: "Get a haircut", price: 18, score: 90, health: 4, note: "Fresh cut. The street notices" };
     if (kind === "massage" || kind === "spa") return { label: "Get a massage", price: 24, score: 80, health: 26, note: "Shoulders down for the first time all day" };
     if (kind === "post_office") return { label: "Mail a package", price: 6, score: 50, health: 0, note: "Package mailed, receipt in your pocket" };
@@ -25517,7 +26121,7 @@ export function createGame(
     if (kind === "photo_studio") return { label: "Print your photos", price: 7, score: 60, health: 0, note: "The city, in prints, in an envelope" };
     if (kind === "ticket_office") return { label: "Book tickets", price: 20, score: 110, health: 0, note: "Tickets booked. Somewhere to be, later" };
     if (kind === "car_repair" || kind === "car_wash" || kind === "bicycle") return { label: "Talk shop with the mechanics", price: 0, score: 40, health: 0, note: "Grease, radio, and the state of the streets" };
-    if (kind === "place_of_worship" || kind === "church") return { label: "Sit quietly a while", price: 0, score: 40, health: 12, note: "Quiet, in the middle of everything" };
+    if (["place_of_worship", "church", "chapel", "mosque", "synagogue", "temple", "cathedral"].includes(kind)) return { label: "Sit quietly a while", price: 0, score: 40, health: 12, note: "Quiet, in the middle of everything" };
     if (kind === "police") return { label: "File a report at the precinct desk", price: 0, score: 80, health: 0, note: "Report taken, copy stamped, desk officer unimpressed by everything" };
     if (kind === "fire_station") return { label: "Ask the crew about the apparatus floor", price: 0, score: 90, health: 4, note: "Truck, tools, kitchen upstairs and a smoke-alarm lecture that lands" };
     if (kind === "courthouse") return { label: "Check the clerk's calendar", price: 0, score: 80, health: 0, note: "Security, marble, calendars and a courtroom in session" };
@@ -25678,9 +26282,20 @@ export function createGame(
     const exact = [...mine].join(" ") === [...theirs].join(" ");
     return exact || hits >= 2 || (mine.size > 0 && hits === mine.size) ? { dist, hits } : null;
   };
+  // DOHMH grades merge only above the explicit match score
+  // (Phase 2): name/address/BBL/distance, weak links discarded —
+  // a wrong tenant's grade is worse than none.
   const matchedFoodGrade = (place: Place) => (liveCity?.nearby.foodGrades ?? [])
-    .flatMap((f) => { const m = confidentMatch(place, f.name, f.x, f.z, 140); return m ? [{ f, ...m }] : []; })
-    .sort((a, b) => b.hits - a.hits || a.dist - b.dist)[0]?.f ?? null;
+    .flatMap((f) => {
+      const m = scoreVenueMatch(
+        { name: place.name, address: place.address ?? null,
+          bbl: traitValue(place, "pluto_bbl"), x: place.x, z: place.z },
+        { name: f.name, address: f.address ?? null, bbl: f.bbl ?? null,
+          x: f.x, z: f.z },
+      );
+      return m.accepted ? [{ ...f, matchScore: m.score }] : [];
+    })
+    .sort((a, b) => b.matchScore - a.matchScore)[0] ?? null;
   /** One classification decision from every source the room has:
    * OSM kind/subtype, the confident Overture kind carried in traits,
    * DOHMH cuisine, mapped cuisine and unmistakable name words. Specific
@@ -25689,8 +26304,37 @@ export function createGame(
   const resolvedPlaceKind = (place: Place): string => {
     let kind = normalizedPlaceKind(place);
     const grade = matchedFoodGrade(place);
-    const overture = traitValue(place, "overture_kind") ?? "";
+    // Weak Overture links are discarded, not merged (Phase 2).
+    const overtureScore = Number.parseFloat(traitValue(place, "overture_match") ?? "");
+    const overture = Number.isFinite(overtureScore) && overtureScore < 0.62
+      ? "" : traitValue(place, "overture_kind") ?? "";
     const evidence = `${place.sub ?? ""} ${traitValue(place, "cuisine") ?? ""} ${grade?.cuisine ?? ""} ${overture}`.toLowerCase();
+    // Comedy evidence outranks the mapped kind: sub "comedy" plus an
+    // Overture theatre kind was dropped here because "bar" is not a
+    // broad kind, and Broadway Comedy Club became a dive bar.
+    if (isComedyClub({ name: place.name, kind, sub: place.sub, overtureKind: overture })) return "comedy_club";
+    // Canonical identity (Phase 2): curated, brand, scored
+    // structured evidence (OSM/Overture/DOHMH/SLA/DCWP/PLUTO/
+    // Wikidata traits), then heuristics. A bar with a restaurant
+    // liquor license stays a bar; the license corroborates, the
+    // mapped kind keeps the room.
+    const identity = resolveVenueIdentity({
+      id: place.id, name: place.name, address: place.address ?? null,
+      kind, sub: place.sub, brand: place.brand, traits: place.traits,
+      x: place.x, z: place.z, overtureKind: overture || null,
+      evidence: grade ? [{
+        source: "DOHMH restaurant inspections",
+        matchScore: grade.matchScore,
+        archetype: kind === "restaurant" ? "casual_dining" as const : null,
+        subtype: grade.cuisine,
+        detail: `DOHMH ${grade.cuisine ?? "restaurant"} grade ${grade.grade}`,
+      }] : [],
+    });
+    if (identity.stage !== "default" && identity.archetype !== "generic" &&
+        !(identity.archetype === "casual_dining" &&
+          ["bar", "pub", "nightclub"].includes(kind))) {
+      return identity.kind;
+    }
     const broad = ["restaurant","cafe","fast_food","food","shop","yes","general","convenience"].includes(kind);
     if (/ice[_ ]?cream|gelato|frozen yogurt|\bices\b/.test(evidence)) return "ice_cream";
     if (broad && /confectionery|chocolate|candy|dessert/.test(evidence)) return "confectionery";
@@ -25716,46 +26360,51 @@ export function createGame(
     grade: ReturnType<typeof matchedFoodGrade>; detail: string;
     barStyle: "dive" | "cocktail" | "pub" | "sports" | "brewery" | "arcade" | "karaoke" | null;
     pizzaBar: boolean;
+    /** What this venue actually is (venueIdentity.ts): a sports-bar
+     * chain, a comedy club, or generic category default. */
+    archetype: VenueArchetype;
+    reasons: string[];
+    confidence: "high" | "medium" | "low";
+    /** Canonical venue record fields (Phase 2). */
+    sources: string[];
+    stage: string;
+    templateId: string;
   }
   const restaurantProfile = (place: Place, kind: string): RestaurantProfile => {
     const grade = matchedFoodGrade(place);
     const cuisineRaw = `${place.sub ?? ""} ${traitValue(place, "cuisine") ?? ""} ${grade?.cuisine ?? ""}`.toLowerCase();
     const name = place.name.toLowerCase();
-    const stars = Number.parseFloat(traitValue(place, "stars") ?? "") || 0;
-    const capacity = Number.parseInt(traitValue(place, "capacity:persons") ?? traitValue(place, "capacity") ?? "", 10) || null;
-    const takeaway = traitValue(place, "takeaway"), indoor = traitValue(place, "indoor_seating");
-    const reservation = /yes|required|recommended/.test(traitValue(place, "reservation") ?? "");
-    const level = Number.parseFloat(traitValue(place, "level") ?? traitValue(place, "floor") ?? "");
-    const hours = traitValue(place, "opening_hours") ?? "";
-    const dinnerOnly = /1[6-9]:|2[0-2]:/.test(hours) && !/0[6-9]:|1[0-4]:/.test(hours.replace(/-\d{2}:\d{2}/g, ""));
-    const formalCue = /french|omakase|tasting|steakhouse|new american|contemporary|haute/.test(cuisineRaw)
-      || /per se|le bernardin|eleven madison|masa|chef's table|atomix|jungsik|asaka|yoshino/.test(name);
-    // Known places and unmistakable words beat a cuisine tag: Alligator
-    // Lounge serves pizza, but it is a dive bar, not a slice shop;
-    // Barcade is an arcade with taps, not a generic room.
-    const description = (traitValue(place, "description") ?? "").toLowerCase();
-    const pizzaBar = /alligator lounge|crocodile lounge/.test(name);
-    const ollies = /ollie'?s/.test(name); // Chinese, to go, some seats — not coffee, not a burger counter
-    const arcadeCue = /barcade|arcade|pinball/.test(`${name} ${description} ${place.sub ?? ""}`);
-    const karaokeCue = /karaoke/.test(`${name} ${description}`);
-    const barWord = /\b(lounge|tavern|saloon|speakeasy|taproom|ale house|beer hall|dive)\b/.test(name)
-      && !/sushi|oyster|raw bar|coffee|juice/.test(name);
-    let tier: RestaurantProfile["tier"];
-    if (["ice_cream","confectionery","deli","food_court"].includes(kind)) tier = "takeout";
-    else if (kind === "bakery") tier = "cafe";
-    else if (pizzaBar || arcadeCue || karaokeCue || kind === "bar" || kind === "pub"
-      || (barWord && ["restaurant", "cafe", "fast_food"].includes(kind))) tier = "bar";
-    else if (ollies || (/to go|takeout|take out/.test(name) && kind !== "cafe")) tier = "takeout";
-    else if (kind === "cafe" || kind === "coffee" || kind === "tea" || /coffee|tea/.test(cuisineRaw) && kind !== "restaurant") tier = "cafe";
-    else if (kind === "fast_food" && /burger|fried|chicken|hot dog|sandwich|taco|mexican|pizza/.test(cuisineRaw + name)) tier = "fast";
-    else if (kind === "fast_food") tier = "takeout";
-    else if (takeaway === "only" || indoor === "no" || traitValue(place, "drive_through") === "yes"
-      || (capacity != null && capacity <= 10)) tier = "takeout";
-    else if (stars >= 2 || (stars >= 1 && (reservation || dinnerOnly || formalCue))
-      || /per se|le bernardin|eleven madison park|chef's table|atomix/.test(name)) tier = "fine";
-    else if (stars >= 1 || reservation || (formalCue && (dinnerOnly || level >= 2 || (capacity ?? 0) >= 60))
-      || (level >= 3 && kind === "restaurant" && takeaway !== "yes")) tier = "upscale";
-    else tier = "casual";
+    // Identity first (venueIdentity.ts): brand and comedy evidence
+    // reach the room now. Buffalo Wild Wings is a casual sports
+    // bar/restaurant at every location — normal tables and booths,
+    // TV walls, a bar — never cloth-table seated dining, and no
+    // known casual chain is talked into fine/upscale by a stray
+    // reservation trait or upper floor.
+    const identity = resolveVenueIdentity({
+      id: place.id, name: place.name, address: place.address ?? null,
+      kind, sub: place.sub, brand: place.brand, traits: place.traits,
+      x: place.x, z: place.z,
+      overtureKind: traitValue(place, "overture_kind"),
+      evidence: grade ? [{
+        source: "DOHMH restaurant inspections",
+        matchScore: grade.matchScore,
+        archetype: kind === "restaurant" ? "casual_dining" as const : null,
+        subtype: grade.cuisine,
+        detail: `DOHMH ${grade.cuisine ?? "restaurant"} grade ${grade.grade}`,
+      }] : [],
+    });
+    // The tier equations live in server/src/restaurantTier.ts
+    // (Phase 4 extraction, unchanged) so the offline city audit
+    // judges the tier this profile ships, not a drifting copy.
+    const tierCall = restaurantTier({
+      kind, name: place.name, cuisineText: cuisineRaw,
+      sub: place.sub, traits: place.traits,
+    }, identity);
+    const tier = tierCall.tier;
+    const { stars, capacity, reservation, level, pizzaBar, ollies,
+      arcadeCue, karaokeCue } = tierCall.cues;
+    const reasons = [...identity.reasons,
+      ...(tierCall.capReason ? [tierCall.capReason] : [])];
     const cuisineLabel = ollies ? "Chinese" : (grade?.cuisine ?? (place.sub ?? "").replace(/[_;]/g, " ")).trim();
     const money: Record<RestaurantProfile["tier"], [number, number, number, string]> = {
       fine: [115, 70, 320, "Fine dining"], upscale: [58, 60, 190, "Upscale dining"],
@@ -25764,7 +26413,8 @@ export function createGame(
       bar: [16, 30, 80, kind === "pub" ? "Pub" : "Bar"],
     };
     let [price, health, score, label] = money[tier];
-    const barStyle: RestaurantProfile["barStyle"] = tier !== "bar" ? null
+    const barStyle: RestaurantProfile["barStyle"] = tier !== "bar" || identity.archetype === "comedy_club" ? null
+      : identity.archetype === "sports_bar" ? "sports"
       : arcadeCue ? "arcade" : karaokeCue ? "karaoke" : pizzaBar ? "dive"
       : traitValue(place, "microbrewery") === "yes" || /brew|taproom|beer hall/.test(name) ? "brewery"
       : /sports bar|sportspub/.test(name) || traitValue(place, "sport") ? "sports"
@@ -25778,6 +26428,40 @@ export function createGame(
     else if (barStyle === "arcade") { price = 13; label = "Arcade bar"; }
     else if (barStyle === "karaoke") { price = 15; label = "Karaoke bar"; }
     if (pizzaBar) label = "Dive bar · pizza with a drink";
+    if (identity.archetype === "comedy_club") { label = "Comedy club"; price = 18; }
+    else if (identity.archetype === "sports_bar" && tier === "bar") { label = "Sports bar"; price = 19; }
+    else if (identity.archetype === "karaoke_bar") { label = "Karaoke bar"; price = 15; }
+    // Distinct-format restaurants label themselves by format,
+    // never "Seated dining" (Koreatown follow-up, 2026-12-26).
+    const formatLabels: Partial<Record<VenueArchetype, [string, number]>> = {
+      korean_bbq: ["Korean BBQ", 34], japanese_bbq: ["Japanese BBQ", 36],
+      hot_pot: ["Hot pot", 32], teppanyaki: ["Teppanyaki", 38],
+      dim_sum: ["Dim sum", 24], buffet: ["Buffet", 22],
+      conveyor_sushi: ["Conveyor-belt sushi", 26],
+      sushi_bar: ["Sushi bar", 30], ramen_counter: ["Ramen counter", 18],
+      american_bbq: ["Barbecue", 24], diner: ["Diner", 16],
+      taqueria: ["Taqueria", 15], steakhouse: ["Steakhouse", 58],
+      fried_chicken: ["Fried chicken", 17],
+      poke_counter: ["Poke counter", 16], izakaya: ["Izakaya", 28],
+      food_hall: ["Food hall", 16], seafood_boil: ["Seafood boil", 36],
+      skewer_grill: ["Skewer grill", 24],
+      churrascaria: ["Churrascaria", 58], fondue: ["Fondue", 42],
+      korean_dining: ["Korean restaurant", 26],
+    };
+    const formatLabel = formatLabels[identity.archetype];
+    // Bar-format houses (izakaya/pocha, a taqueria or skewer
+    // counter mapped as a bar) keep their format label and
+    // price; only a plain bar tier reads as a bar.
+    if (formatLabel && (tier !== "bar" ||
+        ["izakaya", "taqueria", "skewer_grill", "fried_chicken"]
+          .includes(identity.archetype)) &&
+        // A fine/upscale Korean house (Atomix class) keeps its
+        // tier label and price; the format label is for the
+        // casual seated room.
+        !(identity.archetype === "korean_dining" &&
+          (tier === "fine" || tier === "upscale"))) {
+      label = formatLabel[0]; price = formatLabel[1];
+    }
     const specific = `${name} ${cuisineRaw}`;
     if (kind === "ice_cream") { label = "Ice cream counter"; price = 7; health = 18; }
     else if (kind === "confectionery") { label = "Dessert and candy counter"; price = 9; health = 16; }
@@ -25794,19 +26478,23 @@ export function createGame(
       capacity ? `${capacity} seats mapped` : null,
       traitValue(place, "outdoor_seating") === "yes" ? "outdoor seating" : null,
       grade ? `DOHMH grade ${grade.grade}${grade.score != null ? `, score ${grade.score}` : ""}, inspected ${grade.date}` : null,
+      identity.confidence === "low" ? "generic category match" : null,
     ].filter(Boolean);
     return { tier, label, cuisineLabel, price, health, score, capacity,
       outdoor: traitValue(place, "outdoor_seating") === "yes", reservation, grade,
-      detail: bits.join(" · "), barStyle, pizzaBar };
+      detail: bits.join(" · "), barStyle, pizzaBar,
+      archetype: identity.archetype, reasons, confidence: identity.confidence,
+      sources: identity.sources, stage: identity.stage,
+      templateId: identity.templateId };
   };
   const buildShopInterior = (place: Place, anchorX: number, anchorZ: number, doorNx?: number, doorNz?: number, deferred = false, breakIn = false) => {
     if ((phone || lowPower) && !deferred) {
       if (pendingInterior) return;
-      prepareEnclosedMemory(anchorX, anchorZ, 1);
+      prepareEnclosedMemory(anchorX, anchorZ);
       deferInterior(() => buildShopInterior(place, anchorX, anchorZ, doorNx, doorNz, true, breakIn));
       return;
     }
-    if (!deferred) prepareEnclosedMemory(anchorX, anchorZ, 1);
+    if (!deferred) prepareEnclosedMemory(anchorX, anchorZ);
     let ox = doorNx ?? anchorX - place.x, oz = doorNz ?? anchorZ - place.z;
     if (doorNx == null && Math.hypot(ox, oz) < 1.2) {
       const road = nearestRoadGlobal(anchorX, anchorZ);
@@ -25817,26 +26505,63 @@ export function createGame(
     const rot = Math.atan2(ox, oz);
     const kind = resolvedPlaceKind(place);
     const theatreLike = ["theatre","cinema","arts_centre"].includes(kind);
-    const identitySeed = Math.abs(hashText(`${place.id}|${place.name}|${place.address ?? ""}|${place.localName ?? ""}|${place.sub ?? ""}|${(place.traits??[]).join(",")}|${Math.round(place.x)},${Math.round(place.z)}`));
+    // Canonical venue identity + data-driven template (Phase 2).
+    // Reasons are logged so any room choice can be explained.
+    const interiorGrade = matchedFoodGrade(place);
+    const venueIdentity = resolveVenueIdentity({
+      id: place.id, name: place.name, address: place.address ?? null,
+      kind, sub: place.sub, brand: place.brand, traits: place.traits,
+      x: place.x, z: place.z,
+      overtureKind: traitValue(place, "overture_kind"),
+      // DOHMH cuisine reaches format detection here too, so the
+      // room and the profile cannot disagree about a KBBQ place.
+      evidence: interiorGrade ? [{
+        source: "DOHMH restaurant inspections",
+        matchScore: interiorGrade.matchScore,
+        archetype: kind === "restaurant" ? "casual_dining" as const : null,
+        subtype: interiorGrade.cuisine,
+        detail: `DOHMH ${interiorGrade.cuisine ?? "restaurant"} grade ${interiorGrade.grade}`,
+      }] : [],
+    });
+    console.debug(
+      `[venue] ${place.name}: ${venueIdentity.archetype} via ${venueIdentity.stage} ` +
+      `(${venueIdentity.confidence}) — ${venueIdentity.reasons.join("; ")}`);
+    // Identity-evidence traits are excluded from the room seed:
+    // enriching a tile must not redecorate a room that already
+    // looked right (golden-snapshot migration rule).
+    const seedTraits = (place.traits ?? []).filter((t) =>
+      !/^(sla_|dcwp_|pluto_|wikidata|brand:wikidata|overture_match|overture_sub)/.test(t));
+    const identitySeed = Math.abs(hashText(`${place.id}|${place.name}|${place.address ?? ""}|${place.localName ?? ""}|${place.sub ?? ""}|${seedTraits.join(",")}|${Math.round(place.x)},${Math.round(place.z)}`));
     const asianJewels = /asian jewels/i.test(place.name);
     const royalSeafood = /royal seafood/i.test(place.name);
     const schoolLike = ["school","college","university","kindergarten"].includes(kind);
-    const rest = ["restaurant","fast_food","cafe","bakery","deli","bar","pub","food_court","ice_cream","confectionery"].includes(kind)
+    const comedyClub = kind === "comedy_club";
+    const rest = ["restaurant","fast_food","cafe","bakery","deli","bar","pub","food_court","ice_cream","confectionery","comedy_club"].includes(kind)
       ? restaurantProfile(place, kind) : null;
     const bigRoom = rest && (rest.tier === "fine" || rest.tier === "upscale" || (rest.capacity ?? 0) >= 80);
     const industrialRoom = ["parking_garage","warehouse","construction"].includes(kind);
     const civicRoom = ["police","fire_station","courthouse","townhall","public_building","community_centre","social_facility","post_office","embassy"].includes(kind);
-    const w = asianJewels ? 26 : royalSeafood ? 21 : theatreLike ? 26 : schoolLike ? 28 : kind === "hospital" || industrialRoom ? 30 : civicRoom ? 24 : bigRoom || ["hotel","fitness_centre","sports_centre","supermarket","department_store","museum","library","place_of_worship","mall","marketplace","food_court"].includes(kind) ? 20 : 16;
-    const d = asianJewels ? 19 : royalSeafood ? 16 : theatreLike ? 24 : schoolLike || w === 30 ? 20 : w === 24 ? 18 : w === 20 ? 16 : 12;
-    const h = asianJewels ? 6.8 : royalSeafood ? 5.3 : theatreLike ? 8.5 : industrialRoom ? 7.2 : schoolLike || kind === "hospital" ? 6.4 : civicRoom ? 6 : w === 20 ? 5.6 : 4.6;
+    const musicVenue = venueIdentity.archetype === "music_venue";
+    const w = asianJewels ? 26 : royalSeafood ? 21 : theatreLike ? 26 : comedyClub || musicVenue ? 20 : schoolLike ? 28 : kind === "hospital" || industrialRoom ? 30 : civicRoom ? 24 : bigRoom || ["hotel","fitness_centre","sports_centre","supermarket","department_store","museum","library","place_of_worship","mall","marketplace","food_court"].includes(kind) ? 20 : 16;
+    const d = asianJewels ? 19 : royalSeafood ? 16 : theatreLike ? 24 : comedyClub || musicVenue ? 16 : schoolLike || w === 30 ? 20 : w === 24 ? 18 : w === 20 ? 16 : 12;
+    // A comedy club ceiling is low on purpose: the room presses the
+    // audience toward the stage. Not a theatre house, not a bar.
+    const h = asianJewels ? 6.8 : royalSeafood ? 5.3 : theatreLike ? 8.5 : comedyClub ? 4.1 : industrialRoom ? 7.2 : schoolLike || kind === "hospital" ? 6.4 : civicRoom ? 6 : w === 20 ? 5.6 : 4.6;
+    const interiorPlan = planInterior(venueIdentity.archetype, w, d);
     const cx = anchorX - ox * d / 2, cz = anchorZ - oz * d / 2;
     const g = new THREE.Group();
     g.position.set(cx, 0, cz); g.rotation.y = rot; scene.add(g);
-    const food = ["restaurant","fast_food","cafe","bakery","deli","bar","pub","food_court","ice_cream","confectionery"].includes(kind);
+    g.userData.venue = {
+      archetype: venueIdentity.archetype, tier: venueIdentity.tier,
+      sources: venueIdentity.sources, confidence: venueIdentity.confidence,
+      reasons: venueIdentity.reasons, stage: venueIdentity.stage,
+      template: interiorPlan,
+    };
+    const food = ["restaurant","fast_food","cafe","bakery","deli","bar","pub","food_court","ice_cream","confectionery","comedy_club"].includes(kind);
     const palette: Record<string,[number,number,string]> = {
       nail_salon:[0xf3d9df,0x8a6a72,"#7a2e4d"], beauty_salon:[0xf0dbe4,0x7a6872,"#6e3355"],
       hairdresser:[0xdde3e8,0x39424a,"#20242c"], laundry:[0xd7e6ea,0x6b7c84,"#17657a"],
-      fitness_centre:[0xd8dde2,0x2c3138,"#14532d"], theatre:[0x4a2028,0x2a161c,"#3a0f1c"],
+      fitness_centre:[0xd8dde2,0x2c3138,"#14532d"], theatre:[0x4a2028,0x2a161c,"#3a0f1c"], comedy_club:[0x2e2226,0x1e1719,"#241016"],
       cinema:[0x252a38,0x171a24,"#101820"], hotel:[0xe4d6c2,0x6e2f35,"#39424a"],
       bank:[0xdde3ea,0x5a6672,"#17456e"], pharmacy:[0xe2eee8,0x6a7a72,"#17624a"],
       library:[0xe0d2b8,0x5a4634,"#4a3220"], museum:[0xe8e2d4,0x7a7264,"#39424a"],
@@ -25869,7 +26594,7 @@ export function createGame(
     // terrazzo at the pharmacy, carpet in the dark of a theatre.
     {
       const floorKind = ["nail_salon","beauty_salon","hotel","bank","museum","courthouse","mall","department_store"].includes(kind) ? "marble"
-        : ["theatre","cinema","place_of_worship","library"].includes(kind) ? "carpet"
+        : ["theatre","cinema","place_of_worship","library","comedy_club"].includes(kind) ? "carpet"
         : ["pharmacy","hospital","clinic","laundry","supermarket","convenience","deli","bakery","fast_food"].includes(kind) ? "terrazzo"
         : ["parking_garage","warehouse","construction","fitness_centre","sports_centre"].includes(kind) ? null
         : rest?.tier === "bar" || kind === "alcohol" ? "darkplank"
@@ -25879,7 +26604,11 @@ export function createGame(
     const signW = Math.min(10.5, w - 2);
     tBox(g, 0, h - 1.05, -d / 2 + 0.78, signW + 0.24, 1.32, 0.12, 0x20242c);
     for (const x of [-signW / 2 + 0.5, signW / 2 - 0.5]) tBox(g, x, h - 0.28, -d / 2 + 0.78, 0.06, 0.55, 0.06, 0x39424a);
-    const sign = textSign([place.name, rest ? [rest.cuisineLabel, rest.label].filter(Boolean).join(" · ") : kindLabel(kind)], signW, 1.15, signBg, "#ffffff");
+    const signKindLabel = kind === "place_of_worship" &&
+        ["synagogue", "church", "mosque", "temple", "chapel", "cathedral"]
+          .includes((place.sub ?? "").toLowerCase())
+      ? (place.sub as string).toLowerCase() : kindLabel(kind);
+    const sign = textSign([place.name, rest ? [rest.cuisineLabel, rest.label].filter(Boolean).join(" · ") : signKindLabel], signW, 1.15, signBg, "#ffffff");
     sign.position.set(0, h-1.05, -d/2+0.92); g.add(sign); // mounted clear of columns and tanks
     const obstacles: {u:number;v:number;r:number;hw?:number;hd?:number;top?:number}[] = [];
     const solid=(u:number,v:number,r:number,top=2.4)=>obstacles.push({u,v,r,top});
@@ -25915,6 +26644,558 @@ export function createGame(
     const cuisine = `${place.sub ?? ""} ${traitValue(place, "cuisine") ?? ""} ${rest?.grade?.cuisine ?? ""} ${traitValue(place, "overture_kind") ?? ""}`.toLowerCase();
     const booth=(x:number,z:number,c=0x6e2f35)=>{for(const s of[-1,1]){tBox(g,x+s*1.05,0.37,z,0.55,0.5,1.7,c);tBox(g,x+s*1.35,1.05,z,0.16,1.6,1.7,c);addRoomSeat(g,"booth",x+s*1.05,z,-s,0);}tBox(g,x,0.82,z,1.35,0.1,1.5,0xe4d6c2);tBox(g,x,0.4,z,0.22,0.78,0.9,0x39424a);solidRect(x,z,1.45,0.9,1.85);};
     const stools=(z:number,n=7,c=0xc43a32)=>{for(let i=0;i<n;i++){const x=-4.5+i*(9/Math.max(1,n-1));const q=new THREE.Group();q.position.set(x,0.12,z);g.add(q);const seat=new THREE.Mesh(new THREE.CylinderGeometry(0.34,0.34,0.14,16),transitMat(c));seat.position.y=0.66;q.add(seat);tBox(q,0,0.32,0,0.1,0.64,0.1,0x9aa1ab);const ob={u:x,v:z,r:0.24,top:0.73};obstacles.push(ob);const prop:ChaosProp={item:"stool",label:"stool",g:q,u:x,v:z,obstacle:ob};chaosOf(g).props.push(prop);addRoomSeat(g,"stool",x,z,0,-1,prop);}};
+    // Reusable room parts (Phase 2 templates): one builder per
+    // part kind, with colliders and seats, so a template is data
+    // and a new archetype is a parts list, not a new generator.
+    const buildRoomPart = (part: RoomPart) => {
+      const { u, v } = part;
+      const sign = (text: string, x: number, y: number, z: number,
+          ry = 0, bg = "#20242c", fg = "#ffffff") => {
+        const m = textSign([text], Math.min(4.2, 0.7 + text.length * 0.16),
+          0.55, bg, fg);
+        m.position.set(x, y, z); m.rotation.y = ry; g.add(m);
+      };
+      switch (part.kind) {
+        case "stage": {
+          tBox(g, u, 0.35, v, Math.min(13, w - 5), 0.7, 3.2, 0x33241a);
+          tBox(g, u, 0.73, v, Math.min(13.2, w - 4.8), 0.06, 3.4, 0x4a3220);
+          solidRect(u, v, Math.min(13, w - 5) / 2, 1.7, 0.76);
+          for (const dx of [-3.4, -1.2, 1.2, 3.4]) {
+            tBox(g, u + dx, 1.15, v + 0.7, 0.85, 0.75, 0.55, 0x17181c);
+            tBox(g, u + dx, 1.62, v + 0.55, 0.06, 0.5, 0.06, 0x39424a);
+          }
+          const performer = simplePerson(0x2c2f35, 0xc99a78);
+          performer.position.set(u - 0.6, 0.76, v + 0.4); g.add(performer);
+          tBox(g, u + 0.4, 1.45, v + 0.55, 0.05, 1.35, 0.05, 0x20242c);
+          if (part.label) sign(place.name.toUpperCase(), u, h - 1.9, -d / 2 + 0.45, 0, "#17141c", "#ffd166");
+          break;
+        }
+        case "speaker_stacks": {
+          for (let i = 0; i < 3; i++) {
+            tBox(g, u, 0.55 + i * 1.05, v, 1.1, 1.0, 0.9, 0x17181c);
+            const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.08, 16), transitMat(0x39424a));
+            cone.rotation.x = Math.PI / 2;
+            cone.position.set(u, 0.55 + i * 1.05, v + 0.48); g.add(cone);
+          }
+          solid(u, v, 0.75, 3.2);
+          break;
+        }
+        case "bar": {
+          tBox(g, u, 0.62, v, 1.0, 1.15, 6.4, 0x33241a);
+          tBox(g, u, 1.24, v, 1.2, 0.09, 6.6, 0x6a4a2c);
+          solidRect(u, v, 0.65, 3.3);
+          for (let i = 0; i < 5; i++) {
+            const z = v - 2.5 + i * 1.25;
+            const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.13, 12), transitMat(0x6e2230));
+            seat.position.set(u + 1.05, 0.8, z); g.add(seat);
+            tBox(g, u + 1.05, 0.4, z, 0.09, 0.78, 0.09, 0x39424a);
+            addRoomSeat(g, "bar stool", u + 1.05, z, 0, -1);
+          }
+          chaosOf(g).bottles.push({ u: u + 1.1, v });
+          break;
+        }
+        case "booths": booth(u, v, 0x33261e); break;
+        case "host_stand": {
+          tBox(g, u, 0.62, v, 1.3, 1.24, 0.65, 0x33261e);
+          solidRect(u, v, 0.72, 0.4);
+          sign(part.label ?? "HOST", u, 1.8, v + 0.3, Math.PI);
+          break;
+        }
+        case "counter": case "reception": case "box_office": {
+          counter(part.label ?? "COUNTER", u, v, 0x39424a);
+          break;
+        }
+        case "shelving":
+          shelves([0xc43a32, 0x31556b, 0xe4d6c2, 0x2f855a], part.label);
+          break;
+        case "seating_cluster": {
+          for (const [dx, dz] of [[-1.6, -1.2], [1.6, -1.2], [-1.6, 1.4], [1.6, 1.4]] as [number, number][]) {
+            table(u + dx, v + dz, 0.62, 0xe4d6c2);
+            chair(u + dx - 0.95, v + dz); chair(u + dx + 0.95, v + dz, 0x39424a, Math.PI);
+          }
+          break;
+        }
+        case "kitchen_pass": {
+          tBox(g, u, 0.62, v, 4.6, 1.12, 0.9, 0x4a3220);
+          tBox(g, u, 1.22, v, 4.8, 0.08, 1.05, 0xd8cfbc);
+          solidRect(u, v, 2.45, 0.58);
+          sign(part.label ?? "KITCHEN", u, 2.4, v - 0.6, 0, "#20242c", "#ffd166");
+          break;
+        }
+        case "tv_wall": {
+          for (const dz of [-2.4, 0, 2.4]) {
+            tBox(g, u, 2.85, v + dz, 0.1, 1.25, 2.1, 0x101820);
+            addRoomFixture(g, "tv", "TV", u - 0.9, v + dz,
+              roomScreen(g, u - 0.1, 2.85, v + dz, 1.92, 1.08, -Math.PI / 2));
+          }
+          break;
+        }
+        case "fitting_rooms": {
+          for (let i = 0; i < 3; i++) {
+            const x = u + (i - 1) * 1.35;
+            tBox(g, x, 1.25, v, 1.25, 2.5, 0.12, 0x8a7a68);
+            tBox(g, x, 1.15, v - 0.35, 1.05, 2.1, 0.06, i % 2 ? 0x6e2230 : 0x31556b);
+            solidRect(x, v, 0.68, 0.3, 2.5);
+          }
+          sign(part.label ?? "FITTING ROOMS", u, 2.85, v - 0.45, Math.PI);
+          break;
+        }
+        case "private_rooms": {
+          for (let i = 0; i < 3; i++) {
+            const x = u + (i - 1) * 1.6;
+            tBox(g, x, 1.25, v, 1.3, 2.5, 0.14, 0x2c242c);
+            tBox(g, x, 1.55, v - 0.1, 0.7, 0.9, 0.05, 0x9fd4e8);
+            tBox(g, x + 0.45, 1.05, v - 0.12, 0.07, 0.07, 0.07, 0xc9a45c);
+            solidRect(x, v, 0.72, 0.25, 2.5);
+          }
+          sign(part.label ?? "PRIVATE ROOMS", u, 2.85, v - 0.45, Math.PI, "#17141c", "#ff7ad9");
+          break;
+        }
+        case "acoustic_shell": {
+          for (let i = 0; i < 7; i++) {
+            const x = (i - 3) * 2.6;
+            const panel = tBox(g, x, h - 2.2, v + Math.abs(i - 3) * 0.35,
+              2.3, 3.4, 0.14, i % 2 ? 0xc9a878 : 0xb98d5f);
+            panel.rotation.y = (i - 3) * 0.16;
+          }
+          sign("CONCERT HALL", 0, h - 4.3, -d / 2 + 0.45, 0, "#20242c", "#ffd166");
+          break;
+        }
+        case "gallery_benches": {
+          for (const dx of [-3.2, 3.2]) {
+            tBox(g, u + dx, 0.45, v, 2.6, 0.18, 0.8, 0x6a4a2c);
+            tBox(g, u + dx, 0.2, v, 2.2, 0.4, 0.5, 0x4a3220);
+            solidRect(u + dx, v, 1.35, 0.48, 0.55);
+            addRoomSeat(g, "bench", u + dx, v, 0, -1);
+          }
+          break;
+        }
+        case "lockers": {
+          for (let i = 0; i < 8; i++) {
+            const x = u + (i - 3.5) * 0.62;
+            tBox(g, x, 1.05, v, 0.56, 2.1, 0.45, i % 2 ? 0x31556b : 0x2c4a63);
+            tBox(g, x, 1.55, v - 0.26, 0.3, 0.06, 0.04, 0x9aa1ab);
+          }
+          solidRect(u, v, 2.6, 0.35, 2.1);
+          sign(part.label ?? "LOCKERS", u, 2.45, v - 0.4, Math.PI);
+          break;
+        }
+        case "concierge": {
+          tBox(g, u, 0.62, v, 2.4, 1.15, 0.9, 0x33261e);
+          tBox(g, u, 1.24, v, 2.6, 0.09, 1.05, 0xc9a45c);
+          solidRect(u, v, 1.35, 0.58);
+          sign(part.label ?? "CONCIERGE", u, 1.95, v + 0.55, 0);
+          // Luggage cart beside the desk.
+          tBox(g, u + 2.1, 0.25, v, 1.1, 0.12, 0.7, 0x8a1c30);
+          for (const dx of [-0.48, 0.48]) tBox(g, u + 2.1 + dx, 1.0, v, 0.06, 1.6, 0.06, 0xc9a45c);
+          tBox(g, u + 2.1, 1.82, v, 1.1, 0.07, 0.07, 0xc9a45c);
+          tBox(g, u + 2.1, 0.72, v, 0.85, 0.8, 0.5, 0x31556b);
+          solid(u + 2.1, v, 0.65);
+          break;
+        }
+        case "waiting_bench": {
+          tBox(g, u, 0.45, v, 2.8, 0.18, 0.75, 0x39424a);
+          tBox(g, u, 0.85, v + 0.32, 2.8, 0.7, 0.12, 0x2c3138);
+          solidRect(u, v, 1.45, 0.5, 1.2);
+          addRoomSeat(g, "bench", u, v - 0.05, 0, -1);
+          sign("CUTS · COLOR · SHAVE", u, 2.3, v + 0.45, Math.PI);
+          break;
+        }
+        case "pharmacy_counter": {
+          tBox(g, u, 0.62, v, 4.4, 1.15, 1.0, 0xe8f0ea);
+          tBox(g, u, 1.24, v, 4.6, 0.09, 1.15, 0x2f855a);
+          solidRect(u, v, 2.35, 0.62);
+          sign(part.label ?? "PHARMACY", u, 2.5, v - 0.7, 0, "#17624a", "#ffffff");
+          tBox(g, u - 2.9, 2.5, v - 0.7, 0.28, 0.9, 0.1, 0x2f855a);
+          tBox(g, u - 2.9, 2.5, v - 0.7, 0.9, 0.28, 0.1, 0x2f855a);
+          for (let i = 0; i < 8; i++) {
+            tBox(g, u - 1.8 + i * 0.5, 1.48, v - 0.2, 0.3, 0.38, 0.3,
+              [0xffffff, 0x9fd4e8, 0xc43a32, 0xe8b64c][i % 4] as number);
+          }
+          break;
+        }
+        case "staff_picks": {
+          tBox(g, u, 0.55, v, 2.6, 1.1, 0.9, 0x4a3220);
+          solidRect(u, v, 1.35, 0.52);
+          for (let i = 0; i < 7; i++) {
+            const book = tBox(g, u - 1.05 + i * 0.35, 1.32, v,
+              0.26, 0.42, 0.08,
+              [0x6e2230, 0x17456e, 0x14532d, 0xc9a45c][i % 4] as number);
+            book.rotation.x = -0.18;
+          }
+          sign(part.label ?? "STAFF PICKS", u, 1.95, v + 0.5, Math.PI);
+          break;
+        }
+        // Distinct-format restaurant parts (2026-12-26): the
+        // cooking/service format drawn as furniture.
+        case "grill_table": {
+          tBox(g, u, 0.78, v, 1.9, 0.1, 1.3, 0x33261e);
+          tBox(g, u, 0.38, v, 0.24, 0.72, 0.24, 0x20242c);
+          const grill = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.42, 0.42, 0.06, 20),
+            transitMat(0x17181c));
+          grill.position.set(u, 0.87, v); g.add(grill);
+          for (let i = 0; i < 5; i++) {
+            const a = i / 5 * Math.PI * 2;
+            tBox(g, u + Math.cos(a) * 0.24, 0.92, v + Math.sin(a) * 0.24,
+              0.2, 0.04, 0.12, [0xc43a32, 0xe8b64c, 0x9e4a35][i % 3] as number);
+          }
+          // Banchan: the little shared bowls around the grill.
+          for (let i = 0; i < 6; i++) {
+            const bx = u - 0.75 + (i % 3) * 0.75;
+            const bz = v + (i < 3 ? -0.5 : 0.5);
+            const bowl = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.11, 0.08, 0.07, 12),
+              transitMat([0xf2eee4, 0xc43a32, 0x4a7c2f, 0xe8b64c][i % 4] as number));
+            bowl.position.set(bx, 0.87, bz); g.add(bowl);
+          }
+          // Vent hood and duct over the grill.
+          tBox(g, u, 2.6, v, 0.18, 1.5, 0.18, 0x9aa1ab);
+          const hood = new THREE.Mesh(
+            new THREE.ConeGeometry(0.55, 0.55, 16), transitMat(0xb9c0c8));
+          hood.position.set(u, 1.95, v); g.add(hood);
+          solidRect(u, v, 1.0, 0.72, 0.92);
+          chair(u - 0.55, v - 1.1, 0x39424a, 0);
+          chair(u + 0.55, v - 1.1, 0x39424a, 0);
+          chair(u - 0.55, v + 1.1, 0x39424a, Math.PI);
+          chair(u + 0.55, v + 1.1, 0x39424a, Math.PI);
+          break;
+        }
+        case "hot_pot_table": {
+          tBox(g, u, 0.78, v, 1.9, 0.1, 1.3, 0x4a2c20);
+          tBox(g, u, 0.38, v, 0.24, 0.72, 0.24, 0x20242c);
+          const pot = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.44, 0.38, 0.22, 20),
+            transitMat(0x9aa1ab));
+          pot.position.set(u, 0.94, v); g.add(pot);
+          const broth = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.4, 0.4, 0.04, 20),
+            transitMat(0xc43a32));
+          broth.position.set(u, 1.05, v); g.add(broth);
+          tBox(g, u, 1.06, v, 0.04, 0.05, 0.8, 0xd8d2c4); // divider
+          for (let i = 0; i < 6; i++) {
+            const px = u - 0.75 + (i % 3) * 0.75;
+            const pz = v + (i < 3 ? -0.5 : 0.5);
+            tBox(g, px, 0.86, pz, 0.3, 0.04, 0.22,
+              [0x7a9e4f, 0xe8d8b8, 0xc98a9a][i % 3] as number);
+          }
+          solidRect(u, v, 1.0, 0.72, 1.1);
+          chair(u - 0.55, v - 1.1, 0x6e2230, 0);
+          chair(u + 0.55, v - 1.1, 0x6e2230, 0);
+          chair(u - 0.55, v + 1.1, 0x6e2230, Math.PI);
+          chair(u + 0.55, v + 1.1, 0x6e2230, Math.PI);
+          break;
+        }
+        case "teppanyaki_griddle": {
+          tBox(g, u, 0.62, v, 3.4, 1.1, 1.5, 0x33261e);
+          tBox(g, u, 1.2, v, 3.2, 0.08, 1.1, 0x2c2f35); // griddle top
+          for (let i = 0; i < 6; i++) {
+            tBox(g, u - 1.25 + i * 0.5, 1.27, v - 0.2 + (i % 2) * 0.4,
+              0.24, 0.05, 0.16, [0xc43a32, 0xe8b64c, 0x7a9e4f][i % 3] as number);
+          }
+          const chef = simplePerson(0xf2eee4, 0xc99a78);
+          chef.position.set(u, 0.12, v - 1.25); g.add(chef);
+          solidRect(u, v, 1.75, 0.82, 1.28);
+          for (let i = 0; i < 4; i++) {
+            chair(u - 1.2 + i * 0.8, v + 1.35, 0x39424a, Math.PI);
+          }
+          if (part.label) sign(part.label.toUpperCase(), u, 2.6, v - 0.6);
+          break;
+        }
+        case "dim_sum_cart": {
+          tBox(g, u, 0.62, v, 1.1, 0.85, 0.75, 0x9aa1ab);
+          tBox(g, u, 1.08, v, 1.2, 0.06, 0.85, 0xd8d2c4);
+          for (let s = 0; s < 3; s++) {
+            const steamer = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.3, 0.3, 0.14, 16),
+              transitMat(0xd8b878));
+            steamer.position.set(u - 0.28 + (s % 2) * 0.56,
+              1.18 + Math.floor(s / 2) * 0.15, v);
+            g.add(steamer);
+          }
+          for (const dx of [-0.42, 0.42]) for (const dz of [-0.28, 0.28]) {
+            const wheel = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.11, 0.11, 0.06, 12),
+              transitMat(0x20242c));
+            wheel.rotation.z = Math.PI / 2;
+            wheel.position.set(u + dx, 0.11, v + dz); g.add(wheel);
+          }
+          solidRect(u, v, 0.62, 0.45, 1.35);
+          if (part.label) sign(part.label.toUpperCase(), u, 1.85, v + 0.45);
+          break;
+        }
+        case "buffet_line": {
+          tBox(g, u, 0.62, v, 4.6, 1.1, 1.1, 0x4a5058);
+          tBox(g, u, 1.2, v, 4.7, 0.07, 1.2, 0xd8d2c4);
+          for (let i = 0; i < 8; i++) {
+            tBox(g, u - 1.95 + i * 0.56, 1.28, v, 0.46, 0.09, 0.7,
+              [0xd98a32, 0x7a9e4f, 0xc43a32, 0xe8d8b8][i % 4] as number);
+          }
+          const guard = new THREE.Mesh(
+            new THREE.BoxGeometry(4.6, 0.55, 0.06),
+            new THREE.MeshStandardMaterial({ color: 0x9fc0d4,
+              transparent: true, opacity: 0.3, roughness: 0.15 }));
+          guard.position.set(u, 1.62, v + 0.45); g.add(guard);
+          solidRect(u, v, 2.4, 0.62, 1.3);
+          if (part.label) sign(part.label.toUpperCase(), u, 2.35, v - 0.5);
+          break;
+        }
+        case "conveyor_belt": {
+          const bw = Math.min(11, w - 4), bd = 3.4;
+          tBox(g, u, 0.82, v, bw, 0.14, bd, 0x34241a);
+          tBox(g, u, 0.94, v - bd / 2 + 0.35, bw - 0.6, 0.07, 0.55, 0x2c2f35);
+          tBox(g, u, 0.94, v + bd / 2 - 0.35, bw - 0.6, 0.07, 0.55, 0x2c2f35);
+          tBox(g, u - bw / 2 + 0.35, 0.94, v, 0.55, 0.07, bd - 0.6, 0x2c2f35);
+          tBox(g, u + bw / 2 - 0.35, 0.94, v, 0.55, 0.07, bd - 0.6, 0x2c2f35);
+          for (let i = 0; i < 14; i++) {
+            const px = u - bw / 2 + 0.9 + i * (bw - 1.8) / 13;
+            for (const pz of [v - bd / 2 + 0.35, v + bd / 2 - 0.35]) {
+              const plate = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.17, 0.13, 0.05, 14),
+                transitMat([0xc43a32, 0x31556b, 0xe8b64c, 0x2f855a][i % 4] as number));
+              plate.position.set(px, 1.0, pz); g.add(plate);
+              tBox(g, px, 1.06, pz, 0.16, 0.07, 0.1, 0xf2eee4);
+            }
+          }
+          solidRect(u, v, bw / 2, bd / 2, 1.0);
+          for (let i = 0; i < 5; i++) {
+            const px = u - bw / 2 + 1.4 + i * (bw - 2.8) / 4;
+            chair(px, v - bd / 2 - 0.75, 0x39424a, 0);
+            chair(px, v + bd / 2 + 0.75, 0x39424a, Math.PI);
+          }
+          if (part.label) sign(part.label.toUpperCase(), u, 2.5, v - bd / 2 - 0.4);
+          break;
+        }
+        case "smoker": {
+          const barrel = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.75, 0.75, 2.6, 16),
+            transitMat(0x2c2118));
+          barrel.rotation.z = Math.PI / 2;
+          barrel.position.set(u, 1.0, v); g.add(barrel);
+          tBox(g, u + 1.0, 2.0, v, 0.22, 1.3, 0.22, 0x39424a);
+          for (const dx of [-0.9, 0.9]) tBox(g, u + dx, 0.3, v, 0.12, 0.6, 0.9, 0x20242c);
+          solidRect(u, v, 1.4, 0.85, 1.8);
+          if (part.label) sign(part.label.toUpperCase(), u, 2.9, v + 0.5);
+          break;
+        }
+        // Audit-cluster separating parts (2026-12-26): each new
+        // archetype's format drawn as furniture, with colliders
+        // and seats, so the room reads as that place's format.
+        case "taco_counter": {
+          tBox(g, u, 0.62, v, 6.4, 1.15, 1.1, 0x8a4a2c);
+          tBox(g, u, 1.24, v, 6.6, 0.09, 1.25, 0xd8cfbc);
+          // Plancha with tortillas, trompo spit, salsa bar.
+          tBox(g, u - 1.9, 1.32, v, 2.2, 0.08, 0.9, 0x2c2f35);
+          for (let i = 0; i < 6; i++)
+            tBox(g, u - 2.7 + (i % 3) * 0.8, 1.4, v - 0.2 + Math.floor(i / 3) * 0.4,
+              0.5, 0.04, 0.34, [0xe8d8a8, 0x9e4a35, 0x7a9e4f][i % 3] as number);
+          const trompo = new THREE.Mesh(
+            new THREE.ConeGeometry(0.42, 1.1, 14), transitMat(0x9e4a35));
+          trompo.position.set(u + 0.4, 1.95, v - 0.15); g.add(trompo);
+          tBox(g, u + 0.4, 1.35, v - 0.15, 0.08, 0.3, 0.08, 0x39424a);
+          for (let i = 0; i < 5; i++) {
+            const salsa = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.17, 0.13, 0.14, 12),
+              transitMat([0xc43a32, 0x4a7c2f, 0xe8b64c, 0xf2eee4, 0xd96a1e][i] as number));
+            salsa.position.set(u + 1.5 + i * 0.45, 1.36, v + 0.25); g.add(salsa);
+          }
+          solidRect(u, v, 3.35, 0.68, 1.35);
+          if (part.label) sign(part.label, u, 2.7, v - 0.6, 0, "#7a2e12", "#ffd166");
+          break;
+        }
+        case "steakhouse_case": {
+          // Dry-aging display case and wine wall.
+          tBox(g, u, 1.15, v, 4.6, 2.3, 0.7, 0x2c2118);
+          const glass = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.7, 0.08),
+            new THREE.MeshStandardMaterial({ color: 0x9fc0d4, transparent: true,
+              opacity: 0.28, roughness: 0.12 }));
+          glass.position.set(u - 1.05, 1.25, v + 0.4); g.add(glass);
+          for (let i = 0; i < 6; i++)
+            tBox(g, u - 1.85 + (i % 3) * 0.8, 0.85 + Math.floor(i / 3) * 0.75,
+              v + 0.15, 0.55, 0.4, 0.35, i % 2 ? 0x7a2e2a : 0x9e4a35);
+          for (let r = 0; r < 4; r++) for (let i = 0; i < 7; i++)
+            tBox(g, u + 0.55 + i * 0.26, 0.55 + r * 0.48, v + 0.3,
+              0.13, 0.36, 0.13, [0x1e3a26, 0x2a1c10, 0x4a3418][(i + r) % 3] as number);
+          solidRect(u, v, 2.4, 0.5, 2.3);
+          if (part.label) sign(part.label, u, 2.75, v + 0.45, 0, "#241016", "#e8c98a");
+          break;
+        }
+        case "fryer_counter": {
+          tBox(g, u, 0.62, v, 6.4, 1.15, 1.1, 0xb03a2a);
+          tBox(g, u, 1.24, v, 6.6, 0.09, 1.25, 0xf2eee4);
+          // Fryer baskets, heat lamps over trays of chicken.
+          for (let i = 0; i < 4; i++) {
+            tBox(g, u - 2.4 + i * 0.95, 1.34, v - 0.2, 0.75, 0.16, 0.6, 0x39424a);
+            for (let j = 0; j < 4; j++)
+              tBox(g, u - 2.6 + i * 0.95 + (j % 2) * 0.4, 1.48,
+                v - 0.35 + Math.floor(j / 2) * 0.3, 0.3, 0.14, 0.22,
+                j % 2 ? 0xd98a32 : 0xb96a24);
+            const lamp = new THREE.Mesh(
+              new THREE.ConeGeometry(0.3, 0.3, 12), transitMat(0xc43a32));
+            lamp.position.set(u - 2.4 + i * 0.95, 2.15, v - 0.2); g.add(lamp);
+            tBox(g, u - 2.4 + i * 0.95, 2.5, v - 0.2, 0.05, 0.45, 0.05, 0x39424a);
+          }
+          tBox(g, u + 2.3, 1.4, v + 0.15, 1.1, 0.06, 0.8, 0xd8d2c4); // tray pickup
+          solidRect(u, v, 3.35, 0.68, 1.35);
+          if (part.label) sign(part.label, u, 3.0, v - 0.6, 0, "#7a1f12", "#ffffff");
+          break;
+        }
+        case "poke_line": {
+          tBox(g, u, 0.62, v, 6.4, 1.15, 1.1, 0xe8f0ea);
+          tBox(g, u, 1.24, v, 6.6, 0.09, 1.25, 0x2f7a6e);
+          // Chilled ingredient wells behind glass.
+          for (let i = 0; i < 8; i++)
+            tBox(g, u - 2.6 + i * 0.72, 1.34, v, 0.58, 0.14, 0.7,
+              [0xe88a7a, 0xf2e6c8, 0x7a9e4f, 0xe8b64c, 0xc95a6e, 0xf2eee4, 0x4a7c2f, 0xd96a1e][i] as number);
+          const glass = new THREE.Mesh(new THREE.BoxGeometry(6.2, 0.55, 0.06),
+            new THREE.MeshStandardMaterial({ color: 0x9fc0d4, transparent: true,
+              opacity: 0.3, roughness: 0.12 }));
+          glass.position.set(u, 1.72, v + 0.48); g.add(glass);
+          solidRect(u, v, 3.35, 0.68, 1.45);
+          if (part.label) sign(part.label, u, 2.6, v - 0.6, 0, "#14532d", "#ffffff");
+          break;
+        }
+        case "izakaya_counter": {
+          tBox(g, u, 0.62, v, 6.8, 1.15, 1.2, 0x4a3220);
+          tBox(g, u, 1.24, v, 7.0, 0.09, 1.35, 0x8a6a42);
+          // Small plates, sake bottles, paper lanterns, noren.
+          for (let i = 0; i < 7; i++) {
+            const plate = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.2, 0.15, 0.05, 12),
+              transitMat([0xf2eee4, 0x31556b, 0xc43a32][i % 3] as number));
+            plate.position.set(u - 2.7 + i * 0.9, 1.32, v + 0.25); g.add(plate);
+            tBox(g, u - 2.7 + i * 0.9, 1.52, v - 0.3, 0.13, 0.42, 0.13,
+              i % 2 ? 0x2c4a3a : 0xe8e2d4);
+            const lantern = new THREE.Mesh(
+              new THREE.SphereGeometry(0.3, 12, 9),
+              transitMat(i % 2 ? 0xe8b64c : 0xc43a32));
+            lantern.scale.y = 0.82;
+            lantern.position.set(u - 2.7 + i * 0.9, 2.75, v + 0.2); g.add(lantern);
+          }
+          for (let i = 0; i < 5; i++)
+            tBox(g, u - 2.4 + i * 1.2, 2.25, v - 0.55, 1.0, 0.75, 0.05,
+              i % 2 ? 0x24365e : 0x2c4470);
+          solidRect(u, v, 3.55, 0.72, 1.35);
+          for (let i = 0; i < 6; i++)
+            chair(u - 2.5 + i * 1.0, v + 1.25, 0x6e2230, Math.PI);
+          if (part.label) sign(part.label, u, 3.35, v - 0.6, 0, "#241016", "#ffd166");
+          break;
+        }
+        case "food_stall": {
+          tBox(g, u, 0.65, v, 3.0, 1.15, 1.1,
+            [0x6e2230, 0xd96a1e, 0x8a2c20, 0x2f7a6e][Math.abs(Math.round(u * 10)) % 4] as number);
+          tBox(g, u, 1.28, v, 3.2, 0.09, 1.25, 0xd8cfbc);
+          tBox(g, u, 2.45, v - 0.35, 3.2, 0.12, 0.5, 0x39424a);
+          for (const dx of [-1.45, 1.45])
+            tBox(g, u + dx, 1.85, v - 0.35, 0.09, 1.15, 0.09, 0x39424a);
+          for (let i = 0; i < 4; i++)
+            tBox(g, u - 1.05 + i * 0.7, 1.42, v, 0.5, 0.18, 0.6,
+              [0xd98a32, 0x7a9e4f, 0xc43a32, 0xe8d8b8][i] as number);
+          solidRect(u, v, 1.6, 0.68, 1.4);
+          if (part.label) sign(part.label, u, 2.05, v + 0.35, 0, "#20242c", "#ffffff");
+          break;
+        }
+        case "boil_table": {
+          // Paper-covered table, shared boil bag, bibs, bucket.
+          tBox(g, u, 0.78, v, 2.1, 0.1, 1.5, 0xf2eee4);
+          tBox(g, u, 0.38, v, 0.24, 0.72, 0.24, 0x39424a);
+          const bag = new THREE.Mesh(
+            new THREE.SphereGeometry(0.42, 14, 10), transitMat(0xd96a1e));
+          bag.scale.set(1.25, 0.55, 0.9); bag.position.set(u, 0.98, v); g.add(bag);
+          for (let i = 0; i < 5; i++)
+            tBox(g, u - 0.5 + (i % 3) * 0.5, 1.16, v - 0.25 + Math.floor(i / 3) * 0.5,
+              0.3, 0.1, 0.18, [0xc43a32, 0xe8b64c, 0xf2e6c8][i % 3] as number);
+          const bucket = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.3, 0.24, 0.45, 14), transitMat(0x9aa1ab));
+          bucket.position.set(u + 0.85, 0.35, v + 0.55); g.add(bucket);
+          for (const dx of [-0.55, 0.55]) {
+            tBox(g, u + dx, 1.0, v - 0.62, 0.42, 0.5, 0.04, 0xf2eee4); // bib
+            chair(u + dx, v - 1.2, 0x39424a, 0);
+            chair(u + dx, v + 1.2, 0x39424a, Math.PI);
+          }
+          solidRect(u, v, 1.1, 0.82, 1.05);
+          break;
+        }
+        case "skewer_counter": {
+          tBox(g, u, 0.62, v, 6.4, 1.15, 1.2, 0x33261e);
+          tBox(g, u, 1.24, v, 6.6, 0.09, 1.35, 0x6a4a2c);
+          // Charcoal trough with skewers over it.
+          tBox(g, u, 1.36, v - 0.15, 4.6, 0.16, 0.55, 0x17181c);
+          for (let i = 0; i < 12; i++) {
+            const x = u - 2.05 + i * 0.37;
+            tBox(g, x, 1.52, v - 0.15, 0.05, 0.05, 0.85, 0xd8b878);
+            for (let j = 0; j < 3; j++)
+              tBox(g, x, 1.55, v - 0.35 + j * 0.2, 0.17, 0.13, 0.16,
+                [0x9e4a35, 0x7a9e4f, 0xe8d8b8][(i + j) % 3] as number);
+          }
+          const chef = simplePerson(0x24365e, 0xc99a78);
+          chef.position.set(u + 2.6, 0.12, v - 1.1); g.add(chef);
+          solidRect(u, v, 3.35, 0.72, 1.45);
+          for (let i = 0; i < 6; i++)
+            chair(u - 2.5 + i * 1.0, v + 1.3, 0x6e2230, Math.PI);
+          if (part.label) sign(part.label, u, 2.8, v - 0.6, 0, "#241016", "#ffd166");
+          break;
+        }
+        case "rodizio_station": {
+          // Market/salad table plus the passadores' skewer rack.
+          tBox(g, u - 1.4, 0.62, v, 4.2, 1.15, 1.2, 0x3a2c1e);
+          tBox(g, u - 1.4, 1.24, v, 4.4, 0.09, 1.35, 0xd8cfbc);
+          for (let i = 0; i < 8; i++)
+            tBox(g, u - 3.1 + i * 0.5, 1.36, v, 0.4, 0.14, 0.75,
+              [0x7a9e4f, 0xc43a32, 0xe8d8b8, 0xe8b64c][i % 4] as number);
+          tBox(g, u + 2.5, 0.9, v, 1.5, 1.8, 0.8, 0x2c2118);
+          for (let i = 0; i < 5; i++) {
+            const x = u + 1.95 + i * 0.28;
+            tBox(g, x, 1.9, v, 0.05, 1.5, 0.05, 0x9aa1ab);
+            const meat = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.14, 0.14, 0.85, 10),
+              transitMat(i % 2 ? 0x7a2e2a : 0x9e4a35));
+            meat.position.set(x, 1.75, v); g.add(meat);
+          }
+          const passador = simplePerson(0xf2eee4, 0x8a5a3c);
+          passador.position.set(u + 3.6, 0.12, v + 0.9); g.add(passador);
+          solidRect(u - 1.4, v, 2.25, 0.72, 1.4);
+          solidRect(u + 2.5, v, 0.8, 0.48, 1.9);
+          if (part.label) sign(part.label, u, 3.1, v - 0.6, 0, "#241016", "#e8c98a");
+          break;
+        }
+        case "fondue_table": {
+          tBox(g, u, 0.78, v, 1.9, 0.1, 1.4, 0x4a3220);
+          tBox(g, u, 0.38, v, 0.24, 0.72, 0.24, 0x20242c);
+          const pot = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.34, 0.28, 0.26, 18),
+            transitMat(0x8a1c30));
+          pot.position.set(u, 0.98, v); g.add(pot);
+          const melt = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.3, 0.3, 0.04, 18),
+            transitMat(0xe8c96a));
+          melt.position.set(u, 1.12, v); g.add(melt);
+          tBox(g, u, 0.86, v, 0.3, 0.06, 0.3, 0x39424a); // burner
+          for (let i = 0; i < 6; i++) {
+            const a = i / 6 * Math.PI * 2;
+            tBox(g, u + Math.cos(a) * 0.68, 0.88, v + Math.sin(a) * 0.48,
+              0.3, 0.05, 0.22, [0xf2e6c8, 0x7a9e4f, 0xc95a6e][i % 3] as number);
+            tBox(g, u + Math.cos(a) * 0.4, 1.18, v + Math.sin(a) * 0.3,
+              0.03, 0.03, 0.5, 0x9aa1ab); // fondue fork
+          }
+          solidRect(u, v, 1.0, 0.78, 1.15);
+          chair(u - 0.55, v - 1.15, 0x6e2230, 0);
+          chair(u + 0.55, v - 1.15, 0x6e2230, 0);
+          chair(u - 0.55, v + 1.15, 0x6e2230, Math.PI);
+          chair(u + 0.55, v + 1.15, 0x6e2230, Math.PI);
+          break;
+        }
+        case "display": {
+          tBox(g, u, 0.65, v, 3.2, 1.1, 1.2, 0x39424a);
+          solidRect(u, v, 1.65, 0.68);
+          for (let i = 0; i < 6; i++) {
+            tBox(g, u - 1.25 + i * 0.5, 1.42, v, 0.38, 0.42, 0.5,
+              [0xc43a32, 0x2b6cb0, 0xe8b64c, 0x2f855a][i % 4] as number);
+          }
+          break;
+        }
+      }
+    };
     const inChinatown = Math.hypot(place.x + 906, place.z - 4621) < 650 || Math.hypot(place.x - 13118, place.z + 181) < 700;
     const chineseFood = food && (/chinese|cantonese|dim_sum|dim sum|sichuan|shanghai|taiwanese|hotpot|hot_pot/.test(cuisine) ||
       /dim sum|hot pot|dumpling|wonton|congee|seafood/.test(lname) && inChinatown);
@@ -26120,6 +27401,16 @@ export function createGame(
         solidRect(x, 1.2, 0.58, 2.65);
       }
       chair(0, 4.4, 0x33261e, Math.PI);
+    } else if (musicVenue) {
+      // Live-music room from its template parts (Phase 2): stage,
+      // backline, speaker stacks, side bar, high tables, tickets.
+      // Not the DJ nightclub it used to collapse into.
+      detail = interiorPlan.detail;
+      for (const part of interiorPlan.parts) buildRoomPart(part);
+      actionU = -w / 2 + 2.6; actionV = -d / 2 + 3.4;
+      peopleSpots = [[-6.5, -2.5, 0], [-3.5, -1.5, 0], [0, -2, 0],
+        [3.5, -1.5, 0], [6.5, -2.5, 0], [-5, 2.5, 2.6], [5, 3.5, -2.4]];
+      restSeat = { seatU: 0, seatV: 2.2, mealU: 0, mealV: 0.8 };
     } else if (kind === "nightclub" || kind === "amusement_arcade") {
       const arcade = kind === "amusement_arcade";
       detail = arcade ? "Arcade · cabinets · pinball · prizes" : "Nightclub · dance floor · DJ · bar · couches";
@@ -26172,7 +27463,34 @@ export function createGame(
           new THREE.MeshStandardMaterial({ color: 0x31556b, transparent: true, opacity: 0.55, roughness: 0.15 }));
         tank.position.set(x, 1.25, -3.8); g.add(tank); solid(x, -3.8, 0.8);
       }
-    } else if ((chineseFood || (food && /seafood/.test(lname))) && rest?.tier !== "bar" && rest?.tier !== "takeout" && rest?.tier !== "fast") {
+    } else if (["korean_bbq", "japanese_bbq", "hot_pot", "teppanyaki",
+        "buffet", "conveyor_sushi", "american_bbq",
+        "taqueria", "steakhouse", "fried_chicken", "poke_counter",
+        "izakaya", "food_hall", "seafood_boil", "skewer_grill",
+        "churrascaria", "fondue"]
+        .includes(venueIdentity.archetype) && food) {
+      // Distinct-format restaurant (2026-12-26): tabletop grills
+      // with vents and banchan, broth pots, chef griddles, steam
+      // tables, a conveyor belt, a smoker — drawn from the
+      // archetype template, not the generic seated dining room
+      // Koreatown KBBQ used to collapse into. Seating, ordering,
+      // shifts and hours ride the same rest profile as any
+      // restaurant, so no verb stops working.
+      detail = interiorPlan.detail;
+      for (const part of interiorPlan.parts) buildRoomPart(part);
+      const seatPart = interiorPlan.parts.find((p) =>
+        ["grill_table", "hot_pot_table", "teppanyaki_griddle",
+          "conveyor_belt", "boil_table", "fondue_table",
+          "seating_cluster"].includes(p.kind));
+      if (seatPart) {
+        restSeat = { seatU: seatPart.u, seatV: seatPart.v + 1.35,
+          mealU: seatPart.u, mealV: seatPart.v + 0.3 };
+      }
+      actionU = -w / 2 + 2.6; actionV = d / 2 - 2.4;
+      peopleSpots = [[-4.5, -1, 0], [4.5, -1, 0], [-4.5, 3, 2.6],
+        [4.5, 3, -2.4], [0, -d / 2 + 2.2, 0]];
+    } else if ((chineseFood || venueIdentity.archetype === "dim_sum" ||
+        (food && /seafood/.test(lname))) && rest?.tier !== "bar" && rest?.tier !== "takeout" && rest?.tier !== "fast") {
       // Category is only the starting point. Researched rooms keep their
       // documented character; every other room gets a layout, palette,
       // lighting, tank wall, partitions and table rhythm from its mapped
@@ -26184,6 +27502,7 @@ export function createGame(
       const trimColor = asianJewels ? 0xc9a45c : royalSeafood ? 0x8a1c30 : [0xc2182e,0x1d6a5e,0xc9a45c,0x31556b][variant] as number;
       detail = asianJewels ? "Cavernous Flushing banquet hall · chandeliers · bamboo · cart dim sum"
         : royalSeafood ? "Mott Street carpeted dim-sum room · shared round tables · pushcarts"
+        : venueIdentity.archetype === "dim_sum" ? interiorPlan.detail
         : chineseFood ? "Round tables · dim-sum carts · live seafood tanks" : "Seafood room · live tanks · round tables";
       actionV = d/2-2.2; actionU = asianJewels ? -w/2+3 : royalSeafood ? w/2-3 : variant%2 ? w/2-2.4 : -w/2+2.4;
       // Carpet / floor inlay is part of the room, not the shell default.
@@ -26351,18 +27670,18 @@ export function createGame(
           chair(x,z+1.05,0x34241a,Math.PI);}
         solidRect(rowX,z,rowW/2,0.6);} // open aisle down the left, clear lane to the door
       peopleSpots=[[-1.4,-5,0],[1.5,-5,0],[-3,1.8,Math.PI],[3.5,-2,Math.PI]];
-    } else if (/\bdiner\b/.test(lname) && food && rest?.tier !== "bar") {
+    } else if ((/\bdiner\b/.test(lname) || venueIdentity.archetype === "diner") && food && rest?.tier !== "bar") {
       detail="Diner · chrome counter · booths · pie case";counter("DINER COUNTER",0,-4,0x9aa1ab);stools(-2.7,8,0xc43a32);
       for(const x of[-5.5,5.5])for(const z of[-0.5,2.2,4.7])booth(x,z,0x2f6a72);
       tBox(g,6.5,1.1,-4,1.4,2.2,1,0xc43a32);for(let i=0;i<5;i++)tBox(g,6.5,0.5+i*0.38,-3.45,1,0.16,0.12,[0xffd166,0xc2184d,0xe4d6c2][i%3] as number);
       solidRect(6.5,-4,0.76,0.56);tBox(g,-6.7,0.9,4.6,1.2,1.8,0.8,0x31556b);solidRect(-6.7,4.6,0.66,0.46);const arch=new THREE.Mesh(new THREE.TorusGeometry(0.55,0.09,8,18,Math.PI),transitMat(0xffd166));arch.position.set(-6.7,1.8,4.15);g.add(arch);
-    } else if (!/ramen|noodle/.test(`${lname} ${cuisine}`) && (/sushi|sashimi|omakase/.test(lname)||/sushi|sashimi|omakase/.test(cuisine)) && food && rest?.tier !== "bar") {
+    } else if ((venueIdentity.archetype === "sushi_bar" || (!/ramen|noodle/.test(`${lname} ${cuisine}`) && (/sushi|sashimi|omakase/.test(lname)||/sushi|sashimi|omakase/.test(cuisine)))) && food && rest?.tier !== "bar") {
       detail="Sushi bar · chef counter · chilled case";counter("SUSHI BAR",0,-3.6,0x34241a);stools(-2.2,8,0x20242c);
       const caseG=new THREE.Mesh(new THREE.BoxGeometry(6.5,0.55,0.7),new THREE.MeshStandardMaterial({color:0x9fc0d4,transparent:true,opacity:0.32}));caseG.position.set(0,1.55,-3.7);g.add(caseG);
       for(let i=0;i<18;i++)tBox(g,-3+i*0.36,1.38,-3.7,0.26,0.1,0.4,[0xff7a6e,0xc2184d,0xf2e6ea,0xd98a32][i%4] as number);
       for(const x of[-4.5,0,4.5]){table(x,2.2,0.85,0x34241a);chair(x-1.1,2.2);chair(x+1.1,2.2);}
       for(let i=0;i<6;i++)tBox(g,-5+i*2,2.6,-5.5,0.7,1.3,0.06,i%2?0xc2184d:0xe4d6c2);
-    } else if ((/ramen|noodle/.test(lname)||/ramen|noodle/.test(cuisine)) && food && rest?.tier !== "bar") {
+    } else if ((venueIdentity.archetype === "ramen_counter" || /ramen|noodle/.test(lname)||/ramen|noodle/.test(cuisine)) && food && rest?.tier !== "bar") {
       detail="Ramen counter · steam · noodle bowls";counter("RAMEN",0,-3.8,0x4a3220);stools(-2.4,8,0x6e2230);
       for(const x of[-4,-1.5,1.5,4]){const pot=new THREE.Mesh(new THREE.CylinderGeometry(0.55,0.55,0.7,18),transitMat(0x9aa1ab));pot.position.set(x,1.15,-5);g.add(pot);}
       for(const x of[-4,0,4]){table(x,2);chair(x-1,2);chair(x+1,2);}
@@ -26401,6 +27720,107 @@ export function createGame(
       detail="Shoe wall · kit racks · benches";counter("CHECKOUT",0,-4.4,0x20242c);
       for(let r=0;r<5;r++)for(let i=0;i<14;i++)tBox(g,-6.5+i,0.65+r*0.55,-5.65,0.62,0.22,0.28,[0xc43a32,0xffffff,0x20242c,0x2b6cb0,0xffd166][(i+r)%5] as number);
       for(const x of[-4,0,4]){tBox(g,x,1.7,1,2.8,0.08,0.08,0x9aa1ab);for(let i=0;i<8;i++)tBox(g,x-1.15+i*0.33,1.15,1,0.26,1.05,0.12,[0x20242c,0xc43a32,0x2f855a,0xe4e0d4][i%4] as number);tBox(g,x,0.45,3.2,2.4,0.25,0.7,0x39424a);solidRect(x,1,1.45,0.3);solidRect(x,3.2,1.25,0.4);addRoomSeat(g,"bench",x,3.2,0,-1);}
+    } else if (comedyClub) {
+      // A comedy club is a showroom, not a dive bar and not a
+      // theatre house (accuracy Phase 1): a low ceiling, a small
+      // stage against a brick backdrop, rows of little tables all
+      // facing the mic, a light rig overhead, and the bar at the
+      // back where the two-drink minimum comes from. Broadway
+      // Comedy Club was mapped bar + sub comedy and defaulted to
+      // dive; the evidence now builds this room instead. Seating,
+      // ordering and the bar verbs ride the same rest profile as
+      // any bar, so nothing that worked in the dive stops working.
+      detail = "Comedy club · stage · small tables facing the mic · bar at the back · two-drink minimum";
+      tBox(g, 0, INTERIOR_FLOOR.carpet - 0.0175, 0, w - 0.8, 0.035, d - 0.8, 0x241a20);
+      // Stage and brick backdrop.
+      tBox(g, 0, 0.28, -d / 2 + 1.7, 11.5, 0.56, 3.0, 0x33241a);
+      tBox(g, 0, 0.58, -d / 2 + 1.7, 11.7, 0.06, 3.2, 0x4a3220);
+      solidRect(0, -d / 2 + 1.7, 5.85, 1.6, 0.62);
+      for (let row = 0; row < 9; row++) {
+        const y = 0.75 + row * 0.36;
+        for (let i = 0; i < 12; i++) {
+          const x = -6.05 + i * 1.1 + (row % 2 ? 0.55 : 0);
+          if (x > 6.2) continue;
+          tBox(g, x, y, -d / 2 + 0.28, 1.02, 0.3, 0.14,
+            [0x7a3a2c, 0x8a4432, 0x6e3226, 0x7f4030][(row * 3 + i) % 4] as number);
+        }
+      }
+      const clubSign = textSign([place.name], 6.4, 0.72, "#1c1216", "#ffd166");
+      clubSign.position.set(0, 3.55, -d / 2 + 0.42); g.add(clubSign);
+      // Mic stand, stool, and the comic working the room.
+      tBox(g, 0, 1.25, -d / 2 + 1.9, 0.05, 1.3, 0.05, 0x20242c);
+      tBox(g, 0, 1.94, -d / 2 + 1.98, 0.09, 0.2, 0.09, 0x39424a);
+      const micBall = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), transitMat(0x17181c));
+      micBall.position.set(0, 2.08, -d / 2 + 2.02); g.add(micBall);
+      tBox(g, 1.15, 0.95, -d / 2 + 1.55, 0.52, 0.07, 0.52, 0x4a3220);
+      tBox(g, 1.15, 0.62, -d / 2 + 1.55, 0.08, 0.62, 0.08, 0x20242c);
+      const comic = simplePerson(0x2c2f35, 0xc99a78);
+      comic.position.set(-0.55, 0.61, -d / 2 + 1.85); g.add(comic);
+      // Light rig: a truss over the front tables, cans aimed at the
+      // stage, one warm pool on the mic.
+      tBox(g, 0, h - 0.32, -d / 2 + 4.6, 10.5, 0.09, 0.09, 0x20242c);
+      for (const x of [-4.4, -2.2, 0, 2.2, 4.4]) {
+        const can = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 0.34, 10), transitMat(0x17181c));
+        can.position.set(x, h - 0.52, -d / 2 + 4.6); can.rotation.x = 0.7; g.add(can);
+        const lens = new THREE.Mesh(new THREE.SphereGeometry(0.07, 9, 7),
+          new THREE.MeshBasicMaterial({ color: 0xffe2b0 }));
+        lens.position.set(x, h - 0.64, -d / 2 + 4.48); g.add(lens);
+      }
+      const spot = new THREE.Mesh(new THREE.ConeGeometry(1.7, 5.4, 16, 1, true),
+        new THREE.MeshBasicMaterial({ color: 0xffe2b0, transparent: true, opacity: 0.1, side: THREE.DoubleSide, depthWrite: false }));
+      spot.position.set(0, 2.1, -d / 2 + 3.1); spot.rotation.x = 0.62; g.add(spot);
+      // Rows of small tables facing the stage, centre aisle clear
+      // from the door to the front row.
+      for (const z of [-3.2, -1.0, 1.2, 3.4]) {
+        for (const x of [-6.4, -3.2, 3.2, 6.4]) {
+          table(x, z, 0.44, 0x2c2226);
+          chair(x - 0.38, z + 0.66, 0x33261e, 0);
+          chair(x + 0.38, z + 0.66, 0x33261e, 0);
+          const candle = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 6),
+            new THREE.MeshBasicMaterial({ color: 0xffd9a0 }));
+          candle.position.set(x, 0.94, z); g.add(candle);
+        }
+      }
+      restSeat = { seatU: 3.2, seatV: 1.86, mealU: 3.2, mealV: 1.2 };
+      // Bar at the back, box office beside the door.
+      const barZ = d / 2 - 1.15;
+      tBox(g, -5.9, 0.62, barZ, 6.2, 1.15, 0.95, 0x33241a);
+      tBox(g, -5.9, 1.24, barZ, 6.4, 0.09, 1.1, 0x6a4a2c);
+      solidRect(-5.9, barZ, 3.2, 0.6);
+      tBox(g, -5.9, 1.9, d / 2 - 0.32, 6.2, 2.4, 0.24, 0x241a12);
+      for (let r = 0; r < 3; r++) {
+        tBox(g, -5.9, 1.05 + r * 0.72, d / 2 - 0.5, 5.9, 0.06, 0.3, 0x6a4a2c);
+        for (let i = 0; i < 14; i++) {
+          const b = makeWineBottle(
+            [0x1e3a26, 0x4a3418, 0x2a1c10, 0x14261c][(i + r) % 4] as number, 0xc9a45c);
+          b.position.set(-8.5 + i * 0.4, 1.08 + r * 0.72, d / 2 - 0.5); g.add(b);
+        }
+      }
+      chaosOf(g).bottles.push({ u: -5.9, v: barZ - 0.9 });
+      for (let i = 0; i < 5; i++) {
+        const x = -8.2 + i * 1.15;
+        const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.13, 12), transitMat(0x6e2230));
+        seat.position.set(x, 0.8, barZ - 0.95); g.add(seat);
+        tBox(g, x, 0.4, barZ - 0.95, 0.09, 0.78, 0.09, 0x39424a);
+        addRoomSeat(g, "bar stool", x, barZ - 0.95, 0, 1);
+      }
+      actionU = -5.9; actionV = barZ - 1.7;
+      tBox(g, 6.1, 0.62, barZ, 4.6, 1.15, 0.9, 0x2c2226);
+      solidRect(6.1, barZ, 2.4, 0.55);
+      const boxOffice = textSign(["BOX OFFICE", "two-drink minimum"], 3.6, 0.72, "#1c1216", "#ffd166");
+      boxOffice.position.set(6.1, 2.15, barZ + 0.1); boxOffice.rotation.y = Math.PI; g.add(boxOffice);
+      // Framed headshots down the side walls, as is law.
+      for (const side of [-1, 1]) for (let i = 0; i < 4; i++) {
+        const z = -3.6 + i * 2.3;
+        tBox(g, side * (w / 2 - 0.24), 2.35, z, 0.08, 1.05, 0.82, 0x2c2118);
+        tBox(g, side * (w / 2 - 0.3), 2.35, z, 0.05, 0.88, 0.66,
+          [0xe8dcc4, 0xd8c8b0, 0xe4d2bc, 0xdcc4a8][i % 4] as number);
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.17, 10, 8),
+          transitMat([0xe8c39a, 0xc99a78, 0x8a5c40, 0x5f3d2c][i % 4] as number));
+        head.position.set(side * (w / 2 - 0.36), 2.45, z); g.add(head);
+      }
+      peopleSpots = [[-5.9, barZ + 0.35, Math.PI], [6.1, barZ + 0.35, Math.PI],
+        [-3.2, -0.34, Math.PI], [3.58, 1.86, Math.PI], [-6.02, 4.06, Math.PI], [0, 5.6, Math.PI]];
     } else if (theatreLike) {
       // A lobby you enter, then the house: raked seats, aisles, proscenium,
       // curtain and a stage that actually performs when you take a seat.
@@ -26438,6 +27858,51 @@ export function createGame(
       for(const x of[-6,0,6]){const cone=new THREE.Mesh(new THREE.ConeGeometry(2.2,9,18,1,true),new THREE.MeshBasicMaterial({color:0xffe2b0,transparent:true,opacity:0.13,side:THREE.DoubleSide,depthWrite:false}));cone.position.set(x,4.4,-3.5);cone.rotation.x=0.7;cone.visible=false;g.add(cone);spots.push(cone);}
       g.userData.show={curtains,performers,spots,backdrop};
       peopleSpots=[[-7.5,d/2-0.7,Math.PI],[7.5,d/2-0.7,Math.PI],[-2.2,8.8,2.8],[2.4,8.4,-2.6],[0,0.5,Math.PI]];
+    } else if (kind === "cosmetics") {
+      // A cosmetics store (Sephora/Ulta class, owner spot-check
+      // 2026-12-26): beauty counters with testers, fragrance
+      // wall, checkout — no manicure tables, no pedicure chairs,
+      // no treatment verb. That room is the salon's, next door.
+      counter("BEAUTY COUNTER", 0, -d / 2 + 2.2, 0x2c2620); actionV = -d / 2 + 3.8;
+      shelves([0xc2184d, 0xe04a72, 0xf3b8c8, 0x7a3a6e, 0xd98a32, 0x20242c], "FRAGRANCE");
+      for (const x of [-3.8, 0, 3.8]) {
+        tBox(g, x, 0.5, 0.6, 2.6, 1.0, 1.1, 0xf2e9ec);
+        tBox(g, x, 1.04, 0.6, 2.7, 0.08, 1.2, 0x20242c);
+        for (let i = 0; i < 8; i++)
+          tBox(g, x - 1.05 + i * 0.3, 1.18, 0.42, 0.16, 0.2, 0.16,
+            [0xc2184d, 0xe04a72, 0xd98a32, 0x7a3a6e, 0xf3b8c8][i % 5] as number);
+        for (let i = 0; i < 6; i++)
+          tBox(g, x - 0.9 + i * 0.36, 1.14, 0.82, 0.2, 0.12, 0.2, 0xe8dcc8);
+        const mirror = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.8, 0.05),
+          transitMat(0x9fc0d4, 0.25));
+        mirror.position.set(x, 1.75, 0.28); mirror.rotation.x = -0.18; g.add(mirror);
+        solidRect(x, 0.6, 1.4, 0.65);
+      }
+      const shadeWall = textSign(["MAKEUP · SKINCARE · FRAGRANCE"], 6.2, 0.7, "#7a2e4d", "#ffffff");
+      shadeWall.position.set(0, 3.2, -d / 2 + 0.35); g.add(shadeWall);
+      detail = "Cosmetics store · beauty counters · testers · fragrance wall";
+    } else if (kind === "mobile_phone") {
+      // A carrier store (T-Mobile class, owner spot-check
+      // 2026-12-26): phones tethered on display tables, a
+      // plan/service counter, cases and chargers on the wall.
+      // No snack shelves, no variety-store checkout verb.
+      counter("PLANS · SERVICE", 0, -d / 2 + 2.2, 0x20242c); actionV = -d / 2 + 3.8;
+      shelves([0x20242c, 0x31556b, 0x9fd4e8, 0xc43a32, 0xe4e0d4], "CASES · CHARGERS");
+      for (const x of [-3.8, 0, 3.8]) {
+        tBox(g, x, 0.45, 0.6, 2.8, 0.9, 1.2, 0xe8e2d4);
+        tBox(g, x, 0.94, 0.6, 2.9, 0.08, 1.3, 0x39424a);
+        for (let i = 0; i < 5; i++) {
+          const phoneMesh = tBox(g, x - 1.1 + i * 0.55, 1.12, 0.55, 0.34, 0.5, 0.05, 0x171a20);
+          phoneMesh.rotation.x = -0.35;
+          const screen = tBox(g, x - 1.1 + i * 0.55, 1.14, 0.5, 0.28, 0.42, 0.02,
+            [0x9fd4e8, 0xc43a32, 0x2f855a, 0xd98a32, 0x7a3a6e][i % 5] as number);
+          screen.rotation.x = -0.35;
+        }
+        solidRect(x, 0.6, 1.5, 0.7);
+      }
+      const planWall = textSign(["PHONES · PLANS · ACCESSORIES"], 6.2, 0.7, "#20242c", "#ffffff");
+      planWall.position.set(0, 3.2, -d / 2 + 0.35); g.add(planWall);
+      detail = "Phone store · display tables · plan counter · accessories wall";
     } else if (["nail_salon","beauty_salon"].includes(kind)) {
       // The salon at the standard the street outside sets: marble floor
       // (above), a pale stone reception, glass manicure tops with lamps
@@ -26489,7 +27954,7 @@ export function createGame(
       }
       const wall=textSign(["POLISH WALL"],2.6,0.42,"#7a2e4d","#ffffff");
       wall.position.set(-w/2+0.62,3.55,-1); wall.rotation.y=Math.PI/2; g.add(wall);
-      detail="Nail salon · manicure tables · pedicure chairs · reception";
+      detail=kind==="nail_salon"?"Nail salon · manicure tables · pedicure chairs · reception":"Beauty salon · treatment chairs · polish wall · reception";
     } else if (kind==="hairdresser"||kind==="massage") {
       counter("RECEPTION");shelves([0x2b6cb0,0xe4e0d4,0x39424a,0xc9a45c]);
       for(const x of[-5,-1.7,1.7,5]){if(kind==="massage"){tBox(g,x,0.72,0.5,1,0.22,2.4,0xe8e2d4);tBox(g,x,0.35,0.5,0.8,0.6,2,0x6a6258);}else{chair(x,0.5,0x20242c,Math.PI);tBox(g,x,1.8,-0.45,1.25,1.9,0.08,0x9fc0d4);tBox(g,x,0.8,-0.25,1.3,0.12,0.45,0x39424a);}solidRect(x,0.5,kind==="massage"?0.56:0.72,kind==="massage"?1.26:0.72);}
@@ -26586,7 +28051,11 @@ export function createGame(
         addRoomSeat(g,"pew",x+Math.sign(x)*1.6,z+0.02,0,-1);
       }
       peopleSpots=[[-3.4,-4.6,0.4],[3.6,-4.8,-0.4],[0,5.6,Math.PI],[-8.2,1.5,1.4],[8.2,3.2,-1.4]];
-      actionV=-4.2;detail="Quiet inside · pews · stained glass";
+      actionV=-4.2;
+      detail=/synagogue/.test(`${place.sub ?? ""} ${lname}`) ? "Synagogue · sanctuary · pews · quiet inside"
+        : /mosque|masjid/.test(`${place.sub ?? ""} ${lname}`) ? "Mosque · prayer hall · quiet inside"
+        : /temple/.test(`${place.sub ?? ""} ${lname}`) ? "Temple · sanctuary · pews · quiet inside"
+        : "Quiet inside · pews · stained glass";
     } else if (kind === "hospital") {
       detail = "Emergency department · triage · waiting · treatment bays · elevators to the wards";
       wallSign("EMERGENCY", -7, 4.15, -d / 2 + 0.28, 6.4, 0, "#8e1f2f");
@@ -26810,8 +28279,16 @@ export function createGame(
           const sign = textSign([place.name], 3.4, 0.6, "#17141c", "#e8d8b0");
           sign.position.set(w / 2 - 0.35, 3.1, 0); sign.rotation.y = -Math.PI / 2; g.add(sign);
         } else {
-          for (const z of [-3.4, 3.6]) booth(w / 2 - 1.7, z, style === "pub" ? 0x2f4a34 : 0x6e2230);
-          const barTables: [number, number][] = (style === "dive" || style === "sports" || style === "arcade" || style === "karaoke")
+          // A sports bar is mostly normal tables and booths under
+          // TV walls (Buffalo Wild Wings at every location): three
+          // booths down the east wall and a field of plain tables,
+          // no cloth, no host stand, no pool table taking the
+          // middle of the dining room.
+          if (style === "sports") for (const z of [-3.6, 0.1, 3.8]) booth(w / 2 - 1.7, z, 0x33261e);
+          else for (const z of [-3.4, 3.6]) booth(w / 2 - 1.7, z, style === "pub" ? 0x2f4a34 : 0x6e2230);
+          const barTables: [number, number][] = style === "sports"
+            ? [[0.2, -3.9], [0.2, -0.4], [0.2, 3.1], [3.3, -2.1], [3.3, 1.5]]
+            : (style === "dive" || style === "arcade" || style === "karaoke")
             ? [[0.8, -3.9], [0.8, 4.1]] : [[0.8, -3.6], [0.8, 3.8], [3.4, 0.2]];
           for (const [x, z] of barTables) {
             table(x, z, 0.62, 0x4a3220); chair(x - 0.95, z, 0x33261e); chair(x + 0.95, z, 0x33261e, Math.PI);
@@ -26819,11 +28296,24 @@ export function createGame(
           const neon = textSign([style === "brewery" ? "ON TAP" : style === "sports" ? "GAME ON" : "BAR"], 2.2, 0.65, "#17141c",
             style === "dive" ? "#ff5a7a" : "#7ad4ff");
           neon.position.set(w / 2 - 0.35, 3.0, -1.5); neon.rotation.y = -Math.PI / 2; g.add(neon);
-          if (style === "sports" || style === "dive") for (const z of [-3.4, 1.8]) {
+          if (style === "sports") {
+            // TV walls: three screens over the booths, two more on
+            // the back wall, every table with a game in sight.
+            for (const z of [-3.6, 0.1, 3.8]) {
+              tBox(g, w / 2 - 0.32, 2.85, z, 0.1, 1.25, 2.1, 0x101820);
+              addRoomFixture(g, "tv", "TV", w / 2 - 1.2, z, roomScreen(g, w / 2 - 0.42, 2.85, z, 1.92, 1.08, -Math.PI / 2));
+            }
+            for (const x of [0.6, 3.6]) {
+              tBox(g, x, 2.85, -d / 2 + 0.32, 2.1, 1.25, 0.1, 0x101820);
+              addRoomFixture(g, "tv", "TV", x, -d / 2 + 1.2, roomScreen(g, x, 2.85, -d / 2 + 0.42, 1.92, 1.08, 0));
+            }
+            const wings = textSign([/buffalo wild wings/i.test(place.name) ? "WINGS · BEER · SPORTS" : "GAME ON · WINGS"], 3.4, 0.6, "#17141c", "#ffc72c");
+            wings.position.set(2.1, 3.85, -d / 2 + 0.4); g.add(wings);
+          } else if (style === "dive") for (const z of [-3.4, 1.8]) {
             tBox(g, w / 2 - 0.32, 2.7, z, 0.1, 1.15, 1.9, 0x101820);
             addRoomFixture(g, "tv", "TV", w / 2 - 1.2, z, roomScreen(g, w / 2 - 0.42, 2.7, z, 1.72, 0.98, -Math.PI / 2));
           }
-          if (style === "dive" || style === "sports") { // pool table and darts
+          if (style === "dive") { // pool table and darts
             tBox(g, 1.6, 0.78, -0.2, 2.7, 0.16, 1.5, 0x1d5a3a);
             tBox(g, 1.6, 0.68, -0.2, 2.9, 0.14, 1.7, 0x33261e);
             for (const a of [-1.25, 1.25]) for (const b of [-0.7, 0.7]) tBox(g, 1.6 + a, 0.32, -0.2 + b, 0.14, 0.64, 0.14, 0x241a12);
@@ -26989,7 +28479,7 @@ export function createGame(
           : /mexican|taco/.test(c) ? { accent: 0xd96a1e, cloth: 0xf4e3c8, sign: "COCINA" }
           : /indian|pakistani|bangladeshi/.test(c) ? { accent: 0xb97a35, cloth: 0xead9c0, sign: "KITCHEN" }
           : /thai|vietnamese/.test(c) ? { accent: 0x2f6a5a, cloth: 0xe6dcc4, sign: "KITCHEN" }
-          : /korean/.test(c) ? { accent: 0x39424a, cloth: 0x4a3a2e, sign: "GRILL" }
+          : /korean/.test(c) ? { accent: 0x39424a, cloth: 0x4a3a2e, sign: "KOREAN KITCHEN" }
           : /steak/.test(c) ? { accent: 0x5c2c20, cloth: 0xf0e8da, sign: "STEAKHOUSE" }
           : /mediterranean|greek|turkish|middle/.test(c) ? { accent: 0x2b6a8a, cloth: 0xf2eee0, sign: "KITCHEN" }
           : /seafood/.test(c) ? { accent: 0x2b5a72, cloth: 0xe8eef0, sign: "RAW BAR" }
@@ -27011,16 +28501,27 @@ export function createGame(
           seat.position.set(1.6 + i * 1.1, 0.8, -d / 2 + 2.6); g.add(seat);
           tBox(g, 1.6 + i * 1.1, 0.4, -d / 2 + 2.6, 0.08, 0.76, 0.08, 0x39424a);
         }
-        if (/korean/.test(c)) { // grill tables with hoods
+        if (/korean/.test(c)) {
+          // Seated Korean dining (2026-12-27): banchan and
+          // shared plates on cloth tables. Tabletop grills with
+          // hoods belong to the korean_bbq archetype room above,
+          // which only explicit BBQ evidence reaches — cuisine
+          // alone used to guess grills into every Korean room.
           for (const [x, z] of [[-4.4, -1.4], [0, -1.6], [4.4, -0.6], [-4.4, 2.6], [0.4, 2.4], [4.6, 3.2]] as [number, number][]) {
-            tBox(g, x, 0.78, z, 1.7, 0.1, 1.2, 0x33261e);
-            const grill = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.06, 18), transitMat(0x20242c));
-            grill.position.set(x, 0.87, z); g.add(grill);
-            tBox(g, x, 2.5, z, 0.16, 1.6, 0.16, 0x9aa1ab);
-            const hood = new THREE.Mesh(new THREE.ConeGeometry(0.5, 0.5, 14), transitMat(0xb9c0c8));
-            hood.position.set(x, 1.85, z); g.add(hood);
-            solidRect(x, z, 0.92, 0.68);
-            chair(x, z - 1.05, 0x39424a, 0); chair(x, z + 1.05, 0x39424a, Math.PI);
+            clothTable(x, z, 0.85, theme.cloth, 0x4a3220);
+            // Banchan: a ring of small shared bowls, a stone pot.
+            for (let i = 0; i < 6; i++) {
+              const bowl = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.11, 0.08, 0.07, 10),
+                transitMat([0xe8e2d4, 0xc2182e, 0x2f6a3a, 0xd8a45c][i % 4] as number));
+              bowl.position.set(x + Math.cos(i * 1.05) * 0.42, 0.98,
+                z + Math.sin(i * 1.05) * 0.42);
+              g.add(bowl);
+            }
+            const pot = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.2, 0.17, 0.16, 12),
+              transitMat(0x2a2a2e));
+            pot.position.set(x, 1.0, z); g.add(pot);
           }
           restSeat = { seatU: 0.4, seatV: 3.55, mealU: 0.4, mealV: 2.4 };
         } else {
@@ -27508,7 +29009,7 @@ export function createGame(
       counter(kind==="ticket_office"?"TICKETS":kind==="optician"?"OPTICIAN":kind==="photo_studio"?"PHOTO COUNTER":"RECEPTION");
       for(const x of[-4.5,4.5])for(const z of[0,3])workDesk(x,z,0,0x5a6672);
       shelves([0xe4e0d4,0x31556b,0x39424a]);
-    } else if (kind === "copyshop" || /copy shop|printing|print shop|fedex office|ups store/.test(lname)) {
+    } else if (kind === "copyshop" || /\bcopy\b|printing|print shop|fedex office|ups store|staples/.test(lname)) {
       detail = "Copiers · paper · binding · pickup shelf — print something";
       counter("PRINTING", 0, -d / 2 + 2.2, 0x31556b);
       for (const [x, z, ry] of [[-5.6, -1, 0], [-5.6, 2.2, 0], [5.6, -1, 0], [5.6, 2.2, 0], [0, -d / 2 + 0.9, 0]] as [number, number, number][]) {
@@ -27545,6 +29046,26 @@ export function createGame(
       counter("CHECKOUT");
       shelves(kind==="pharmacy"?[0xe4e0d4,0x2f855a,0x9fd4e8,0xc43a32]:[0xc43a32,0x2b6cb0,0xd8a45c,0x2f855a,0xe4e0d4]);
       for(const x of[-3.8,3.8]){tBox(g,x,0.75,1.8,2.4,1.3,0.8,0x39424a);for(let i=0;i<6;i++)tBox(g,x-0.9+i*0.36,1.55,1.8,0.28,0.42,0.55,[0xc43a32,0x2b6cb0,0xd8a45c,0x2f855a][i%4] as number);solidRect(x,1.8,1.26,0.46);}
+    }
+    // Additive template parts (Phase 2): migrated rooms keep
+    // their look; the parts that separate the archetype are
+    // drawn over them — fitting rooms, pharmacy counter, karaoke
+    // private rooms, acoustic shell, gallery benches, lockers,
+    // concierge, waiting bench, staff picks.
+    if (!musicVenue) {
+      for (const part of interiorPlan.parts) {
+        if (ADDITIVE_PART_KINDS.has(part.kind)) buildRoomPart(part);
+      }
+      if (venueIdentity.archetype === "concert_hall") detail = interiorPlan.detail;
+      else if (venueIdentity.archetype === "department_store" &&
+          !detail.includes("fitting")) detail += " · fitting rooms";
+      else if (venueIdentity.archetype === "pharmacy" &&
+          !detail.includes("pharmacy counter")) detail += " · pharmacy counter";
+      else if (venueIdentity.archetype === "karaoke_bar" &&
+          !detail.includes("private")) detail += " · private rooms";
+      else if (venueIdentity.archetype === "generic" &&
+          venueIdentity.confidence === "low" &&
+          !detail.includes("generic")) detail += " · generic category match";
     }
     // Vertical circulation where a real New York building of this size
     // has it. Small storefronts stay one room; hotels, libraries, museums,
@@ -27893,6 +29414,13 @@ export function createGame(
     // sidewalk, and the player finds it before the building does.
     g.visible = false;
     landmarkDoorGroup.add(g); landmarkDoorMeshes.set(door.id, g);
+    // AMNH's entrance is the Tier 1 Roosevelt Memorial recipe in
+    // the tile builder (arch, doors, terrace, steps on the mapped
+    // facade). The generic portal here drew a second signed door
+    // at ground level behind the terrace — part of why the front
+    // read as disconnected pieces. Its portal collider in
+    // collide() still guards the recipe doors.
+    if (door.id === "amnh") continue;
     const stone = door.kind === "msg" ? 0x9a8d78 : 0xb8a888;
     const trim = door.kind === "penn" ? 0x17456e : door.kind === "msg" ? 0x0d2c4f : door.kind === "empire" ? 0x3a2f22 : 0x39424a;
     // One portal in the actual facade. The old ticket/shop bays ran in a
@@ -28068,11 +29596,11 @@ export function createGame(
     }
     if ((phone || lowPower) && !deferred) {
       if (pendingInterior) return;
-      prepareEnclosedMemory(door.x, door.z, 1);
+      prepareEnclosedMemory(door.x, door.z);
       deferInterior(() => buildLandmarkInterior(door, true, force));
       return;
     }
-    if (!deferred) prepareEnclosedMemory(door.x, door.z, 1);
+    if (!deferred) prepareEnclosedMemory(door.x, door.z);
     const { w, d, h } = door;
     const g = new THREE.Group();
     g.position.set(door.cx, 0, door.cz); scene.add(g);
@@ -28543,7 +30071,8 @@ export function createGame(
       } : undefined));
     enterInterior({
       id: door.id, name: door.name, kind: door.kind, cx: door.cx, cz: door.cz, rot: 0, w, d, h,
-      exitX: door.x + door.nx * 4.2, exitZ: door.z + door.nz * 4.2, group: g, obstacles, actionU, actionV,
+      exitX: door.id === "amnh" ? AMNH_EXIT_ANCHOR.x : door.x + door.nx * 4.2,
+      exitZ: door.id === "amnh" ? AMNH_EXIT_ANCHOR.z : door.z + door.nz * 4.2, group: g, obstacles, actionU, actionV,
       detail: closed ? `Closed · dark and empty · ${door.detail}` : door.detail,
       exitYaw: Math.atan2(door.nx, door.nz), closed,
     });
@@ -32587,7 +34116,7 @@ export function createGame(
     }
   };
   const startOffice = (ctx: OfficeContext) => {
-    currentOffice = ctx; prepareEnclosedMemory(ctx.cx, ctx.cz, 1);
+    currentOffice = ctx; prepareEnclosedMemory(ctx.cx, ctx.cz);
     const finish = () => { if (currentOffice === ctx && !interiorState && !transitState && !driving) {
       buildOffice("lobby"); addScore(90, "officesEntered"); emitProgress();
       if (ctx.closed) { addWanted(1.1, `breaking into ${ctx.name}`); rememberMe(`place:${ctx.id}`, ctx.name, "shopkeeper", -9, "You forced your way in after hours"); }
@@ -32835,7 +34364,7 @@ export function createGame(
       seed: Math.abs(hashText(`${record?.complexLot ? b.id : record?.bbl ?? b.id}|${address}|${b.id}`)),
       players: mine, buildingId: b.id,
     };
-    prepareEnclosedMemory(poly.cx, poly.cz, 1);
+    prepareEnclosedMemory(poly.cx, poly.cz);
     const home = currentHome;
     const finish = () => {
       if (currentHome !== home || interiorState || transitState || driving) return;
@@ -34461,7 +35990,7 @@ export function createGame(
           (!!special.b.name && shop.place.name === special.b.name) ||
           Math.hypot(shop.x - special.x, shop.z - special.z) < 6);
       if (special && !shopCoversSpecial && (!shop || special.d < shop.d + 1.2)) {
-        const labels: Record<string, string> = { parking_garage: "Parking garage · decks · booth · elevator", warehouse: "Warehouse · racks · loading dock", construction: "Construction site · office · scaffold · hoist", hospital: "Hospital · emergency · triage · wards", police: "Precinct · desk · holding", fire_station: "Firehouse · apparatus floor", courthouse: "Courthouse · security · courtrooms", school: "School · main hall · lockers · classrooms", college: "College · main hall · classrooms", university: "University · main hall · classrooms", kindergarten: "Kindergarten · classrooms", library: "Library · reading room", museum: "Museum · galleries", hotel: "Hotel · lobby · elevator", theatre: "Theatre · lobby · house", retail: "Store · walk in", supermarket: "Supermarket · aisles", stadium: "Stadium · concourse", train_station: "Station · concourse", sports_centre: "Sports centre · courts", place_of_worship: "Place of worship · nave" };
+        const labels: Record<string, string> = { parking_garage: "Parking garage · decks · booth · elevator", warehouse: "Warehouse · racks · loading dock", construction: "Construction site · office · scaffold · hoist", hospital: "Hospital · emergency · triage · wards", police: "Precinct · desk · holding", fire_station: "Firehouse · apparatus floor", courthouse: "Courthouse · security · courtrooms", school: "School · main hall · lockers · classrooms", college: "College · main hall · classrooms", university: "University · main hall · classrooms", kindergarten: "Kindergarten · classrooms", library: "Library · reading room", museum: "Museum · galleries", hotel: "Hotel · lobby · elevator", theatre: "Theatre · lobby · house", comedy_club: "Comedy club · stage · tables · bar at the back", retail: "Store · walk in", supermarket: "Supermarket · aisles", stadium: "Stadium · concourse", train_station: "Station · concourse", sports_centre: "Sports centre · courts", place_of_worship: "Place of worship · nave" };
         const specialHours = openingState(specialBuildingPlace(special));
         if (!shop) {
           title = special.b.name ?? special.b.address ?? labels[special.kind]?.split(" ·")[0] ?? kindLabel(special.kind);
@@ -36937,7 +38466,7 @@ export function createGame(
       if (!driving && !(freeFlyState && !freeFlyState.grounded &&
           freeFlyState.y - freeFlyState.surfaceY > 1.2)) {
         for (const car of trafficCars) {
-          if (car.route && Math.abs(car.y - groundY) < 3 && Math.abs(car.speed) > 4.5 &&
+          if (car.route && Math.abs(car.y - (groundY + pos.y)) < 3 && pos.y < 2.2 && Math.abs(car.speed) > 4.5 &&
               Math.hypot(car.x - pos.x, car.z - pos.z) < 2.25) {
             damagePlayer(Math.min(38, Math.abs(car.speed) * 2.4), "Hit by a car");
             pos.x += car.dx * 2.2; pos.z += car.dz * 2.2; collide();
@@ -36960,11 +38489,12 @@ export function createGame(
           q.g.rotation.y = Math.atan2(q.dx, q.dz); animatePersonWalk(q.g, q.phase, 1);
         } else animatePersonWalk(q.g, q.phase, 0.06);
       }
-      if (!driving && !transitState && !interiorState && gameplayTime > fallGraceUntil && groundY < lastGroundY - 7.5 && pos.y <= 0.01) {
-        fallImpactT = 0.55; damagePlayer(Math.min(130, Math.max(12, (lastGroundY - groundY - 4) * 5.2)), "A hard fall");
-      }
+      // No second fall-damage path here: the old "A hard fall"
+      // branch keyed on groundY dropping between frames, but
+      // groundY re-bases at the edge before the fall, so it was
+      // dead for roof falls and could only double-charge a landing
+      // the impact curve already priced (falling.ts fallDamage).
     }
-    lastGroundY = groundY;
     // Swimming: limited energy, real shore exits, drowning has stakes.
     // Continuous invariant, not a movement-edge check: teleports, death,
     // vehicle exits, streaming and broad water polygons can all leave the
@@ -36994,7 +38524,10 @@ export function createGame(
     // inward from the OSM point (often along the street) and demanded
     // speed after building collision had already stopped you, so walking
     // into Kitaro Sushi did nothing and only the button worked.
-    if (!driving && !transitState && !interiorState && !climbState && !swimming && !freeFlyState && gameplayTime > interiorCooldown && groundY < 4) {
+    // Spatial doors capture only a grounded player: during a fall
+    // groundY is already street level, so groundY alone let a
+    // falling player be captured through a doorway mid-air.
+    if (!driving && !transitState && !interiorState && !climbState && !swimming && !freeFlyState && gameplayTime > interiorCooldown && groundY < 4 && groundedForStreet(pos.y)) {
       const atThreshold = (x: number, z: number, nx: number, nz: number, halfWidth: number) => {
         const dx = pos.x - x, dz = pos.z - z;
         const outward = dx * nx + dz * nz;
@@ -38566,7 +40099,7 @@ export function createGame(
     transitState = state;
     tunnelGroup.visible = false; elGroup.visible = false; trainRideY = ELEVATED_STOPS.has(id) ? 8.6 : -13.05;
     const station = SUBWAY_STATIONS[id];
-    prepareEnclosedMemory(station?.x ?? pos.x, station?.z ?? pos.z, 1);
+    prepareEnclosedMemory(station?.x ?? pos.x, station?.z ?? pos.z);
     const visual = buildStation(id);
     if (train && visual) {
       state.lineId = train.route.id; state.direction = train.dir.direction;
@@ -38833,10 +40366,18 @@ export function createGame(
       pos.x = spot.x; pos.z = spot.z;
     }
     pos.y = 0;
-    groundY = surfaceAt(pos.x, pos.z, 0)?.y ?? 0;
+    groundY = spawnYAt(pos.x, pos.z);
     entranceCooldown = transitTime + 4;
     safeLanding();
     player.root.visible = true;
+    // Same arrival as a venue exit (phaseF.ts): resident
+    // streets around the station never left, shed scenery
+    // re-masses at once and detail restores under the boost.
+    teleportArrivalAt = performance.now();
+    if (phone || lowPower) {
+      streamingHoldUntil = performance.now() + ENCLOSED_EXIT_HOLD_MS;
+      updateAerialTiles();
+    }
     streamTimer = 1;
   };
   // Inside the car: you stand in it, walk its length, and leave through
@@ -38844,7 +40385,7 @@ export function createGame(
   let trainInterior: { group: THREE.Group; doors: THREE.Mesh[]; riders: { group: THREE.Group; u: number; v: number; homeU: number; homeV: number; seated: boolean; health?: number; downT?: number; fleeT?: number; hostileT?: number; attackT?: number; bumpT?: number; phase?: number }[] } | null = null;
   let trainFrame = { x: 0, z: 0, tx: 0, tz: 1 };
   const buildTrainInterior = (route: TransitRoute) => {
-    prepareEnclosedMemory(pos.x, pos.z, 1);
+    prepareEnclosedMemory(pos.x, pos.z);
     if (trainInterior) disposeGroup(trainInterior.group);
     const group = new THREE.Group(); scene.add(group);
     const doors: THREE.Mesh[] = [];
@@ -39471,7 +41012,7 @@ export function createGame(
     const terminal = FERRY_TERMINALS[end] as (typeof FERRY_TERMINALS)[number];
     transitState = null;
     pos.x = terminal.x; pos.z = terminal.z; pos.y = 0; vy = 0;
-    groundY = validSurface(pos.x, pos.z, 0)?.y ?? 0; safeLanding(); seatState = null;
+    groundY = spawnYAt(pos.x, pos.z); safeLanding(); seatState = null;
     swimming = false;
     streamTimer = 1;
     say(`${terminal.name}. Everyone gets off — that is the rule, even for the view.`, 4.5);
@@ -41620,7 +43161,7 @@ export function createGame(
   const updateTransit = (dt: number) => {
     transitTime += dt;
     // Walking into a real subway stairwell is entering the station.
-    if (!transitState && !interiorState && !driving && !freeFlyState && started && groundY < 4 && transitTime > entranceCooldown) {
+    if (!transitState && !interiorState && !driving && !freeFlyState && started && groundY < 4 && groundedForStreet(pos.y) && transitTime > entranceCooldown) {
       // The bottom step is the door: walk the treads down and the
       // station takes over there, not at an invisible radius around
       // the middle of the slab.
@@ -47659,7 +49200,11 @@ export function createGame(
     surface: ReturnType<typeof parachuteSurface>,
   ) => {
     const building = !surface.water ? buildingAt(s.x, s.z) : null;
-    const roof = !!building && surface.y > 4 && Math.abs(building.height - surface.y) < 0.25;
+    const modeledRoof = !surface.water
+      ? modeledRoofAt(s.x, s.z, surface.y) : null;
+    const roof = !!modeledRoof ||
+      (!!building && surface.y > 4 && Math.abs(building.height - surface.y) < 0.25);
+    const roofName = modeledRoof?.label ?? building?.name ?? null;
     const deck = !roof && !!surface.seg && surface.y > 4;
     disposeGroup(s.group);
     parachuteState = null;
@@ -47684,13 +49229,13 @@ export function createGame(
     }
     safeLanding();
     parachuteRoofExit = roof
-      ? { x: s.x, z: s.z, y: surface.y, name: building?.name ?? null }
+      ? { x: s.x, z: s.z, y: surface.y, name: roofName }
       : null;
     addScore(350, "parachuteJumps");
     achievement("New York by Canopy");
     addWanted(0.68, "an unlicensed parachute landing");
     const place = surface.water ? "in the river, canopy collapsing around you like a wet flag"
-      : roof ? `on ${building?.name ? `the roof of ${building.name}` : "a roof"}, soft as a delivery`
+      : roof ? `on ${roofName ? `the roof of ${roofName}` : "a roof"}, soft as a delivery`
       : deck ? "on the deck, running out the last of the canopy"
       : "on your feet, canopy settling behind you";
     say(`Touchdown ${place}. Nobody is hurt. The school keeps ${s.fine ? `$${s.fine}` : "the deposit"}, your name is in the notebook for five minutes, ATC has the tail number, and half the block has video. +350.`, 7);
@@ -47727,7 +49272,14 @@ export function createGame(
     // landing the moment the canopy is actually above it.
     const blocked = (x: number, z: number) => {
       const b = buildingAt(x, z);
-      return !!b && b.height > s.y + 0.45;
+      if (b && b.height > s.y + 0.45) return true;
+      // Modeled glass/rotunda/globe sides are walls to a
+      // canopy too; over their tops volumePush stands down
+      // and the roof remains the landing.
+      for (const tile of tilesNear(x, z, 45))
+        for (const v of tile.flightVolumes)
+          if (volumePush(v, x, z, s.y, 0.42)) return true;
+      return false;
     };
     if (blocked(s.x, s.z)) {
       if (!blocked(s.x, prevZ)) s.z = prevZ;
@@ -48030,8 +49582,11 @@ export function createGame(
       return;
     }
     const building = buildingAt(s.x, s.z);
-    const roof = !!building && surface.y > 4 &&
-      Math.abs(building.height - surface.y) < 0.35;
+    const modeledRoof = modeledRoofAt(s.x, s.z, surface.y);
+    const roof = !!modeledRoof ||
+      (!!building && surface.y > 4 &&
+        Math.abs(building.height - surface.y) < 0.35);
+    const roofName = modeledRoof?.label ?? building?.name ?? null;
     const stadium = STADIUMS.find((q) =>
       Math.hypot(q.x - s.x, q.z - s.z) < 160);
     const ballpark = !!stadium &&
@@ -48047,18 +49602,20 @@ export function createGame(
     audio.thud(0.22);
     safeLanding();
     parachuteRoofExit = roof
-      ? { x: s.x, z: s.z, y: surface.y, name: building?.name ?? null }
+      ? { x: s.x, z: s.z, y: surface.y, name: roofName }
       : null;
     const gain = freeFlyLandingGain(kind);
     const placeKey = kind === "ballpark" ? `ballpark:${stadium?.id}`
-      : kind === "roof" && building
-        ? `roof:${Math.round(building.cx)}:${Math.round(building.cz)}:${Math.round(building.height)}`
-        : null;
+      : kind === "roof" && modeledRoof
+        ? `roof:${modeledRoof.id}`
+        : kind === "roof" && building
+          ? `roof:${Math.round(building.cx)}:${Math.round(building.cz)}:${Math.round(building.height)}`
+          : null;
     const firstTrespass = gain > 0 && placeKey != null &&
       !freeFlyTrespass.has(placeKey);
     if (firstTrespass && placeKey) freeFlyTrespass.add(placeKey);
     exitFreeFly(kind === "roof"
-      ? `Touchdown on ${building?.name ? `the roof of ${building.name}` : "a roof"}, soft as a delivery — free-fly off. FLY in Go flies again; the card has the stairs.`
+      ? `Touchdown on ${roofName ? `the roof of ${roofName}` : "a roof"}, soft as a delivery — free-fly off. FLY in Go flies again; the card has the stairs.`
       : kind === "ballpark"
         ? "Touchdown at the ballpark — free-fly off. Grounds crew has questions. FLY in Go flies again."
         : wasLanding || high
@@ -48140,6 +49697,20 @@ export function createGame(
             const min = col.r + radius;
             const d = Math.hypot(dx, dz);
             if (d < min) pushOut(dx, dz, min - d + 0.01);
+          }
+        }
+        // Modeled landmark volumes (landmarkVolumes.ts): the
+        // glass cube in the footprint's hole, the Guggenheim
+        // rings above their poly, the Unisphere, the crowns.
+        // Same capsule, same slide; over a landable top the
+        // push stands down and supportBelow owns the landing.
+        for (const v of tile.flightVolumes) {
+          if (Math.abs(v.x - s.x) > v.reach + 2 ||
+              Math.abs(v.z - s.z) > v.reach + 2) continue;
+          for (const off of FREE_FLY_BODY_OFFSETS) {
+            const push = volumePush(
+              v, s.x + fx * off, s.z + fz * off, s.y, radius);
+            if (push) pushOut(push.nx, push.nz, push.depth + 0.01);
           }
         }
       }
@@ -48441,7 +50012,6 @@ export function createGame(
     pos.x = s.x; pos.z = s.z; pos.y = 0; vy = 0; groundY = s.y;
     playerVel.x = s.vx; playerVel.z = s.vz;
     speedNow = Math.hypot(s.vx, s.vz);
-    lastGroundY = groundY;
     if (speedNow > 0.5) {
       const want = Math.atan2(s.vx, s.vz);
       facing += angleWrap(want - facing) * Math.min(1, dt * 6);
@@ -49008,7 +50578,7 @@ export function createGame(
     // teleport or respawn onto land (the invisible swimmer on Water St).
     if (driving) exitCar(false);
     exitSlide.x = 0; exitSlide.z = 0;
-    swimming = false; swimEnergy = 100; blob.visible = true; lastGroundY = 0;
+    swimming = false; swimEnergy = 100; blob.visible = true;
     player.root.visible = true; player.root.rotation.set(0, facing, 0);
     player.torso.rotation.set(0, 0, 0); player.head.rotation.set(0, 0, 0);
     pos.x = x; pos.z = z; pos.y = 0; vy = 0;
@@ -49017,9 +50587,15 @@ export function createGame(
     oppCache = { t: -9, x: 0, z: 0, value: null, target: null };
     guideTarget = null; guideBeacon.visible = false;
     clampRegion(pos, 4);
-    groundY = knownY ?? surfaceAt(pos.x, pos.z, 0)?.y ?? 0;
+    // A placement stands on the highest valid surface at its
+    // point: knownY (deck, roof, road) is a floor an entrance
+    // top may raise, never a price that buries feet in steps.
+    groundY = spawnYAt(pos.x, pos.z, knownY ?? 0);
     if (nextCamYaw != null) camYaw = nextCamYaw;
-    if (loadedAt(pos.x, pos.z)) collide();
+    if (loadedAt(pos.x, pos.z)) {
+      collide();
+      groundY = spawnYAt(pos.x, pos.z, knownY ?? 0);
+    }
     streamTimer = 1;
     signsDirty = true;
   };
@@ -49153,12 +50729,20 @@ export function createGame(
             Math.hypot(d.cx - x, d.cz - z) < 300)
           .sort((a, b) => (a.id === "grand-central" ? -1 : b.id === "grand-central" ? 1 : 0) ||
             Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z))[0];
+        if (door?.id === "amnh" && clear(AMNH_TELEPORT_ANCHOR.x, AMNH_TELEPORT_ANCHOR.z, 0)) {
+          // The defined anchor: on the terrace in front of the
+          // bronze doors, at terrace height, facing them.
+          const look = Math.atan2(door.x - AMNH_TELEPORT_ANCHOR.x, door.z - AMNH_TELEPORT_ANCHOR.z);
+          return { x: AMNH_TELEPORT_ANCHOR.x, z: AMNH_TELEPORT_ANCHOR.z,
+            y: spawnYAt(AMNH_TELEPORT_ANCHOR.x, AMNH_TELEPORT_ANCHOR.z, AMNH_TELEPORT_ANCHOR.y),
+            camYaw: look + Math.PI, facing: look };
+        }
         if (door) for (const out of [10, 8, 12, 6, 14, 4.5]) for (const side of [0, 2, -2, 4, -4]) {
           const px = door.x + door.nx * out + door.nz * side;
           const pz = door.z + door.nz * out - door.nx * side;
           if (!clear(px, pz, 0)) continue;
           const look = Math.atan2(door.x - px, door.z - pz);
-          return { x: px, z: pz, y: surfaceAt(px, pz, 0)?.y ?? 0.1, camYaw: look + Math.PI, facing: look };
+          return { x: px, z: pz, y: spawnYAt(px, pz, 0.1), camYaw: look + Math.PI, facing: look };
         }
       }
     }
@@ -49186,7 +50770,7 @@ export function createGame(
         // carpet, facing the CITI FIELD portal and the turnstiles through
         // it. Nobody should have to run the perimeter to find the gate.
         const look = Math.atan2(anchor.x - anchor.x, (anchor.z + 103) - (anchor.z + 124));
-        return { x: anchor.x, z: anchor.z + 124, y: 0.12, camYaw: look + Math.PI, facing: look };
+        return { x: anchor.x, z: anchor.z + 124, y: spawnYAt(anchor.x, anchor.z + 124, 0.12), camYaw: look + Math.PI, facing: look };
       }
       if (anchor) {
         const radii = ringRadii[anchor.id] ?? [50];
@@ -49209,7 +50793,7 @@ export function createGame(
             if (decked) continue;
             const look = Math.atan2(anchor.x - px, anchor.z - pz);
             const framing = landmarkFraming(anchor.id);
-            return { x: px, z: pz, y: 0, camYaw: look + Math.PI, facing: look,
+            return { x: px, z: pz, y: spawnYAt(px, pz), camYaw: look + Math.PI, facing: look,
               pitch: framing?.pitch, dist: framing?.dist };
           }
         }
@@ -49248,7 +50832,7 @@ export function createGame(
         const px=m.q.x+m.q.nx*out+m.q.nz*side, pz=m.q.z+m.q.nz*out-m.q.nx*side;
         if (!clear(px,pz,0)) continue;
         const look=Math.atan2(m.q.x-px,m.q.z-pz);
-        return {x:px,z:pz,y:surfaceAt(px,pz,0)?.y??0,camYaw:look+Math.PI,facing:look};
+        return {x:px,z:pz,y:spawnYAt(px,pz),camYaw:look+Math.PI,facing:look};
       }
       // A wet reading must not send a named arrival to a generic road
       // point down the block: standing in front of the door, outside
@@ -49263,7 +50847,7 @@ export function createGame(
         if (!tilesNear(px,pz,40).every((tile) => tile.colliders.every((c) =>
           (c.h ?? 4) < 6 || Math.hypot(c.x-px,c.z-pz) > c.r + 1.2))) continue;
         const look=Math.atan2(m.q.x-px,m.q.z-pz);
-        return {x:px,z:pz,y:surfaceAt(px,pz,0)?.y??0,camYaw:look+Math.PI,facing:look};
+        return {x:px,z:pz,y:spawnYAt(px,pz),camYaw:look+Math.PI,facing:look};
       }
     }
     // Penn Station and the Garden land you in front of a signed door,
@@ -49283,7 +50867,7 @@ export function createGame(
         const pz = door.z + door.nz * out - door.nx * side;
         if (!clear(px, pz, 0)) continue;
         const look = Math.atan2(door.x - px, door.z - pz);
-        return { x: px, z: pz, y: 0.1, camYaw: look + Math.PI, facing: look };
+        return { x: px, z: pz, y: spawnYAt(px, pz, 0.1), camYaw: look + Math.PI, facing: look };
       }
     }
     { const ring = ringArrival(); if (ring) return ring; }
@@ -49343,7 +50927,11 @@ export function createGame(
     const dx = x - point.x;
     const dz = z - point.z;
     const look = Math.hypot(dx, dz) > 1.5 ? Math.atan2(dx, dz) : facing;
-    return { x: point.x, z: point.z, y: point.y, camYaw: look + Math.PI, facing: look };
+    // The winning candidate may stand on a stoop, portico stair
+    // or terrace the road price knows nothing about: resolve
+    // once, here, on the highest valid surface at the point.
+    return { x: point.x, z: point.z, y: spawnYAt(point.x, point.z, point.y),
+      camYaw: look + Math.PI, facing: look };
   };
 
   const teleport = async (x: number, z: number, signal?: AbortSignal, destination: string | TravelDestination = "", restore = false, restoreY?: number, via: "jump" | "gps" = "jump"): Promise<boolean> => {
@@ -49427,7 +51015,12 @@ export function createGame(
       seatState = null; handholdState = null; roofRide = null;
       const key = tileKey(t.tx, t.tz);
       if (!tiles.has(key)) {
-        let data = tileCache.get(key) ?? null;
+        // The destination stands at the current recipe: a cached
+        // neighbour copy from an older recipe (stale-ok scenery
+        // still revalidating) is not arrival ground, so it does
+        // not answer here and the fetch below waits for current.
+        const cached = tileCache.get(key) ?? null;
+        let data = cached && (cached.v ?? 0) >= (world.v ?? 0) ? cached : null;
         // A far phone jump sheds the old neighborhood BEFORE the
         // destination tile is fetched and parsed, not after: the
         // fetch used to peak at four built Times Square tiles plus
@@ -49444,6 +51037,7 @@ export function createGame(
           const homeKey = tileKey(tileAt(pos.x, pos.z).tx, tileAt(pos.x, pos.z).tz);
           for (const tile of [...tiles.values()])
             if (tile.key !== homeKey) unloadTile(tile);
+          for (const key of [...aerialTiles.keys()]) removeAerialTile(key);
           for (const cached of [...tileCache.keys()])
             if (cached !== homeKey && cached !== key) tileCache.delete(cached);
           for (const [id, sprite] of [...signCache]) {
@@ -49472,7 +51066,7 @@ export function createGame(
               // retries at the 100 s client deadline stacked
               // into a five-minute hang (Trevor Day, 2026-12-25).
               data = await Promise.race([
-                options.fetchTile(t.tx, t.tz),
+                options.fetchTile(t.tx, t.tz, "current"),
                 new Promise<null>((r) => setTimeout(() => r(null), 25_000)),
               ]);
             } catch { data = null; }
@@ -49514,6 +51108,7 @@ export function createGame(
           for (const tile of [...tiles.values()]) {
             if (rectDist(x, z, tile.data.bounds) > LOAD_RADIUS) unloadTile(tile);
           }
+          for (const key of [...aerialTiles.keys()]) removeAerialTile(key);
           for (const [id, sprite] of [...signCache]) {
             scene.remove(sprite);
             const mat = sprite.material as THREE.SpriteMaterial;
@@ -49613,6 +51208,16 @@ export function createGame(
       // now, not whenever the streamer next ticks.
       pruneDynamicCars();
       refreshSigns(pos.x, pos.z);
+      // Arrival boost + a clean anti-thrash slate for this
+      // neighborhood: marks from an earlier visit must not keep
+      // the streets around the landing as massing (the hard cap
+      // still sheds scenery if the held city truly overruns).
+      teleportArrivalAt = performance.now();
+      for (const key of [...budgetEvicted.keys()]) {
+        const [etx = 0, etz = 0] = key.split(",").map(Number);
+        if (rectDist(pos.x, pos.z, tileBounds(etx, etz)) <=
+            LOAD_RADIUS + 300) budgetEvicted.delete(key);
+      }
       streamTimer = 1;
       return true;
     } finally {
@@ -50283,19 +51888,103 @@ export function createGame(
   let frameEma = 16;
   let intervalMs = 16.7;
   let qualityTimer = 0;
+  /** Last held-city pressure budget cut (governor, phaseF.ts). */
+  let heldPressureAt = 0;
   let recoveryTimer = 0;
   let crowdRecoveryTimer = 0;
   refreshSigns(pos.x, pos.z);
 
   const forwardSpeed = (car: CarBody) => car.vx * Math.sin(car.rot) + car.vz * Math.cos(car.rot);
+  // The reportable place (Phase 4), resolved once per place and
+  // cached: sendHud runs several times a second and identity
+  // resolution, while cheap, allocates its reasons[] every call.
+  let reportCache: {
+    key: string;
+    value: Omit<NonNullable<HudUpdate["reportPlace"]>, "dist" | "inside">;
+  } | null = null;
+  const reportPlaceFor = (
+    place: Place | null, inside: boolean,
+  ): HudUpdate["reportPlace"] => {
+    let key: string;
+    let name: string;
+    let kind: string;
+    let x: number;
+    let z: number;
+    let identityInput: Parameters<typeof resolveVenueIdentity>[0];
+    if (place) {
+      key = `place:${place.id}`;
+      name = place.name; kind = place.kind; x = place.x; z = place.z;
+      identityInput = {
+        id: place.id, name: place.name,
+        address: place.address ?? null, kind: place.kind,
+        sub: place.sub, brand: place.brand, traits: place.traits,
+        x: place.x, z: place.z,
+        overtureKind: traitValue(place, "overture_kind"),
+      };
+    } else if (interiorState) {
+      // A landmark room with no mapped place record behind it
+      // (AMNH, the Garden, Grand Central…): report the landmark
+      // itself under its own id.
+      let root = interiorState;
+      while (root.parent) root = root.parent;
+      key = `landmark:${root.id}`;
+      name = root.name; kind = root.kind; x = root.cx; z = root.cz;
+      const mappedKind = root.id === "amnh" || root.id === "hayden"
+        ? "museum" : root.id === "msg" ? "stadium"
+        : root.id === "empire" ? "hotel" : root.kind;
+      identityInput = { name: root.name, kind: mappedKind };
+    } else return null;
+    if (!reportCache || reportCache.key !== key) {
+      const identity = resolveVenueIdentity(identityInput);
+      reportCache = {
+        key,
+        value: {
+          placeId: key, name, kind,
+          archetype: identity.archetype, reasons: identity.reasons,
+          x, z,
+        },
+      };
+    }
+    return {
+      ...reportCache.value, inside,
+      dist: Math.hypot(reportCache.value.x - pos.x,
+        reportCache.value.z - pos.z),
+    };
+  };
   const sendHud = () => {
     const road = nearestRoadGlobal(pos.x, pos.z, true);
     let nearest: HudUpdate["nearest"] = null;
+    let nearestPlace: Place | null = null;
     for (const tile of tilesNear(pos.x, pos.z, 230)) {
       for (const s of tile.places) {
         const d = Math.hypot(s.x - pos.x, s.z - pos.z);
-        if (!nearest || d < nearest.dist) nearest = { name: s.place.name, kind: s.place.kind, dist: d };
+        if (!nearest || d < nearest.dist) {
+          nearest = { name: s.place.name, kind: s.place.kind, dist: d };
+          nearestPlace = s.place;
+        }
       }
+    }
+    // Inside a venue the report names that venue; on the street
+    // it names the nearest place within a short walk of its
+    // front. Driving, flying and swimming are not "at" a place.
+    let reportPlace: HudUpdate["reportPlace"] = null;
+    if (interiorState) {
+      let root = interiorState;
+      while (root.parent) root = root.parent;
+      const idMatch = /^place:(\d+)/.exec(root.id);
+      let place: Place | null = null;
+      if (idMatch) {
+        const wanted = Number(idMatch[1]);
+        for (const tile of tilesNear(pos.x, pos.z, 460)) {
+          place = tile.places.find((s) => s.place.id === wanted)?.place
+            ?? null;
+          if (place) break;
+        }
+      }
+      reportPlace = reportPlaceFor(place, true);
+    } else if (!driving && !flightState && !freeFlyState && !swimming &&
+        nearest && nearest.dist <= 60) {
+      reportPlace = reportPlaceFor(nearestPlace, false);
     }
     // While a hailed cab is coming or waiting, its card owns the
     // boarding action; the separate nearest-car button rendered
@@ -50309,6 +51998,7 @@ export function createGame(
       street: road.dist < 42 ? road.name : null,
       area,
       nearest: nearest && nearest.dist < 160 ? nearest : null,
+      reportPlace,
       atEdge,
       nearCar: takeover
         ? "stopping"
@@ -50878,14 +52568,38 @@ export function createGame(
         let surface = validSurface(pos.x, pos.z, groundY);
         if (swimming && surface) {
           swimming = false; say("Back on land.", 2);
-        } else if (!surface && groundY < 3.2 && !isDry(pos.x, pos.z) && !memorialPoolAt(pos.x, pos.z)) {
+        } else if (!surface && groundY < 3.2 && pos.y <= 0.05 && !isDry(pos.x, pos.z) && !memorialPoolAt(pos.x, pos.z)) {
           swimming = true; pos.y = 0; vy = 0;
           surface = { y: river.position.y - 1.02, seg: null, dist: 0 };
           say("Swimming — watch your energy.", 2.5);
         }
-        if (!surface && groundY > 4) {
-          const below = validSurface(pos.x,pos.z,0);
-          if (below) { pos.y = Math.max(0, groundY-below.y); groundY=below.y; vy=Math.min(vy,0); surface=below; say("Off the edge — gravity has consequences.",2.5); }
+        // Off any edge — low roof, awning, setback, deck, high
+        // tower — a drop deeper than a step is a real free-fall,
+        // never a snap to the street (falling.ts). The old code
+        // accepted the street directly inside the 4.5 m continuity
+        // window, so every edge up to 4.5 m teleported in one
+        // frame, and the high-edge branch killed upward velocity
+        // and aimed at the street through lower roofs. Now the
+        // landing surface is the highest real surface below the
+        // feet (lower roof, deck, street, water), absolute height
+        // and vy are preserved, and gravity below does the rest.
+        if (!swimming && (!surface || surface.y < groundY - 0.55)) {
+          const feetY = groundY + pos.y;
+          const landing = supportBelow(pos.x, pos.z, feetY, false)
+            ?? (!isDry(pos.x, pos.z) && !memorialPoolAt(pos.x, pos.z)
+              ? { y: river.position.y - 1.02, seg: null }
+              : surface ? { y: surface.y, seg: surface.seg } : null);
+          const edge = edgeTransition({
+            groundY, posY: pos.y, vy,
+            surfaceY: surface?.y ?? null, landingY: landing?.y ?? null,
+          });
+          if (edge.kind === "fall") {
+            const wasAirborne = isAirborne(pos.y);
+            pos.y = edge.posY; groundY = edge.groundY; vy = edge.vy;
+            surface = { y: groundY, seg: landing?.seg ?? null, dist: 0 };
+            if (!wasAirborne && edge.drop > 2)
+              say("Off the edge — gravity has consequences.", 2.5);
+          }
         }
         if (!surface) {
           // Slide along a railing or shoreline instead of sticking to it.
@@ -51020,8 +52734,17 @@ export function createGame(
         }
         if (!roofRide && pos.y <= 0) {
           const impact = -vy; pos.y = 0; vy = 0;
-          if (!interiorState && !transitState && !swimming && gameplayTime > fallGraceUntil && impact > 13)
-            damagePlayer(Math.min(92,(impact-11)*4.2), impact>24?"a fall from a roof":"a hard landing");
+          const damage = fallDamage(impact, gameplayTime <= fallGraceUntil);
+          if (!interiorState && !transitState && !swimming && damage > 0)
+            damagePlayer(damage, impact>24?"a fall from a roof":"a hard landing");
+          // A fall that ends in the river ends swimming, not
+          // standing on the water at street height.
+          if (!interiorState && !transitState && !swimming && groundY < 0.5 &&
+              !isDry(pos.x, pos.z) && !memorialPoolAt(pos.x, pos.z) &&
+              !validSurface(pos.x, pos.z, 0)) {
+            swimming = true; groundY = river.position.y - 1.02;
+            say("Swimming — watch your energy.", 2.5);
+          }
           if (!transitState) collide();
           // The press that landed a beat early spends itself here, once.
           // A held key never set it, so holding Space still just lands.
@@ -51057,7 +52780,21 @@ export function createGame(
           !roofRide && !playgroundRide && !cycloneRide && !wheelRide &&
           !takeover && !handholdState) {
         const idleSurface = validSurface(pos.x, pos.z, groundY);
-        if (idleSurface) groundY = idleSurface.y;
+        // Settle onto the ground under the feet, never snap down
+        // to a street the continuity window can see from a low
+        // roof: a drop deeper than a step is a fall, and standing
+        // still is not falling.
+        if (idleSurface && idleSurface.y >= groundY - 0.55) groundY = idleSurface.y;
+        // A body found inside raised entrance geometry — a save
+        // restored at street price on the AMNH terrace, a tile
+        // that built its steps around a standing player — settles
+        // on top of the stone, never waist-deep in it. Walking
+        // continuity is untouched: colliders still stop a side
+        // approach, this only recovers a placement already wrong.
+        if (groundY < 3.2) {
+          const entranceTop = entranceTopAt(pos.x, pos.z);
+          if (entranceTop != null && entranceTop > groundY) groundY = entranceTop;
+        }
       }
       // The universal finite guard, after every system that assigns
       // groundY or the player position directly (decks, trains, ferries,
@@ -51970,14 +53707,14 @@ export function createGame(
         refreshSigns(pos.x, pos.z);
         // Stuck recovery: a tile that streamed in around the player, or a
         // landing inside solid geometry, puts them back on open ground.
-        if (started && !transitState && !interiorState && !driving && !cycloneRide && !freeFlyState && groundY < 4 &&
+        if (started && !transitState && !interiorState && !driving && !cycloneRide && !freeFlyState && groundY < 4 && groundedForStreet(pos.y) &&
             (buildingAt(pos.x, pos.z) ||
               [TRAM_PTS[0], TRAM_PTS[TRAM_PTS.length - 1]].some((e) => e && Math.hypot(e[0] - pos.x, e[1] - pos.z) < 8.5) ||
               tilesNear(pos.x, pos.z, 40).some((tile) =>
               tile.colliders.some((c) => c.r > 3 && (c.h ?? 4) >= 6 && Math.hypot(c.x - pos.x, c.z - pos.z) < c.r - 0.5)))) {
           const p = arrivalPoint(pos.x, pos.z);
           pos.x = p.x; pos.z = p.z; pos.y = 0; vy = 0;
-          groundY = surfaceAt(pos.x, pos.z, 0)?.y ?? 0;
+          groundY = spawnYAt(pos.x, pos.z, p.y);
         }
       }
       updatePlayerHomeMark(pos.x, pos.z);
@@ -52048,6 +53785,47 @@ export function createGame(
       // Heap pressure counts as slowness before it becomes a reload:
       // Chrome/Android exposes usedJSHeapSize; iOS does not, and its
       // frame times already speak. Sampled with the governor tick.
+      // Held-city pressure: the signal iOS actually offers. The
+      // heap API below does not exist there, and qualityTimer
+      // only accumulates while nothing streams, so on the
+      // 2026-12-26 reload route the governor could shed pixels
+      // but never city. Held cost/bytes past the hard cap cuts
+      // the budgets toward the lean-reduced floor and forces a
+      // streamer tick, whose hard-cap eviction sheds scenery
+      // for real. Cooldown keeps one dense corner from walking
+      // the budget to the floor in a second.
+      const heldHere = tileAt(pos.x, pos.z);
+      if ((phone || lowPower) && started && !benchMode &&
+          performance.now() - heldPressureAt > 5000 &&
+          // Only when scenery can actually yield: one dense tile
+          // underfoot (Royal Seafood's own) is not pressure a
+          // budget cut can answer, and cutting anyway would leave
+          // the rest of the session at the floor for one address.
+          hardEvictionOrder([...tiles.values()].map((t) => ({
+            key: t.key, cost: tileCost(t.data),
+            distM: rectDist(pos.x, pos.z, t.data.bounds),
+            underfoot: t.tx === heldHere.tx && t.tz === heldHere.tz,
+          }))).length > 0 &&
+          heldCityPressure({
+            heldBytes: heldBytesTotal(), ceilingMB: byteCeilingMB,
+            heldCost: builtCost(), budget: PHONE_TILE_BUDGET,
+          }) &&
+          (PHONE_TILE_BUDGET > 1500 || byteCeilingMB >
+            memoryPlan({ phone, coarse, lowPower, leanReduced: true, desktopGloss }).heldCeilingMB)) {
+        heldPressureAt = performance.now();
+        PHONE_TILE_BUDGET = Math.max(1500,
+          Math.round(PHONE_TILE_BUDGET * 0.85));
+        byteCeilingMB = cutByteCeiling(byteCeilingMB,
+          memoryPlan({ phone, coarse, lowPower, leanReduced: true, desktopGloss }).heldCeilingMB);
+        // No memory-pressure stamp here: the stamp is for a died
+        // session, a squeezed heap or a lost context, and it
+        // starts the next fourteen days lean-reduced. A dense
+        // corner the hard cap just shed is the ordinary city —
+        // stamping it made every later session stream a smaller
+        // city (2026-12-26 arrival investigation).
+        perf.quality++;
+        streamTimer = 1; // streamer sheds to the hard cap next tick
+      }
       const heap = (performance as Performance & {
         memory?: { usedJSHeapSize: number; jsHeapSizeLimit: number };
       }).memory;
@@ -52055,6 +53833,7 @@ export function createGame(
         perf.heapMB = Math.round(heap.usedJSHeapSize / 1048576);
         if (heap.usedJSHeapSize / heap.jsHeapSizeLimit > 0.82 &&
             PHONE_TILE_BUDGET > (phone || lowPower ? 1500 : 3000)) {
+          heldPressureAt = performance.now();
           PHONE_TILE_BUDGET = Math.max(phone || lowPower ? 1500 : 3000,
             Math.round(PHONE_TILE_BUDGET * 0.85));
           byteCeilingMB = cutByteCeiling(byteCeilingMB,
@@ -52063,6 +53842,37 @@ export function createGame(
           perf.quality++;
           streamTimer = 1; // streamer evicts to the new ceiling next tick
         }
+      }
+      // Budget recovery (phaseF.ts): a governor cut is a squeeze
+      // answer, not a session sentence. Once held-city pressure
+      // has been gone 20 s and the heap (where measurable) is
+      // calm, the density budget and the byte ceiling step back
+      // toward the plan numbers every 5 s, so a dense arrival no
+      // longer leaves every later teleport streaming against the
+      // 1,500 floor and a 160 MB ceiling with neighbour streets
+      // stuck as massing. Pressure is measured against the PLAN
+      // numbers, not the cut ones: against the cut budget the
+      // gate could never open while held cost stayed over 1.6x
+      // the floor, which an ordinary dense neighbourhood does.
+      // Recovery only ever returns to the plan the reload route
+      // was verified at, and the hard cap still sheds scenery
+      // the moment pressure returns.
+      if ((phone || lowPower) &&
+          (PHONE_TILE_BUDGET < PHONE_TILE_BUDGET_HOME ||
+            byteCeilingMB < BYTE_CEILING_HOME_MB) &&
+          performance.now() - heldPressureAt > 20_000 &&
+          !heldCityPressure({
+            heldBytes: heldBytesTotal(), ceilingMB: BYTE_CEILING_HOME_MB,
+            heldCost: builtCost(), budget: PHONE_TILE_BUDGET_HOME,
+          }) &&
+          !(heap && heap.jsHeapSizeLimit > 0 &&
+            heap.usedJSHeapSize / heap.jsHeapSizeLimit > 0.75)) {
+        heldPressureAt = performance.now() - 15_000;
+        PHONE_TILE_BUDGET = recoverTileBudget(
+          PHONE_TILE_BUDGET, PHONE_TILE_BUDGET_HOME);
+        byteCeilingMB = recoverTileBudget(
+          byteCeilingMB, BYTE_CEILING_HOME_MB);
+        streamTimer = 1; // neighbours may build against the restored budget
       }
       // Streaming and teleport frames prove nothing about steady
       // state: at a fresh Times Square load they walked the whole
@@ -52729,19 +54539,30 @@ export function createGame(
       if (!started) { perf.worstFrameMs = 0; perf.worstBuildStepMs = 0; }
       started = true; audio.unlock(); focusGame(); sendHud();
     },
-    replaceTiles: (list) => {
+    replaceTiles: (list, fetchUnbuilt = false) => {
       // Built tiles swap in through the streaming slices; unbuilt ones
-      // just forget their cached copy and stream fresh on approach.
+      // just forget their cached copy and stream fresh on approach —
+      // unless fetchUnbuilt (stale-tile revalidation), where the
+      // current copy is fetched anyway so the minimap and the parsed
+      // cache hold the current recipe before the street is built.
       void (async () => {
         for (const { tx, tz } of list) {
           const key = tileKey(tx, tz);
           tileCache.delete(key);
-          if (!tiles.has(key) || !options.fetchTile || disposed) continue;
-          const data = await options.fetchTile(tx, tz, true).catch(() => null);
+          if ((!tiles.has(key) && !fetchUnbuilt) || !options.fetchTile || disposed) continue;
+          const data = await options.fetchTile(tx, tz, "force").catch(() => null);
           if (!data || disposed) continue;
           tileCache.set(key, data);
-          replacements.add(key);
-          buildQueue.push(data);
+          while (parsedCacheCount() > plan.parsedCacheCap) {
+            const old = [...tileCache.keys()].find((k) =>
+              !tiles.has(k) && k !== key);
+            if (!old) break;
+            tileCache.delete(old);
+          }
+          if (tiles.has(key)) {
+            replacements.add(key);
+            buildQueue.push(data);
+          }
         }
         streamTimer = 1;
       })();

@@ -291,3 +291,434 @@ export function farTileDrawn(input: {
       !Number.isFinite(input.fogFarM) || input.fogFarM <= 0) return true;
   return input.rectDistanceM <= input.fogFarM + FAR_TILE_FOG_MARGIN_M;
 }
+
+// --- hard held-city cap (2026-12-26 phone reload route) ---------------------
+//
+// The density budget and byte ceiling above only ever refused FAR
+// scenery: near ground (<=70 m) always built, and eviction protected
+// everything within 70 m plus the tile underfoot. On the owner's
+// deterministic Times Square -> Royal Seafood (Chinatown) phone
+// route that exemption swallowed the budget whole — simulating the
+// shipped streamer rules over the stored tiles' real costs, the
+// held city peaked at 6,819 building-equivalents against the 2,350
+// lean budget (3.9x the 1,750 lean-reduced budget a died session
+// returns with), four dense tiles held at one corner, none of them
+// evictable. The Royal Seafood tile plus its predecessor alone
+// peaked at 6,219. No budget number could bind while the exemption
+// stood, which is why three reloads in a row survived every
+// earlier budget cut.
+//
+// The hard cap keeps the promise that matters — the tile underfoot
+// and the ground within a few steps are never taken — and lets
+// scenery yield before a near tile builds on top of an already
+// over-budget city. Evicted tiles stand as aerial massing (their
+// parsed copy is kept for it) and may not rebuild until they fit
+// without evicting protected ground, or the player is nearly on
+// them: evict/rebuild thrash at a corner would spend the same
+// memory in churn that the cap just saved.
+
+/** Held cost may exceed the density budget by this factor for
+ * near ground, and no more: 1.35x lean is ~3,170, under half the
+ * simulated 6,819 corner peak, while still holding the underfoot
+ * tile plus a dense neighbor. */
+export const HARD_HELD_COST_FACTOR = 1.35;
+/** Held bytes may exceed the ceiling by this factor for near
+ * ground, and no more. Bytes are the real bill, so the slack is
+ * tighter than the cost proxy's. */
+export const HARD_HELD_BYTE_FACTOR = 1.15;
+/** Ground this close is never hard-evicted: the deck, ramp or
+ * sidewalk surface beside the player lives here. The old 70 m
+ * protection is what let four dense tiles accumulate. */
+export const HARD_EVICT_PROTECT_M = 18;
+/** A budget-evicted tile may rebuild when the player is this
+ * close even if it does not fit: massing has no collision, and
+ * ground about to be stood on outranks the cap. */
+export const BUDGET_EVICT_REBUILD_M = 25;
+
+export interface HeldTileRef {
+  key: string;
+  cost: number;
+  /** Rect distance from the player to the tile bounds, metres. */
+  distM: number;
+  underfoot: boolean;
+}
+
+/** Whether held + incoming cost crosses the hard cap. */
+export function hardCostCapExceeded(input: {
+  heldCost: number;
+  incomingCost: number;
+  budget: number;
+}): boolean {
+  const budget = clamp(input.budget, 1, 1_000_000);
+  return input.heldCost + Math.max(0, input.incomingCost) >
+    budget * HARD_HELD_COST_FACTOR;
+}
+
+/** Whether held + projected bytes cross the hard byte cap. */
+export function hardByteCapExceeded(input: {
+  heldBytes: number;
+  projectedBytes: number;
+  ceilingMB: number;
+}): boolean {
+  const ceiling = clamp(input.ceilingMB, 1, 100_000) * 1_048_576;
+  return input.heldBytes + Math.max(0, input.projectedBytes) >
+    ceiling * HARD_HELD_BYTE_FACTOR;
+}
+
+/** Hard-eviction candidates, farthest first: never the tile
+ * underfoot, never ground within the protection radius, never a
+ * non-finite distance (bad arithmetic must not blank the city). */
+export function hardEvictionOrder(
+  held: readonly HeldTileRef[],
+  protectM: number = HARD_EVICT_PROTECT_M,
+): string[] {
+  return held
+    .filter((t) => !t.underfoot && Number.isFinite(t.distM) &&
+      t.distM > protectM)
+    .sort((a, b) => b.distM - a.distM)
+    .map((t) => t.key);
+}
+
+/** Anti-thrash: a tile the hard cap evicted rebuilds only when it
+ * fits the soft budget outright, or the player is nearly on it
+ * and it fits the hard cap without evicting protected ground, or
+ * it is the ground underfoot. Simulated over the reload route's
+ * real tile costs, the looser "nearly on it always rebuilds" rule
+ * rebuilt evicted corner tiles over a hundred times in one walk;
+ * this rule keeps the same peak with a handful of rebuilds. */
+export function budgetEvictedMayRebuild(input: {
+  distM: number;
+  underfoot: boolean;
+  heldCost: number;
+  cost: number;
+  budget: number;
+}): boolean {
+  if (input.underfoot) return true;
+  const budget = clamp(input.budget, 1, 1_000_000);
+  if (input.heldCost + Math.max(0, input.cost) <= budget) return true;
+  if (!Number.isFinite(input.distM) ||
+      input.distM > BUDGET_EVICT_REBUILD_M) return false;
+  return !hardCostCapExceeded({
+    heldCost: input.heldCost,
+    incomingCost: input.cost,
+    budget: input.budget,
+  });
+}
+
+/** Memory pressure iOS can actually report: the held city itself.
+ * performance.memory does not exist on iOS, and the frame-quality
+ * timer only accumulates while nothing streams, so on the reload
+ * route the governor could shed pixels but never city. Held cost
+ * at 1.6x budget or held bytes past the hard byte cap is the
+ * squeeze, measured with numbers the game already keeps. */
+export function heldCityPressure(input: {
+  heldBytes: number;
+  ceilingMB: number;
+  heldCost: number;
+  budget: number;
+}): boolean {
+  const budget = clamp(input.budget, 1, 1_000_000);
+  if (input.heldCost > budget * 1.6) return true;
+  return hardByteCapExceeded({
+    heldBytes: input.heldBytes, projectedBytes: 0,
+    ceilingMB: input.ceilingMB,
+  });
+}
+
+// --- teleport arrival recovery (2026-12-26 owner retest) -------------------
+//
+// The reload fix worked — Times Square -> Royal Seafood no longer
+// reloads — but teleports then sometimes took much longer for the
+// map and streets to load in. Three of its own mechanisms stacked:
+//
+// 1. The held-city pressure governor cut PHONE_TILE_BUDGET 15%
+//    every 5 s while a dense corner stayed over pressure, down to
+//    the 1,500 floor, and nothing ever raised it again. One dense
+//    arrival (held cost past 1.6x budget is normal beside a
+//    2,900-cost tile) walked the budget to the floor in ~15 s;
+//    every later teleport then streamed against a hard cap of
+//    1,500 x 1.35, so neighbour streets stood as massing until
+//    the player was nearly on them. The cut is a squeeze answer,
+//    not a session sentence: it recovers toward the plan budget
+//    once pressure has been gone a while. The byte ceiling — the
+//    real bill — does not recover here; it stays the guardrail.
+// 2. The minimap parse gate waited for streaming to reach zero.
+//    After a teleport the streamer is busy for as long as the
+//    neighbours take, and map tiles outside the streamer's reach
+//    never fetched at all, so the map stayed dark long after
+//    arrival. One parse at a time is the memory rule that
+//    matters; the map may fetch whenever no fetch is in flight,
+//    indoors/panel/teleport holds unchanged.
+// 3. Aerial massing shed on teleport/interior entry, then rebuilt
+//    one stand-in per 0.3 s streamer tick, and neighbour detail
+//    built in 7 ms frame slices. Arrival is the one moment the
+//    player is standing still watching streets appear: ground
+//    stand-ins build together and urgent slices widen briefly.
+//    Memory is unchanged — same tiles, same caps, sooner.
+
+/** One recovery step for a governor-cut density budget: 15%
+ * back toward the plan budget, never past it, always progress. */
+export function recoverTileBudget(current: number, home: number): number {
+  const cap = clamp(home, 1, 1_000_000);
+  const now = clamp(current, 1, cap);
+  if (now >= cap) return cap;
+  return Math.min(cap, Math.max(now + 1, Math.ceil(now / 0.85)));
+}
+
+/** How long after a teleport arrival the arrival boost lasts:
+ * stand-ins together, wider urgent build slices. */
+export const ARRIVAL_BOOST_MS = 6_000;
+
+/** Whether the minimap may fetch its next missing tile. The
+ * one-parse-at-a-time rule (fetchInFlight) is the memory bound;
+ * streamer activity alone no longer darkens the map. */
+export function minimapFetchAllowed(input: {
+  compact: boolean;
+  fetchInFlight: boolean;
+  enclosed: boolean;
+  uiHold: boolean;
+  traveling: boolean;
+}): boolean {
+  if (!input.compact) return true;
+  return !input.fetchInFlight && !input.enclosed &&
+    !input.uiHold && !input.traveling;
+}
+
+/** Frame slice for a tile build. Arrival boost widens urgent
+ * ground briefly — the player just teleported and is watching
+ * streets appear — without holding one byte more city. The
+ * neighbour just past the 200 m urgent line is part of that
+ * same watched arrival: at the scenery slice (3.5 ms, 1.5
+ * strained) it built at a quarter of the urgent rate while
+ * standing in plain sight, so arrival lends it the ordinary
+ * urgent slice and no more. */
+export function tileBuildSliceMs(input: {
+  phoneOrLowPower: boolean;
+  urgent: boolean;
+  strained: boolean;
+  arrivalBoost: boolean;
+}): number {
+  if (!input.phoneOrLowPower) return input.urgent ? 18 : 9;
+  if (input.arrivalBoost && input.urgent) {
+    return input.strained ? 9 : 12;
+  }
+  if (input.arrivalBoost) return input.strained ? 3.5 : 7;
+  return input.strained
+    ? (input.urgent ? 6 : 1.5)
+    : input.urgent ? 7 : 3.5;
+}
+
+// --- enter/exit resident exterior (2026-12-26 owner retest) ----------------
+//
+// Teleport to the Upper West Side, streets populate, enter Copy
+// Experts, exit — streets not fully loaded and populate again.
+// The shed that caused it was deliberate and total: on a phone,
+// entering any enclosed space (shop, landmark, office, home,
+// station, train) kept exactly ONE built tile, unloaded the
+// rest, deleted their parsed copies, removed every aerial
+// massing stand-in, cleared both streamer queues and disposed
+// every name pill; exit then held streaming another 950 ms
+// with no arrival boost. The reload peak that shed answered
+// (interior meshes on top of four dense tiles) is real, but a
+// fixed one-tile keep ignored the budgets the streamer already
+// enforces: a neighborhood that fits the soft density budget
+// and byte ceiling is the city the phone was already holding
+// safely on the street, with the hard cap's 1.35x/1.15x slack
+// still unspent as the room's headroom.
+//
+// So the exterior around a venue stays resident while it fits
+// those soft ceilings, nearest first, as a prefix: a nearer
+// tile that does not fit sheds (to parsed copy + massing, the
+// restore path below) and no farther smaller tile is kept in
+// its place, because a hole beside the door is worse than
+// scenery waiting. The nearest tile always stays, however
+// dense — the ground under the door is never negotiable, and
+// a Royal Seafood-scale tile alone over budget keeps exactly
+// the one-tile shed that route was verified with. Tiles the
+// plan sheds keep their parsed copy (bounded by the parsed
+// cache cap) and their massing, queues for the neighborhood
+// survive the visit, and exit gets the teleport arrival boost
+// — massing together, wider urgent slices — so shed scenery
+// restores from held state instead of refetching and
+// reparsing. Anti-thrash marks are untouched: a tile the hard
+// cap evicted still rebuilds only under its rule, and the
+// hard cap still sheds on the first tick out if the restored
+// city truly overruns. Graphics and caps unchanged.
+
+/** How long streaming waits after an enclosed exit before
+ * detail builds resume: the room's buffers get the same
+ * reclaim frame the door gave the shed on entry (deferInterior),
+ * not the old 950 ms during which resident streets were
+ * already back but shed ones could not even re-mass. */
+export const ENCLOSED_EXIT_HOLD_MS = 260;
+
+/** Name pills kept through an enclosed visit: the ones the
+ * street was showing (phone refreshSigns shows at most eight
+ * within 58 m), so exit does not repaint the block's names.
+ * The rest of the sign cache is still disposed at the door. */
+export const ENCLOSED_SIGN_KEEP = 8;
+
+export interface ResidentTileRef {
+  key: string;
+  cost: number;
+  /** Measured held bytes attributed to this tile. */
+  bytes: number;
+  /** Rect distance from the door to the tile bounds, metres. */
+  distM: number;
+}
+
+/** Which built tiles stay resident through an enclosed visit,
+ * nearest first. The nearest always stays; each next stays
+ * only while the cumulative cost fits the soft density budget
+ * and the cumulative bytes (plus baseBytes — kept aerial
+ * massing) fit the soft byte ceiling. The first tile that
+ * does not fit ends the prefix: it and everything farther
+ * shed to parsed copy + massing. Bad arithmetic sheds: a
+ * non-finite cost, bytes or distance never keeps a tile past
+ * the nearest, because resident-on-a-guess is how the room
+ * peak comes back. */
+export function enclosedResidentKeep(input: {
+  tiles: readonly ResidentTileRef[];
+  budget: number;
+  ceilingMB: number;
+  baseBytes?: number;
+}): string[] {
+  const sorted = [...input.tiles].sort((a, b) =>
+    (Number.isFinite(a.distM) ? a.distM : Infinity) -
+    (Number.isFinite(b.distM) ? b.distM : Infinity));
+  const budget = clamp(input.budget, 1, 1_000_000);
+  const ceiling = clamp(input.ceilingMB, 1, 100_000) * 1_048_576;
+  const keep: string[] = [];
+  let cost = 0;
+  let bytes = Math.max(0, input.baseBytes ?? 0);
+  for (const tile of sorted) {
+    if (keep.length === 0) {
+      keep.push(tile.key);
+      cost += Number.isFinite(tile.cost) ? Math.max(0, tile.cost) : 0;
+      bytes += Number.isFinite(tile.bytes) ? Math.max(0, tile.bytes) : 0;
+      continue;
+    }
+    if (!Number.isFinite(tile.distM) ||
+        !Number.isFinite(tile.cost) || !Number.isFinite(tile.bytes)) break;
+    const nextCost = cost + Math.max(0, tile.cost);
+    const nextBytes = bytes + Math.max(0, tile.bytes);
+    if (nextCost > budget || nextBytes > ceiling) break;
+    keep.push(tile.key);
+    cost = nextCost;
+    bytes = nextBytes;
+  }
+  return keep;
+}
+
+// --- teleport arrival pipeline (2026-12-26 pre-zip investigation) ----------
+//
+// Owner, on the phone before cutting the zip: streets around a
+// teleport landing build slower than in earlier pane builds, and
+// the minimap (upper right) shows empty spots; maybe network.
+// Measured against the stored city (871 tiles) and a live pull
+// probe, the slow stage was neither the wire nor the build
+// slices: it was recipe migration. TILE_VERSION reached 28
+// during the accuracy arc, and only 60 of 871 stored tiles were
+// v28; every other tile's first approach since the bump was a
+// blocking live re-pull (OSM + PLUTO + SLA/DCWP + Commons/FISP/
+// lot data) measured at 4.4-10.9 s per tile, against 14 ms for
+// a stored current tile (0 ms from the RAM cache). The phone
+// streamer fetches one tile at a time, so a stale neighbourhood
+// arrived as destination pull + three serial neighbour pulls:
+// streets and minimap populated over tens of seconds, then —
+// once visited and migrated — felt fine again, which is why a
+// later pane/Render/Fly comparison looked ok. Render/Fly still
+// run the pre-arc recipe against their own stored tiles, so
+// they never paid it; the zip would have shipped the storm to
+// every live player on first approach to each neighbourhood.
+//
+// The fix is stale-while-revalidate for scenery, never for the
+// ground the player lands on: the teleport destination (and
+// spawn) still waits for the current recipe, so identity at
+// arrival is exact; neighbour streets and minimap tiles serve
+// the stored copy at once (a floor version, below) while the
+// server re-pulls in the background, and the client swaps the
+// current tile in through the replacement path when it lands.
+// Secondary findings, same slice: the governor's recovery gate
+// measured pressure against the CUT budget, so a dense corner
+// that walked the budget to the 1,500 floor could never recover
+// while held cost stayed over 1.6x the floor, and the byte
+// ceiling never recovered at all (160 MB blocks far tiles the
+// 205 plan ceiling admits); every held-city cut also refreshed
+// the 14-day memory-pressure stamp, so one dense arrival made
+// later sessions lean-reduced. Recovery now measures against
+// the plan (home) numbers — it only ever returns to the plan
+// the reload route was verified at — the ceiling recovers with
+// the budget, and a held-city cut no longer stamps: the hard
+// cap already shed the scenery, a dense corner is not a died
+// session. The minimap poll (1.8 s, gated on any fetch in
+// flight) could leave a map-only tile dark for several seconds
+// behind streamer fetches; it now re-checks on fetch completion
+// and its retention never evicts a span tile for a lookahead
+// tile, which was the empty spot that refilled and re-emptied.
+
+/** How a tile fetch may answer. "current": the ground the
+ * player lands on — held/device copies answer only at the
+ * session recipe, the server re-pulls a stale tile before
+ * answering. "stale-ok": neighbour streets and the minimap —
+ * a stored copy at or past the floor version stands at once
+ * while the current recipe re-pulls behind it and swaps in.
+ * "force": a replacement copy regardless of what is held
+ * (manual re-pull, stale-tile revalidation). */
+export type TileFetchMode = "stale-ok" | "current" | "force";
+
+/** Oldest recipe a stored tile may serve scenery from while it
+ * revalidates. v25 carries named-building enterable places,
+ * whole opening hours, FISP and lot records; what it lacks is
+ * the v26 venue-identity evidence, which the name/kind/chain
+ * identity rules cover for the minutes — seconds, measured —
+ * until the swap. Older tiles still block on the re-pull, as
+ * they always have. The server keeps the same floor. */
+export const STALE_SERVE_MIN_VERSION = 25;
+
+/** Whether a parsed tile is scenery from an older recipe that
+ * must revalidate toward the session version. */
+export function tileNeedsRevalidation(
+  tileVersion: number | undefined, sessionVersion: number | undefined,
+): boolean {
+  return typeof tileVersion === "number" &&
+    typeof sessionVersion === "number" &&
+    tileVersion >= STALE_SERVE_MIN_VERSION &&
+    tileVersion < sessionVersion;
+}
+
+/** Concurrent tile fetches. One large parse at a time is the
+ * phone memory rule while walking; at a teleport arrival the
+ * neighbours are independent network waits (a first-pull
+ * neighbourhood measured 4.4-10.9 s a tile), so arrival lends
+ * a second lane and the parses still land one at a time on the
+ * main thread, bounded by the same desired-tile cap. Desktop
+ * and the super-speed corridor keep their shipped lanes. */
+export function tileFetchConcurrency(input: {
+  phone: boolean;
+  superFly: boolean;
+  arrivalBoost: boolean;
+}): number {
+  if (!input.phone) return input.superFly ? 4 : 3;
+  return input.arrivalBoost ? 2 : 1;
+}
+
+/** Minimap retention order for the shell's parsed-tile memory:
+ * tiles the map span currently shows first (nearest first),
+ * then the tile that just arrived, then the rest by distance.
+ * The just-arrived tile used to rank first unconditionally, so
+ * a streamer lookahead tile outside the span evicted the far
+ * span tile from a four-tile phone memory — the empty spot in
+ * the corner of the map — and the minimap's refetch evicted
+ * the lookahead tile in turn. A teleport destination outside
+ * the old span ranks after the shown tiles and may drop from
+ * shell memory; the game holds its parsed copy, and the map
+ * re-asks on arrival, answered from the device/server store. */
+export function minimapRetentionOrder<T extends {
+  dist: number; inSpan: boolean; justArrived: boolean;
+}>(tiles: readonly T[]): T[] {
+  return [...tiles].sort((a, b) =>
+    Number(b.inSpan) - Number(a.inSpan) ||
+    Number(b.justArrived) - Number(a.justArrived) ||
+    a.dist - b.dist);
+}

@@ -1,4 +1,4 @@
-// OpenStreetMap geography extracted 2026-12-15 (see DATA-SOURCES.md):
+// OpenStreetMap geography extracted 2026-12-15 (see DATA-PLAN.md):
 // NYC/Fort Lee boundary polygons, named parks, motorway/trunk/primary/
 // secondary roads, simplified and projected to game meters. Independent
 // of streamed 3D tiles, so the full map is never blank.

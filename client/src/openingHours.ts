@@ -318,6 +318,7 @@ const DEFAULT_HOURS: Record<string, { span: [number, number]; days?: number[] }>
   library: { span: [10, 18], days: [0, 1, 2, 3, 4, 5] },
   museum: { span: [10, 17.5] }, gallery: { span: [10, 18] },
   theatre: { span: [12, 23] }, cinema: { span: [12, 23] },
+  comedy_club: { span: [16, 26] },
   arts_centre: { span: [10, 20] }, ticket_office: { span: [10, 20] },
   fitness_centre: { span: [5, 23] }, laundry: { span: [7, 22] },
   hairdresser: { span: [9, 19] }, beauty_salon: { span: [9, 19] },

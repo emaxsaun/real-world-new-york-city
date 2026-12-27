@@ -27,7 +27,7 @@ z,
 type ActionsModule,
 type Ctx,
 } from "./runtime";
-import { eq, sql } from "drizzle-orm";
+import { asc, eq, gte, sql } from "drizzle-orm";
 import {
 assembleRings,
 coerceProgress,
@@ -67,6 +67,14 @@ import { rideQuote } from "./rides";
 import {
   cacheTilePayload, cachedTilePayload, dropTileAnswer, tileAnswerGeneration,
 } from "./tileAnswers";
+import {
+  enrichPlacesWithVenueSources, fetchDcwpBusinesses, fetchSlaLicenses,
+  fetchWikidataInstances,
+} from "./venueSources";
+import {
+  REPORT_LIMITS, REPORT_RATE, placeReportsCsv, reportDecision,
+  sanitizeReport, type StoredPlaceReport,
+} from "./placeReports";
 
 const WORLD_REFRESH = "world";
 
@@ -123,7 +131,7 @@ function regionTiles(): { tx: number; tz: number }[] {
  * margin elevation needs, bridge pylons no longer extruded as office
  * buildings across their own decks, pier/boardwalk ways at grade, and the
  * unnamed footway connectors that land bridge walkways. */
-const TILE_VERSION = 25; // v25 re-pull: named buildings mapped only by building=* (school, hotel, retail, civic) ship as enterable places, and a part's recorded colour/material reaches its outline (875 Third's black tower part); v24 re-pull so no degraded v23 tile (a FISP/PLUTO feed that failed mid-pull) keeps dressing 1980s glass from the old tables; v23 lot record joined by BBL: LL84 energy grade (the posted LL33 letter), permitted sidewalk shed/scaffold standing today, LPC individual landmark name; v22 FISP facade filings joined by tax lot (the wall materials the city's inspectors recorded, over six stories); v21 opening_hours arrives whole (a 64-character trait cut French Roast to "22:0" and dropped later rules citywide); v20 aerodrome/apron/industrial/terminal ground areas claim their land (JFK, St. George read as harbor); v19 an open dry ring whose closing chord misses the tile core keeps its ground (a big park relation's mid-park tiles), open water still drops whole; v18 Commons evidence as traits only, no photograph ever mapped onto a facade
+const TILE_VERSION = 28; // v28 re-pull: park barriers/gates actually arrive — v27 asked only the Overpass fallback for barrier ways, while the primary OSM API pull filtered them out, so every stored v27 tile carried barriers: [] and Central Park had no wall on either side (owner playtest 2026-12-26, measured: 73/73 v27 tiles osm-api, zero barriers); fetchOsmApi now keeps barrier ways and gate/entrance nodes, relation-member barrier ways survive, and area+barrier ways emit both. v27 re-pull: mapped park barriers (barrier=wall/fence/hedge/retaining_wall) and gates/named entrances ride the tile for the reusable park-enclosure feature (Central Park's perimeter wall with its named gates, Prospect Park and every mapped park alike); v26 re-pull: venue identity evidence rides the tile (brand:wikidata/wikidata traits, Overture match score, PLUTO land use/class/BBL on places, NY SLA liquor-license class, DCWP business category, Wikidata instance-of — each merged only above the explicit match score, weak links discarded); v25 re-pull: named buildings mapped only by building=* (school, hotel, retail, civic) ship as enterable places, and a part's recorded colour/material reaches its outline (875 Third's black tower part); v24 re-pull so no degraded v23 tile (a FISP/PLUTO feed that failed mid-pull) keeps dressing 1980s glass from the old tables; v23 lot record joined by BBL: LL84 energy grade (the posted LL33 letter), permitted sidewalk shed/scaffold standing today, LPC individual landmark name; v22 FISP facade filings joined by tax lot (the wall materials the city's inspectors recorded, over six stories); v21 opening_hours arrives whole (a 64-character trait cut French Roast to "22:0" and dropped later rules citywide); v20 aerodrome/apron/industrial/terminal ground areas claim their land (JFK, St. George read as harbor); v19 an open dry ring whose closing chord misses the tile core keeps its ground (a big park relation's mid-park tiles), open water still drops whole; v18 Commons evidence as traits only, no photograph ever mapped onto a facade
 /** Where the player steps in: the Broadway pedestrian plaza. */
 const SPAWN = { lat: 40.7587, lon: -73.98535 };
 const SPAWN_TILE = { tx: 0, tz: 0 };
@@ -222,7 +230,8 @@ async function progressEpoch(ctx: Ctx): Promise<number> {
  * upsert that returns the value it committed, so every reset owns a
  * distinct epoch, and the in-process chain keeps the deletes from
  * interleaving with another reset's. Per player, like the progress
- * and discoveries it fences. */
+ * and discoveries it fences: on the public URL one visitor's reset
+ * must never wipe another's game. */
 let resetChain: Promise<unknown> = Promise.resolve();
 export function resetProgress(ctx: Ctx): Promise<number> {
   const run = resetChain.then(async () => {
@@ -292,7 +301,8 @@ const liveCitySchema = z.object({
       recent: z.array(z.object({ type: z.string(), descriptor: z.string().nullable(),
         address: z.string().nullable(), date: z.string(), status: z.string().nullable() })) }).nullable(),
     foodGrades: z.array(z.object({ name: z.string(), grade: z.string(), score: z.number().nullable(),
-      cuisine: z.string().nullable(), date: z.string(), x: z.number(), z: z.number() })),
+      cuisine: z.string().nullable(), date: z.string(), x: z.number(), z: z.number(),
+      address: z.string().nullable(), bbl: z.string().nullable() })),
     trees: z.object({ count: z.number(),
       top: z.array(z.object({ name: z.string(), count: z.number() })),
       points: z.array(z.object({ x: z.number(), z: z.number(), dbh: z.number() })) }).nullable(),
@@ -447,10 +457,11 @@ export const Actions = {
 
   getTile: defineAction({
     description:
-      "Returns one 600 m tile of the streamed city by grid coordinate, from the stored OpenStreetMap snapshot or fetched live and cached the first time it is walked toward; null outside the current region.",
+      "Returns one 600 m tile of the streamed city by grid coordinate, from the stored OpenStreetMap snapshot or fetched live and cached the first time it is walked toward; null outside the current region. With staleOk, a stored tile from a recent recipe answers at once while the current recipe re-pulls behind it (neighbour streets and the minimap); without it, a stale tile re-pulls before answering (the ground a teleport lands on).",
     request: z.object({
       tx: z.number().int().min(-70).max(70),
       tz: z.number().int().min(-70).max(70),
+      staleOk: z.boolean().optional(),
     }),
     response: z.object({ tile: tileSchema.nullable() }),
     async handler(ctx, args) {
@@ -458,7 +469,7 @@ export const Actions = {
       // pull throws, so the client can tell a hole in geography from a
       // transient upstream and back off instead of retrying flat-out.
       if (!inRegion(args.tx, args.tz)) return { tile: null };
-      return { tile: await ensureTile(ctx, args.tx, args.tz) };
+      return { tile: await ensureTile(ctx, args.tx, args.tz, {}, { staleOk: args.staleOk === true }) };
     },
   }),
 
@@ -494,6 +505,9 @@ export const Actions = {
         throw new Error("A neighborhood re-pull needs both tile coordinates.");
       const center =
         args.tx != null && args.tz != null ? { tx: args.tx, tz: args.tz } : undefined;
+      // A full-region re-pull from the public internet would let one
+      // script make this server hammer OpenStreetMap for hours; the
+      // daily scheduler (internal) owns that job. Area re-pulls stay.
       if (!center && !ctx.internal) {
         const stored = await ctx.db<typeof schema>().select({ areaId: schema.worldSnapshots.areaId }).from(schema.worldSnapshots).limit(1);
         if (stored.length) throw new Error("The full city re-pulls itself daily. Use Re-pull this area for the neighborhood you are standing in.");
@@ -593,7 +607,8 @@ export const Actions = {
         .insert(schema.discoveries)
         .values({ playerId: ctx.playerId, landmark: args.landmark })
         .onConflictDoNothing();
-      const found = await db.select().from(schema.discoveries)
+      const found = await db.select({ landmark: schema.discoveries.landmark })
+        .from(schema.discoveries)
         .where(eq(schema.discoveries.playerId, ctx.playerId));
       ctx.invalidateQueries();
       return { discoveries: found.map((d) => d.landmark) };
@@ -747,6 +762,114 @@ export const Actions = {
       return { progress: defaultProgress(), discoveries: [], epoch };
     },
   }),
+
+  reportPlace: defineAction({
+    description:
+      "Records a player's report that a place looks wrong (accuracy Phase 4 feedback loop): the place id and name, the archetype the game resolved it to with its reasons, a category, an optional short note, and where the player stood in game metres. No personal data is stored. Rate-limited per place and citywide from the stored rows; a refused report answers ok:false with a friendly message instead of failing.",
+    request: z.object({
+      placeId: z.string().trim().min(1).max(REPORT_LIMITS.placeId),
+      placeName: z.string().trim().min(1).max(REPORT_LIMITS.placeName),
+      kind: z.string().trim().min(1).max(REPORT_LIMITS.kind),
+      archetype: z.string().trim().min(1).max(REPORT_LIMITS.archetype),
+      reasons: z.array(z.string().max(REPORT_LIMITS.reason))
+        .max(REPORT_LIMITS.reasons),
+      category: z.enum(
+        ["wrong_kind", "door", "looks_wrong", "name_hours", "other"]),
+      note: z.string().max(REPORT_LIMITS.note).nullable().optional(),
+      playerX: z.number().min(-REPORT_LIMITS.coord).max(REPORT_LIMITS.coord),
+      playerZ: z.number().min(-REPORT_LIMITS.coord).max(REPORT_LIMITS.coord),
+      placeX: z.number().min(-REPORT_LIMITS.coord)
+        .max(REPORT_LIMITS.coord).nullable().optional(),
+      placeZ: z.number().min(-REPORT_LIMITS.coord)
+        .max(REPORT_LIMITS.coord).nullable().optional(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      message: z.string(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const candidate = sanitizeReport({
+        placeId: args.placeId, placeName: args.placeName,
+        kind: args.kind, archetype: args.archetype,
+        reasons: args.reasons, category: args.category,
+        note: args.note ?? null,
+        playerX: args.playerX, playerZ: args.playerZ,
+        placeX: args.placeX ?? null, placeZ: args.placeZ ?? null,
+      });
+      if (!candidate.placeId || !candidate.placeName) {
+        return { ok: false, message: "That report did not name a place." };
+      }
+      const now = Date.now();
+      const recent = await db.select({
+        placeId: schema.placeReports.placeId,
+        category: schema.placeReports.category,
+        note: schema.placeReports.note,
+        createdAt: schema.placeReports.createdAt,
+      }).from(schema.placeReports)
+        .where(gte(schema.placeReports.createdAt,
+          new Date(now - REPORT_RATE.hourMs)));
+      const decision = reportDecision(candidate,
+        recent.map((r) => ({ ...r, createdAt: r.createdAt.getTime() })),
+        now);
+      if (!decision.ok) return { ok: false, message: decision.message };
+      await db.insert(schema.placeReports).values({
+        placeId: candidate.placeId,
+        placeName: candidate.placeName,
+        kind: candidate.kind,
+        archetype: candidate.archetype,
+        reasons: JSON.stringify(candidate.reasons),
+        category: candidate.category,
+        note: candidate.note,
+        playerX: candidate.playerX,
+        playerZ: candidate.playerZ,
+        placeX: candidate.placeX,
+        placeZ: candidate.placeZ,
+        createdAt: new Date(now),
+      });
+      return {
+        ok: true,
+        message: "Thanks for telling us — it is on the fix list.",
+      };
+    },
+  }),
+
+  exportPlaceReports: defineAction({
+    description:
+      "Owner-only admin export of player place reports as CSV (oldest first, capped), for folding into the offline city audit worklist. Anyone else is refused.",
+    request: z.object({
+      limit: z.number().int().min(1).max(5000).optional(),
+    }),
+    response: z.object({ csv: z.string(), count: z.number() }),
+    async handler(ctx, args) {
+      if (!ctx.viewer?.isOwner) {
+        throw new Error("Only the owner can export place reports.");
+      }
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.placeReports)
+        .orderBy(asc(schema.placeReports.id))
+        .limit(args.limit ?? 5000);
+      const reports: StoredPlaceReport[] = rows.map((r) => {
+        let reasons: string[] = [];
+        try {
+          const parsed: unknown = JSON.parse(r.reasons);
+          if (Array.isArray(parsed)) {
+            reasons = parsed.filter(
+              (x): x is string => typeof x === "string");
+          }
+        } catch { /* a corrupt reasons cell exports empty */ }
+        return {
+          id: r.id, placeId: r.placeId, placeName: r.placeName,
+          kind: r.kind, archetype: r.archetype, reasons,
+          category: r.category, note: r.note,
+          playerX: r.playerX, playerZ: r.playerZ,
+          placeX: r.placeX, placeZ: r.placeZ,
+          createdAt: r.createdAt.getTime(),
+        };
+      });
+      return { csv: placeReportsCsv(reports), count: reports.length };
+    },
+  }),
 } satisfies ActionsModule;
 
 // ---------------------------------------------------------------------------
@@ -812,14 +935,53 @@ export interface TileFetchDeps {
   /** Pause before the one OSM/PLUTO retry; production keeps ~1 s. */
   retryDelayMs?: number;
 }
+/** Oldest recipe a stored tile may serve scenery from while the
+ * current recipe re-pulls behind it (stale-while-revalidate).
+ * v25 carries named-building enterable places, whole opening
+ * hours, FISP and lot records; the v26 venue-identity evidence
+ * it lacks is covered by the name/kind/chain identity rules
+ * until the swap seconds later. The client keeps the same
+ * floor (phaseF.ts STALE_SERVE_MIN_VERSION, tileStore.ts
+ * TILE_STORE_MIN_VERSION — pinned equal by the guards, since
+ * the server and shell share no module). Measured 2026-12-26:
+ * a blocking stale re-pull is 4.4-10.9 s a tile against 14 ms
+ * stored, and a recipe bump leaves most of the stored city
+ * stale at once — neighbour streets must not queue behind
+ * migration, and the ground a teleport lands on still waits
+ * for the current recipe. */
+export const STALE_SERVE_MIN_VERSION = 25;
+/** Recipe version a payload names, from its prefix; null when
+ * the text does not name one (corrupt or pre-versioning). */
+export function tilePayloadVersion(payload: string): number | null {
+  const m = /^\{"v":(\d+),/.exec(payload);
+  return m ? Number(m[1]) : null;
+}
+/** Whether a stored payload may answer a stale-ok request at
+ * once: a recent recipe, not the current one (that answers
+ * outright) and never below the floor. */
+export function staleTileServable(
+  payload: string, currentVersion: number = TILE_VERSION,
+): boolean {
+  const v = tilePayloadVersion(payload);
+  return v != null && v >= STALE_SERVE_MIN_VERSION && v < currentVersion;
+}
 export function ensureTile(
   ctx: Ctx, tx: number, tz: number, deps: TileFetchDeps = {},
+  opts: { staleOk?: boolean } = {},
 ): Promise<TileRow | null> {
-  return tileFlight(tileId(tx, tz), () => ensureTileOnce(ctx, tx, tz, deps));
+  // Flights are keyed by mode: a current request must never
+  // join a stale-ok flight and receive the older recipe, and
+  // scenery must not queue behind a destination's blocking
+  // re-pull. The background revalidation a stale answer kicks
+  // joins the current flight, so the pull itself stays single.
+  const staleOk = opts.staleOk === true;
+  return tileFlight(`${tileId(tx, tz)}:${staleOk ? "stale" : "current"}`,
+    () => ensureTileOnce(ctx, tx, tz, deps, staleOk));
 }
 
 async function ensureTileOnce(
   ctx: Ctx, tx: number, tz: number, deps: TileFetchDeps,
+  staleOk = false,
 ): Promise<TileRow | null> {
   const db = ctx.db<typeof schema>();
   // The hot streets answer from RAM (tileAnswers.ts): the payload
@@ -857,6 +1019,24 @@ async function ensureTileOnce(
       osmTimestamp: row.osmTimestamp, fetchedAt: row.fetchedAt.toISOString(),
     } : null;
   if (stored && (staleRetryAt.get(tileId(tx, tz)) ?? 0) > Date.now()) return stored;
+  // Stale-while-revalidate for scenery (neighbour streets, the
+  // minimap): a recent-recipe stored tile answers at once and
+  // the current recipe re-pulls behind it, single-flighted and
+  // pull-slotted like any migration, saving over the stale copy
+  // for the client's swap. The kick waits a macrotask so this
+  // flight has settled and cleared; joining it would deadlock
+  // on its own answer. A failed background pull remembers the
+  // outage in staleRetryAt exactly as a blocking one does, so
+  // scenery never stampedes a struggling upstream. Requests
+  // without staleOk — spawn, a teleport destination — fall
+  // through to the blocking re-pull below: identity where the
+  // player lands is exact, never transient.
+  if (staleOk && stored && staleTileServable(stored.payload)) {
+    setTimeout(() => {
+      void ensureTile(ctx, tx, tz, deps).catch(() => undefined);
+    }, 0);
+    return stored;
+  }
   let snapshot: Snapshot;
   const gen = claimTileWrite(tx, tz);
   try {
@@ -958,6 +1138,8 @@ async function saveTile(ctx: Ctx, tx: number, tz: number, snapshot: Snapshot) {
 interface PlutoLot {
   x: number; z: number; cls: string | null; year: number | null;
   floors: number | null; hist: boolean;
+  /** PLUTO land-use code and lot address, for venue identity. */
+  landUse: string | null; address: string | null;
   /** Borough/block/lot from the BBL: the FISP filing's own key. */
   lotRef: FispLotRef | null;
   /** Ten-digit BBL: the join key for energy, shed and landmark. */
@@ -970,7 +1152,7 @@ async function fetchPlutoLots(core: Bounds, signal: AbortSignal, deps: TileFetch
   });
   const params = new URLSearchParams({
     "$limit": "6000",
-    "$select": "bbl,bldgclass,numfloors,yearbuilt,histdist,landmark,latitude,longitude",
+    "$select": "bbl,bldgclass,landuse,address,numfloors,yearbuilt,histdist,landmark,latitude,longitude",
     "$where": `latitude between ${b.south} and ${b.north} AND longitude between ${b.west} and ${b.east}`,
   });
   // Socrata answers a cold query with a 503 often enough to measure
@@ -999,6 +1181,10 @@ async function fetchPlutoLots(core: Bounds, signal: AbortSignal, deps: TileFetch
           year: Number.isFinite(year) && year >= 1600 && year <= 2100 ? Math.round(year) : null,
           floors: Number.isFinite(floors) && floors >= 1 && floors <= 200 ? floors : null,
           hist: !!(row.histdist || row.landmark),
+          landUse: typeof row.landuse === "string" && row.landuse.trim()
+            ? row.landuse.trim().slice(0, 2) : null,
+          address: typeof row.address === "string" && row.address.trim()
+            ? row.address.trim().slice(0, 80) : null,
           lotRef: parseBbl(typeof row.bbl === "string" || typeof row.bbl === "number" ? row.bbl : null),
           bbl: normalizeBbl(typeof row.bbl === "string" || typeof row.bbl === "number" ? row.bbl : null),
         });
@@ -1213,6 +1399,61 @@ async function enrichWithLotData(
   });
 }
 
+/** PLUTO lot evidence on places (Phase 2): a place standing inside
+ * a footprint inherits that building's matched lot — class, land
+ * use, BBL — as traits for the venue resolver. Lot-level evidence
+ * only; it describes the building, never invents the tenant.
+ * Buildings are bucketed on a 60 m grid so a dense tile stays
+ * linear. */
+function enrichPlacesWithPluto(
+  world: ReturnType<typeof transform>,
+  matched: Map<number, PlutoLot>,
+): void {
+  if (!matched.size || !world.places.length) return;
+  const CELL = 60;
+  const buckets = new Map<string, number[]>();
+  world.buildings.forEach((b, bi) => {
+    if (!matched.has(bi)) return;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i + 1 < b.pts.length; i += 2) {
+      minX = Math.min(minX, b.pts[i] ?? 0); maxX = Math.max(maxX, b.pts[i] ?? 0);
+      minZ = Math.min(minZ, b.pts[i + 1] ?? 0); maxZ = Math.max(maxZ, b.pts[i + 1] ?? 0);
+    }
+    for (let gx = Math.floor(minX / CELL); gx <= Math.floor(maxX / CELL); gx++) {
+      for (let gz = Math.floor(minZ / CELL); gz <= Math.floor(maxZ / CELL); gz++) {
+        const key = `${gx},${gz}`;
+        const list = buckets.get(key);
+        if (list) list.push(bi); else buckets.set(key, [bi]);
+      }
+    }
+  });
+  const inside = (x: number, z: number, pts: number[]) => {
+    let hit = false;
+    const n = Math.floor(pts.length / 2);
+    for (let i = 0, j = n - 1; i < n; j = i++) {
+      const xi = pts[i * 2] ?? 0, zi = pts[i * 2 + 1] ?? 0;
+      const xj = pts[j * 2] ?? 0, zj = pts[j * 2 + 1] ?? 0;
+      if ((zi > z) !== (zj > z) &&
+          x < ((xj - xi) * (z - zi)) / ((zj - zi) || 1e-9) + xi) hit = !hit;
+    }
+    return hit;
+  };
+  for (const place of world.places) {
+    const candidates = buckets.get(
+      `${Math.floor(place.x / CELL)},${Math.floor(place.z / CELL)}`) ?? [];
+    for (const bi of candidates) {
+      const building = world.buildings[bi];
+      const lot = matched.get(bi);
+      if (!building || !lot || !inside(place.x, place.z, building.pts)) continue;
+      if (lot.cls) place.traits.push(`pluto_class:${lot.cls}`);
+      if (lot.landUse) place.traits.push(`pluto_landuse:${lot.landUse}`);
+      if (lot.bbl) place.traits.push(`pluto_bbl:${lot.bbl}`);
+      place.traits.push("pluto_match:0.90");
+      break;
+    }
+  }
+}
+
 /** One tile, live. The OSM API answers a 600 m tile in a few seconds, which
  * is what streaming needs; Overpass is the slower fallback. */
 async function fetchTile(tx: number, tz: number, signal: AbortSignal, deps: TileFetchDeps = {}): Promise<Snapshot> {
@@ -1237,6 +1478,25 @@ async function fetchTile(tx: number, tz: number, signal: AbortSignal, deps: Tile
   // stands on OSM alone, exactly as v15 did.
   let degraded = false;
   const plutoLots = fetchPlutoLots(core, signal, deps).catch(() => { degraded = true; return []; });
+  // Venue identity registers ride beside the OSM pull too (Phase
+  // 2): SLA liquor licenses and DCWP businesses, bounded and
+  // fail-soft — a feed that does not answer degrades the tile so
+  // it re-pulls soon, and never holds the street closed.
+  const venueBox = bboxFor({
+    minX: core.minX - 80, maxX: core.maxX + 80,
+    minZ: core.minZ - 80, maxZ: core.maxZ + 80,
+  });
+  const projectLatLon = (lat: number, lon: number) => ({
+    x: (lon - ORIGIN.lon) * METERS_PER_LON,
+    z: -(lat - ORIGIN.lat) * METERS_PER_LAT,
+  });
+  const venueDeps = { fetchFn: deps.fetchFn, userAgent: USER_AGENT };
+  const slaLicenses = fetchSlaLicenses(
+    venueBox, projectLatLon, withTimeout(signal, 14_000), venueDeps,
+  ).catch(() => { if (!signal.aborted) degraded = true; return []; });
+  const dcwpBusinesses = fetchDcwpBusinesses(
+    venueBox, projectLatLon, withTimeout(signal, 14_000), venueDeps,
+  ).catch(() => { if (!signal.aborted) degraded = true; return []; });
   // The Overture pack unpacks once per process, beside the OSM
   // pull rather than after it; later pulls read the resolved
   // record. A runtime that cannot unpack enriches nothing and
@@ -1274,6 +1534,7 @@ async function fetchTile(tx: number, tz: number, signal: AbortSignal, deps: Tile
   const world = transform(tx, tz, elements);
   enrichWithOverture(world.places, tx, tz, await overture);
   const matchedLots = enrichWithPluto(world.buildings, await plutoLots);
+  enrichPlacesWithPluto(world, matchedLots);
   // Commons first where a strict image exists, PLUTO as fallback. Bounded
   // and fail-soft inside; a Commons outage never blocks a tile.
   signal.throwIfAborted();
@@ -1290,6 +1551,29 @@ async function fetchTile(tx: number, tz: number, signal: AbortSignal, deps: Tile
       .catch(() => { if (!signal.aborted) degraded = true; return null; }),
     enrichWithLotData(world.buildings, matchedLots, signal, deps)
       .catch(() => { if (!signal.aborted) degraded = true; return null; }),
+    (async () => {
+      const qids = world.places.flatMap((place) => {
+        const trait = place.traits.find((t) => t.startsWith("wikidata:"));
+        return trait ? [trait.slice("wikidata:".length)] : [];
+      });
+      const [sla, dcwp, wikidata] = await Promise.all([
+        slaLicenses, dcwpBusinesses,
+        qids.length
+          ? fetchWikidataInstances(qids, withTimeout(signal, 14_000), venueDeps)
+              .catch(() => {
+                if (!signal.aborted) degraded = true;
+                return new Map<string, string[]>();
+              })
+          : Promise.resolve(new Map<string, string[]>()),
+      ]);
+      const stats = enrichPlacesWithVenueSources(world.places, sla, dcwp, wikidata);
+      if (stats.slaDiscarded || stats.dcwpDiscarded) {
+        console.debug(
+          `[venue] tile ${tx},${tz}: SLA matched ${stats.slaMatched} discarded ${stats.slaDiscarded}; ` +
+          `DCWP matched ${stats.dcwpMatched} discarded ${stats.dcwpDiscarded}; ` +
+          `Wikidata ${stats.wikidataMatched}`);
+      }
+    })().catch(() => { if (!signal.aborted) degraded = true; return null; }),
   ]);
   signal.throwIfAborted();
   // An empty tile is real geography, not a failure: the region's
@@ -1496,12 +1780,15 @@ const isRelationWorthKeeping = (t: Record<string, string>) =>
  * member deleted the whole complex and left Hayden Planetarium a
  * freestanding shop shed in a grass void. A way with its own building,
  * highway or aeroway tags survives an area relation; untagged park
- * rings still draw once, as the park. */
+ * rings still draw once, as the park. A barrier way survives too:
+ * a park's outer ring that is also its mapped wall/fence is both
+ * the boundary and the enclosure, and suppressing it deleted the
+ * wall the relation was supposed to carry. */
 const relationMemberSuppressed = (
   id: number, tags: Record<string, string>,
   buildingMembers: Set<number>, areaMembers: Set<number>,
 ) => buildingMembers.has(id) ||
-  (areaMembers.has(id) && !tags.building && !tags["building:part"] && !tags.highway && !tags.aeroway);
+  (areaMembers.has(id) && !tags.building && !tags["building:part"] && !tags.highway && !tags.aeroway && !tags.barrier);
 
 async function fetchOverpass(
   bbox: Bbox,
@@ -1561,6 +1848,12 @@ async function fetchOverpass(
     `way["name"]["tourism"](${b});` +
     `way["name"]["historic"](${b});` +
     `way["name"]["man_made"~"^(bridge|lighthouse|tower)$"](${b});` +
+    // Park enclosure: the mapped perimeter itself. Central Park's
+    // schist wall, Prospect Park's fences and hedges, and the gates
+    // and named entrances that break them — geometry, not invention.
+    `way["barrier"~"^(wall|fence|hedge|retaining_wall)$"](${b});` +
+    `node["barrier"~"^(gate|entrance)$"](${b});` +
+    `node["entrance"]["name"](${b});` +
     `);out geom;`;
   const url =
     "https://lz4.overpass-api.de/api/interpreter?data=" + encodeURIComponent(query);
@@ -1697,7 +1990,18 @@ async function fetchOsmApi(bbox: Bbox, signal: AbortSignal, fetchFn: FetchFn = f
   }
   for (const e of elements) {
     const tags = e.tags ?? {};
-    if (e.type === "way" && !relationMemberSuppressed(e.id, tags, buildingMembers, areaMembers) && (tags.building || tags["building:part"] || tags.highway || tags.aeroway || areaKind(tags) || (tags.name && (tags.tourism || tags.historic || tags.man_made)))) {
+    // Park enclosure geometry rides this path too. This is the
+    // PRIMARY pull (Overpass is the fallback), and v27 added
+    // barrier ways/gate nodes only to the Overpass query: every
+    // stored v27 tile (73 of 73, measured 2026-12-26) came from
+    // here with barriers: [] — Central Park had no wall on either
+    // side while its named gates, which pass the name filter
+    // below, arrived fine. Barrier ways and gate/entrance nodes
+    // are kept by the same tags the Overpass query asks for.
+    const barrierWay = ["wall", "fence", "hedge", "retaining_wall"].includes(tags.barrier ?? "");
+    const gateNode = tags.barrier === "gate" || tags.barrier === "entrance" ||
+      (!!tags.entrance && !!tags.name);
+    if (e.type === "way" && !relationMemberSuppressed(e.id, tags, buildingMembers, areaMembers) && (tags.building || tags["building:part"] || tags.highway || tags.aeroway || areaKind(tags) || barrierWay || (tags.name && (tags.tourism || tags.historic || tags.man_made)))) {
       const pts = (e.nodes ?? [])
         .map((id) => nodes.get(id))
         .filter((p): p is LatLon => p != null);
@@ -1706,7 +2010,7 @@ async function fetchOsmApi(bbox: Bbox, signal: AbortSignal, fetchFn: FetchFn = f
       e.type === "node" &&
       e.lat != null &&
       e.lon != null &&
-      (tags.name || propKind(tags))
+      (tags.name || propKind(tags) || gateNode)
     ) {
       out.push({ id: e.id, kind: "node", tags, pts: [{ lat: e.lat, lon: e.lon }] });
     }
@@ -2053,7 +2357,10 @@ function enrichWithOverture(
     else buckets.set(key, [i]);
   });
   for (const p of places) {
-    if (!OVERTURE_GENERIC.has(p.kind) && !OVERTURE_REFINEMENTS[p.kind] && p.sub && p.brand) continue;
+    // Phase 2: every place gets its Overture evidence scored, not
+    // only generic kinds — a specific OSM kind with a confident
+    // Overture category is structured evidence for the resolver.
+    // Mutations stay exactly as before; only traits are added.
     const n = overtureNorm(p.name);
     if (n.length < 2) continue;
     const tokens = new Set(n.split(" "));
@@ -2091,6 +2398,10 @@ function enrichWithOverture(
         (confident && OVERTURE_REFINEMENTS[p.kind]?.has(best.kind)))) p.kind = best.kind;
     if (best.sub && (!p.sub || (confident && ["food","restaurant","shop","yes"].includes(p.sub)))) p.sub = best.sub;
     if (best.kind) p.traits.push(`overture_kind:${best.kind}`);
+    if (best.sub) p.traits.push(`overture_sub:${best.sub.slice(0, 48)}`);
+    // Explicit match score for the venue resolver: weak links are
+    // discarded there, logged in reasons[], never merged.
+    p.traits.push(`overture_match:${Math.max(0, Math.min(1, bestScore / 100)).toFixed(2)}`);
     if (!p.brand && best.brand) p.brand = best.brand;
     p.traits.push(`overture:${OVERTURE_RELEASE}`);
   }
@@ -2221,12 +2532,15 @@ function transform(tx: number, tz: number, rawElements: RawElement[]) {
     "diet:vegetarian","diet:vegan","diet:halal","diet:kosher","description","brand","operator","operator:type",
     "stars","rooms","grades","isced:level","ref","religion","school","education","short_name",
     "building:architecture","architecture","roof:shape",
+    // Venue identity (Phase 2): brand:wikidata is the strongest
+    // brand signal OSM carries; wikidata names the notable venue.
+    "brand:wikidata","wikidata","website","contact:website",
   // Hours are a schedule, not a label: cutting every trait at 64
   // characters turned "Su 08:00-22:00" into "22:0" on the door and
   // silently dropped the later rules of any real restaurant week
   // (a live two-neighborhood sample ran to 134 characters). The
   // schedule arrives whole; labels keep their short cap.
-  ].flatMap((k) => t[k] ? [`${k}:${t[k].slice(0, k === "opening_hours" ? 320 : 64)}`] : []).slice(0, 18);
+  ].flatMap((k) => t[k] ? [`${k}:${t[k].slice(0, k === "opening_hours" ? 320 : 64)}`] : []).slice(0, 24);
   type TilePlace = { id: number; name: string; kind: string; sub: string | null; address: string | null; brand: string | null; localName: string | null; traits: string[]; x: number; z: number };
   /** Places from the whole wide pull, before host ownership is decided.
    * `host` is set only when the place is the building way itself. */
@@ -2248,6 +2562,27 @@ function transform(tx: number, tz: number, rawElements: RawElement[]) {
       (q) => Math.hypot(q.x - x, q.z - z) < within);
   const props: { id: number; kind: string; x: number; z: number; desc: string | null }[] = [];
   const areas: { kind: string; name: string | null; sub: string | null; pts: number[] }[] = [];
+  const barriers: { kind: string; name: string | null; pts: number[] }[] = [];
+  const entrances: { name: string | null; kind: string; x: number; z: number }[] = [];
+  let barrierPoints = 0;
+  /** Park enclosure geometry, clipped to the tile core so seams
+   * never double-draw a wall. Point cap keeps a fence-dense tile
+   * inside the phone budget; stone is asked for first by the
+   * client's planner, so order here is not load-bearing. A way
+   * that is both an area and a barrier (a park ring that is its
+   * own mapped wall) emits both — the else-if chain below would
+   * otherwise keep the lawn and drop the wall. */
+  const emitBarrier = (e: RawElement) => {
+    const t = e.tags;
+    if (!t.barrier ||
+        !["wall", "fence", "hedge", "retaining_wall"].includes(t.barrier)) return;
+    if (barrierPoints >= 6000) return;
+    for (const run of clipLine(e.pts.map(project), core)) {
+      if (run.length < 2) continue;
+      barrierPoints += run.length;
+      barriers.push({ kind: t.barrier, name: t.name?.slice(0, 60) ?? null, pts: flat(run) });
+    }
+  };
 
   // The unnamed footways that actually land a bridge walkway: a sidewalk
   // or stair sharing a node with a bridge/layered pedestrian way rides
@@ -2406,6 +2741,7 @@ function transform(tx: number, tz: number, rawElements: RawElement[]) {
       if (clipped.length >= 3 && polygonArea(clipped) >= 1) {
         areas.push({ kind: areaKind(t) ?? "park", name: t.name ?? null, sub: (t.water ?? t.sport ?? t.leisure ?? t.landuse ?? t.natural ?? t.tourism ?? t.amenity ?? null)?.slice(0, 40) ?? null, pts: flat(clipped) });
       }
+      emitBarrier(e);
     } else if (
       e.kind === "way" &&
       (t.highway || t.aeroway === "runway" || t.aeroway === "taxiway") &&
@@ -2467,6 +2803,24 @@ function transform(tx: number, tz: number, rawElements: RawElement[]) {
         for (const run of clipLine(projected, wide)) {
           roads.push({ ...base, pts: flat(run) });
         }
+      }
+    } else if (e.kind === "way" && t.barrier &&
+        ["wall", "fence", "hedge", "retaining_wall"].includes(t.barrier)) {
+      emitBarrier(e);
+    } else if (e.kind === "node" && e.pts[0] &&
+        (t.barrier === "gate" || t.barrier === "entrance" ||
+         (t.entrance && t.name && /\b(gate|entrance)\b/i.test(t.name) &&
+          !["shop", "emergency", "service", "garage"].includes(t.entrance)))) {
+      // A mapped gate, or a named park entrance (Naturalists Gate,
+      // Engineers' Gate). Building entrances stay out: an unnamed
+      // entrance=yes is a doorway, not a park gate.
+      const [x = 0, z = 0] = project(e.pts[0]);
+      if (inBounds(x, z, core) && entrances.length < 80) {
+        entrances.push({
+          name: t.name?.slice(0, 60) ?? null,
+          kind: t.barrier ?? t.entrance ?? "entrance",
+          x: Math.round(x * 10) / 10, z: Math.round(z * 10) / 10,
+        });
       }
     } else if (e.kind === "way" && t.name && (t.tourism || t.historic || t.man_made || t.leisure === "stadium")) {
       // The Cyclone, the Unisphere, a lighthouse: named structures that are
@@ -2603,6 +2957,8 @@ function transform(tx: number, tz: number, rawElements: RawElement[]) {
     places,
     props,
     areas,
+    barriers,
+    entrances,
   };
 }
 
@@ -2692,7 +3048,7 @@ async function nominatimRaw(query: string, bounded: boolean): Promise<GeocodeHit
   }
   const res = await fetch(`https://nominatim.openstreetmap.org/search?${params}`, {
     headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
-    signal: withTimeout(new AbortController().signal, 12_000),
+    signal: withTimeout(new AbortController().signal, 7_000),
   });
   if (!res.ok) throw new Error(`Nominatim answered ${res.status}`);
   const data = (await res.json()) as {
@@ -2736,7 +3092,7 @@ async function nominatimRaw(query: string, bounded: boolean): Promise<GeocodeHit
  * pending — the caller falls back to curated known places when this
  * throws, which beats getting the server's IP banned for everybody. */
 const nominatimGate = createSerialCache<GeocodeHit[]>({
-  spacingMs: 1100, ttlMs: 10 * 60_000, maxPending: 8, maxEntries: 300,
+  spacingMs: 1100, ttlMs: 10 * 60_000, maxPending: 4, maxEntries: 300,
 });
 function nominatim(query: string, bounded: boolean): Promise<GeocodeHit[]> {
   return nominatimGate(`${bounded ? 1 : 0}|${query.trim().toLowerCase()}`,

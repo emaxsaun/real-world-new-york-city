@@ -1,4 +1,4 @@
-// Overture Maps Places enrichment, release 2026-11-18.0 — see DATA-SOURCES.md.
+// Overture Maps Places enrichment, release 2026-11-18.0 — see DATA-PLAN.md.
 // Offline GeoParquet extract (DuckDB) of the NYC bbox, filtered to the
 // playable region, street-facing categories, confidence >= 0.70 (or a
 // named brand), not closed. Per 600 m tile: "dx,dz,kind,sub\tname\tbrand"

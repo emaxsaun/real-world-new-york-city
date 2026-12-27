@@ -11,10 +11,16 @@
 // a few hours and spend the network only on new ground.
 //
 // The fences, in order:
-// - Recipe version: an entry answers only when its payload
-//   version equals the spawn tile's version from this session's
-//   getWorld, so a deploy that bumps the recipe never serves the
-//   old city from disk.
+// - Recipe version: an entry at the spawn tile's version from
+//   this session's getWorld answers outright. An older entry
+//   down to the stale-serve floor (phaseF.ts) may stand as
+//   neighbour scenery while the current recipe revalidates and
+//   swaps in — the caller decides by fetch mode, and the ground
+//   the player lands on never takes the older copy. Below the
+//   floor, or newer than the session, disk never answers: a
+//   deploy that bumps the recipe must not serve the old city
+//   as the city, only as streets that are already being
+//   replaced.
 // - Age: six hours from when the device stored it. The daily
 //   rotation and manual re-pulls land inside that window at
 //   worst; a manual re-pull (fresh) always bypasses and rewrites.
@@ -42,8 +48,16 @@ export interface StoredTile {
 export const TILE_STORE_TTL_MS = 6 * 60 * 60_000;
 export const TILE_STORE_CAP_BYTES = 32 * 1024 * 1024;
 export const tileStoreKey = (tx: number, tz: number) => `${tx},${tz}`;
+/** Oldest recipe the device copy may serve scenery from while
+ * it revalidates; the same floor the server keeps (phaseF.ts
+ * STALE_SERVE_MIN_VERSION — duplicated because the server and
+ * the shell share no module, and pinned equal by the guards). */
+export const TILE_STORE_MIN_VERSION = 25;
 
-/** Whether a stored entry may answer for this session's city. */
+/** Whether a stored entry may answer for this session's city:
+ * current recipe outright, floor-to-current as revalidating
+ * scenery (the fetch mode decides which it may be), never
+ * below the floor or newer than the session. */
 export function storedTileUsable(
   entry: StoredTile | null | undefined,
   tx: number,
@@ -52,11 +66,13 @@ export function storedTileUsable(
   now: number,
 ): entry is StoredTile {
   if (!entry || version == null) return false;
-  if (entry.tx !== tx || entry.tz !== tz || entry.v !== version) return false;
+  if (entry.tx !== tx || entry.tz !== tz) return false;
+  if (!Number.isInteger(entry.v) ||
+      entry.v < TILE_STORE_MIN_VERSION || entry.v > version) return false;
   if (typeof entry.payload !== "string" || !entry.payload) return false;
   // The payload names its own recipe first; an entry whose text
   // disagrees with its label is corrupt, not current.
-  if (!entry.payload.startsWith(`{"v":${version},`)) return false;
+  if (!entry.payload.startsWith(`{"v":${entry.v},`)) return false;
   const age = now - entry.storedAt;
   return Number.isFinite(age) && age >= 0 && age < TILE_STORE_TTL_MS;
 }
@@ -141,6 +157,56 @@ export async function readStoredTile(
   return storedTileUsable(entry, tx, tz, version, Date.now()) ? entry : null;
 }
 
+/** Store size accounting without reading the store: the total and
+ * per-key sizes this session knows. writeStoredTile used to
+ * getAll() after every download — cloning every stored payload
+ * string (up to the 32 MiB cap) onto the same thread that was
+ * streaming the tile it had just parsed, a memory peak of its
+ * own on the phone reload route (2026-12-26). Now the full read
+ * happens once to learn the store, then arithmetically, with a
+ * periodic reconcile for other tabs and drift. */
+export interface TileStoreAccounting {
+  total: number;
+  sizes: ReadonlyMap<string, number>;
+}
+
+/** Accounting after writing `bytes` under `key` (replacing any
+ * previous entry of that key). Pure; the caller decides when the
+ * total demands a reconcile-and-evict pass. */
+export function storeAccountingAfterWrite(
+  accounting: TileStoreAccounting,
+  key: string,
+  bytes: number,
+): TileStoreAccounting {
+  const sizes = new Map(accounting.sizes);
+  const previous = sizes.get(key) ?? 0;
+  sizes.set(key, bytes);
+  return { total: accounting.total - previous + bytes, sizes };
+}
+
+/** Accounting rebuilt from a full read, minus evicted keys. */
+export function storeAccountingFromEntries(
+  entries: readonly { key: string; bytes: number }[],
+  evicted: readonly string[] = [],
+): TileStoreAccounting {
+  const gone = new Set(evicted);
+  const sizes = new Map<string, number>();
+  let total = 0;
+  for (const entry of entries) {
+    if (gone.has(entry.key)) continue;
+    const bytes = Number.isFinite(entry.bytes) ? entry.bytes : 0;
+    sizes.set(entry.key, bytes);
+    total += bytes;
+  }
+  return { total, sizes };
+}
+
+let accounting: TileStoreAccounting | null = null;
+let writesSinceReconcile = 0;
+/** Reconcile cadence: another tab may write the same store, and
+ * arithmetic drift must not let the cap slip for a whole session. */
+export const TILE_STORE_RECONCILE_WRITES = 16;
+
 /** Keep a freshly downloaded tile for the next visit, then trim
  * the store to its cap. Fire-and-forget: a refused write costs
  * nothing but the next download. */
@@ -162,10 +228,21 @@ export async function writeStoredTile(
     bytes: payload.length,
   };
   await transact("readwrite", (store) => store.put(entry));
+  writesSinceReconcile++;
+  if (accounting) {
+    accounting = storeAccountingAfterWrite(accounting, entry.key, entry.bytes);
+    if (accounting.total <= TILE_STORE_CAP_BYTES &&
+        writesSinceReconcile < TILE_STORE_RECONCILE_WRITES) return;
+  }
+  // First write of the session, over cap, or reconcile cadence:
+  // one full read learns the store and evicts oldest-first.
   const all = await transact<StoredTile[]>("readonly", (store) =>
     store.getAll() as IDBRequest<StoredTile[]>);
-  if (!all) return;
-  for (const key of tileStoreEvictions(all, entry.key)) {
+  if (!all) { accounting = null; return; }
+  const evictions = tileStoreEvictions(all, entry.key);
+  for (const key of evictions) {
     await transact("readwrite", (store) => store.delete(key));
   }
+  accounting = storeAccountingFromEntries(all, evictions);
+  writesSinceReconcile = 0;
 }

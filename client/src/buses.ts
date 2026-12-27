@@ -3,7 +3,7 @@
 // feeds. Every public route carries its longest regular pattern in each
 // direction, all stops on that pattern, and its real shape simplified to
 // 38 m minimum spacing. In-game headways are simulated; this is not Bus
-// Time realtime data. Source URLs and feed versions are in DATA-SOURCES.md.
+// Time realtime data. Source URLs and feed versions are in DATA-PLAN.md.
 // Compacted losslessly 2026-12-16 in the performance sweep: shapes are
 // flat delta pairs after the first point and stop references are indices
 // into STOPS, instead of repeating absolute coordinates and stop id

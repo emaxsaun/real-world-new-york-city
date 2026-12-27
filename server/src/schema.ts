@@ -1,4 +1,4 @@
-import { integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { integer, primaryKey, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 /** One compact OpenStreetMap snapshot per 600 m tile, replaced in place by
  * the refresh. Keyed by tile so the world can grow neighborhood by
@@ -46,4 +46,28 @@ export const refreshState = sqliteTable("refresh_state", {
   lastAttemptAt: integer("last_attempt_at", { mode: "timestamp_ms" }),
   lastSuccessAt: integer("last_success_at", { mode: "timestamp_ms" }),
   lastError: text("last_error"),
+});
+
+/** Player reports that a place looks wrong (accuracy Phase 4).
+ * No personal data: the place, the archetype the game resolved
+ * it to with its reasons[], an optional short note, and where
+ * the player stood in game metres. Folded into the offline
+ * audit worklist; exported as CSV by the owner. */
+export const placeReports = sqliteTable("place_reports", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  placeId: text("place_id").notNull(),
+  placeName: text("place_name").notNull(),
+  kind: text("kind").notNull(),
+  archetype: text("archetype").notNull(),
+  /** JSON array of resolution reasons at report time. */
+  reasons: text("reasons").notNull(),
+  category: text("category", {
+    enum: ["wrong_kind", "door", "looks_wrong", "name_hours", "other"],
+  }).notNull(),
+  note: text("note"),
+  playerX: real("player_x").notNull(),
+  playerZ: real("player_z").notNull(),
+  placeX: real("place_x"),
+  placeZ: real("place_z"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
 });

@@ -36,3 +36,9 @@ services:
       # New York hour for the daily OpenStreetMap re-pull.
       - key: DAILY_REFRESH_HOUR
         value: "4"
+      # Owner proof for exporting player place reports as CSV
+      # (POST /actions, exportPlaceReports, header
+      # x-report-export-token). Render prompts for the value;
+      # it is never committed. Unset = export refuses everyone.
+      - key: REPORT_EXPORT_TOKEN
+        sync: false

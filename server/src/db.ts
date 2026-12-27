@@ -42,6 +42,22 @@ sqlite.exec(`
     updated_at INTEGER NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS place_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    place_id TEXT NOT NULL,
+    place_name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    archetype TEXT NOT NULL,
+    reasons TEXT NOT NULL,
+    category TEXT NOT NULL,
+    note TEXT,
+    player_x REAL NOT NULL,
+    player_z REAL NOT NULL,
+    place_x REAL,
+    place_z REAL,
+    created_at INTEGER NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS refresh_state (
     id TEXT PRIMARY KEY,
     label TEXT NOT NULL,
@@ -53,11 +69,16 @@ sqlite.exec(`
 
 export const db: BunSQLiteDatabase<typeof schema> = drizzle(sqlite, { schema });
 
-export function makeCtx(playerId: string, internal = false): Ctx {
+export function makeCtx(
+  playerId: string, internal = false, isOwner = false,
+): Ctx {
   return {
     db: <T extends Record<string, unknown>>() => db as unknown as BunSQLiteDatabase<T>,
     playerId,
     internal,
+    // Only the owner-token check in index.ts sets this; ordinary
+    // players and the scheduler are never the owner.
+    viewer: { isOwner },
     invalidateQueries: () => undefined,
   };
 }

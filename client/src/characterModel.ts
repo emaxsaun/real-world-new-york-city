@@ -1,7 +1,7 @@
 // People: a sculpted body wearing clothes, not primitives in a trench
 // coat. The bodies, eyes, eyebrows, hairstyles and beard are sculpted
 // meshes derived from Quaternius "Universal Base Characters" (CC0
-// 1.0; provenance and pipeline in DATA-SOURCES.md and tools/), softened
+// 1.0; provenance and pipeline in DATA-PLAN.md and tools/), softened
 // from superhero proportions, decimated to the LOD budgets, and
 // dressed at runtime with garment shells offset from the body surface
 // so a jacket drapes like cloth instead of tracing muscle. Faces are

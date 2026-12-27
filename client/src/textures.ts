@@ -4656,6 +4656,67 @@ export function stadiumWallTexture(kind: "limestone" | "brick"): THREE.CanvasTex
   return toTexture(c);
 }
 
+/** Central Park's schist perimeter wall: irregular coursed stones
+ * in dark mortar, one canvas for every wall segment in the city.
+ * Painted for an ~8 m x 1.2 m segment face (the planner splits
+ * stone at 8 m), so courses stay stone-sized along the run; the
+ * capstone is geometry, not paint. A flat grey box was the old
+ * wall — next to the real thing it read as a curb, not a wall. */
+let schistTex: THREE.CanvasTexture | null = null;
+export function schistWallTexture(): THREE.CanvasTexture {
+  if (schistTex) return schistTex;
+  const [c, g] = hiCanvas(512, 128);
+  const rand = rng(20261226);
+  g.fillStyle = "#3a352e"; // mortar
+  g.fillRect(0, 0, 512, 128);
+  const tones = ["#6d655a", "#7a7062", "#5d564c", "#857a6a", "#66594a", "#74685a", "#57504a"];
+  const rows = 4;
+  const rowH = 128 / rows;
+  for (let r = 0; r < rows; r++) {
+    let x = -rand() * 40;
+    while (x < 512) {
+      const w = 44 + rand() * 62;
+      const inset = 2.5 + rand() * 2;
+      const tone = tones[Math.floor(rand() * tones.length)] ?? "#6d655a";
+      g.fillStyle = tone;
+      const sx = x + inset, sy = r * rowH + inset;
+      const sw = w - inset * 2, sh = rowH - inset * 2;
+      // Slightly irregular stone: corners knocked off by hand.
+      g.beginPath();
+      g.moveTo(sx + rand() * 4, sy);
+      g.lineTo(sx + sw - rand() * 4, sy + rand() * 2);
+      g.lineTo(sx + sw, sy + sh - rand() * 3);
+      g.lineTo(sx + sw - rand() * 5, sy + sh);
+      g.lineTo(sx + rand() * 4, sy + sh - rand() * 2);
+      g.lineTo(sx, sy + rand() * 3);
+      g.closePath(); g.fill();
+      // Face light: top edge catches sun, foot sits in shade.
+      g.fillStyle = "rgba(255,250,238,0.13)";
+      g.fillRect(sx + 2, sy + 1, sw - 4, 3);
+      g.fillStyle = "rgba(18,15,12,0.20)";
+      g.fillRect(sx + 2, sy + sh - 4, sw - 4, 3.5);
+      // Schist sparkle and weathering inside the stone.
+      for (let i = 0; i < 26; i++) {
+        g.fillStyle = rand() < 0.5
+          ? `rgba(230,224,210,${0.05 + rand() * 0.1})`
+          : `rgba(24,20,16,${0.05 + rand() * 0.12})`;
+        g.fillRect(sx + rand() * sw, sy + rand() * sh, 1 + rand() * 3, 1 + rand() * 2);
+      }
+      x += w;
+    }
+  }
+  // Ground grime at the foot, sun bleach at the cap line.
+  const foot = g.createLinearGradient(0, 128, 0, 0);
+  foot.addColorStop(0, "rgba(22,20,16,0.28)");
+  foot.addColorStop(0.22, "rgba(22,20,16,0)");
+  foot.addColorStop(0.92, "rgba(255,252,244,0)");
+  foot.addColorStop(1, "rgba(255,252,244,0.10)");
+  g.fillStyle = foot;
+  g.fillRect(0, 0, 512, 128);
+  schistTex = toTexture(c);
+  return schistTex;
+}
+
 /** A detailed procedural front that is present from the first frame.
  * Photographs replace it only after they have actually decoded, so a slow
  * or failed image can never leave a landmark as a black monolith. The

@@ -139,6 +139,11 @@ const LIMITS: Record<string, { max: number; windowMs: number }> = {
   // sprint, still a ceiling on hammering the DSNY dataset.
   getSanitation: { max: 240, windowMs: 60_000 },
   getBuilding: { max: 240, windowMs: 60_000 },
+  // Reports are already rate-limited in the action itself; this
+  // ceiling keeps one script from filling the table through many
+  // places at once. The export is owner-only and rarely called.
+  reportPlace: { max: 30, windowMs: 60_000 },
+  exportPlaceReports: { max: 10, windowMs: 60_000 },
 };
 const DEFAULT_LIMIT = { max: 900, windowMs: 60_000 };
 const buckets = new Map<string, number[]>();
@@ -175,6 +180,25 @@ function rateLimited(request: Request, action: string): boolean {
 
 // ---------------------------------------------------------------------------
 // Actions: one typed contract over plain HTTP.
+
+/** Owner proof for the place-report export: the REPORT_EXPORT_TOKEN
+ * environment variable, presented in the x-report-export-token
+ * header. Unset on the host means nobody is the owner and the
+ * export refuses everyone — set it on Render and Fly to a long
+ * random value only the owner knows. Compared in constant time
+ * over equal-length buffers so the token cannot be probed byte
+ * by byte. */
+function isOwnerRequest(request: Request): boolean {
+  const expected = process.env.REPORT_EXPORT_TOKEN ?? "";
+  const presented = request.headers.get("x-report-export-token") ?? "";
+  if (!expected || !presented) return false;
+  const a = new TextEncoder().encode(presented);
+  const b = new TextEncoder().encode(expected);
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
+  return diff === 0;
+}
 
 async function handleAction(request: Request): Promise<Response> {
   const player = playerFor(request);
@@ -240,7 +264,8 @@ async function handleAction(request: Request): Promise<Response> {
     ? tileAnswerGeneration((args as { tx?: number }).tx ?? 0, (args as { tz?: number }).tz ?? 0)
     : undefined;
   try {
-    const result = await definition.handler(makeCtx(player.id), args);
+    const result = await definition.handler(
+      makeCtx(player.id, false, isOwnerRequest(request)), args);
     if (name === "refreshWorld") clearTileAnswers();
     return actionJson(request, name, args, definition.response.parse(result), cookie, tileGeneration);
   } catch (error) {

@@ -1,6 +1,6 @@
 // Characters: the pure half. Who a person is lives in people.ts.
 // The bodies are sculpted meshes (characterSculpt.ts, derived from
-// the CC0 Quaternius Universal Base Characters — see DATA-SOURCES.md)
+// the CC0 Quaternius Universal Base Characters — see DATA-PLAN.md)
 // wearing garment shells offset from the body surface. Faces are
 // modeled — eyes, brows, beard and glasses are geometry, never a
 // painted patch.

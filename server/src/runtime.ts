@@ -22,6 +22,10 @@ export interface Ctx {
   playerId: string;
   /** True only for in-process callers such as the daily map refresh. */
   internal: boolean;
+  /** The owner, proven by the REPORT_EXPORT_TOKEN header check in
+   * index.ts. Gates the place-report CSV export and nothing else;
+   * absent or false for every ordinary player. */
+  viewer?: { isOwner: boolean };
   /** The client invalidates its own queries after each mutation, so this
    * is a deliberate no-op kept as an action-side hook. */
   invalidateQueries(): void;

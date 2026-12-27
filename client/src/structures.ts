@@ -135,6 +135,9 @@ export const LANDMARK_ANCHORS: LandmarkAnchor[] = [
   { id: "alamo", x: -465, z: 3130 },
   // OSM node 4778356621, Hayden Planetarium in the Rose Center.
   { id: "amnh", x: 1027, z: -2605 },
+  // Overture place point, Solomon R. Guggenheim Museum, 1071 Fifth
+  // Avenue (read from the shipped extract 2026-12-26).
+  { id: "guggenheim", x: 2223, z: -2784 },
 ];
 
 /** What an outline building does when grounded building:parts stand

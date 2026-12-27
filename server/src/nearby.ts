@@ -1,7 +1,7 @@
 // The rest of the city's open feeds that can honestly stand in a game,
 // audited live 2026-12-16 and re-swept whole in Segment 2
 // (2026-12-23, see nycOpenData.ts for the NYC Open Data / opendata
-// catalog registry at data.cityofnewyork.us and DATA-SOURCES.md for what
+// catalog registry at data.cityofnewyork.us and DATA-PLAN.md for what
 // was rejected and why). Every section is isolated and dated: a feed
 // that does not answer is absent, a stale feed says its own date, and
 // nothing is simulated in a feed's clothes. Rats are the Health
@@ -257,7 +257,7 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
     const rows = await socrata("43nn-pn8j", {
       "$limit": "1500", "$order": "inspection_date DESC",
       "$where": `grade IN ('A','B','C') AND ${box(950)}`,
-      "$select": "camis,dba,grade,score,inspection_date,latitude,longitude,cuisine_description",
+      "$select": "camis,dba,grade,score,inspection_date,latitude,longitude,cuisine_description,building,street,zipcode,bbl",
     });
     const seen = new Set<string>();
     const graded = rows.flatMap((row) => {
@@ -270,6 +270,12 @@ export async function getNearbyFeeds(x: number, z: number, today: string, daysAg
         grade: text(row, "grade") ?? "?", score: num(row, "score"),
         cuisine: text(row, "cuisine_description"),
         date: (text(row, "inspection_date") ?? "").slice(0, 10),
+        // Address/BBL ride along so the client can score the match
+        // explicitly (venueIdentity.ts) instead of guessing by
+        // name tokens alone. Phone is never selected.
+        address: [text(row, "building"), text(row, "street")]
+          .filter(Boolean).join(" ") || null,
+        bbl: text(row, "bbl"),
         ...gameXY(la, lo),
       }];
     });

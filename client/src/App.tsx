@@ -28,6 +28,9 @@ type WorldData,
 import { PHOTO_FACADES } from "./landmarks";
 import { isFlyCodeEntry } from "./freeFly";
 import { KNOWN_PLACES } from "../../server/src/places";
+import {
+  REPORT_CATEGORIES, type ReportCategory,
+} from "../../server/src/placeReports";
 import { COMPACT_DEVICE } from "./textures";
 import keyArt from "./assets/key-art.webp";
 import { CITY_PARKS, CITY_ROADS } from "./citymap";
@@ -45,6 +48,10 @@ import { WEBGPU_COMPOSITE_STORAGE_KEY, webgpuSpikeEnabledFromUrl } from "./phase
 import { BenchPanel } from "./BenchPanel";
 import { readStoredTile, writeStoredTile } from "./tileStore";
 import { minuteDataFreshness } from "./segment6Look";
+import {
+  minimapFetchAllowed, minimapRetentionOrder, tileNeedsRevalidation,
+  type TileFetchMode,
+} from "./phaseF";
 
 /** Age + stale naming for minute data (Segment 6 panel audit):
  * a dated feed prints how old it is, and past its cadence it is
@@ -55,7 +62,12 @@ const freshNote = (asOf: string | null | undefined, cadenceMinutes: number): str
   return f.stale ? ` (${f.label} — stale, shown dated)` : ` (${f.label})`;
 };
 
-const FIELDS = { geocode: { query: { type: "text", required: true, minLength: 2, maxLength: 160}}} as const;
+// Input limits mirror the action schemas (reportPlace note 280,
+// geocode query 2-160); the server enforces them either way.
+const FIELDS = {
+  reportPlace: { note: { maxLength: 280 } },
+  geocode: { query: { maxLength: 160, minLength: 2, required: true } },
+};
 /** One-tap jumps carry their own coordinates, read from OpenStreetMap and
  * shared with the server's lookup (server/src/places.ts). They used to be
  * geocoded live like a typed address — until the Vessel, the Unisphere
@@ -482,6 +494,16 @@ function GameScreen({
   const [landmarks, setLandmarks] = useState<Landmark[]>([]);
   const [panel, setPanel] = useState<"none" | "landmarks" | "info" | "go" | "time">("none");
   const [pauseOpen, setPauseOpen] = useState(false);
+  // Report a problem with this place (accuracy Phase 4): the
+  // pause sheet carries it, naming the venue the player is in
+  // or beside. The target is snapshotted when the form opens so
+  // a drifting HUD can never rename the place mid-report.
+  const [reportTarget, setReportTarget] =
+    useState<NonNullable<HudUpdate["reportPlace"]> | null>(null);
+  const [reportCategory, setReportCategory] =
+    useState<ReportCategory>("wrong_kind");
+  const [reportNote, setReportNote] = useState("");
+  const [reportStatus, setReportStatus] = useState<string | null>(null);
   // Mouse capture is the player's call, remembered on this device,
   // and off by default (2026-12-21): with this many on-screen
   // interactions and Esc closing things layer by layer, the drag
@@ -575,12 +597,20 @@ function GameScreen({
   const marking = useRef(new Set<string>());
   const [tilesData, setTilesData] = useState<WorldData[]>([world]);
   const tilesDataRef = useRef<WorldData[]>([world]);
-  const tileFetches = useRef(new Map<string, Promise<WorldData | null>>());
+  const tileFetches = useRef(new Map<string,
+    { mode: TileFetchMode; promise: Promise<WorldData | null> }>());
   /** When the minimap may ask for a failed tile again, and how many
    * fetches in a row failed (exponential backoff). Explicit calls — a
    * teleport, a re-pull — always go through. */
   const tileFetchRetryAt = useRef(new Map<string, number>());
   const tileFetchStrikes = useRef(new Map<string, number>());
+  /** Stale scenery tiles awaiting their current-recipe swap
+   * (phaseF.ts stale-while-revalidate), one timer per tile. */
+  const tileRevalidateTimers = useRef(new Map<string, number>());
+  /** The minimap completeness check, callable on fetch
+   * completion so a map-only tile does not wait out the poll
+   * behind streamer fetches. */
+  const minimapEnsureRef = useRef<(() => void) | null>(null);
   const [gameNonce, setGameNonce] = useState(0);
   const startedRef = useRef(false);
   const modeRef = useRef<TimeMode>(mode);
@@ -701,6 +731,16 @@ function GameScreen({
     mutationFn: (landmark: string) => api.markDiscovery({ landmark }),
     onError: () => undefined,
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["world"] }),
+  });
+  const report = useMutation({
+    mutationFn: (args: Parameters<typeof api.reportPlace>[0]) =>
+      api.reportPlace(args),
+    onError: (error) => setReportStatus(
+      `That did not go through: ${error.message}`),
+    onSuccess: (result) => {
+      setReportStatus(result.message);
+      if (result.ok) setReportNote("");
+    },
   });
   // Retried harder than the default: if this never lands the game runs on
   // a blank save, and without the hydration gate below its first autosave
@@ -859,25 +899,44 @@ function GameScreen({
    * state, held back by the density budget or failed once stayed dark on
    * the map while the city stood loaded — the blank tile under the
    * player's own dot. The map now asks for its visible tiles itself. */
-  const fetchTileData = (tx: number, tz: number, fresh = false): Promise<WorldData | null> => {
+  const fetchTileData = (tx: number, tz: number, mode: TileFetchMode = "stale-ok"): Promise<WorldData | null> => {
     const key = `${tx},${tz}`;
     const held = tilesDataRef.current.find((t) => t.tx === tx && t.tz === tz);
-    if (held && !fresh) return Promise.resolve(held);
+    // Held answers by mode (phaseF.ts TileFetchMode): scenery
+    // takes any held copy, arrival ground only the current
+    // recipe, a replacement never the held copy.
+    if (held && (mode === "stale-ok" ||
+        (mode === "current" && (held.v ?? 0) >= (world.v ?? 0))))
+      return Promise.resolve(held);
     const inFlight = tileFetches.current.get(key);
-    if (inFlight) return inFlight;
+    if (inFlight) {
+      // Dedupe only when the in-flight mode satisfies this
+      // request: scenery may join anything, arrival ground may
+      // not join a stale-ok fetch (it could answer the older
+      // recipe), and a replacement joins only a replacement.
+      // An unsatisfied request chains after the in-flight one
+      // settles and asks again at its own mode.
+      const satisfies = mode === "stale-ok" ||
+        (mode === "current" && inFlight.mode !== "stale-ok") ||
+        (mode === "force" && inFlight.mode === "force");
+      if (satisfies) return inFlight.promise;
+      return inFlight.promise.catch(() => null)
+        .then(() => fetchTileData(tx, tz, mode));
+    }
     const request = (async (): Promise<WorldData | null> => {
       try {
-        // The device's own copy first (tileStore.ts): same recipe
-        // version as this session's spawn tile, stored within six
-        // hours, or it does not answer. Raced against a short
-        // deadline so a wedged store can never hold the streamer;
-        // a manual re-pull (fresh) always goes to the server and
-        // rewrites the stored copy. On the hosted copies this is
-        // the difference between streaming new ground and
+        // The device's own copy first (tileStore.ts): the current
+        // recipe outright, a recent recipe as revalidating
+        // scenery, stored within six hours, or it does not
+        // answer. Raced against a short deadline so a wedged
+        // store can never hold the streamer; a replacement
+        // (force) always goes to the server and rewrites the
+        // stored copy. On the hosted copies this is the
+        // difference between streaming new ground and
         // re-downloading the same streets from a free instance
         // after every reload.
         let parsed: WorldData | null = null;
-        if (!fresh) {
+        if (mode !== "force") {
           const stored = await Promise.race([
             readStoredTile(tx, tz, world.v).catch(() => null),
             new Promise<null>((resolve) => setTimeout(() => resolve(null), 700)),
@@ -887,22 +946,49 @@ function GameScreen({
             // failed tile: the network answer below replaces it.
             try { parsed = JSON.parse(stored.payload) as WorldData; }
             catch { parsed = null; }
+            // Arrival ground never stands on the older recipe:
+            // a stale device copy is scenery only.
+            if (parsed && mode === "current" &&
+                (parsed.v ?? 0) < (world.v ?? 0)) parsed = null;
           }
         }
         if (parsed == null) {
-          const { tile } = await api.getTile({ tx, tz });
+          const { tile } = await api.getTile({ tx, tz, staleOk: mode === "stale-ok" });
           // Null is outside the mapped region only; a failed pull throws
           // below, so callers can tell geography from a transient.
           if (!tile) { tileFetchRetryAt.current.set(key, Date.now() + 300_000); return null; }
+          // Only the current recipe is written to the device
+          // store: a stale scenery answer must not overwrite a
+          // current copy, and writeStoredTile's prefix fence
+          // already refuses it — this keeps the intent legible.
           void writeStoredTile(tx, tz, world.v, tile.payload).catch(() => undefined);
           parsed = JSON.parse(tile.payload) as WorldData;
+        }
+        // Stale scenery revalidates: the server is already
+        // re-pulling behind its answer (or the device copy is
+        // older than the store), and in a few seconds the
+        // current tile swaps in through the replacement path —
+        // built streets, minimap and parsed cache alike. One
+        // timer per tile; a failed swap leaves the scenery
+        // standing and the next approach reschedules.
+        if (mode === "stale-ok" &&
+            tileNeedsRevalidation(parsed.v, world.v) &&
+            !tileRevalidateTimers.current.has(key)) {
+          const timer = window.setTimeout(() => {
+            tileRevalidateTimers.current.delete(key);
+            gameRef.current?.replaceTiles([{ tx, tz }], true);
+          }, 5_000);
+          tileRevalidateTimers.current.set(key, timer);
         }
         tileFetchRetryAt.current.delete(key);
         tileFetchStrikes.current.delete(key);
         // Retention by distance to the player, with every tile the
-        // minimap can currently show pinned, plus the tile that just
-        // arrived (a teleport destination is far from where the player
-        // still stands). Desktop span can touch nine tiles; phone four.
+        // minimap can currently show ranked first (phaseF.ts
+        // minimapRetentionOrder): a streamer lookahead tile outside
+        // the span must not evict the far span tile from a
+        // four-tile phone memory — that was the empty corner of
+        // the map, refilled and re-emptied in turn. Desktop span
+        // can touch nine tiles; phone four.
         setTilesData((prev) => {
           const at = hudRef.current;
           const px = at?.x ?? parsed.spawn.x;
@@ -912,14 +998,19 @@ function GameScreen({
           // naming nine "pinned" tiles for a five-tile memory cap.
           const half = (COMPACT_DEVICE ? 560 : 780) / 2 + 10;
           const all = [...prev.filter((t) => !(t.tx === parsed.tx && t.tz === parsed.tz)), parsed];
-          const dist = (t: WorldData) =>
-            Math.hypot((t.bounds.minX + t.bounds.maxX) / 2 - px, (t.bounds.minZ + t.bounds.maxZ) / 2 - pz);
-          const pinned = all.filter((t) => t === parsed ||
-            (t.bounds.maxX >= px - half && t.bounds.minX <= px + half &&
-             t.bounds.maxZ >= pz - half && t.bounds.minZ <= pz + half))
-            .sort((a, b) => Number(b === parsed) - Number(a === parsed) || dist(a) - dist(b));
-          const rest = all.filter((t) => !pinned.includes(t)).sort((a, b) => dist(a) - dist(b));
-          const next = [...pinned, ...rest].slice(0, COMPACT_DEVICE ? 4 : 12);
+          const ranked = minimapRetentionOrder(all.map((t) => ({
+            tile: t,
+            dist: Math.hypot((t.bounds.minX + t.bounds.maxX) / 2 - px,
+              (t.bounds.minZ + t.bounds.maxZ) / 2 - pz),
+            inSpan: t.bounds.maxX >= px - half && t.bounds.minX <= px + half &&
+              t.bounds.maxZ >= pz - half && t.bounds.minZ <= pz + half,
+            justArrived: t === parsed,
+          })));
+          // Five on compact, not four: the span touches four
+          // tiles, and the fifth is the transition/lookahead
+          // tile — at four, a moving span evicted a shown tile
+          // the minimap immediately refetched, in a loop.
+          const next = ranked.slice(0, COMPACT_DEVICE ? 5 : 12).map((r) => r.tile);
           tilesDataRef.current = next;
           return next;
         });
@@ -931,9 +1022,15 @@ function GameScreen({
         throw error;
       } finally {
         tileFetches.current.delete(key);
+        // A finished fetch is the minimap's cue: its next missing
+        // tile starts now, not at the next poll behind streamer
+        // fetches (the parse gate still holds — ensure re-checks
+        // it). Deferred a tick so this request's own bookkeeping
+        // is settled before the check reads it.
+        window.setTimeout(() => minimapEnsureRef.current?.(), 0);
       }
     })();
-    tileFetches.current.set(key, request);
+    tileFetches.current.set(key, { mode, promise: request });
     return request;
   };
   const fetchTileRef = useRef(fetchTileData);
@@ -946,14 +1043,22 @@ function GameScreen({
     const ensure = () => {
       const at = hudRef.current;
       if (!at) return;
-      // One large JSON parse at a time on a phone: if the 3D streamer is
-      // already fetching, the map waits for the next check instead of
-      // competing for the thread and memory in Times Square.
-      if (COMPACT_DEVICE && tileFetches.current.size > 0) return;
-      // Never behind walls, under a panel/keyboard, or during a teleport:
-      // the minimap used to keep fetching and parsing dense tiles indoors
-      // while the 3D streamer was deliberately paused for memory.
-      if (COMPACT_DEVICE && (at.enclosed || uiHoldRef.current || travelingRef.current)) return;
+      // One large JSON parse at a time on a phone is the memory
+      // rule (phaseF.ts minimapFetchAllowed): if a fetch is
+      // already in flight the map waits for the next check.
+      // Streamer activity alone no longer darkens the map —
+      // gating on streaming > 0 (2026-12-26 reload route) left
+      // the map dark for as long as neighbour streets took to
+      // build after a teleport, and map tiles outside the
+      // streamer's reach never fetched at all. Never behind
+      // walls, under a panel/keyboard, or during a teleport.
+      if (!minimapFetchAllowed({
+        compact: COMPACT_DEVICE,
+        fetchInFlight: tileFetches.current.size > 0,
+        enclosed: !!at.enclosed,
+        uiHold: uiHoldRef.current,
+        traveling: travelingRef.current,
+      })) return;
       const half = (COMPACT_DEVICE ? 560 : 780) / 2;
       const tx0 = Math.floor((at.x - half - TILE_OFFSET) / TILE_SIZE);
       const tx1 = Math.floor((at.x + half - TILE_OFFSET) / TILE_SIZE);
@@ -973,11 +1078,32 @@ function GameScreen({
         }
       }
       missing.sort((a, b) => a.d - b.d);
-      for (const m of missing.slice(0, COMPACT_DEVICE ? 1 : 2)) void fetchTileRef.current(m.tx, m.tz).catch(() => null);
+      // Map tiles are scenery: a recent-recipe stored copy fills
+      // the span at once while the current recipe revalidates.
+      for (const m of missing.slice(0, COMPACT_DEVICE ? 1 : 2))
+        void fetchTileRef.current(m.tx, m.tz, "stale-ok").catch(() => null);
     };
+    // Completion-triggered re-checks are throttled: a tile the
+    // retention cap keeps evicting must not spin the fetch loop
+    // at network speed on the thread that draws the game.
+    let lastEnsureAt = 0;
+    const throttledEnsure = () => {
+      const now = Date.now();
+      if (now - lastEnsureAt < 300) return;
+      lastEnsureAt = now;
+      ensure();
+    };
+    minimapEnsureRef.current = throttledEnsure;
     ensure();
-    const t = window.setInterval(ensure, 1800);
-    return () => window.clearInterval(t);
+    // The poll is the backstop (a teleport landing, a panel
+    // closing); fetch completion re-checks at once, so a
+    // map-only tile no longer waits out a 1.8 s poll behind
+    // streamer fetches with an empty corner showing.
+    const t = window.setInterval(ensure, 900);
+    return () => {
+      window.clearInterval(t);
+      if (minimapEnsureRef.current === throttledEnsure) minimapEnsureRef.current = null;
+    };
   }, []);
 
   useEffect(() => {
@@ -1000,7 +1126,7 @@ function GameScreen({
         }, {
         bench: benchMode,
         webgpu: webgpuComposite,
-        fetchTile: (tx, tz, fresh) => fetchTileRef.current(tx, tz, fresh),
+        fetchTile: (tx, tz, mode) => fetchTileRef.current(tx, tz, mode),
         fetchBuilding: async (x, z, hint) =>
           (await api.getBuilding({ x, z, name: hint?.name ?? null, address: hint?.address ?? null, height: hint?.height ?? null })).building,
         rerouteRide: async (ask) => {
@@ -1318,13 +1444,13 @@ function GameScreen({
     // No pause on a terminal screen: "The city wins this round" and
     // its kin own the moment, and there is nothing to freeze.
     if (hud?.setback) return;
-    resetControls(); setPauseOpen(true);
+    resetControls(); setReportTarget(null); setPauseOpen(true);
   };
   useEffect(() => {
     if (hud?.setback && pauseOpen) setPauseOpen(false);
   }, [hud?.setback, pauseOpen]);
   const resumeGame = () => {
-    setPauseOpen(false);
+    setPauseOpen(false); setReportTarget(null);
     window.setTimeout(() => gameRef.current?.focusGame(), 0);
   };
   useEffect(() => {
@@ -1989,7 +2115,7 @@ function GameScreen({
         {pauseOpen && started && (
           <>
             <div aria-hidden="true" onClick={resumeGame} className="absolute inset-0 z-[34] bg-[#070a16]/52" />
-            <div role="dialog" aria-label="Paused" className={`${plate} absolute top-1/2 left-1/2 z-[35] w-[min(300px,calc(100%-40px))] -translate-x-1/2 -translate-y-1/2 rounded-3xl p-5 text-center`}>
+            <div role="dialog" aria-label="Paused" className={`${plate} absolute top-1/2 left-1/2 z-[35] max-h-[calc(100%-32px)] w-[min(320px,calc(100%-40px))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-3xl p-5 text-center`}>
               <div className="text-base font-extrabold tracking-[0.34em] text-[#ffd166]">❚❚ PAUSED</div>
               <div className="font-display mt-1.5 truncate text-lg font-extrabold tracking-tight">{hud?.street ?? hud?.area ?? "New York City"}</div>
               <p className="mt-1 text-xs leading-relaxed text-[#aab4d4]">The city is holding still. Nothing is moving, timing out or running you over.</p>
@@ -2005,6 +2131,82 @@ function GameScreen({
                 className="mt-2 w-full rounded-full border border-white/20 px-4 py-2.5 text-sm font-bold transition active:scale-95">
                 Controls
               </button>
+              {hud?.reportPlace && !reportTarget && (
+                <button type="button"
+                  onClick={() => {
+                    setReportTarget(hud.reportPlace);
+                    setReportStatus(null);
+                  }}
+                  className="mt-2 w-full rounded-full border border-[#ffd166]/40 px-4 py-2.5 text-sm font-bold text-[#ffd166] transition active:scale-95">
+                  Report a problem with this place
+                </button>
+              )}
+              {reportTarget && (
+                <form
+                  className="mt-3 rounded-2xl border border-white/12 bg-white/4 p-3 text-left"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!hud) return;
+                    setReportStatus(null);
+                    report.mutate({
+                      placeId: reportTarget.placeId,
+                      placeName: reportTarget.name,
+                      kind: reportTarget.kind,
+                      archetype: reportTarget.archetype,
+                      reasons: reportTarget.reasons,
+                      category: reportCategory,
+                      note: reportNote.trim() || null,
+                      playerX: hud.x, playerZ: hud.z,
+                      placeX: reportTarget.x, placeZ: reportTarget.z,
+                    });
+                  }}>
+                  <div className="text-sm font-extrabold">
+                    Something look wrong at {reportTarget.name}?
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-[#aab4d4]">
+                    Tell us what you noticed and it goes on the fix
+                    list. No name or account is attached — just the
+                    place and where you are standing.
+                  </p>
+                  <div className="mt-2.5 flex flex-wrap gap-1.5" role="group" aria-label="What looks wrong">
+                    {REPORT_CATEGORIES.map((c) => (
+                      <button key={c.id} type="button"
+                        aria-pressed={reportCategory === c.id}
+                        onClick={() => setReportCategory(c.id)}
+                        className={`rounded-full px-2.5 py-1.5 text-[11px] font-extrabold transition active:scale-95 ${reportCategory === c.id ? "bg-[#ffd166] text-[#2a1e02]" : "border border-white/18 text-[#c3cbe6]"}`}>
+                        {c.label}
+                      </button>
+                    ))}
+                  </div>
+                  <label className="mt-3 block text-xs font-bold text-[#c3cbe6]">
+                    Anything else? (optional)
+                    <textarea
+                      {...FIELDS.reportPlace.note}
+                      value={reportNote}
+                      onChange={(e) => setReportNote(e.target.value)}
+                      rows={2}
+                      placeholder="For example: this is a karaoke place, not a nightclub"
+                      className="mt-1.5 w-full rounded-xl border border-white/18 bg-[#0b0e1a]/70 px-3 py-2 text-sm font-normal text-[#eef1ff] placeholder:text-[#8b95b8]"
+                    />
+                  </label>
+                  {reportStatus && (
+                    <p role="status" className="mt-2 text-xs leading-relaxed font-bold text-[#ffd166]">
+                      {reportStatus}
+                    </p>
+                  )}
+                  <div className="mt-3 flex gap-2">
+                    <button type="submit" disabled={report.isPending}
+                      className="flex-1 rounded-full bg-[#ffd166] px-4 py-2.5 text-sm font-extrabold text-[#2a1e02] transition active:scale-95 disabled:opacity-50">
+                      {report.isPending ? "Sending…" : "Send report"}
+                    </button>
+                    <button type="button"
+                      onClick={() => { setReportTarget(null); setReportStatus(null); }}
+                      className="rounded-full border border-white/20 px-4 py-2.5 text-sm font-bold transition active:scale-95">
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              )}
               <p className="mt-3 text-[11px] font-bold text-[#8b95b8]">{COMPACT_DEVICE ? "Tap the dimmed city to resume" : "Esc resumes"}</p>
             </div>
           </>

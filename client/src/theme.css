@@ -49,12 +49,12 @@
   --space-muted: var(--dim);
   --space-border: var(--border);
   --space-accent: var(--accent);
-  /* How far the bottom controls lift for the home indicator. Where
-     a host already reserves its tab bar as --bottom-padding (and
-     reports it as the bottom inset too), the shell ends above that
-     bar — lifting again would float the thumbs. On the direct site
-     and the Home Screen there is no host bar, so the full inset
-     lifts them. */
+  /* How far the bottom controls lift for the home indicator. Inside
+     the Muse pane the host already reserves its tab bar as
+     --bottom-padding (and reports it as the bottom inset too), and
+     the shell ends above that bar — lifting again would float the
+     thumbs. On the direct site and the Home Screen there is no host
+     bar, so the full inset lifts them. */
   --rw-bottom-lift: max(0px, calc(env(safe-area-inset-bottom, 0px) - var(--bottom-padding, 0px)));
   /* The unpaintable strip below a short Home Screen launch
      (main.tsx publishes it; 0 everywhere else and once iOS has
@@ -105,11 +105,6 @@ html.rw-standalone, html.rw-standalone body {
   overflow: hidden;
 }
 body { margin: 0; }
-#root {
-  height: var(--rw-app-height, 100dvh);
-  overflow: hidden;
-  background: #0b0e1a;
-}
 [data-generated-space-root] {
   overflow: hidden;
   background: #0b0e1a;
