@@ -1603,6 +1603,18 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   check("a lone refresh coordinate is a validation error, never a full refresh",
     !schema.safeParse({ tx: 1 }).success && !schema.safeParse({ tz: 1 }).success &&
     schema.safeParse({}).success && schema.safeParse({ tx: 1, tz: 2 }).success);
+  // Standalone shape (Render/Fly): a centre-less player refreshWorld
+  // is refused once any tile is stored — the scheduler owns the
+  // full-city rotation — so no load-screen call may omit the centre.
+  // The Render home-screen 500 of 2026-12-26 was exactly that call,
+  // taken only when the spawn tile was missing (Fly's was stored).
+  const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const mutateCalls = [...app.matchAll(/refresh\.mutate\(\{[^}]*\}\)/g)].map((m) => m[0]);
+  check("every player refresh names its neighborhood, load screen included",
+    mutateCalls.length >= 3 &&
+    mutateCalls.every((call) => /tx:|SPAWN_TILE/.test(call)) &&
+    schema.safeParse({ force: false, tx: 0, tz: 0 }).success &&
+    app.includes("const SPAWN_TILE = { tx: 0, tz: 0 }"));
 }
 
 // --- Open dry rings: the chord decides, water always drops ---

@@ -68,6 +68,17 @@ const FIELDS = {
   reportPlace: { note: { maxLength: 280 } },
   geocode: { query: { maxLength: 160, minLength: 2, required: true } },
 };
+/** The spawn tile (Times Square), mirroring the server's SPAWN_TILE.
+ * Every player re-pull names its neighborhood: a refreshWorld call
+ * with no centre is the full-city daily rotation, which standalone
+ * hosts reserve for their internal scheduler and refuse for players
+ * once any tile is stored. The load screen used to send exactly
+ * that call when the spawn tile was missing, so a fresh or partial
+ * city (Render after the 2026-12-26 redeploy) dead-ended on the
+ * refusal while a host whose spawn tile was already stored (Fly)
+ * never took the path. Opening the city is a neighborhood re-pull
+ * around spawn — the same 3x3 a brand-new city seeds with. */
+const SPAWN_TILE = { tx: 0, tz: 0 };
 /** One-tap jumps carry their own coordinates, read from OpenStreetMap and
  * shared with the server's lookup (server/src/places.ts). They used to be
  * geocoded live like a typed address — until the Vessel, the Unisphere
@@ -295,7 +306,9 @@ export function App() {
     area: boolean; tiles: { tx: number; tz: number }[];
   } | null>(null);
   const refresh = useMutation({
-    mutationFn: (vars: { force: boolean; tx?: number; tz?: number }) => api.refreshWorld(vars),
+    // The centre is required, not optional: no player call may ever
+    // read as the scheduler's full-city refresh (see SPAWN_TILE).
+    mutationFn: (vars: { force: boolean; tx: number; tz: number }) => api.refreshWorld(vars),
     onError: (e) => setRefreshError(e instanceof Error ? e.message : "The map data could not be pulled."),
     onSuccess: (result) => {
       setRefreshError(null);
@@ -309,7 +322,7 @@ export function App() {
   useEffect(() => {
     if (data && !data.world && !attempted.current) {
       attempted.current = true;
-      refresh.mutate({ force: false });
+      refresh.mutate({ force: false, ...SPAWN_TILE });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data]);
@@ -350,7 +363,10 @@ export function App() {
                   {refreshError && <p className="mt-1 max-w-xs text-center text-xs text-[#ff9dbd]">{refreshError}</p>}
                   <button
                     type="button"
-                    onClick={() => refresh.mutate({ force: true })}
+                    // Not forced: a missing or stale spawn neighborhood
+                    // pulls either way, and re-pulling nine fresh tiles
+                    // on the slowest host is the opposite of a retry.
+                    onClick={() => refresh.mutate({ force: false, ...SPAWN_TILE })}
                     className="mt-4 w-full rounded-full bg-[#ff2e88] py-3.5 text-[15px] font-extrabold tracking-wide text-white shadow-[0_10px_34px_rgba(255,46,136,0.45)] transition active:scale-[0.98]"
                   >
                     {failed ? "Try again" : "Open the city"}
@@ -399,7 +415,7 @@ function GameScreen({
   source: string;
   discoveries: string[];
   status: Parameters<typeof RefreshStatusLine>[0]["status"];
-  refresh: { isPending: boolean; error: unknown; mutate: (vars: { force: boolean; tx?: number; tz?: number }) => void };
+  refresh: { isPending: boolean; error: unknown; mutate: (vars: { force: boolean; tx: number; tz: number }) => void };
   refreshError: string | null;
   refreshOutcome: {
     checked: number; updated: number; skipped: number; failures: string[];

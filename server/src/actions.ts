@@ -505,6 +505,12 @@ export const Actions = {
         throw new Error("A neighborhood re-pull needs both tile coordinates.");
       const center =
         args.tx != null && args.tz != null ? { tx: args.tx, tz: args.tz } : undefined;
+      // No centre is the daily scheduler's full-city rotation, never
+      // a player call: the client always names its neighborhood
+      // (spawn on the load screen, the tile underfoot for Re-pull
+      // this area), and standalone hosts refuse a centre-less player
+      // call once any tile is stored. The load screen sending one
+      // was the Render home-screen 500 of 2026-12-26.
       // A full-region re-pull from the public internet would let one
       // script make this server hammer OpenStreetMap for hours; the
       // daily scheduler (internal) owns that job. Area re-pulls stay.
