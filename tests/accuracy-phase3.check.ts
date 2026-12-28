@@ -474,8 +474,8 @@ function check(name: string, condition: unknown): void {
   const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
   const actions = readFileSync(new URL("../server/src/actions.ts", import.meta.url), "utf8");
   const structures = readFileSync(new URL("../client/src/structures.ts", import.meta.url), "utf8");
-  check("wiring: tile v28 carries barriers on the primary pull",
-    actions.includes("const TILE_VERSION = 28") &&
+  check("wiring: tile v29 carries barriers and roof-relation hosts on the primary pull",
+    actions.includes("const TILE_VERSION = 29") &&
     actions.includes('way["barrier"') && actions.includes("barriers,"));
   check("wiring: OSM API pull keeps barrier ways and gate nodes",
     actions.includes("barrierWay") && actions.includes("gateNode"));
@@ -491,17 +491,19 @@ function check(name: string, condition: unknown): void {
     game.includes("ax: seg.x1, az: seg.z1, bx: seg.x2, bz: seg.z2"));
   check("wiring: schist texture + capstone on stone segments",
     game.includes("schistWallTexture()"));
+  // Surface/fall/spawn generalized to STEP_RECIPES in Phase 5
+  // (AMNH + Met grand stairs, one list); drawn/collided here.
   check("wiring: AMNH steps drawn/surfaced/collided from one box list",
     game.includes("for (const s of AMNH_STEPS)") &&
-    game.includes("stepSurfaceY(AMNH_FRAME, AMNH_STEPS, x, z, currentY)") &&
+    game.includes("stepSurfaceY(recipe.frame, [...recipe.steps]") &&
     game.includes("stepColliders(F, AMNH_STEPS)") &&
-    game.includes("stepTopAt(AMNH_FRAME, AMNH_STEPS, x, z)"));
+    game.includes("stepTopAt(recipe.frame, [...recipe.steps], x, z)"));
   check("wiring: AMNH front masses drawn/collided from one list",
     game.includes("for (const m of AMNH_MASSES)") &&
     game.includes("massColliders(F, [...AMNH_MASSES])") &&
     game.includes("AMNH_COLUMNS_U"));
   check("wiring: generic portal suppressed at the AMNH recipe door",
-    game.includes('if (door.id === "amnh") continue;') &&
+    game.includes('door.id === "amnh" || door.id === "met"') &&
     game.includes("snapped: true"));
   check("wiring: stoop + institutional cheeks collided",
     game.includes("Cheek colliders under the iron rails") &&

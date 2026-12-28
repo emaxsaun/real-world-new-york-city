@@ -3627,7 +3627,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
       === "glass and metal curtain wall" &&
     // The tile pull asks only for eligible blocks and ships the filing.
     actions.includes("enrichWithFisp(world.buildings, matchedLots, signal, deps)") &&
-    actions.includes("const TILE_VERSION = 28") &&
+    actions.includes("const TILE_VERSION = 29") &&
     game.includes('source: "fisp" as const'));
 }
 

@@ -75,6 +75,29 @@ export const TIER1_LANDMARKS: Record<string, string> = {
   "statue of liberty": "statue-of-liberty",
   "central park": "central-park",
   "prospect park": "prospect-park",
+  // Second batch, 2026-12-27 (40 sheets toward ~100). Keys are
+  // the stored place names the audit matches, plus wish aliases.
+  "apollo theater": "apollo-theater",
+  "brooklyn museum": "brooklyn-museum",
+  "woolworth building": "woolworth-building",
+  "new york stock exchange": "new-york-stock-exchange",
+  "the dakota": "the-dakota",
+  "dakota": "the-dakota",
+  "washington square arch": "washington-square-arch",
+  "katz s delicatessen": "katzs-delicatessen",
+  "chelsea market": "chelsea-market",
+  "rockefeller center": "rockefeller-center",
+  "the plaza": "the-plaza",
+  "plaza hotel": "the-plaza",
+  "jacob k javits convention center": "jacob-k-javits-convention-center",
+  "javits center": "jacob-k-javits-convention-center",
+  "intrepid museum": "intrepid-museum",
+  "intrepid sea air space museum": "intrepid-museum",
+  "the cloisters": "the-cloisters",
+  "the met cloisters": "the-cloisters",
+  "arthur ashe stadium": "arthur-ashe-stadium",
+  "queens museum": "queens-museum",
+  "vessel": "vessel",
 };
 
 export function normalizeLandmarkName(name: string | null | undefined): string {

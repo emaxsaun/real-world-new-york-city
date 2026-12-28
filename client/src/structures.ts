@@ -138,6 +138,11 @@ export const LANDMARK_ANCHORS: LandmarkAnchor[] = [
   // Overture place point, Solomon R. Guggenheim Museum, 1071 Fifth
   // Avenue (read from the shipped extract 2026-12-26).
   { id: "guggenheim", x: 2223, z: -2784 },
+  // OSM relation 3698894 outer ring vertex at the Great Hall
+  // entrance, 1000 Fifth Avenue (read 2026-12-27); the Tier 1
+  // front recipe stands in this facade's own frame
+  // (entranceSteps.ts MET_FRAME).
+  { id: "met", x: 1941, z: -2376 },
 ];
 
 /** What an outline building does when grounded building:parts stand

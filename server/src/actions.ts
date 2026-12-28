@@ -131,7 +131,7 @@ function regionTiles(): { tx: number; tz: number }[] {
  * margin elevation needs, bridge pylons no longer extruded as office
  * buildings across their own decks, pier/boardwalk ways at grade, and the
  * unnamed footway connectors that land bridge walkways. */
-const TILE_VERSION = 28; // v28 re-pull: park barriers/gates actually arrive — v27 asked only the Overpass fallback for barrier ways, while the primary OSM API pull filtered them out, so every stored v27 tile carried barriers: [] and Central Park had no wall on either side (owner playtest 2026-12-26, measured: 73/73 v27 tiles osm-api, zero barriers); fetchOsmApi now keeps barrier ways and gate/entrance nodes, relation-member barrier ways survive, and area+barrier ways emit both. v27 re-pull: mapped park barriers (barrier=wall/fence/hedge/retaining_wall) and gates/named entrances ride the tile for the reusable park-enclosure feature (Central Park's perimeter wall with its named gates, Prospect Park and every mapped park alike); v26 re-pull: venue identity evidence rides the tile (brand:wikidata/wikidata traits, Overture match score, PLUTO land use/class/BBL on places, NY SLA liquor-license class, DCWP business category, Wikidata instance-of — each merged only above the explicit match score, weak links discarded); v25 re-pull: named buildings mapped only by building=* (school, hotel, retail, civic) ship as enterable places, and a part's recorded colour/material reaches its outline (875 Third's black tower part); v24 re-pull so no degraded v23 tile (a FISP/PLUTO feed that failed mid-pull) keeps dressing 1980s glass from the old tables; v23 lot record joined by BBL: LL84 energy grade (the posted LL33 letter), permitted sidewalk shed/scaffold standing today, LPC individual landmark name; v22 FISP facade filings joined by tax lot (the wall materials the city's inspectors recorded, over six stories); v21 opening_hours arrives whole (a 64-character trait cut French Roast to "22:0" and dropped later rules citywide); v20 aerodrome/apron/industrial/terminal ground areas claim their land (JFK, St. George read as harbor); v19 an open dry ring whose closing chord misses the tile core keeps its ground (a big park relation's mid-park tiles), open water still drops whole; v18 Commons evidence as traits only, no photograph ever mapped onto a facade
+const TILE_VERSION = 29; // v29 re-pull: a building=roof multipolygon no longer swallows the real building mapped as its inner member (Fulton Market Building / IPIC Theaters host deleted from every Seaport tile, audit 2026-12-27); roofRelationSparesMember in both fetch paths. v28 re-pull: park barriers/gates actually arrive — v27 asked only the Overpass fallback for barrier ways, while the primary OSM API pull filtered them out, so every stored v27 tile carried barriers: [] and Central Park had no wall on either side (owner playtest 2026-12-26, measured: 73/73 v27 tiles osm-api, zero barriers); fetchOsmApi now keeps barrier ways and gate/entrance nodes, relation-member barrier ways survive, and area+barrier ways emit both. v27 re-pull: mapped park barriers (barrier=wall/fence/hedge/retaining_wall) and gates/named entrances ride the tile for the reusable park-enclosure feature (Central Park's perimeter wall with its named gates, Prospect Park and every mapped park alike); v26 re-pull: venue identity evidence rides the tile (brand:wikidata/wikidata traits, Overture match score, PLUTO land use/class/BBL on places, NY SLA liquor-license class, DCWP business category, Wikidata instance-of — each merged only above the explicit match score, weak links discarded); v25 re-pull: named buildings mapped only by building=* (school, hotel, retail, civic) ship as enterable places, and a part's recorded colour/material reaches its outline (875 Third's black tower part); v24 re-pull so no degraded v23 tile (a FISP/PLUTO feed that failed mid-pull) keeps dressing 1980s glass from the old tables; v23 lot record joined by BBL: LL84 energy grade (the posted LL33 letter), permitted sidewalk shed/scaffold standing today, LPC individual landmark name; v22 FISP facade filings joined by tax lot (the wall materials the city's inspectors recorded, over six stories); v21 opening_hours arrives whole (a 64-character trait cut French Roast to "22:0" and dropped later rules citywide); v20 aerodrome/apron/industrial/terminal ground areas claim their land (JFK, St. George read as harbor); v19 an open dry ring whose closing chord misses the tile core keeps its ground (a big park relation's mid-park tiles), open water still drops whole; v18 Commons evidence as traits only, no photograph ever mapped onto a facade
 /** Where the player steps in: the Broadway pedestrian plaza. */
 const SPAWN = { lat: 40.7587, lon: -73.98535 };
 const SPAWN_TILE = { tx: 0, tz: 0 };
@@ -1796,6 +1796,24 @@ const relationMemberSuppressed = (
 ) => buildingMembers.has(id) ||
   (areaMembers.has(id) && !tags.building && !tags["building:part"] && !tags.highway && !tags.aeroway && !tags.barrier);
 
+/** A canopy roof relation never swallows the building under it.
+ * The Fulton Market Building (OSM way 278084740, 11 Fulton
+ * Street, host of IPIC Theaters) is mapped as the INNER member
+ * of a building=roof multipolygon (relation 15090497): the
+ * relation is the canopy ring around it, the member is the
+ * building. Suppressing every building-relation member deleted
+ * the host from every Seaport tile and left the cinema's door
+ * with no building (audit high-severity door, 2026-12-27). A
+ * member way carrying its own non-roof building tag survives a
+ * roof relation; untagged courtyard rings and roof members
+ * still draw once, as the relation. */
+const roofRelationSparesMember = (
+  relationTags: Record<string, string>,
+  memberTags: Record<string, string> | undefined,
+) => (relationTags.building === "roof" ||
+    relationTags["building:part"] === "roof") &&
+  !!memberTags?.building && memberTags.building !== "roof";
+
 async function fetchOverpass(
   bbox: Bbox,
   signal: AbortSignal,
@@ -1887,12 +1905,19 @@ async function fetchOverpass(
       const buildingMembers = new Set<number>();
       const areaMembers = new Set<number>();
       const relations: RawElement[] = [];
+      const wayTags = new Map((data.elements ?? [])
+        .filter((e) => e.type === "way")
+        .map((e) => [e.id, e.tags ?? {}] as const));
       for (const e of data.elements ?? []) {
         if (e.type !== "relation" || !isRelationWorthKeeping(e.tags ?? {})) continue;
         const membersOf = e.tags?.building || e.tags?.["building:part"] ? buildingMembers : areaMembers;
         const members = (e.members ?? [])
           .filter((m) => m.type === "way" && m.geometry && ["outer", "inner", "outline", ""].includes(m.role))
-          .map((m) => { membersOf.add(m.ref); return { role: m.role, pts: m.geometry as LatLon[] }; });
+          .map((m) => {
+            if (!roofRelationSparesMember(e.tags ?? {}, wayTags.get(m.ref)))
+              membersOf.add(m.ref);
+            return { role: m.role, pts: m.geometry as LatLon[] };
+          });
         relations.push(...relationElements(e.id, e.tags ?? {}, members));
       }
       return [...relations, ...(data.elements ?? [])
@@ -1980,6 +2005,9 @@ async function fetchOsmApi(bbox: Bbox, signal: AbortSignal, fetchFn: FetchFn = f
   }
   const buildingMembers = new Set<number>();
   const areaMembers = new Set<number>();
+  const wayTags = new Map(elements
+    .filter((e) => e.type === "way")
+    .map((e) => [e.id, e.tags ?? {}] as const));
   for (const e of elements) {
     const tags = e.tags ?? {};
     if (e.type !== "relation" || !isRelationWorthKeeping(tags)) continue;
@@ -1989,7 +2017,8 @@ async function fetchOsmApi(bbox: Bbox, signal: AbortSignal, fetchFn: FetchFn = f
       .flatMap((m) => {
         const pts = wayPts.get(m.ref);
         if (!pts || pts.length < 2) return [];
-        membersOf.add(m.ref);
+        if (!roofRelationSparesMember(tags, wayTags.get(m.ref)))
+          membersOf.add(m.ref);
         return [{ role: m.role, pts }];
       });
     out.push(...relationElements(e.id, tags, members));

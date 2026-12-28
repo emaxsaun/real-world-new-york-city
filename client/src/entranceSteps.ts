@@ -306,3 +306,87 @@ export function settleAgainstColliders(
   }
   return { x: px, z: pz };
 }
+
+/** The Met's Fifth Avenue front (Tier 1 recipe, 2026-12-27).
+ * Origin on the mapped facade at the Great Hall entrance
+ * (OSM relation 3698894 outer ring vertex (1940.6,-2376),
+ * entrance=main node 5618087851 on the same vertex); the facade
+ * edge through it runs on the Manhattan grid, +u north along
+ * Fifth Avenue, +v outward toward the Koch Plaza. The grand
+ * staircase is the real one: 13.5 ft (4.1 m) high and 154 ft
+ * (47 m) wide (Project for Public Spaces, Metropolitan Museum
+ * Steps; Roche Dinkeloo, 1975), flanked by the Koch Plaza
+ * fountains, in front of Richard Morris Hunt's 1902 Beaux-Arts
+ * facade — central entrance pavilion, low wings set back
+ * either side (Met press release, Koch Plaza opening 2014).
+ * Terrace back (v=-3) is embedded in the pavilion mass whose
+ * front plane is v=0.8, so there is no gap behind the steps;
+ * the stair foot lands at v=16.5 on the plaza, well west of
+ * the Fifth Avenue roadway. */
+export const MET_FRAME: StepFrame = {
+  ox: 1940.6, oz: -2376,
+  ax: 0.489, az: -0.872,
+  nx: 0.872, nz: 0.489,
+};
+/** The doors themselves, on the pavilion front plane. */
+export const MET_DOOR = localToWorld(MET_FRAME, 0, 0.9);
+/** Defined spawn anchors on the terrace in front of the doors,
+ * carrying the terrace top as their y, like AMNH: teleport
+ * arrival stands back on the terrace facing the doors, exiting
+ * steps out onto the same terrace. */
+export const MET_TELEPORT_ANCHOR = {
+  ...localToWorld(MET_FRAME, 0, 4.2), y: 4.1,
+};
+export const MET_EXIT_ANCHOR = {
+  ...localToWorld(MET_FRAME, 0, 2.6), y: 4.1,
+};
+/** The plaza at the stair foot: the street-level anchor, clear
+ * of the stone and the fountains. */
+export const MET_STAIR_BASE_ANCHOR = {
+  ...localToWorld(MET_FRAME, 0, 18.5), y: 0,
+};
+export const MET_STEPS: StepBox[] = [
+  { minU: -24, maxU: 24, minV: -3, maxV: 5, top: 4.1, kind: "terrace" },
+  ...Array.from({ length: 10 }, (_, i) => ({
+    minU: -23.5, maxU: 23.5,
+    minV: 5 + i * 1.15, maxV: 5 + (i + 1) * 1.15,
+    top: Math.round((4.1 - (i + 1) * 0.41) * 100) / 100,
+    kind: "tread" as const,
+  })),
+];
+/** Paired columns flanking the central arch, standing on the
+ * terrace at v=1.7 and carrying the entablature back into the
+ * pavilion front. */
+export const MET_COLUMNS_U = [-18, -15, 15, 18] as const;
+export const MET_COLUMN_V = 1.7;
+/** Koch Plaza fountain basins either side of the staircase. */
+export const MET_FOUNTAINS = [
+  { u: -40, v: 12, halfU: 11, halfV: 6 },
+  { u: 40, v: 12, halfU: 11, halfV: 6 },
+] as const;
+/** The Met front masses the tile builder draws, in local
+ * metres: the limestone entrance pavilion (front plane v=0.8,
+ * back embedded in the mapped footprint) and the lower wings
+ * set back either side, their fronts dressed on the facade
+ * plane the footprint already stands on. One list for drawing
+ * and collision, like AMNH. */
+export const MET_MASSES = [
+  { minU: -27, maxU: 27, minV: -8, maxV: 0.8, h: 23, kind: "pavilion" },
+  { minU: 27, maxU: 82, minV: -8, maxV: -0.4, h: 15.5, kind: "wing" },
+  { minU: -82, maxU: -27, minV: -8, maxV: -0.4, h: 15.5, kind: "wing" },
+] as const;
+
+/** Every modeled grand-stair recipe, with the world bounds the
+ * surface queries gate on. One list so a new Tier 1 front
+ * cannot be drawn without its surface, fall landing and spawn
+ * top answering at the same point. */
+export const STEP_RECIPES = [
+  {
+    id: "amnh", frame: AMNH_FRAME, steps: AMNH_STEPS,
+    minX: 1058, maxX: 1096, minZ: -2598, maxZ: -2542,
+  },
+  {
+    id: "met", frame: MET_FRAME, steps: MET_STEPS,
+    minX: 1880, maxX: 2010, minZ: -2480, maxZ: -2270,
+  },
+] as const;

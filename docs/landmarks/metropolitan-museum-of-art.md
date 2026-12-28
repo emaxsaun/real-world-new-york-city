@@ -22,8 +22,26 @@
 
 ## Entrances / interior
 
-Enterable as museum venue; Fifth Avenue front is the public face.
+Fifth Avenue Great Hall entrance at the top of the grand
+staircase (13.5 ft high, 154 ft wide — Project for Public
+Spaces, Metropolitan Museum Steps; Roche Dinkeloo 1975),
+between the David H. Koch Plaza fountains, in Richard Morris
+Hunt's 1902 Beaux-Arts facade: central entrance pavilion, low
+wings set back either side (Met press release, Koch Plaza
+opening 2014). Mapped: OSM relation 3698894, 1000 Fifth
+Avenue, entrance=main node on the facade vertex at game
+(1940.6,-2376). Interior: Great Hall with grand stair.
 
 ## Game facade / massing recipe
 
-Long limestone Fifth Avenue facade with central entrance stair, columns and banners; wings step back into Central Park. Tier 1 sheet; massing from footprint + facade pipeline, entrance treatment is the next recipe step.
+Tier 1 recipe landed 2026-12-27 to the AMNH standard
+(entranceSteps.ts MET_FRAME/MET_STEPS/MET_MASSES): limestone
+pavilion embedded in the mapped footprint, recessed wings
+dressed on the facade plane, paired columns carrying
+entablature segments back into the front, arched window and
+bronze doors on the terrace, frieze inscription, continuous
+cornice, Koch Plaza fountains with solid rims. Steps are one
+box list for drawing, surface and collision — climbable tread
+by tread, cheeks and terrace back solid, teleport arrival and
+interior exit stand on the terrace at 4.1 m. Great Hall
+interior with walkable grand stair, admission desk, banners.

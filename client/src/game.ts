@@ -56,7 +56,7 @@ import {
   ADDITIVE_PART_KINDS, planInterior, type RoomPart,
 } from "./interiorArchetypes";
 import { facingAim, pickHoop } from "./aiming";
-import { rampsBlock, roomFloorY, theatreAisleRamps, type RoomRamp } from "./roomStairs";
+import { rampsBlock, roomFloorY, spiralClamp, spiralFloorY, theatreAisleRamps, type RoomRamp, type SpiralRamp } from "./roomStairs";
 import { TRAM_AISLE, TRAM_POLES, TRAM_RIDERS, TRAM_SEAT, seatPose } from "./seating";
 import { CITI_DOCKS } from "./citibike";
 import { BRIDGE_STRUCTURES, LANDMARK_ANCHORS, insetPolygon, coplanarWallOffsets, namedDeckHeight, outlineCoverage, outlineFate, pierDistances } from "./structures";
@@ -404,6 +404,8 @@ import { planParkEnclosure, parkBoundaryEdges, walledPark } from "./parkEnclosur
 import {
   AMNH_FRAME, AMNH_STEPS, AMNH_MASSES, AMNH_COLUMNS_U, AMNH_COLUMN_V,
   AMNH_TELEPORT_ANCHOR, AMNH_EXIT_ANCHOR,
+  MET_FRAME, MET_STEPS, MET_MASSES, MET_COLUMNS_U, MET_COLUMN_V,
+  MET_FOUNTAINS, MET_TELEPORT_ANCHOR, MET_EXIT_ANCHOR, STEP_RECIPES,
   localToWorld, massColliders, resolveSpawnY, stairRampTopAt,
   stepColliders, stepSurfaceY, stepTopAt,
 } from "./entranceSteps";
@@ -846,6 +848,11 @@ function modeledClearZone(x: number, z: number, pad = 0): boolean {
     // the museum's Central Park West front and the Rose Center door:
     // generic tenants and furniture may not cover a signed entrance.
     [43, 1096, 15], [1075, -2568, 19], [1027, -2690, 15],
+    // The Met's grand staircase, terrace and Koch Plaza
+    // fountains, and the Guggenheim's Fifth Avenue door: the
+    // Tier 1 recipes own these approaches (2026-12-27).
+    [1948, -2372, 27], [1971, -2405, 17], [1932, -2335, 17],
+    [2215, -2775, 16],
   ];
   if (doors.some(([dx, dz, r]) => Math.hypot(x - dx, z - dz) <= r + pad)) return true;
   const cyclone = ((x - 657) / (53 + pad)) ** 2 + ((z - 20424) / (40 + pad)) ** 2 <= 1;
@@ -7369,18 +7376,24 @@ export function createGame(
         if (y != null && currentY > y - 1.8 && currentY < y + 2.7) return { y, seg: null, dist: 0 };
       }
     }
-    // The AMNH Roosevelt Memorial steps and terrace are ground,
-    // tread by tread (entranceSteps.ts owns the boxes the builder
-    // draws). Continuity-gated like every modeled stair: from the
-    // sidewalk you climb 0.3 m at a time to the terrace and the
-    // door; from the side at street level the terrace never lifts
-    // you — its cheek colliders stop that walk instead. They were
-    // drawn with neither surface nor colliders and clipped
-    // straight through (owner playtest 2026-12-26).
-    if (vehicle !== true && currentY < 3.2 &&
-        x > 1058 && x < 1096 && z > -2598 && z < -2542) {
-      const y = stepSurfaceY(AMNH_FRAME, AMNH_STEPS, x, z, currentY);
-      if (y != null) return { y, seg: null, dist: 0 };
+    // The modeled grand stairs (AMNH Roosevelt Memorial, the
+    // Met's Fifth Avenue staircase) are ground, tread by tread
+    // (entranceSteps.ts owns the boxes the builder draws).
+    // Continuity-gated like every modeled stair: from the
+    // sidewalk you climb a riser at a time to the terrace and
+    // the door; from the side at street level the terrace never
+    // lifts you — its cheek colliders stop that walk instead.
+    // They were drawn with neither surface nor colliders and
+    // clipped straight through (owner playtest 2026-12-26). The
+    // height gate clears the Met terrace (4.1 m), not just AMNH.
+    if (vehicle !== true && currentY < 6) {
+      for (const recipe of STEP_RECIPES) {
+        if (x <= recipe.minX || x >= recipe.maxX ||
+            z <= recipe.minZ || z >= recipe.maxZ) continue;
+        const y = stepSurfaceY(recipe.frame, [...recipe.steps],
+          x, z, currentY);
+        if (y != null) return { y, seg: null, dist: 0 };
+      }
     }
     // Modeled entrance stairs are ground: a smooth ramp over the drawn
     // treads for feet and two-wheelers (a car body does not fit the
@@ -7527,9 +7540,11 @@ export function createGame(
       }
     }
     if (x >= 655 && x <= 678 && z >= 20448.5 && z <= 20453.5) offer(6.1, null);
-    // A fall onto the AMNH steps lands on the tread it hits.
-    if (x > 1058 && x < 1096 && z > -2598 && z < -2542) {
-      const top = stepTopAt(AMNH_FRAME, AMNH_STEPS, x, z);
+    // A fall onto a modeled grand stair lands on the tread it hits.
+    for (const recipe of STEP_RECIPES) {
+      if (x <= recipe.minX || x >= recipe.maxX ||
+          z <= recipe.minZ || z >= recipe.maxZ) continue;
+      const top = stepTopAt(recipe.frame, [...recipe.steps], x, z);
       if (top != null) offer(top, null);
     }
     const modeledY = modeledSurfaceY(x, z, body);
@@ -7551,8 +7566,11 @@ export function createGame(
     const offer = (y: number | null) => {
       if (y != null && (top == null || y > top)) top = y;
     };
-    if (x > 1058 && x < 1096 && z > -2598 && z < -2542)
-      offer(stepTopAt(AMNH_FRAME, AMNH_STEPS, x, z));
+    for (const recipe of STEP_RECIPES) {
+      if (x <= recipe.minX || x >= recipe.maxX ||
+          z <= recipe.minZ || z >= recipe.maxZ) continue;
+      offer(stepTopAt(recipe.frame, [...recipe.steps], x, z));
+    }
     // Plaza paving needs no offer here: surfaceAt already
     // answers it unconditionally at grade, and spawnYAt folds
     // that answer in. The gated surfaces are the stairs.
@@ -7677,6 +7695,17 @@ export function createGame(
     // where the disconnected column row came from.
     { id: "amnh", name: "American Museum of Natural History", kind: "amnh", x: 1069, z: -2571.4, cx: 950, cz: -2572, w: 64, d: 50, h: 14, detail: "200 Central Park West · Theodore Roosevelt Memorial Hall · dinosaurs", nx: 0.872, nz: 0.489, snapped: true },
     { id: "hayden", name: "Hayden Planetarium", kind: "hayden", x: 1027, z: -2690, cx: 1027, cz: -2605, w: 46, d: 40, h: 16, detail: "Rose Center for Earth and Space · glass cube · planetarium sphere", nx: 0, nz: -1, snapped: false },
+    // On the mapped Fifth Avenue facade at the Great Hall
+    // entrance (entranceSteps.ts MET_FRAME/MET_DOOR), at the top
+    // of the grand staircase. snapped: the Tier 1 recipe owns
+    // this entrance — terrace, steps, columns and doors in the
+    // facade's own frame, no generic portal at plaza level.
+    { id: "met", name: "Metropolitan Museum of Art", kind: "met", x: 1941.4, z: -2375.6, cx: 1914, cz: -2391, w: 72, d: 48, h: 18, detail: "1000 Fifth Avenue · Great Hall · the grand staircase", nx: 0.872, nz: 0.489, snapped: true },
+    // On the rotunda's Fifth Avenue (west) face, where the
+    // anchor model draws the entrance notch and sign. snapped:
+    // the spiral rotunda owns this entrance; a generic portal
+    // would float off the curved cream wall.
+    { id: "guggenheim", name: "Solomon R. Guggenheim Museum", kind: "guggenheim", x: 2215, z: -2775, cx: 2232, cz: -2775, w: 60, d: 60, h: 30, detail: "1071 Fifth Avenue · Wright spiral ramp · skylight rotunda", nx: -1, nz: 0, snapped: true },
   ];
 
   // --- one tile of the city ---------------------------------------------------
@@ -12005,6 +12034,195 @@ export function createGame(
               }
             }
           }
+        } else if (anchor.id === "met") {
+          // The Met's Fifth Avenue front (reference sheet
+          // docs/landmarks/metropolitan-museum-of-art.md), Tier 1
+          // recipe 2026-12-27 to the AMNH standard: everything
+          // stands in the mapped facade's own frame
+          // (entranceSteps.ts MET_FRAME, origin on the Great Hall
+          // entrance vertex of OSM relation 3698894) — limestone
+          // entrance pavilion embedded in the footprint, low
+          // wings set back either side, paired columns carrying
+          // entablature segments back into the front, the real
+          // grand staircase (13.5 ft high, 154 ft wide) between
+          // the Koch Plaza fountains. One box list draws,
+          // surfaces and collides the steps; one mass list draws
+          // and collides the front, solid from the plaza, the
+          // sides and behind. No dressing floats off the facade
+          // plane and nothing is slapped on a generic slab: the
+          // masses are the front.
+          {
+            const F = MET_FRAME;
+            const rotY = Math.atan2(F.nx, F.nz);
+            const at = (u: number, v: number) => localToWorld(F, u, v);
+            const box = (u: number, y: number, v: number,
+              su: number, sy: number, sv: number, color: THREE.Color) => {
+              const p = at(u, v);
+              solid.box(p.x, y, p.z, su, sy, sv, color, rotY);
+            };
+            const disc = (u: number, y: number, v: number,
+              r: number, depth: number, color: THREE.Color) => {
+              const p = at(u, v);
+              const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, rotY, 0))
+                .multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI / 2, 0, 0)));
+              solid.add(new THREE.CylinderGeometry(r, r, depth, 24), color,
+                new THREE.Matrix4().compose(
+                  new THREE.Vector3(p.x, y, p.z), q, new THREE.Vector3(1, 1, 1)));
+            };
+            const limestone = C(0xd8cdb4), limestoneDark = C(0xbfae90);
+            const pale = C(0xe6dcc4), glass = C(0x24343f);
+            const bronze = C(0x4a3a2c), bannerRed = C(0x8e1f2f);
+            // Pavilion + wings: mass first, dressing on its faces.
+            for (const m of MET_MASSES) {
+              box((m.minU + m.maxU) / 2, m.h / 2, (m.minV + m.maxV) / 2,
+                m.maxU - m.minU, m.h, m.maxV - m.minV,
+                m.kind === "pavilion" ? limestone : limestoneDark);
+            }
+            colliders.push(...massColliders(F, [...MET_MASSES]));
+            // Koch Plaza paving at the stair foot, flush with the
+            // grade surfaceAt answers, so feet never sink or float.
+            box(0, 0.025, 24, 150, 0.05, 15, C(0xcabfa5));
+            // Terrace and grand stair, drawn from the same boxes
+            // surfaceAt stands feet on.
+            for (const s of MET_STEPS) {
+              box((s.minU + s.maxU) / 2, s.top / 2, (s.minV + s.maxV) / 2,
+                s.maxU - s.minU, s.top, s.maxV - s.minV,
+                s.kind === "terrace" ? limestone : limestoneDark);
+              if (s.kind === "tread") {
+                box((s.minU + s.maxU) / 2, s.top + 0.015, s.maxV - 0.09,
+                  s.maxU - s.minU, 0.03, 0.18, pale);
+                for (const side of [-1, 1])
+                  box(side * (s.maxU + 0.4), (s.top + 0.55) / 2,
+                    (s.minV + s.maxV) / 2, 0.8, s.top + 0.55,
+                    s.maxV - s.minV, limestoneDark);
+              }
+            }
+            colliders.push(...stepColliders(F, [...MET_STEPS]));
+            // Terrace cheek walls with caps: the terrace edge is
+            // architecture, not a platform rim to clip off, and
+            // the stair cheeks continue the same line to the plaza.
+            for (const side of [-1, 1]) {
+              box(side * 24.4, 2.5, 1, 0.8, 5, 8.4, limestoneDark);
+              box(side * 24.4, 5.06, 1, 1.05, 0.14, 8.6, pale);
+              for (let v = -2.6; v <= 4.8; v += 1.1) {
+                const p = at(side * 24.4, v);
+                colliders.push({ x: p.x, z: p.z, r: 0.48, y: 0, h: 5.1 });
+              }
+              for (let i = 0; i < 10; i++) {
+                const p = at(side * 23.9, 5 + i * 1.15 + 0.57);
+                colliders.push({ x: p.x, z: p.z, r: 0.48, y: 0,
+                  h: 4.1 - i * 0.41 + 0.55 });
+              }
+            }
+            // Pavilion dressing: plinth at terrace level, string
+            // courses, pilasters at the pavilion corners.
+            box(0, 4.55, 1.0, 54, 0.9, 0.45, limestoneDark);
+            for (const y of [9.5, 15.5])
+              for (const side of [-1, 1])
+                box(side * 21.5, y, 0.95, 11, 0.35, 0.3, pale);
+            for (const side of [-1, 1]) {
+              box(side * 25.6, 12, 0.95, 1.6, 15.8, 0.4, limestoneDark);
+              box(side * 25.6, 19.9, 0.95, 2.1, 0.55, 0.55, pale);
+            }
+            // The great arched window over the doors, bronze
+            // mullions, and the three Great Hall doors standing
+            // on the terrace.
+            disc(0, 14.5, 0.95, 5.6, 0.45, limestoneDark);
+            disc(0, 14.5, 1.02, 4.9, 0.55, glass);
+            box(0, 9.6, 1.02, 9.8, 9.8, 0.55, glass);
+            for (const side of [-1, 1])
+              box(side * 5.5, 9.6, 1.0, 1.3, 10.4, 0.55, limestoneDark);
+            for (const u of [-3.27, 0, 3.27])
+              box(u, 12.2, 1.38, 0.16, 12.6, 0.14, bronze);
+            box(0, 10.5, 1.38, 9.6, 0.16, 0.14, bronze);
+            box(0, 14.5, 1.38, 9.6, 0.16, 0.14, bronze);
+            for (const u of [-3.2, 0, 3.2]) {
+              box(u, 6.1, 1.32, 2.6, 4.0, 0.28, C(0x3a2f24));
+              box(u, 6.55, 1.5, 1.9, 2.9, 0.1, C(0x2e4a5e));
+              box(u + (u < 0 ? 0.95 : -0.95), 5.9, 1.55,
+                0.08, 1.4, 0.08, C(0xc7ccd3));
+            }
+            // Paired columns flanking the arch, standing on the
+            // terrace and carrying entablature segments back into
+            // the facade; Met banners between them.
+            for (const u of MET_COLUMNS_U) {
+              const p = at(u, MET_COLUMN_V);
+              box(u, 4.35, MET_COLUMN_V, 2.3, 0.5, 2.3, limestoneDark);
+              solid.cyl(p.x, 11.4, p.z, 0.85, 13.6, limestone, 14);
+              box(u, 18.45, MET_COLUMN_V, 2.3, 0.5, 2.3, limestoneDark);
+              colliders.push({ x: p.x, z: p.z, r: 0.98, y: 4.1, h: 14.6 });
+            }
+            for (const side of [-1, 1]) {
+              box(side * 16.5, 19.15, 1.15, 13, 0.95, 3.4, limestone);
+              box(side * 16.5, 18.6, 1.15, 13, 0.28, 3.6, pale);
+              box(side * 10.6, 13.2, 1.15, 3.1, 8.6, 0.18, bannerRed);
+              box(side * 10.6, 16.9, 1.3, 3.1, 0.55, 0.1, C(0xc8a45c));
+              box(side * 10.6, 9.9, 1.3, 3.1, 0.4, 0.1, C(0xc8a45c));
+            }
+            // Frieze inscription and the continuous cornice that
+            // ties pavilion to wings; attic mass behind it.
+            box(0, 20.9, 0.55, 54, 1.6, 1.3, limestoneDark);
+            const frieze = textSign(
+              ["THE METROPOLITAN MUSEUM OF ART"], 30, 1.15,
+              "#bfae90", "#3d3428");
+            const friezeAt = at(0, 1.28);
+            frieze.position.set(friezeAt.x, 20.9, friezeAt.z);
+            frieze.rotation.y = rotY;
+            group.add(frieze);
+            box(0, 22.15, 0.35, 55.5, 0.75, 2.4, pale);
+            box(0, 22.9, -2.5, 48, 1.6, 5, limestoneDark);
+            // Low wings set back either side: cornice, string
+            // courses and arched windows dressed on the facade
+            // plane the mapped footprint stands on, two levels,
+            // running the four-block Fifth Avenue front.
+            for (const side of [-1, 1]) {
+              box(side * 54.5, 15.15, -0.2, 55, 0.7, 1.6, pale);
+              box(side * 54.5, 10.2, -0.28, 55, 0.32, 0.3, pale);
+              box(side * 54.5, 0.8, -0.28, 55, 1.6, 0.35, limestoneDark);
+              for (const off of [34, 44, 54, 64, 74]) {
+                const u = side * off;
+                for (const wy of [5.6, 12.4]) {
+                  box(u, wy, -0.3, 3.2, 5.6, 0.3, limestoneDark);
+                  disc(u, wy + 2.8, -0.3, 1.6, 0.3, limestoneDark);
+                  box(u, wy, -0.18, 2.5, 5.2, 0.26, glass);
+                  disc(u, wy + 2.6, -0.18, 1.25, 0.26, glass);
+                  box(u, wy + 0.4, -0.02, 0.14, 5.6, 0.1, bronze);
+                }
+              }
+            }
+            // Koch Plaza fountains either side of the staircase:
+            // stone basins, water, jets; rims solid so nobody
+            // walks through the water at grade.
+            for (const f of MET_FOUNTAINS) {
+              box(f.u, 0.35, f.v, f.halfU * 2 + 1, 0.7, f.halfV * 2 + 1,
+                limestoneDark);
+              box(f.u, 0.62, f.v, f.halfU * 2 - 0.6, 0.3,
+                f.halfV * 2 - 0.6, C(0x3d6a86));
+              for (const ju of [-6, 0, 6]) {
+                const p = at(f.u + ju, f.v);
+                solid.rod([p.x, 0.7, p.z], [p.x, 3.1, p.z], 0.09,
+                  C(0xbcd6e4));
+                glowSolid.sphere(p.x, 3.25, p.z, 0.34, C(0xd8ecf6));
+              }
+              for (let u = -f.halfU; u <= f.halfU; u += 2.2)
+                for (const v of [f.v - f.halfV, f.v + f.halfV]) {
+                  const p = at(f.u + u, v);
+                  colliders.push({ x: p.x, z: p.z, r: 0.85, y: 0, h: 0.85 });
+                }
+              for (let v = -f.halfV; v <= f.halfV; v += 2.2)
+                for (const u of [f.u - f.halfU, f.u + f.halfU]) {
+                  const p = at(u, f.v + v);
+                  colliders.push({ x: p.x, z: p.z, r: 0.85, y: 0, h: 0.85 });
+                }
+            }
+            // Plaza lamps along the stair foot and fountain rows.
+            for (const u of [-58, -30, 30, 58]) {
+              const p = at(u, 21);
+              solid.rod([p.x, 0, p.z], [p.x, 4.4, p.z], 0.08, bronze);
+              glowSolid.sphere(p.x, 4.65, p.z, 0.34, C(0xffd9a0));
+              colliders.push({ x: p.x, z: p.z, r: 0.32, y: 0, h: 4.4 });
+            }
+          }
         } else if (anchor.id === "guggenheim") {
           // Wright's spiral rotunda (reference sheet
           // docs/landmarks/solomon-r-guggenheim-museum.md): stacked
@@ -12364,7 +12582,7 @@ export function createGame(
       };
       const batches = new Map<string, { batch: QuadBatch; brand: BrandDef }>();
       const modeledLandmarkPlace = (name: string) =>
-        /^(madison square garden|penn station|pennsylvania station|new york penn station|grand central( terminal| station)?|yankee stadium|citi field|empire state building|american museum of natural history|hayden planetarium)$/i.test(name.trim());
+        /^(madison square garden|penn station|pennsylvania station|new york penn station|grand central( terminal| station)?|yankee stadium|citi field|empire state building|american museum of natural history|hayden planetarium|metropolitan museum of art|the met|solomon r\.? guggenheim museum|guggenheim museum)$/i.test(name.trim());
       // Candidate walls for the frontage solver in storefronts.ts. The
       // solver owns assignment, order, widths and intervals; this tile
       // code owns only local truth: which walls are honest, which street
@@ -25596,8 +25814,12 @@ export function createGame(
     if (!interiorState) return;
     const w = interiorWorld(interiorState, interiorState.u, interiorState.v);
     pos.x = w.x; pos.z = w.z;
-    groundY = roomFloorY(interiorState.group.userData.ramps as RoomRamp[] | undefined,
-      interiorState.u, interiorState.v, INTERIOR_FEET_Y);
+    const spiral = interiorState.group.userData.spiral as SpiralRamp | undefined;
+    groundY = spiral
+      ? spiralFloorY(spiral, interiorState.u, interiorState.v,
+          INTERIOR_FEET_Y, groundY)
+      : roomFloorY(interiorState.group.userData.ramps as RoomRamp[] | undefined,
+          interiorState.u, interiorState.v, INTERIOR_FEET_Y);
     player.root.visible = true;
   };
   const exitInterior = () => {
@@ -25702,6 +25924,13 @@ export function createGame(
     s.v += (vx * Math.sin(s.rot) + vz * Math.cos(s.rot)) * speed * dt / steps;
     s.u = THREE.MathUtils.clamp(s.u, -s.w / 2 + 0.7, s.w / 2 - 0.7);
     s.v = THREE.MathUtils.clamp(s.v, -s.d / 2 + 0.7, s.d / 2 - 0.25);
+    // On the Guggenheim ramp the parapet and art wall bound the
+    // annulus; the rotunda floor under it stays open.
+    const spiral = s.group.userData.spiral as SpiralRamp | undefined;
+    if (spiral) {
+      const held = spiralClamp(spiral, s.u, s.v, groundY);
+      s.u = held.u; s.v = held.v;
+    }
     if (s.v > s.d / 2 - 0.75 && Math.abs(s.u) > 1.8) s.v = s.d / 2 - 0.75;
     for (let pass = 0; pass < 3; pass++) for (const o of s.obstacles) {
       // A bench is knee-high, not a wall (2026-12-24): feet above an
@@ -29420,7 +29649,7 @@ export function createGame(
     // at ground level behind the terrace — part of why the front
     // read as disconnected pieces. Its portal collider in
     // collide() still guards the recipe doors.
-    if (door.id === "amnh") continue;
+    if (door.id === "amnh" || door.id === "met" || door.id === "guggenheim") continue;
     const stone = door.kind === "msg" ? 0x9a8d78 : 0xb8a888;
     const trim = door.kind === "penn" ? 0x17456e : door.kind === "msg" ? 0x0d2c4f : door.kind === "empire" ? 0x3a2f22 : 0x39424a;
     // One portal in the actual facade. The old ticket/shop bays ran in a
@@ -29618,14 +29847,18 @@ export function createGame(
       obstacles.push({ u, v, r: Math.max(hw, hd), hw, hd });
     {
       const wallTex = door.kind === "empire" ? empireLobbyWallTexture()
-        : door.kind === "grand-central" || door.kind === "amnh" || door.kind === "hayden" ? grandCentralWallTexture()
+        : door.kind === "grand-central" || door.kind === "amnh" || door.kind === "hayden" || door.kind === "met" ? grandCentralWallTexture()
         : door.kind === "penn" ? pennConcourseTexture() : arenaWallTexture();
       const repeats: [number, number] = door.kind === "msg" ? [2.4, 1] : [3, 1];
-      texPlane(g, wallTex, w, h, 0, h / 2, -d / 2 + 0.24, 0, 0, repeats);
-      texPlane(g, wallTex, d, h, -w / 2 + 0.24, h / 2, 0, Math.PI / 2, 0, repeats);
-      texPlane(g, wallTex, d, h, w / 2 - 0.24, h / 2, 0, -Math.PI / 2, 0, repeats);
-      const frontW = w / 2 - 1.8;
-      for (const sx of [-1, 1]) texPlane(g, wallTex, frontW, h, sx * (1.8 + frontW / 2), h / 2, d / 2 - 0.24, Math.PI, 0, [1.4, 1]);
+      // The Guggenheim's walls are Wright's plain cream cylinder,
+      // built in its branch; textured bays would fight it.
+      if (door.kind !== "guggenheim") {
+        texPlane(g, wallTex, w, h, 0, h / 2, -d / 2 + 0.24, 0, 0, repeats);
+        texPlane(g, wallTex, d, h, -w / 2 + 0.24, h / 2, 0, Math.PI / 2, 0, repeats);
+        texPlane(g, wallTex, d, h, w / 2 - 0.24, h / 2, 0, -Math.PI / 2, 0, repeats);
+        const frontW = w / 2 - 1.8;
+        for (const sx of [-1, 1]) texPlane(g, wallTex, frontW, h, sx * (1.8 + frontW / 2), h / 2, d / 2 - 0.24, Math.PI, 0, [1.4, 1]);
+      }
       if (door.kind !== "msg") texPlane(g, marbleFloorTexture(), w, d, 0, INTERIOR_FLOOR.finish, 0, 0, -Math.PI / 2, 10);
     }
     let actionU = 0, actionV = -d / 2 + 8;
@@ -29900,6 +30133,253 @@ export function createGame(
       const desk = textSign([hayden ? "PLANETARIUM TICKETS" : "MUSEUM ADMISSION", "Game economy"], 10, 1.4, "#20242c", "#ffffff");
       desk.position.set(0, 2.8, d / 2 - 7.9); desk.rotation.y = Math.PI; g.add(desk);
       actionU = 0; actionV = d / 2 - 11;
+    } else if (door.kind === "met") {
+      // The Great Hall, bounded presentation: limestone columns
+      // and arches, red banners, the grand stair rising at the
+      // back, admission desk with the famous flower arrangements
+      // in front of the doors you came through.
+      const title = textSign(["THE METROPOLITAN MUSEUM OF ART", "The Great Hall · 1000 Fifth Avenue"],
+        26, 2.6, "#3d3428", "#e6dcc4");
+      title.position.set(0, h - 2.4, -d / 2 + 0.8); g.add(title);
+      for (const x of [-27, -18, 18, 27]) for (const z of [-14, 0, 14]) {
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.1, h - 2, 14),
+          transitMat(0xd8cdb4));
+        col.position.set(x, (h - 2) / 2, z); g.add(col);
+        tBox(g, x, h - 1.7, z, 2.6, 0.7, 2.6, 0xbfae90);
+        tBox(g, x, 0.35, z, 2.6, 0.7, 2.6, 0xbfae90);
+        obstacles.push({ u: x, v: z, r: 1.25 });
+      }
+      // Arched windows glowing down both long walls, banners
+      // between the columns.
+      for (const sx of [-1, 1]) for (const z of [-16, 0, 16]) {
+        const win = new THREE.Mesh(new THREE.PlaneGeometry(7, 11),
+          new THREE.MeshBasicMaterial({ color: 0xf2e3bc }));
+        win.position.set(sx * (w / 2 - 0.42), 9, z);
+        win.rotation.y = sx < 0 ? Math.PI / 2 : -Math.PI / 2;
+        g.add(win);
+        for (const dz of [-2.3, 0, 2.3])
+          tBox(g, sx * (w / 2 - 0.5), 9, z + dz, 0.12, 11, 0.18, 0x8a7a5c);
+        tBox(g, sx * (w / 2 - 0.5), 9, z, 0.12, 0.18, 7, 0x8a7a5c);
+      }
+      for (const x of [-13.5, 13.5]) for (const z of [-7, 7]) {
+        tBox(g, x, h - 4.6, z, 3.2, 7.5, 0.16, 0x8e1f2f);
+        tBox(g, x, h - 1.15, z, 3.2, 0.5, 0.2, 0xc8a45c);
+        tBox(g, x, h - 8.1, z, 3.2, 0.4, 0.2, 0xc8a45c);
+      }
+      // The grand stair at the back: real steps to a landing
+      // against the far wall, balustrades solid, walkable over
+      // the treads (roomStairs.ts) like Grand Central's.
+      {
+        const steps = 15, rise = 0.24, run = 0.85, z0 = -7.5, top = steps * rise;
+        for (let i = 0; i < steps; i++) {
+          const sh = rise * (i + 1);
+          tBox(g, 0, sh / 2, z0 - run * (i + 0.5), 16, sh, run + 0.04,
+            i % 2 ? 0xd0c2a4 : 0xc4b494);
+        }
+        const zTop = z0 - run * steps;
+        tBox(g, 0, top / 2, (zTop - d / 2) / 2, 16.6, top, zTop + d / 2, 0xc4b494);
+        tBox(g, 0, top + 0.06, (zTop - d / 2) / 2, 16.8, 0.12, zTop + d / 2 + 0.2, 0x8a7a5c);
+        const slope = Math.atan2(top, run * steps);
+        for (const sx of [-8.3, 8.3]) {
+          const rail = tBox(g, sx, top / 2 + 1.0, z0 - run * steps / 2, 0.24, 0.14,
+            Math.hypot(top, run * steps) + 0.6, 0x8a7a5c);
+          rail.rotation.x = slope;
+          for (let i = 0; i <= 8; i++) {
+            const t = i / 8;
+            tBox(g, sx, top * t + 0.5, z0 - run * steps * t, 0.09, 1.0, 0.09, 0x77664c);
+          }
+          tBox(g, sx, 0.65, z0 + 0.3, 0.4, 1.3, 0.4, 0x8a7a5c);
+          solidRect(sx, (z0 + 0.4 - d / 2) / 2, 0.2, (z0 + 0.4 + d / 2) / 2);
+        }
+        ((g.userData.ramps ??= []) as RoomRamp[]).push({
+          u: 0, hw: 7.9, v0: z0 + 0.3, v1: zTop, end: -d / 2,
+          y0: INTERIOR_FEET_Y, y1: top + INTERIOR_FEET_Y,
+        });
+        // Gallery doors on the landing, signed for the wings.
+        for (const [x, label] of [[-5, "EUROPEAN PAINTINGS"], [5, "AMERICAN WING"]] as [number, string][]) {
+          tBox(g, x, top + 2.4, -d / 2 + 0.55, 4.6, 4.8, 0.3, 0x3a2f24);
+          tBox(g, x, top + 2.4, -d / 2 + 0.75, 3.6, 4.2, 0.14, 0x2e4a5e);
+          const sign = textSign([label], 6.5, 0.8, "#3d3428", "#e6dcc4");
+          sign.position.set(x, top + 5.5, -d / 2 + 0.8); g.add(sign);
+        }
+      }
+      // Sculpture plinths and benches in the hall.
+      for (const [x, z] of [[-22, -7], [22, -7], [-22, 7], [22, 7]] as [number, number][]) {
+        tBox(g, x, 0.8, z, 1.6, 1.6, 1.6, 0xbfae90);
+        const figure = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.55, 2.3, 10),
+          transitMat(0x9a8d78));
+        figure.position.set(x, 2.75, z); g.add(figure);
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.34, 12, 10),
+          transitMat(0xa89a82));
+        head.position.set(x, 4.2, z); g.add(head);
+        obstacles.push({ u: x, v: z, r: 1.05 });
+      }
+      for (const x of [-13.5, 13.5]) {
+        tBox(g, x, 0.55, 0, 6.5, 0.18, 0.62, 0x5a4634);
+        tBox(g, x, 1.0, -0.36, 6.5, 0.75, 0.16, 0x4a3826);
+        for (const dx of [-2.9, 0, 2.9]) tBox(g, x + dx, 0.24, 0, 0.22, 0.48, 0.7, 0x2f3338);
+        solidRect(x, -0.05, 3.25, 0.55);
+        for (const dx of [-2.2, 0, 2.2]) addRoomSeat(g, "great hall bench", x + dx, 0, 0, 1);
+      }
+      // Admission desk with flower arrangements, in front of
+      // the entrance doors.
+      tBox(g, 0, 0.7, d / 2 - 8, 16, 1.25, 1.7, 0x3a2f24);
+      tBox(g, 0, 1.42, d / 2 - 8, 16.5, 0.16, 2.0, 0xd8cdb4);
+      solidRect(0, d / 2 - 8, 8.2, 0.95);
+      const desk = textSign(["ADMISSION", "Pay what you wish · game economy"], 11, 1.5,
+        "#3d3428", "#ffffff");
+      desk.position.set(0, 2.9, d / 2 - 8.9); desk.rotation.y = Math.PI; g.add(desk);
+      for (const x of [-5.5, 0, 5.5]) {
+        tBox(g, x, 1.85, d / 2 - 8, 0.5, 0.7, 0.5, 0x6d767e);
+        const blooms = new THREE.Mesh(new THREE.SphereGeometry(0.85, 12, 10),
+          transitMat(0x4a6b3a));
+        blooms.position.set(x, 2.7, d / 2 - 8); blooms.scale.y = 0.8; g.add(blooms);
+        for (let i = 0; i < 7; i++) {
+          const bud = new THREE.Mesh(new THREE.SphereGeometry(0.17, 8, 6),
+            transitMat([0xd86a8a, 0xe8c987, 0xc25e4a][i % 3] as number));
+          const a = i / 7 * Math.PI * 2;
+          bud.position.set(x + Math.cos(a) * 0.62, 2.95 + (i % 3) * 0.16,
+            d / 2 - 8 + Math.sin(a) * 0.62);
+          g.add(bud);
+        }
+      }
+      actionU = 0; actionV = d / 2 - 12;
+    } else if (door.kind === "guggenheim") {
+      // Wright's rotunda as a walkable spiral (roomStairs.ts
+      // SpiralRamp): five turns of ramp around the open well,
+      // art on the outer wall, parapet on the void, skylight
+      // over all of it. The ramp foot lands by the entrance;
+      // the rotunda floor under the turns stays open, with the
+      // admission desk in the well. Bounded presentation at
+      // phone geometry: the ramp is one ribbon geometry, not
+      // hundreds of tread boxes.
+      const spiral: SpiralRamp = {
+        innerR: 13, outerR: 24, turns: 5, risePerTurn: 4.4,
+        startAngle: Math.PI / 2, baseY: INTERIOR_FEET_Y,
+      };
+      g.userData.spiral = spiral;
+      const cream = 0xe9e1cf, creamShade = 0xd9cdb2;
+      const heightAt = (angle: number) =>
+        INTERIOR_FEET_Y + (angle - spiral.startAngle) / (Math.PI * 2) *
+          spiral.risePerTurn;
+      // Ramp ribbon: walking surface, underside, inner fascia
+      // and parapet, outer fascia — one geometry, one material.
+      {
+        const segsPerTurn = 56;
+        const total = segsPerTurn * spiral.turns;
+        const pos: number[] = [];
+        const quad = (a: number[], b: number[], c: number[], e: number[]) => {
+          pos.push(...a, ...b, ...c, ...a, ...c, ...e);
+        };
+        const pt = (angle: number, r: number, dy: number) => [
+          Math.cos(angle) * r, heightAt(angle) + dy, Math.sin(angle) * r,
+        ];
+        for (let i = 0; i < total; i++) {
+          const a0 = spiral.startAngle + i / segsPerTurn * Math.PI * 2;
+          const a1 = spiral.startAngle + (i + 1) / segsPerTurn * Math.PI * 2;
+          // Walking surface and its underside.
+          quad(pt(a0, spiral.innerR, 0), pt(a0, spiral.outerR, 0),
+            pt(a1, spiral.outerR, 0), pt(a1, spiral.innerR, 0));
+          quad(pt(a0, spiral.innerR, -0.55), pt(a1, spiral.innerR, -0.55),
+            pt(a1, spiral.outerR, -0.55), pt(a0, spiral.outerR, -0.55));
+          // Inner fascia below the surface, parapet above it,
+          // and the parapet cap the hand reads.
+          quad(pt(a0, spiral.innerR, -0.55), pt(a0, spiral.innerR, 1.05),
+            pt(a1, spiral.innerR, 1.05), pt(a1, spiral.innerR, -0.55));
+          quad(pt(a0, spiral.innerR - 0.32, 1.05), pt(a0, spiral.innerR + 0.05, 1.05),
+            pt(a1, spiral.innerR + 0.05, 1.05), pt(a1, spiral.innerR - 0.32, 1.05));
+          // Outer fascia down from the art wall.
+          quad(pt(a0, spiral.outerR, 0), pt(a0, spiral.outerR, -0.55),
+            pt(a1, spiral.outerR, -0.55), pt(a1, spiral.outerR, 0));
+        }
+        // Top landing back over the foot, and the foot apron
+        // meeting the rotunda floor by the entrance.
+        const aTop = spiral.startAngle + spiral.turns * Math.PI * 2;
+        quad(pt(aTop, spiral.innerR, 0), pt(aTop, spiral.outerR, 0),
+          pt(aTop + 0.5, spiral.outerR, 0), pt(aTop + 0.5, spiral.innerR, 0));
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position",
+          new THREE.Float32BufferAttribute(pos, 3));
+        geo.setAttribute("uv", new THREE.Float32BufferAttribute(
+          new Array((pos.length / 3) * 2).fill(0), 2));
+        geo.computeVertexNormals();
+        const ramp = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+          color: cream, roughness: 0.92, side: THREE.DoubleSide,
+        }));
+        g.add(ramp);
+      }
+      // The outer art wall: a cream cylinder the ramp winds
+      // against, paintings hung at ramp height turn by turn.
+      {
+        const wall = new THREE.Mesh(
+          new THREE.CylinderGeometry(25.2, 25.2, h, 48, 1, true),
+          new THREE.MeshStandardMaterial({ color: creamShade,
+            roughness: 0.95, side: THREE.BackSide }));
+        wall.position.y = h / 2; g.add(wall);
+        const artColors = [0xc25e4a, 0x31556b, 0xc8a45c, 0x4a6b3a,
+          0x8e1f2f, 0x2b6cb0, 0xd86a8a, 0x39424a];
+        for (let i = 0; i < 40; i++) {
+          const angle = spiral.startAngle + (i + 0.5) / 8 * Math.PI * 2;
+          const y = heightAt(angle) + 2.1;
+          if (y > h - 2) continue;
+          const px = Math.cos(angle) * 24.75, pz = Math.sin(angle) * 24.75;
+          const frame = tBox(g, px, y, pz, 3.4, 2.6, 0.16, 0x3a2f24);
+          frame.rotation.y = -angle + Math.PI / 2;
+          const canvas = tBox(g, Math.cos(angle) * 24.6, y,
+            Math.sin(angle) * 24.6, 3.0, 2.2, 0.1,
+            artColors[i % artColors.length] as number);
+          canvas.rotation.y = -angle + Math.PI / 2;
+        }
+      }
+      // Skylight oculus over the well.
+      {
+        const dome = new THREE.Mesh(new THREE.CircleGeometry(13.5, 40),
+          new THREE.MeshBasicMaterial({ color: 0xf6ead0,
+            side: THREE.DoubleSide }));
+        dome.rotation.x = Math.PI / 2; dome.position.y = h - 0.6; g.add(dome);
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(13.5, 0.28, 8, 44),
+          transitMat(0xb9ab8d));
+        ring.rotation.x = Math.PI / 2; ring.position.y = h - 0.65; g.add(ring);
+        for (let i = 0; i < 12; i++) {
+          const a = i / 12 * Math.PI * 2;
+          const spoke = tBox(g, Math.cos(a) * 6.75, h - 0.62,
+            Math.sin(a) * 6.75, 13.5, 0.12, 0.18, 0xb9ab8d);
+          spoke.rotation.y = -a;
+        }
+      }
+      // Rotunda floor: circular rug in the well, admission desk,
+      // a sculpture, benches. The floor under the ramp is open
+      // all the way around, as built.
+      {
+        const rug = new THREE.Mesh(new THREE.CircleGeometry(11.5, 40),
+          transitMat(0x8a7a5c));
+        rug.rotation.x = -Math.PI / 2;
+        rug.position.y = INTERIOR_FLOOR.finish + 0.02; g.add(rug);
+        tBox(g, 0, 0.7, 6.5, 9, 1.25, 1.6, 0x3a2f24);
+        tBox(g, 0, 1.42, 6.5, 9.5, 0.16, 1.9, cream);
+        solidRect(0, 6.5, 4.7, 0.9);
+        const desk = textSign(["ADMISSION", "Take the ramp up · game economy"],
+          9, 1.4, "#33302a", "#ffffff");
+        desk.position.set(0, 2.8, 5.6); desk.rotation.y = Math.PI; g.add(desk);
+        const title = textSign(["SOLOMON R. GUGGENHEIM MUSEUM", "Frank Lloyd Wright · 1959"],
+          18, 2.0, "#33302a", "#e9e1cf");
+        title.position.set(0, 6.5, -24.4); g.add(title);
+        tBox(g, -5.5, 0.8, -3, 1.8, 1.6, 1.8, creamShade);
+        const figure = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.6, 2.6, 10),
+          transitMat(0x6d767e));
+        figure.position.set(-5.5, 2.9, -3); g.add(figure);
+        obstacles.push({ u: -5.5, v: -3, r: 1.15 });
+        for (const x of [-6, 6]) {
+          tBox(g, x, 0.55, 0.5, 5.5, 0.18, 0.62, 0x5a4634);
+          tBox(g, x, 1.0, 0.14, 5.5, 0.75, 0.16, 0x4a3826);
+          for (const dx of [-2.4, 0, 2.4])
+            tBox(g, x + dx, 0.24, 0.5, 0.22, 0.48, 0.7, 0x2f3338);
+          solidRect(x, 0.45, 2.75, 0.55);
+          for (const dx of [-1.8, 0, 1.8])
+            addRoomSeat(g, "rotunda bench", x + dx, 0.5, 0, 1);
+        }
+      }
+      actionU = 0; actionV = 11;
     } else {
       // A sane arena at sane scale: regulation-sized court, apron, stepped
       // lower bowl and upper tier with aisles, a vomitory tunnel from the
@@ -30041,7 +30521,18 @@ export function createGame(
     }
     const people: [number, number, number?][] = [];
     for (let i = 0; i < (phone || lowPower ? 14 : 22); i++) {
-      people.push([(seeded(i * 31 + door.cx) - 0.5) * (w - 18), (seeded(i * 37 + door.cz) - 0.5) * (d - 18), seeded(i * 7) * 6.28]);
+      if (door.kind === "guggenheim") {
+        // Visitors on the rotunda floor in the well and the
+        // entrance corridor — never standing in the ramp turns
+        // they have no height for.
+        const a = seeded(i * 31 + door.cx) * Math.PI * 2;
+        const r = 4 + seeded(i * 37 + door.cz) * 6.5;
+        people.push(i % 4 === 3
+          ? [(seeded(i * 13) - 0.5) * 8, 24 + seeded(i * 17) * 4, Math.PI]
+          : [Math.cos(a) * r, Math.sin(a) * r, a + Math.PI / 2]);
+      } else {
+        people.push([(seeded(i * 31 + door.cx) - 0.5) * (w - 18), (seeded(i * 37 + door.cz) - 0.5) * (d - 18), seeded(i * 7) * 6.28]);
+      }
     }
     // The Garden fields teams, not mannequins and not an empty court:
     // ten players in uniforms who move around their spots, part when
@@ -30071,8 +30562,10 @@ export function createGame(
       } : undefined));
     enterInterior({
       id: door.id, name: door.name, kind: door.kind, cx: door.cx, cz: door.cz, rot: 0, w, d, h,
-      exitX: door.id === "amnh" ? AMNH_EXIT_ANCHOR.x : door.x + door.nx * 4.2,
-      exitZ: door.id === "amnh" ? AMNH_EXIT_ANCHOR.z : door.z + door.nz * 4.2, group: g, obstacles, actionU, actionV,
+      exitX: door.id === "amnh" ? AMNH_EXIT_ANCHOR.x
+        : door.id === "met" ? MET_EXIT_ANCHOR.x : door.x + door.nx * 4.2,
+      exitZ: door.id === "amnh" ? AMNH_EXIT_ANCHOR.z
+        : door.id === "met" ? MET_EXIT_ANCHOR.z : door.z + door.nz * 4.2, group: g, obstacles, actionU, actionV,
       detail: closed ? `Closed · dark and empty · ${door.detail}` : door.detail,
       exitYaw: Math.atan2(door.nx, door.nz), closed,
     });
@@ -50719,7 +51212,9 @@ export function createGame(
         : /\b(penn|pennsylvania) station\b/.test(askedLabel) ? "penn"
         : /\b(madison square garden|msg)\b/.test(askedLabel) ? "msg"
         : /\b(hayden planetarium|rose center)\b/.test(askedLabel) ? "hayden"
-        : /\b(american museum of natural history|museum of natural history|natural history museum|amnh)\b/.test(askedLabel) ? "amnh" : null;
+        : /\b(american museum of natural history|museum of natural history|natural history museum|amnh)\b/.test(askedLabel) ? "amnh"
+        : /\b(metropolitan museum of art|the met)\b/.test(askedLabel) ? "met"
+        : /\bguggenheim\b/.test(askedLabel) ? "guggenheim" : null;
       if (kind) {
         snapLandmarkDoors(true);
         // Grand Central by name means the 42nd Street front, never
@@ -50729,6 +51224,14 @@ export function createGame(
             Math.hypot(d.cx - x, d.cz - z) < 300)
           .sort((a, b) => (a.id === "grand-central" ? -1 : b.id === "grand-central" ? 1 : 0) ||
             Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z))[0];
+        if (door?.id === "met" && clear(MET_TELEPORT_ANCHOR.x, MET_TELEPORT_ANCHOR.z, 0)) {
+          // The defined anchor: on the terrace at the top of
+          // the grand staircase, facing the Great Hall doors.
+          const look = Math.atan2(door.x - MET_TELEPORT_ANCHOR.x, door.z - MET_TELEPORT_ANCHOR.z);
+          return { x: MET_TELEPORT_ANCHOR.x, z: MET_TELEPORT_ANCHOR.z,
+            y: spawnYAt(MET_TELEPORT_ANCHOR.x, MET_TELEPORT_ANCHOR.z, MET_TELEPORT_ANCHOR.y),
+            camYaw: look + Math.PI, facing: look };
+        }
         if (door?.id === "amnh" && clear(AMNH_TELEPORT_ANCHOR.x, AMNH_TELEPORT_ANCHOR.z, 0)) {
           // The defined anchor: on the terrace in front of the
           // bronze doors, at terrace height, facing them.

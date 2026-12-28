@@ -10,7 +10,7 @@
     "start": "bun server/src/index.ts",
     "dev": "bun run build && bun --watch server/src/index.ts",
     "typecheck": "tsc --noEmit -p client/tsconfig.json && tsc --noEmit -p server/tsconfig.json",
-    "test": "bun tests/guards.check.ts && bun tests/accuracy-phase1.check.ts && bun tests/accuracy-phase2.check.ts && bun tests/accuracy-phase3.check.ts && bun tests/accuracy-phase4.check.ts && bun tests/venue-formats.check.ts",
+    "test": "bun tests/guards.check.ts && bun tests/accuracy-phase1.check.ts && bun tests/accuracy-phase2.check.ts && bun tests/accuracy-phase3.check.ts && bun tests/accuracy-phase4.check.ts && bun tests/accuracy-phase5.check.ts && bun tests/venue-formats.check.ts",
     "check": "bun run test && bun run typecheck && bun tools/audit-city.ts --check --no-db"
   },
   "dependencies": {

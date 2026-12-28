@@ -32,6 +32,7 @@ import {
 import { detectRestaurantFormat } from "./restaurantFormats";
 import { restaurantTier, tierEvidence } from "./restaurantTier";
 import { auditNeighborhood } from "./venueAudit";
+import { curatedDoorContext } from "./doorContexts";
 import type { StoredPlaceReport } from "./placeReports";
 
 export interface AuditTilePlace {
@@ -547,6 +548,13 @@ export function auditCity(
   // lazily only for places with no host building (few).
   const areaBoxes = realTiles.flatMap((tile) =>
     tile.areas.map((area) => ({ area, ...bboxOf(area.pts) })));
+  // Fuel-station points for the door context below: a fast-food
+  // or cafe tenant of a gas station stands under its canopy
+  // (building=roof, never extruded) beside the pumps, so no
+  // host footprint can answer for its door.
+  const fuelPoints = realTiles.flatMap((tile) =>
+    tile.places.filter((p) => p.kind === "fuel")
+      .map((p) => ({ name: p.name, x: p.x, z: p.z })));
 
   for (const tile of realTiles) {
 
@@ -751,6 +759,38 @@ export function auditCity(
           const outdoorFormat =
             /\b(food trucks?|drive-in|art walls)\b/i
               .test(place.name);
+          // Phase 5 classes (2026-12-27), each from tile
+          // evidence alone: a takeaway-only counter is a kiosk
+          // (Poetica Coffee at Prospect Park's Willink entrance,
+          // takeaway:only, park polygon 12 m away); an
+          // address-less venue beside mapped green is an outdoor
+          // venue (The Glade, Little Island's bleacher theatre,
+          // scrub/wood 3-7 m away); a tenant beside the pumps is
+          // a fuel-station tenant under its canopy (Dunkin' at
+          // the Cropsey Avenue BP, fuel point 9 m away, canopy
+          // mapped building=roof). The rest carry a curated
+          // evidence entry (doorContexts.ts).
+          const takeawayOnly =
+            traitValue(place.traits, "takeaway") === "only";
+          const greenNear = !place.address
+            ? areaBoxes
+              .filter((entry) =>
+                outdoorAreaKinds.has(entry.area.kind) &&
+                place.x >= entry.minX - 20 &&
+                place.x <= entry.maxX + 20 &&
+                place.z >= entry.minZ - 20 &&
+                place.z <= entry.maxZ + 20)
+              .map((entry) => ({
+                entry,
+                dist: polygonDist(place.x, place.z, entry.area.pts),
+              }))
+              .filter((hit) => hit.dist <= 20)
+              .sort((a, b) => a.dist - b.dist)[0]
+            : undefined;
+          const fuelNear = fuelPoints.find((fuel) =>
+            Math.hypot(fuel.x - place.x, fuel.z - place.z) <= 20);
+          const curated = curatedDoorContext(
+            place.id, place.x, place.z);
           const normalizedPlace = normalizeVenueName(place.name);
           const hostCandidates: BuildingBox[] = [...bigBuildings];
           for (let cx = Math.floor((place.x - 60) / 100);
@@ -793,7 +833,25 @@ export function auditCity(
                   ? "mapped outdoor seating only"
                   : outdoorFormat
                     ? "outdoor format by name"
-                    : null;
+                    : takeawayOnly
+                      ? "takeaway-only counter (kiosk format; " +
+                        "door at its outdoor point)"
+                      : greenNear
+                        ? `address-less venue beside mapped ` +
+                          `${greenNear.entry.area.kind}` +
+                          `${greenNear.entry.area.name
+                            ? ` ${greenNear.entry.area.name}` : ""}` +
+                          ` (${Math.round(greenNear.dist)} m; ` +
+                          "outdoor venue, door at its outdoor point)"
+                        : fuelNear
+                          ? `fuel-station tenant beside ${fuelNear.name} ` +
+                            "(canopy mapped building=roof, never " +
+                            "extruded; door at the station point)"
+                          : curated
+                            ? `${curated.doorClass} — ${curated.evidence} ` +
+                              `(curated evidence, verified ` +
+                              `${curated.verifiedOn})`
+                            : null;
           pushFlag({
             ...base, id: `door_no_host:${place.id}`,
             rule: "door_wrong_building",

@@ -568,8 +568,8 @@ const actions = readFileSync(
 // --- Shipped wiring (source assertions) -------------------------------------
 
 {
-  check("wiring: tile version bumped for park barriers (v28 primary pull, identity evidence v26)",
-    /TILE_VERSION = 28/.test(actions));
+  check("wiring: tile version bumped (v29 roof-relation host fix; v28 park barriers, identity evidence v26)",
+    /TILE_VERSION = 29/.test(actions));
   for (const needle of [
     "fetchSlaLicenses", "fetchDcwpBusinesses", "fetchWikidataInstances",
     "enrichPlacesWithVenueSources", "enrichPlacesWithPluto",

@@ -56,3 +56,80 @@ export function theatreAisleRamps(feetY: number): RoomRamp[] {
 export function rampsBlock(ramps: RoomRamp[] | undefined, u: number, v: number): boolean {
   return (ramps ?? []).some((ramp) => onRamp(ramp, u, v, 0.35));
 }
+
+/** A helical ramp around a central void — the Guggenheim's
+ * spiral gallery. The same (u, v) point stands under several
+ * turns at once, so the surface cannot be a pure function of
+ * position: it is the turn nearest the feet's current height,
+ * continuity-gated like every modeled stair. Walking the ramp,
+ * each frame's height hands the next frame its turn; standing
+ * on the rotunda floor under the ramp, no turn is within reach
+ * and the floor answers. The seam where the angle wraps is
+ * where the turn index shifts, and the nearest-height rule
+ * crosses it without a step. */
+export interface SpiralRamp {
+  /** Walkable annulus, metres from the room centre. */
+  innerR: number; outerR: number;
+  /** Full turns from the foot to the top landing. */
+  turns: number;
+  /** Height gained per full turn. */
+  risePerTurn: number;
+  /** Angle of the ramp foot, atan2(v, u) convention. Height
+   * grows as the angle increases from here. */
+  startAngle: number;
+  /** Feet height at the foot (the room's floor level). */
+  baseY: number;
+}
+
+/** Candidate feet heights over a point: one per turn whose
+ * ramp passes over it, foot to top. Empty off the annulus. */
+export function spiralCandidates(
+  spiral: SpiralRamp, u: number, v: number,
+): number[] {
+  const r = Math.hypot(u, v);
+  if (r < spiral.innerR || r > spiral.outerR) return [];
+  const twoPi = Math.PI * 2;
+  let rel = (Math.atan2(v, u) - spiral.startAngle) % twoPi;
+  if (rel < 0) rel += twoPi;
+  const frac = rel / twoPi;
+  const out: number[] = [];
+  for (let k = 0; k < spiral.turns; k++)
+    out.push(spiral.baseY + (k + frac) * spiral.risePerTurn);
+  // The top landing: the last turn arrives back over the foot.
+  if (frac < 0.08)
+    out.push(spiral.baseY + spiral.turns * spiral.risePerTurn);
+  return out;
+}
+
+/** Feet height at a point given where the feet already are:
+ * the nearest turn within one continuity window, else the
+ * room floor. The window clears a frame's climb at any run
+ * speed and refuses every other turn (a full rise away). */
+export function spiralFloorY(
+  spiral: SpiralRamp, u: number, v: number,
+  base: number, currentY: number,
+): number {
+  let best: number | null = null;
+  for (const y of spiralCandidates(spiral, u, v)) {
+    if (Math.abs(y - currentY) > 1.6) continue;
+    if (best == null || Math.abs(y - currentY) < Math.abs(best - currentY))
+      best = y;
+  }
+  return best ?? base;
+}
+
+/** On the ramp (feet above the floor it winds over), the
+ * parapet and the outer wall bound the walk to the annulus:
+ * nobody steps off a turn into the void or through the art
+ * wall. At floor level the same ground is open rotunda. */
+export function spiralClamp(
+  spiral: SpiralRamp, u: number, v: number, currentY: number,
+): { u: number; v: number } {
+  if (currentY <= spiral.baseY + 0.55) return { u, v };
+  const r = Math.hypot(u, v);
+  if (r < 0.001) return { u, v };
+  const clamped = Math.min(spiral.outerR - 0.38,
+    Math.max(spiral.innerR + 0.38, r));
+  if (clamped === r) return { u, v };
+  return { u: u / r * clamped, v: v / r * clamped };
+}

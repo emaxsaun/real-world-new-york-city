@@ -1,6 +1,7 @@
 # Tier 1 landmark reference sheets
 
-Starter set, 2026-12-26: 24 sheets toward the ~100 Tier 1 icons in
+40 sheets (starter set 2026-12-26, second batch of 16 on
+2026-12-27) toward the ~100 Tier 1 icons in
 docs/ACCURACY_PLAN.md. Each sheet carries Commons photos with
 attribution, defining facts verified against Wikipedia/Wikidata
 (never from memory), entrances/interior notes and the game
@@ -31,3 +32,19 @@ client/src/landmarkTiers.ts.
 - [Statue of Liberty](statue-of-liberty.md)
 - [Central Park](central-park.md)
 - [Prospect Park (Brooklyn)](prospect-park.md)
+- [Apollo Theater](apollo-theater.md)
+- [Brooklyn Museum](brooklyn-museum.md)
+- [Woolworth Building](woolworth-building.md)
+- [New York Stock Exchange](new-york-stock-exchange.md)
+- [The Dakota](the-dakota.md)
+- [Washington Square Arch](washington-square-arch.md)
+- [Katz's Delicatessen](katzs-delicatessen.md)
+- [Chelsea Market](chelsea-market.md)
+- [Rockefeller Center](rockefeller-center.md)
+- [The Plaza](the-plaza.md)
+- [Jacob K. Javits Convention Center](jacob-k-javits-convention-center.md)
+- [Intrepid Museum](intrepid-museum.md)
+- [The Cloisters](the-cloisters.md)
+- [Arthur Ashe Stadium](arthur-ashe-stadium.md)
+- [Queens Museum](queens-museum.md)
+- [Vessel](vessel.md)

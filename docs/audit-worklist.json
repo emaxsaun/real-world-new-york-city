@@ -1,18 +1,18 @@
 {
  "generatedOn": "2026-12-27",
  "tiles": 870,
- "places": 43681,
- "highSeverity": 7,
+ "places": 43689,
+ "highSeverity": 0,
  "flagCounts": [
   {
    "rule": "landmark_without_curated_entry",
    "severity": "medium",
-   "count": 1030
+   "count": 1028
   },
   {
    "rule": "generic_seated_format",
    "severity": "medium",
-   "count": 462
+   "count": 463
   },
   {
    "rule": "fine_upscale_without_evidence",
@@ -22,32 +22,27 @@
   {
    "rule": "tier1_missing_reference_sheet",
    "severity": "medium",
-   "count": 130
+   "count": 116
   },
   {
    "rule": "low_score_link",
    "severity": "medium",
-   "count": 68
+   "count": 77
   },
   {
    "rule": "park_without_enclosure",
    "severity": "medium",
-   "count": 19
+   "count": 73
   },
   {
    "rule": "door_wrong_building",
    "severity": "medium",
-   "count": 16
-  },
-  {
-   "rule": "door_wrong_building",
-   "severity": "high",
-   "count": 7
+   "count": 23
   },
   {
    "rule": "tier1_missing_entrance",
    "severity": "medium",
-   "count": 2
+   "count": 3
   },
   {
    "rule": "duplicate_place",
@@ -61,89 +56,6 @@
   }
  ],
  "flags": [
-  {
-   "name": "Gracefully",
-   "placeId": "place:8524660271",
-   "kind": "deli",
-   "archetype": "supermarket",
-   "x": -213.6,
-   "z": -1923.8,
-   "tile": "tile:0,-3",
-   "reasons": [
-    "Overture Places: Overture category supermarket (match 0.98)",
-    "NY SLA liquor licenses: SLA license 0081 Grocery Store (match 0.95)",
-    "NY SLA liquor licenses lot/license evidence (SLA license 0081 Grocery Store) does not outrank tenant identity (supermarket)"
-   ],
-   "id": "door_no_host:8524660271",
-   "rule": "door_wrong_building",
-   "severity": "high",
-   "expected": "host building footprint at the door",
-   "detail": "nearest building footprint is 29 m away; the door lands on the wrong building or the street",
-   "neighborhood": "Upper West Side",
-   "borough": "Manhattan",
-   "score": 145
-  },
-  {
-   "name": "Old Iron",
-   "placeId": "place:8197473000",
-   "kind": "clothes",
-   "archetype": "generic",
-   "x": -879.2,
-   "z": 9396.8,
-   "tile": "tile:-1,16",
-   "reasons": [
-    "no identity evidence; category default for kind clothes (generic, low confidence)",
-    "structured evidence corroborates but does not name an archetype (Overture Places)"
-   ],
-   "id": "door_no_host:8197473000",
-   "rule": "door_wrong_building",
-   "severity": "high",
-   "expected": "host building footprint at the door",
-   "detail": "nearest building footprint is 32 m away; the door lands on the wrong building or the street",
-   "neighborhood": "Park Slope",
-   "borough": "Brooklyn",
-   "score": 140
-  },
-  {
-   "name": "Poetica Coffee",
-   "placeId": "place:13038477506",
-   "kind": "cafe",
-   "archetype": "cafe",
-   "x": 1884.6,
-   "z": 10507.2,
-   "tile": "tile:3,18",
-   "reasons": [
-    "Overture Places: Overture category cafe (match 0.78)"
-   ],
-   "id": "door_no_host:13038477506",
-   "rule": "door_wrong_building",
-   "severity": "high",
-   "expected": "host building footprint at the door",
-   "detail": "nearest building footprint is 59 m away; the door lands on the wrong building or the street",
-   "neighborhood": "Flatbush",
-   "borough": "Brooklyn",
-   "score": 140
-  },
-  {
-   "name": "Dunkin'",
-   "placeId": "place:9755747432",
-   "kind": "fast_food",
-   "archetype": "cafe",
-   "x": -86.6,
-   "z": 19547.7,
-   "tile": "tile:0,33",
-   "reasons": [
-    "known chain via brand: Dunkin' (cafe), tier ceiling cafe"
-   ],
-   "id": "door_no_host:9755747432",
-   "rule": "door_wrong_building",
-   "severity": "high",
-   "expected": "host building footprint at the door",
-   "detail": "nearest building footprint is 28 m away; the door lands on the wrong building or the street",
-   "neighborhood": "Coney Island",
-   "borough": "Brooklyn",
-   "score": 124
-  },
   {
    "id": "landmark_no_curated:266170852",
    "rule": "landmark_without_curated_entry",
@@ -2251,6 +2163,24 @@
    "score": 113
   },
   {
+   "id": "landmark_no_curated:2152371",
+   "rule": "landmark_without_curated_entry",
+   "severity": "medium",
+   "name": "Merchandise Mart Building",
+   "placeId": "building:2152371",
+   "kind": "yes",
+   "archetype": null,
+   "expected": "curated entry or Tier 1/2 recipe",
+   "x": -67.73,
+   "z": 1741.7400000000002,
+   "tile": "tile:0,3",
+   "detail": "Wikidata/Commons-notable building with no curated venue entry and no reference sheet",
+   "reasons": [],
+   "neighborhood": "Koreatown",
+   "borough": "Manhattan",
+   "score": 113
+  },
+  {
    "id": "landmark_no_curated:241833135",
    "rule": "landmark_without_curated_entry",
    "severity": "medium",
@@ -2953,27 +2883,6 @@
    "score": 111
   },
   {
-   "name": "Baylander Steel Beach",
-   "placeId": "place:9459121054",
-   "kind": "restaurant",
-   "archetype": "generic",
-   "x": 1967.7,
-   "z": -6811.4,
-   "tile": "tile:3,-11",
-   "reasons": [
-    "no identity evidence; category default for kind restaurant (generic, low confidence)",
-    "structured evidence corroborates but does not name an archetype (Overture Places)"
-   ],
-   "id": "door_no_host:9459121054",
-   "rule": "door_wrong_building",
-   "severity": "high",
-   "expected": "host building footprint at the door",
-   "detail": "nearest building footprint is 96 m away; the door lands on the wrong building or the street",
-   "neighborhood": "Harlem",
-   "borough": "Manhattan",
-   "score": 110
-  },
-  {
    "id": "landmark_no_curated:303603808",
    "rule": "landmark_without_curated_entry",
    "severity": "medium",
@@ -3474,24 +3383,6 @@
    "detail": "Wikidata/Commons-notable building with no curated venue entry and no reference sheet",
    "reasons": [],
    "neighborhood": "Chelsea",
-   "borough": "Manhattan",
-   "score": 110
-  },
-  {
-   "id": "landmark_no_curated:75363809",
-   "rule": "landmark_without_curated_entry",
-   "severity": "medium",
-   "name": "Woolworth Building",
-   "placeId": "building:75363809",
-   "kind": "yes",
-   "archetype": null,
-   "expected": "curated entry or Tier 1/2 recipe",
-   "x": -1925.4899999999998,
-   "z": 5070.12,
-   "tile": "tile:-3,8",
-   "detail": "Wikidata/Commons-notable building with no curated venue entry and no reference sheet",
-   "reasons": [],
-   "neighborhood": "Financial District",
    "borough": "Manhattan",
    "score": 110
   },
@@ -5170,24 +5061,6 @@
    "score": 105
   },
   {
-   "id": "tier1_no_sheet:chelsea market",
-   "rule": "tier1_missing_reference_sheet",
-   "severity": "medium",
-   "name": "Chelsea Market",
-   "placeId": null,
-   "kind": null,
-   "archetype": null,
-   "expected": "reference sheet in docs/landmarks/",
-   "x": -1635.6,
-   "z": 1775.4,
-   "tile": "tile:-3,3",
-   "detail": "landmark-hunt place present in stored tiles with no Tier 1 reference sheet yet",
-   "reasons": [],
-   "neighborhood": "Chelsea",
-   "borough": "Manhattan",
-   "score": 105
-  },
-  {
    "id": "tier1_no_sheet:fraunces tavern",
    "rule": "tier1_missing_reference_sheet",
    "severity": "medium",
@@ -5368,24 +5241,6 @@
    "score": 105
   },
   {
-   "id": "tier1_no_sheet:new york stock exchange",
-   "rule": "tier1_missing_reference_sheet",
-   "severity": "medium",
-   "name": "New York Stock Exchange",
-   "placeId": null,
-   "kind": null,
-   "archetype": null,
-   "expected": "reference sheet in docs/landmarks/",
-   "x": -2177.1521739130435,
-   "z": 5688.160869565217,
-   "tile": "tile:-4,9",
-   "detail": "landmark-hunt place present in stored tiles with no Tier 1 reference sheet yet",
-   "reasons": [],
-   "neighborhood": "Financial District",
-   "borough": "Manhattan",
-   "score": 105
-  },
-  {
    "id": "tier1_no_sheet:one times square",
    "rule": "tier1_missing_reference_sheet",
    "severity": "medium",
@@ -5476,24 +5331,6 @@
    "score": 105
   },
   {
-   "id": "tier1_no_sheet:rockefeller center",
-   "rule": "tier1_missing_reference_sheet",
-   "severity": "medium",
-   "name": "Rockefeller Center",
-   "placeId": null,
-   "kind": null,
-   "archetype": null,
-   "expected": "reference sheet in docs/landmarks/",
-   "x": 564.9,
-   "z": -94,
-   "tile": "tile:1,0",
-   "detail": "landmark-hunt place present in stored tiles with no Tier 1 reference sheet yet",
-   "reasons": [],
-   "neighborhood": "Midtown",
-   "borough": "Manhattan",
-   "score": 105
-  },
-  {
    "id": "tier1_no_sheet:stephen sondheim theatre",
    "rule": "tier1_missing_reference_sheet",
    "severity": "medium",
@@ -5523,24 +5360,6 @@
    "x": -75.4846153846154,
    "z": -175.52307692307693,
    "tile": "tile:0,0",
-   "detail": "landmark-hunt place present in stored tiles with no Tier 1 reference sheet yet",
-   "reasons": [],
-   "neighborhood": "Midtown",
-   "borough": "Manhattan",
-   "score": 105
-  },
-  {
-   "id": "tier1_no_sheet:the plaza",
-   "rule": "tier1_missing_reference_sheet",
-   "severity": "medium",
-   "name": "The Plaza",
-   "placeId": null,
-   "kind": null,
-   "archetype": null,
-   "expected": "reference sheet in docs/landmarks/",
-   "x": 942.828947368421,
-   "z": -711.6500000000002,
-   "tile": "tile:2,-1",
    "detail": "landmark-hunt place present in stored tiles with no Tier 1 reference sheet yet",
    "reasons": [],
    "neighborhood": "Midtown",
@@ -5620,24 +5439,6 @@
    "score": 105
   },
   {
-   "id": "tier1_no_sheet:washington square arch",
-   "rule": "tier1_missing_reference_sheet",
-   "severity": "medium",
-   "name": "Washington Square Arch",
-   "placeId": null,
-   "kind": null,
-   "archetype": null,
-   "expected": "reference sheet in docs/landmarks/",
-   "x": -978.35,
-   "z": 2979.5,
-   "tile": "tile:-2,5",
-   "detail": "landmark-hunt place present in stored tiles with no Tier 1 reference sheet yet",
-   "reasons": [],
-   "neighborhood": "Greenwich Village",
-   "borough": "Manhattan",
-   "score": 105
-  },
-  {
    "id": "tier1_no_sheet:washington square park",
    "rule": "tier1_missing_reference_sheet",
    "severity": "medium",
@@ -5670,24 +5471,6 @@
    "detail": "landmark-hunt place present in stored tiles with no Tier 1 reference sheet yet",
    "reasons": [],
    "neighborhood": "Midtown",
-   "borough": "Manhattan",
-   "score": 105
-  },
-  {
-   "id": "tier1_no_sheet:woolworth building",
-   "rule": "tier1_missing_reference_sheet",
-   "severity": "medium",
-   "name": "Woolworth Building",
-   "placeId": null,
-   "kind": null,
-   "archetype": null,
-   "expected": "reference sheet in docs/landmarks/",
-   "x": -1925.4899999999998,
-   "z": 5070.12,
-   "tile": "tile:-3,8",
-   "detail": "landmark-hunt place present in stored tiles with no Tier 1 reference sheet yet",
-   "reasons": [],
-   "neighborhood": "Financial District",
    "borough": "Manhattan",
    "score": 105
   },
@@ -6142,24 +5925,6 @@
    "score": 104
   },
   {
-   "id": "landmark_no_curated:9771573",
-   "rule": "landmark_without_curated_entry",
-   "severity": "medium",
-   "name": "The Plaza",
-   "placeId": "building:9771573",
-   "kind": "hotel",
-   "archetype": null,
-   "expected": "curated entry or Tier 1/2 recipe",
-   "x": 942.828947368421,
-   "z": -711.6500000000002,
-   "tile": "tile:2,-1",
-   "detail": "LPC designated landmark (Plaza Hotel, designated 1969) with no curated venue entry and no reference sheet",
-   "reasons": [],
-   "neighborhood": "Midtown",
-   "borough": "Manhattan",
-   "score": 104
-  },
-  {
    "id": "landmark_no_curated:265354541",
    "rule": "landmark_without_curated_entry",
    "severity": "medium",
@@ -6592,26 +6357,6 @@
    "score": 103
   },
   {
-   "name": "IPIC Theaters",
-   "placeId": "place:6935388093",
-   "kind": "cinema",
-   "archetype": "cinema",
-   "x": -1481.2,
-   "z": 5713.1,
-   "tile": "tile:-2,10",
-   "reasons": [
-    "OpenStreetMap: OSM kind cinema (match 0.85)"
-   ],
-   "id": "door_no_host:6935388093",
-   "rule": "door_wrong_building",
-   "severity": "high",
-   "expected": "host building footprint at the door",
-   "detail": "nearest building footprint is 42 m away; the door lands on the wrong building or the street",
-   "neighborhood": "Financial District",
-   "borough": "Manhattan",
-   "score": 102
-  },
-  {
    "id": "landmark_no_curated:245113580",
    "rule": "landmark_without_curated_entry",
    "severity": "medium",
@@ -6806,24 +6551,6 @@
    "detail": "Wikidata/Commons-notable building with no curated venue entry and no reference sheet",
    "reasons": [],
    "neighborhood": "Midtown",
-   "borough": "Manhattan",
-   "score": 102
-  },
-  {
-   "id": "landmark_no_curated:278053530",
-   "rule": "landmark_without_curated_entry",
-   "severity": "medium",
-   "name": "New York Stock Exchange",
-   "placeId": "building:278053530",
-   "kind": "yes",
-   "archetype": null,
-   "expected": "curated entry or Tier 1/2 recipe",
-   "x": -2177.1521739130435,
-   "z": 5688.160869565217,
-   "tile": "tile:-4,9",
-   "detail": "LPC designated landmark (New York Stock Exchange, designated 1985) with no curated venue entry and no reference sheet",
-   "reasons": [],
-   "neighborhood": "Financial District",
    "borough": "Manhattan",
    "score": 102
   },
@@ -7060,26 +6787,6 @@
    "neighborhood": "Sunset Park",
    "borough": "Brooklyn",
    "score": 102
-  },
-  {
-   "name": "The Glade",
-   "placeId": "place:9026893489",
-   "kind": "theatre",
-   "archetype": "theatre",
-   "x": -2125,
-   "z": 1826.2,
-   "tile": "tile:-4,3",
-   "reasons": [
-    "OpenStreetMap: OSM kind theatre (match 0.85)"
-   ],
-   "id": "door_no_host:9026893489",
-   "rule": "door_wrong_building",
-   "severity": "high",
-   "expected": "host building footprint at the door",
-   "detail": "nearest building footprint is 67 m away; the door lands on the wrong building or the street",
-   "neighborhood": "Chelsea",
-   "borough": "Manhattan",
-   "score": 101
   },
   {
    "id": "landmark_no_curated:265490484",
@@ -8162,24 +7869,6 @@
    "score": 100
   },
   {
-   "id": "tier1_no_sheet:vessel",
-   "rule": "tier1_missing_reference_sheet",
-   "severity": "medium",
-   "name": "Vessel",
-   "placeId": null,
-   "kind": null,
-   "archetype": null,
-   "expected": "reference sheet in docs/landmarks/",
-   "x": -1406.3862068965518,
-   "z": 467.2206896551724,
-   "tile": "tile:-2,1",
-   "detail": "landmark-hunt place present in stored tiles with no Tier 1 reference sheet yet",
-   "reasons": [],
-   "neighborhood": "Chelsea",
-   "borough": "Manhattan",
-   "score": 100
-  },
-  {
    "id": "landmark_no_curated:250474278",
    "rule": "landmark_without_curated_entry",
    "severity": "medium",
@@ -8378,6 +8067,24 @@
    "score": 99
   },
   {
+   "id": "landmark_no_curated:269224892",
+   "rule": "landmark_without_curated_entry",
+   "severity": "medium",
+   "name": "The Copley",
+   "placeId": "building:269224892",
+   "kind": "apartments",
+   "archetype": null,
+   "expected": "curated entry or Tier 1/2 recipe",
+   "x": 336.5733333333333,
+   "z": -1952.5,
+   "tile": "tile:1,-3",
+   "detail": "Wikidata/Commons-notable building with no curated venue entry and no reference sheet",
+   "reasons": [],
+   "neighborhood": "Upper West Side",
+   "borough": "Manhattan",
+   "score": 99
+  },
+  {
    "id": "landmark_no_curated:269295669",
    "rule": "landmark_without_curated_entry",
    "severity": "medium",
@@ -8390,24 +8097,6 @@
    "z": -2464.6933333333336,
    "tile": "tile:1,-4",
    "detail": "Wikidata/Commons-notable building with no curated venue entry and no reference sheet",
-   "reasons": [],
-   "neighborhood": "Upper West Side",
-   "borough": "Manhattan",
-   "score": 99
-  },
-  {
-   "id": "tier1_no_sheet:the dakota",
-   "rule": "tier1_missing_reference_sheet",
-   "severity": "medium",
-   "name": "The Dakota",
-   "placeId": null,
-   "kind": null,
-   "archetype": null,
-   "expected": "reference sheet in docs/landmarks/",
-   "x": 788.4375,
-   "z": -2091.1,
-   "tile": "tile:1,-3",
-   "detail": "landmark-hunt place present in stored tiles with no Tier 1 reference sheet yet",
    "reasons": [],
    "neighborhood": "Upper West Side",
    "borough": "Manhattan",
@@ -9800,24 +9489,6 @@
    "score": 96
   },
   {
-   "id": "tier1_no_sheet:brooklyn museum",
-   "rule": "tier1_missing_reference_sheet",
-   "severity": "medium",
-   "name": "Brooklyn Museum",
-   "placeId": null,
-   "kind": null,
-   "archetype": null,
-   "expected": "reference sheet in docs/landmarks/",
-   "x": 1838.3383333333336,
-   "z": 9669.166666666664,
-   "tile": "tile:3,16",
-   "detail": "landmark-hunt place present in stored tiles with no Tier 1 reference sheet yet",
-   "reasons": [],
-   "neighborhood": "Crown Heights",
-   "borough": "Brooklyn",
-   "score": 96
-  },
-  {
    "id": "tier1_no_sheet:coney island cyclone",
    "rule": "tier1_missing_reference_sheet",
    "severity": "medium",
@@ -10552,24 +10223,6 @@
    "detail": "Wikidata/Commons-notable building with no curated venue entry and no reference sheet",
    "reasons": [],
    "neighborhood": "Greenwich Village",
-   "borough": "Manhattan",
-   "score": 95
-  },
-  {
-   "id": "tier1_no_sheet:apollo theater",
-   "rule": "tier1_missing_reference_sheet",
-   "severity": "medium",
-   "name": "Apollo Theater",
-   "placeId": null,
-   "kind": null,
-   "archetype": null,
-   "expected": "reference sheet in docs/landmarks/",
-   "x": 3002.3499999999995,
-   "z": -5799.887500000001,
-   "tile": "tile:5,-10",
-   "detail": "landmark-hunt place present in stored tiles with no Tier 1 reference sheet yet",
-   "reasons": [],
-   "neighborhood": "Harlem",
    "borough": "Manhattan",
    "score": 95
   },
@@ -14120,24 +13773,6 @@
    "score": 92
   },
   {
-   "id": "landmark_no_curated:1341944",
-   "rule": "landmark_without_curated_entry",
-   "severity": "medium",
-   "name": "The Dakota",
-   "placeId": "building:1341944",
-   "kind": "apartments",
-   "archetype": null,
-   "expected": "curated entry or Tier 1/2 recipe",
-   "x": 788.4375,
-   "z": -2091.1,
-   "tile": "tile:1,-3",
-   "detail": "LPC designated landmark (Dakota Apartments, designated 1969) with no curated venue entry and no reference sheet",
-   "reasons": [],
-   "neighborhood": "Upper West Side",
-   "borough": "Manhattan",
-   "score": 92
-  },
-  {
    "id": "landmark_no_curated:3606150",
    "rule": "landmark_without_curated_entry",
    "severity": "medium",
@@ -14297,24 +13932,6 @@
    "reasons": [],
    "neighborhood": "Williamsburg",
    "borough": "Brooklyn",
-   "score": 92
-  },
-  {
-   "id": "tier1_no_sheet:the cloisters",
-   "rule": "tier1_missing_reference_sheet",
-   "severity": "medium",
-   "name": "The Cloisters",
-   "placeId": null,
-   "kind": null,
-   "archetype": null,
-   "expected": "reference sheet in docs/landmarks/",
-   "x": 4512.8085,
-   "z": -11913.936000000014,
-   "tile": "tile:8,-20",
-   "detail": "landmark-hunt place present in stored tiles with no Tier 1 reference sheet yet",
-   "reasons": [],
-   "neighborhood": "Inwood",
-   "borough": "Manhattan",
    "score": 92
   },
   {
@@ -14793,7 +14410,8 @@
    "z": -313.4,
    "tile": "tile:2,-1",
    "reasons": [
-    "no identity evidence; category default for kind restaurant (generic, low confidence)"
+    "no identity evidence; category default for kind restaurant (generic, low confidence)",
+    "structured evidence corroborates but does not name an archetype (PLUTO)"
    ],
    "id": "fine_upscale_weak:11293344181",
    "rule": "fine_upscale_without_evidence",
@@ -17699,7 +17317,7 @@
    "tile": "tile:0,-2",
    "reasons": [
     "Overture Places: Overture category restaurant (match 0.90)",
-    "NY SLA liquor licenses: SLA license 0340 Restaurant (match 0.65)",
+    "NY SLA liquor licenses: SLA license 0423 Additional Bar (match 0.65)",
     "PLUTO: PLUTO class H1 land use 5 (match 0.90)"
    ],
    "id": "fine_upscale_weak:8289844991",
@@ -18828,13 +18446,14 @@
    "name": "Adrienne's Pizza Bar",
    "placeId": "place:278053575",
    "kind": "restaurant",
-   "archetype": "generic",
+   "archetype": "casual_dining",
    "x": -2075.157142857143,
    "z": 5978.471428571428,
    "tile": "tile:-3,10",
    "reasons": [
-    "pizza evidence in name/category (slice counter room exists for name-matched places)",
-    "no identity evidence; category default for kind restaurant (generic, low confidence)"
+    "NY SLA liquor licenses: SLA license 0340 Restaurant (match 0.87)",
+    "PLUTO: PLUTO class RM land use 4 (match 0.90)",
+    "pizza evidence in name/category (slice counter room exists for name-matched places)"
    ],
    "id": "format:pizza:278053575",
    "rule": "generic_seated_format",
@@ -19036,7 +18655,8 @@
    "tile": "tile:-3,10",
    "reasons": [
     "pizza evidence in name/category (slice counter room exists for name-matched places)",
-    "no identity evidence; category default for kind restaurant (generic, low confidence)"
+    "no identity evidence; category default for kind restaurant (generic, low confidence)",
+    "structured evidence corroborates but does not name an archetype (PLUTO)"
    ],
    "id": "format:pizza:9476721913",
    "rule": "generic_seated_format",
@@ -19742,7 +19362,7 @@
    "reasons": [
     "pizza evidence in name/category (slice counter room exists for name-matched places)",
     "no identity evidence; category default for kind restaurant (generic, low confidence)",
-    "structured evidence corroborates but does not name an archetype (Overture Places)"
+    "structured evidence corroborates but does not name an archetype (Overture Places, PLUTO)"
    ],
    "id": "format:pizza:3448908338",
    "rule": "generic_seated_format",
@@ -22001,7 +21621,8 @@
    "tile": "tile:-3,10",
    "reasons": [
     "pizza evidence in name/category (slice counter room exists for name-matched places)",
-    "no identity evidence; category default for kind restaurant (generic, low confidence)"
+    "no identity evidence; category default for kind restaurant (generic, low confidence)",
+    "structured evidence corroborates but does not name an archetype (PLUTO)"
    ],
    "id": "format:pizza:4872742422",
    "rule": "generic_seated_format",
@@ -24155,6 +23776,27 @@
    "score": 90
   },
   {
+   "name": "Bank of America",
+   "placeId": "place:536435055",
+   "kind": "bank",
+   "archetype": "generic",
+   "x": 13131.614285714284,
+   "z": -207.11428571428573,
+   "tile": "tile:22,0",
+   "reasons": [
+    "no identity evidence; category default for kind bank (generic, low confidence)",
+    "discarded Overture Places evidence (Overture category bank): match score 0.58 below 0.62 or no tenant proof"
+   ],
+   "id": "low_score_link:536435055",
+   "rule": "low_score_link",
+   "severity": "medium",
+   "expected": "match >= 0.62 or no link",
+   "detail": "tile carries discarded evidence: overture_match 0.58",
+   "neighborhood": "Flushing",
+   "borough": "Queens",
+   "score": 90
+  },
+  {
    "name": "Bedford Avenue",
    "placeId": "place:2013890874",
    "kind": "station",
@@ -24331,6 +23973,27 @@
    "score": 90
   },
   {
+   "name": "Food Truck Buenos Nachos Amigos",
+   "placeId": "place:9861229817",
+   "kind": "fast_food",
+   "archetype": "fast_food",
+   "x": -1914.8,
+   "z": 5823.6,
+   "tile": "tile:-3,10",
+   "reasons": [
+    "no identity evidence; category default for kind fast_food (generic, low confidence)",
+    "discarded Overture Places evidence (Overture category restaurant): match score 0.45 below 0.62 or no tenant proof"
+   ],
+   "id": "low_score_link:9861229817",
+   "rule": "low_score_link",
+   "severity": "medium",
+   "expected": "match >= 0.62 or no link",
+   "detail": "tile carries discarded evidence: overture_match 0.45",
+   "neighborhood": "Financial District",
+   "borough": "Manhattan",
+   "score": 90
+  },
+  {
    "name": "Foot Locker",
    "placeId": "place:6308405188",
    "kind": "shoes",
@@ -24471,10 +24134,11 @@
    "z": 3527.66,
    "tile": "tile:-1,6",
    "reasons": [
-    "NY SLA liquor licenses: SLA license 0422 Additional bar- legitimate theater (match 0.85)",
+    "NY SLA liquor licenses: SLA license 0267 Food & Beverage Business (match 0.85)",
     "PLUTO: PLUTO class J5 land use 5 (match 0.90)",
     "OpenStreetMap: OSM kind theatre (match 0.85)",
-    "discarded Overture Places evidence (Overture category bakery): match score 0.49 below 0.62 or no tenant proof"
+    "discarded Overture Places evidence (Overture category bakery): match score 0.49 below 0.62 or no tenant proof",
+    "NY SLA liquor licenses evidence (SLA license 0267 Food & Beverage Business) describes a co-tenant; own kind theatre keeps its dedicated room"
    ],
    "id": "low_score_link:247838682",
    "rule": "low_score_link",
@@ -24988,6 +24652,24 @@
    "score": 90
   },
   {
+   "id": "park_no_enclosure:14th street square",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "14th Street Square",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -1675.3200000000002,
+   "z": 1918.1799999999998,
+   "tile": "tile:-3,3",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Chelsea",
+   "borough": "Manhattan",
+   "score": 90
+  },
+  {
    "id": "park_no_enclosure:437 madison avenue pops",
    "rule": "park_without_enclosure",
    "severity": "medium",
@@ -24999,6 +24681,24 @@
    "x": 858.4,
    "z": 43.28,
    "tile": "tile:1,0",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Midtown",
+   "borough": "Manhattan",
+   "score": 90
+  },
+  {
+   "id": "park_no_enclosure:590 madison public atrium",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "590 Madison Public Atrium",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 1022.7800000000001,
+   "z": -387.8,
+   "tile": "tile:2,-1",
    "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
    "reasons": [],
    "neighborhood": "Midtown",
@@ -25024,6 +24724,60 @@
    "score": 90
   },
   {
+   "id": "park_no_enclosure:augustus saint gaudens playground",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Augustus Saint-Gaudens Playground",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 285.3642857142857,
+   "z": 2501.0214285714287,
+   "tile": "tile:0,4",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "East Village",
+   "borough": "Manhattan",
+   "score": 90
+  },
+  {
+   "id": "park_no_enclosure:balsley park",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Balsley Park",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -12.088888888888889,
+   "z": -1056.5000000000002,
+   "tile": "tile:0,-2",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Midtown",
+   "borough": "Manhattan",
+   "score": 90
+  },
+  {
+   "id": "park_no_enclosure:bellevue south park",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Bellevue South Park",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 617.3199999999999,
+   "z": 2009.1,
+   "tile": "tile:1,3",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Murray Hill",
+   "borough": "Manhattan",
+   "score": 90
+  },
+  {
    "id": "park_no_enclosure:channel gardens",
    "rule": "park_without_enclosure",
    "severity": "medium",
@@ -25038,6 +24792,42 @@
    "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
    "reasons": [],
    "neighborhood": "Midtown",
+   "borough": "Manhattan",
+   "score": 90
+  },
+  {
+   "id": "park_no_enclosure:coenties slip",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Coenties Slip",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -2097.2875000000004,
+   "z": 6080.0375,
+   "tile": "tile:-3,10",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Financial District",
+   "borough": "Manhattan",
+   "score": 90
+  },
+  {
+   "id": "park_no_enclosure:corporal john a seravalli playground",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Corporal John A. Seravalli Playground",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -1615.8833333333332,
+   "z": 2087.2999999999997,
+   "tile": "tile:-3,3",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Chelsea",
    "borough": "Manhattan",
    "score": 90
   },
@@ -25078,6 +24868,24 @@
    "score": 90
   },
   {
+   "id": "park_no_enclosure:liz christy community garden",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Liz Christy Community Garden",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -531.5928571428572,
+   "z": 3765.8571428571427,
+   "tile": "tile:-1,6",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "East Village",
+   "borough": "Manhattan",
+   "score": 90
+  },
+  {
    "id": "park_no_enclosure:lower east side people care garden",
    "rule": "park_without_enclosure",
    "severity": "medium",
@@ -25092,6 +24900,24 @@
    "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
    "reasons": [],
    "neighborhood": "Lower East Side",
+   "borough": "Manhattan",
+   "score": 90
+  },
+  {
+   "id": "park_no_enclosure:manuel plaza",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Manuel Plaza",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -561.9,
+   "z": 3381.2699999999995,
+   "tile": "tile:-1,6",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Greenwich Village",
    "borough": "Manhattan",
    "score": 90
   },
@@ -25132,6 +24958,42 @@
    "score": 90
   },
   {
+   "id": "park_no_enclosure:mckinley playground",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "McKinley Playground",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -23.68,
+   "z": 3749.78,
+   "tile": "tile:0,6",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "East Village",
+   "borough": "Manhattan",
+   "score": 90
+  },
+  {
+   "id": "park_no_enclosure:old slip park",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Old Slip Park",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -1948.62,
+   "z": 6022.344,
+   "tile": "tile:-3,10",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Financial District",
+   "borough": "Manhattan",
+   "score": 90
+  },
+  {
    "id": "park_no_enclosure:paley park",
    "rule": "park_without_enclosure",
    "severity": "medium",
@@ -25146,6 +25008,24 @@
    "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
    "reasons": [],
    "neighborhood": "Midtown",
+   "borough": "Manhattan",
+   "score": 90
+  },
+  {
+   "id": "park_no_enclosure:peretz square",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Peretz Square",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -222.775,
+   "z": 3894.625,
+   "tile": "tile:0,6",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "East Village",
    "borough": "Manhattan",
    "score": 90
   },
@@ -25168,6 +25048,24 @@
    "score": 90
   },
   {
+   "id": "park_no_enclosure:peter's field",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Peter's Field",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 296.46666666666664,
+   "z": 2440.5,
+   "tile": "tile:0,4",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "East Village",
+   "borough": "Manhattan",
+   "score": 90
+  },
+  {
    "id": "park_no_enclosure:playground eighty nine lxxxix",
    "rule": "park_without_enclosure",
    "severity": "medium",
@@ -25186,6 +25084,24 @@
    "score": 90
   },
   {
+   "id": "park_no_enclosure:secret garden park",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Secret Garden Park",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -1686,
+   "z": 1585.1777777777777,
+   "tile": "tile:-3,3",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Chelsea",
+   "borough": "Manhattan",
+   "score": 90
+  },
+  {
    "id": "park_no_enclosure:straus square",
    "rule": "park_without_enclosure",
    "severity": "medium",
@@ -25200,6 +25116,24 @@
    "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
    "reasons": [],
    "neighborhood": "Lower East Side",
+   "borough": "Manhattan",
+   "score": 90
+  },
+  {
+   "id": "park_no_enclosure:stuyvesant square",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Stuyvesant Square",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 195.6,
+   "z": 2685.34,
+   "tile": "tile:0,4",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "East Village",
    "borough": "Manhattan",
    "score": 90
   },
@@ -25236,6 +25170,24 @@
    "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
    "reasons": [],
    "neighborhood": "Financial District",
+   "borough": "Manhattan",
+   "score": 90
+  },
+  {
+   "id": "park_no_enclosure:vincent f albano jr playground",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Vincent F. Albano Jr. Playground",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 599.7375,
+   "z": 1783.975,
+   "tile": "tile:1,3",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Murray Hill",
    "borough": "Manhattan",
    "score": 90
   },
@@ -25525,24 +25477,6 @@
    "score": 89
   },
   {
-   "id": "landmark_no_curated:1432069915",
-   "rule": "landmark_without_curated_entry",
-   "severity": "medium",
-   "name": "Brooklyn Museum",
-   "placeId": "building:1432069915",
-   "kind": "museum",
-   "archetype": null,
-   "expected": "curated entry or Tier 1/2 recipe",
-   "x": 1838.3383333333336,
-   "z": 9669.166666666664,
-   "tile": "tile:3,16",
-   "detail": "LPC designated landmark (Brooklyn Institute of Arts and Sciences, designated 1966) with no curated venue entry and no reference sheet",
-   "reasons": [],
-   "neighborhood": "Crown Heights",
-   "borough": "Brooklyn",
-   "score": 89
-  },
-  {
    "id": "landmark_no_curated:250264730",
    "rule": "landmark_without_curated_entry",
    "severity": "medium",
@@ -25755,6 +25689,24 @@
    "detail": "LPC designated landmark (Yale Club of New York City Building, designated 2010) with no curated venue entry and no reference sheet",
    "reasons": [],
    "neighborhood": "Midtown",
+   "borough": "Manhattan",
+   "score": 89
+  },
+  {
+   "id": "landmark_no_curated:269231817",
+   "rule": "landmark_without_curated_entry",
+   "severity": "medium",
+   "name": "The Seminole",
+   "placeId": "building:269231817",
+   "kind": "apartments",
+   "archetype": null,
+   "expected": "curated entry or Tier 1/2 recipe",
+   "x": 318.2882352941176,
+   "z": -2048.441176470588,
+   "tile": "tile:1,-3",
+   "detail": "Wikidata/Commons-notable building with no curated venue entry and no reference sheet",
+   "reasons": [],
+   "neighborhood": "Upper West Side",
    "borough": "Manhattan",
    "score": 89
   },
@@ -27063,6 +27015,60 @@
    "score": 87
   },
   {
+   "id": "park_no_enclosure:hells kitchen park",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Hells Kitchen Park",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -587.3142857142858,
+   "z": -552.4428571428571,
+   "tile": "tile:-1,-1",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Midtown",
+   "borough": "Manhattan",
+   "score": 87
+  },
+  {
+   "id": "park_no_enclosure:joseph c sauer park",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Joseph C. Sauer Park",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 471.73333333333335,
+   "z": 3298.0333333333333,
+   "tile": "tile:1,5",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "East Village",
+   "borough": "Manhattan",
+   "score": 87
+  },
+  {
+   "id": "park_no_enclosure:matthews palmer playground",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Matthews-Palmer Playground",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -612.3444444444444,
+   "z": -377.53333333333336,
+   "tile": "tile:-1,-1",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Koreatown",
+   "borough": "Manhattan",
+   "score": 87
+  },
+  {
    "id": "tier1_no_sheet:belvedere castle",
    "rule": "tier1_missing_reference_sheet",
    "severity": "medium",
@@ -27875,6 +27881,28 @@
    "score": 86
   },
   {
+   "name": "Gracefully",
+   "placeId": "place:8524660271",
+   "kind": "deli",
+   "archetype": "supermarket",
+   "x": -213.6,
+   "z": -1923.8,
+   "tile": "tile:0,-3",
+   "reasons": [
+    "Overture Places: Overture category supermarket (match 0.98)",
+    "NY SLA liquor licenses: SLA license 0081 Grocery Store (match 0.95)",
+    "NY SLA liquor licenses lot/license evidence (SLA license 0081 Grocery Store) does not outrank tenant identity (supermarket)"
+   ],
+   "id": "door_no_host:8524660271",
+   "rule": "door_wrong_building",
+   "severity": "medium",
+   "expected": "host building footprint at the door",
+   "detail": "nearest building footprint is 29 m away; the door lands on the wrong building or the street — lot tenant with the host set back across its grounds — 101 West End Avenue is mapped as a named residential lot (OSM way 269205561) whose edge passes 2 m from the deli node; the lot's tower footprints stand 29-35 m inside it, so the ground-floor tenant's door is at the lot frontage, not on the tower wall (curated evidence, verified 2026-12-27)",
+   "neighborhood": "Upper West Side",
+   "borough": "Manhattan",
+   "score": 85
+  },
+  {
    "name": "El Fish Marisqueria",
    "placeId": "place:8692133534",
    "kind": "restaurant",
@@ -28110,14 +28138,15 @@
    "name": "Aromi",
    "placeId": "place:6433061910",
    "kind": "restaurant",
-   "archetype": "generic",
+   "archetype": "casual_dining",
    "x": -1189.9,
    "z": 9240.3,
    "tile": "tile:-2,15",
    "reasons": [
-    "pizza evidence in name/category (slice counter room exists for name-matched places)",
-    "no identity evidence; category default for kind restaurant (generic, low confidence)",
-    "structured evidence corroborates but does not name an archetype (Overture Places)"
+    "Overture Places: Overture category restaurant (match 0.98)",
+    "NY SLA liquor licenses: SLA license 0340 Restaurant (match 0.70)",
+    "PLUTO: PLUTO class S2 land use 4 (match 0.90)",
+    "pizza evidence in name/category (slice counter room exists for name-matched places)"
    ],
    "id": "format:pizza:6433061910",
    "rule": "generic_seated_format",
@@ -28138,7 +28167,8 @@
    "tile": "tile:-2,15",
    "reasons": [
     "pizza evidence in name/category (slice counter room exists for name-matched places)",
-    "no identity evidence; category default for kind restaurant (generic, low confidence)"
+    "no identity evidence; category default for kind restaurant (generic, low confidence)",
+    "structured evidence corroborates but does not name an archetype (PLUTO)"
    ],
    "id": "format:pizza:4429106918",
    "rule": "generic_seated_format",
@@ -28181,7 +28211,8 @@
    "tile": "tile:-2,15",
    "reasons": [
     "pizza evidence in name/category (slice counter room exists for name-matched places)",
-    "no identity evidence; category default for kind restaurant (generic, low confidence)"
+    "no identity evidence; category default for kind restaurant (generic, low confidence)",
+    "structured evidence corroborates but does not name an archetype (PLUTO)"
    ],
    "id": "format:pizza:8492147622",
    "rule": "generic_seated_format",
@@ -28749,6 +28780,60 @@
    "expected": "match >= 0.62 or no link",
    "detail": "tile carries discarded evidence: overture_match 0.61",
    "neighborhood": "Bedford-Stuyvesant",
+   "borough": "Brooklyn",
+   "score": 85
+  },
+  {
+   "id": "park_no_enclosure:dante park",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Dante Park",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 251.3,
+   "z": -1544.4399999999998,
+   "tile": "tile:0,-3",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Upper West Side",
+   "borough": "Manhattan",
+   "score": 85
+  },
+  {
+   "id": "park_no_enclosure:laurie m tisch illumination lawn",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Laurie M. Tisch Illumination Lawn",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 164.04000000000002,
+   "z": -1713.1399999999999,
+   "tile": "tile:0,-3",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Upper West Side",
+   "borough": "Manhattan",
+   "score": 85
+  },
+  {
+   "id": "park_no_enclosure:st mary's playground",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "St. Mary's Playground",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -1014.46,
+   "z": 9156.060000000001,
+   "tile": "tile:-2,15",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Park Slope",
    "borough": "Brooklyn",
    "score": 85
   },
@@ -29785,6 +29870,24 @@
    "score": 84
   },
   {
+   "id": "park_no_enclosure:richard tucker square",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Richard Tucker Square",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 305.76666666666665,
+   "z": -1727.0333333333335,
+   "tile": "tile:1,-3",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Upper West Side",
+   "borough": "Manhattan",
+   "score": 84
+  },
+  {
    "name": "Aria West Village",
    "placeId": "place:6119467321",
    "kind": "restaurant",
@@ -29998,14 +30101,15 @@
    "name": "Ainslie",
    "placeId": "place:11407297860",
    "kind": "restaurant",
-   "archetype": "generic",
+   "archetype": "casual_dining",
    "x": 2827.4,
    "z": 5072.5,
    "tile": "tile:5,8",
    "reasons": [
-    "pizza evidence in name/category (slice counter room exists for name-matched places)",
-    "no identity evidence; category default for kind restaurant (generic, low confidence)",
-    "structured evidence corroborates but does not name an archetype (Overture Places)"
+    "Overture Places: Overture category restaurant (match 0.98)",
+    "NY SLA liquor licenses: SLA license 0340 Restaurant (match 0.70)",
+    "PLUTO: PLUTO class K1 land use 5 (match 0.90)",
+    "pizza evidence in name/category (slice counter room exists for name-matched places)"
    ],
    "id": "format:pizza:11407297860",
    "rule": "generic_seated_format",
@@ -30064,14 +30168,15 @@
    "name": "Montesacro",
    "placeId": "place:10968324911",
    "kind": "restaurant",
-   "archetype": "generic",
+   "archetype": "casual_dining",
    "x": 2879.2,
    "z": 4968.3,
    "tile": "tile:5,8",
    "reasons": [
-    "pizza evidence in name/category (slice counter room exists for name-matched places)",
-    "no identity evidence; category default for kind restaurant (generic, low confidence)",
-    "structured evidence corroborates but does not name an archetype (Overture Places)"
+    "Overture Places: Overture category restaurant (match 0.99)",
+    "NY SLA liquor licenses: SLA license 0340 Restaurant (match 0.70)",
+    "PLUTO: PLUTO class S4 land use 4 (match 0.90)",
+    "pizza evidence in name/category (slice counter room exists for name-matched places)"
    ],
    "id": "format:pizza:10968324911",
    "rule": "generic_seated_format",
@@ -30109,14 +30214,15 @@
    "name": "Sal's Pizzeria",
    "placeId": "place:2842175059",
    "kind": "restaurant",
-   "archetype": "generic",
+   "archetype": "casual_dining",
    "x": 3069.6,
    "z": 4990.7,
    "tile": "tile:5,8",
    "reasons": [
-    "pizza evidence in name/category (slice counter room exists for name-matched places)",
-    "no identity evidence; category default for kind restaurant (generic, low confidence)",
-    "structured evidence corroborates but does not name an archetype (Overture Places)"
+    "Overture Places: Overture category restaurant (match 0.98)",
+    "NY SLA liquor licenses: SLA license 0240 Restaurant (match 0.95)",
+    "PLUTO: PLUTO class S2 land use 4 (match 0.90)",
+    "pizza evidence in name/category (slice counter room exists for name-matched places)"
    ],
    "id": "format:pizza:2842175059",
    "rule": "generic_seated_format",
@@ -30550,20 +30656,74 @@
    "score": 83
   },
   {
-   "id": "landmark_no_curated:6424088",
-   "rule": "landmark_without_curated_entry",
+   "id": "park_no_enclosure:abingdon square",
+   "rule": "park_without_enclosure",
    "severity": "medium",
-   "name": "The Cloisters",
-   "placeId": "building:6424088",
-   "kind": "yes",
+   "name": "Abingdon Square",
+   "placeId": null,
+   "kind": "park",
    "archetype": null,
-   "expected": "curated entry or Tier 1/2 recipe",
-   "x": 4512.8085,
-   "z": -11913.936000000014,
-   "tile": "tile:8,-20",
-   "detail": "LPC designated landmark (The Cloisters, designated 1974) with no curated venue entry and no reference sheet",
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -1686.8888888888887,
+   "z": 2312.3777777777777,
+   "tile": "tile:-3,4",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
    "reasons": [],
-   "neighborhood": "Inwood",
+   "neighborhood": "Greenwich Village",
+   "borough": "Manhattan",
+   "score": 83
+  },
+  {
+   "id": "park_no_enclosure:arthur strickler triangle",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Arthur Strickler Triangle",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -1714.0400000000002,
+   "z": 2354.73,
+   "tile": "tile:-3,4",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Greenwich Village",
+   "borough": "Manhattan",
+   "score": 83
+  },
+  {
+   "id": "park_no_enclosure:father giorgio triangle",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Father Giorgio Triangle",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 3001.1749999999997,
+   "z": 4648.1,
+   "tile": "tile:5,8",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Williamsburg",
+   "borough": "Brooklyn",
+   "score": 83
+  },
+  {
+   "id": "park_no_enclosure:jane street garden",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Jane Street Garden",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -1610.78,
+   "z": 2223.28,
+   "tile": "tile:-3,4",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Greenwich Village",
    "borough": "Manhattan",
    "score": 83
   },
@@ -31446,7 +31606,8 @@
    "z": 4859.8,
    "tile": "tile:6,8",
    "reasons": [
-    "no identity evidence; category default for kind restaurant (generic, low confidence)"
+    "no identity evidence; category default for kind restaurant (generic, low confidence)",
+    "structured evidence corroborates but does not name an archetype (PLUTO)"
    ],
    "id": "fine_upscale_weak:617741196",
    "rule": "fine_upscale_without_evidence",
@@ -31504,14 +31665,15 @@
    "name": "Carmine's Pizzeria",
    "placeId": "place:617740844",
    "kind": "restaurant",
-   "archetype": "generic",
+   "archetype": "casual_dining",
    "x": 3473.9,
    "z": 4790.3,
    "tile": "tile:6,8",
    "reasons": [
-    "pizza evidence in name/category (slice counter room exists for name-matched places)",
-    "no identity evidence; category default for kind restaurant (generic, low confidence)",
-    "structured evidence corroborates but does not name an archetype (Overture Places)"
+    "Overture Places: Overture category restaurant (match 0.96)",
+    "NY SLA liquor licenses: SLA license 0340 Restaurant (match 0.95)",
+    "PLUTO: PLUTO class K2 land use 5 (match 0.90)",
+    "pizza evidence in name/category (slice counter room exists for name-matched places)"
    ],
    "id": "format:pizza:617740844",
    "rule": "generic_seated_format",
@@ -31775,7 +31937,7 @@
    "reasons": [
     "pizza evidence in name/category (slice counter room exists for name-matched places)",
     "no identity evidence; category default for kind restaurant (generic, low confidence)",
-    "structured evidence corroborates but does not name an archetype (Overture Places)"
+    "structured evidence corroborates but does not name an archetype (Overture Places, PLUTO)"
    ],
    "id": "format:pizza:617740847",
    "rule": "generic_seated_format",
@@ -32050,6 +32212,47 @@
    "score": 80
   },
   {
+   "name": "Old Iron",
+   "placeId": "place:8197473000",
+   "kind": "clothes",
+   "archetype": "generic",
+   "x": -879.2,
+   "z": 9396.8,
+   "tile": "tile:-1,16",
+   "reasons": [
+    "no identity evidence; category default for kind clothes (generic, low confidence)",
+    "structured evidence corroborates but does not name an archetype (Overture Places)"
+   ],
+   "id": "door_no_host:8197473000",
+   "rule": "door_wrong_building",
+   "severity": "medium",
+   "expected": "host building footprint at the door",
+   "detail": "nearest building footprint is 32 m away; the door lands on the wrong building or the street — industrial-lot tenant whose host footprint is unmapped — 70 9th Street sits in the mapped industrial lot under the Culver Viaduct (OSM way 686682874, edge 38 m; the tile carries the lot as industrial ground); OSM maps no warehouse footprint for the even-numbered side — the nearest footprints are 61/61A/65 9th Street across the road (curated evidence, verified 2026-12-27)",
+   "neighborhood": "Park Slope",
+   "borough": "Brooklyn",
+   "score": 80
+  },
+  {
+   "name": "Poetica Coffee",
+   "placeId": "place:13038477506",
+   "kind": "cafe",
+   "archetype": "cafe",
+   "x": 1884.6,
+   "z": 10507.2,
+   "tile": "tile:3,18",
+   "reasons": [
+    "Overture Places: Overture category cafe (match 0.78)"
+   ],
+   "id": "door_no_host:13038477506",
+   "rule": "door_wrong_building",
+   "severity": "medium",
+   "expected": "host building footprint at the door",
+   "detail": "nearest building footprint is 59 m away; the door lands on the wrong building or the street — takeaway-only counter (kiosk format; door at its outdoor point)",
+   "neighborhood": "Flatbush",
+   "borough": "Brooklyn",
+   "score": 80
+  },
+  {
    "name": "Agra Heights",
    "placeId": "place:5455609330",
    "kind": "restaurant",
@@ -32204,13 +32407,14 @@
    "name": "Cafe Luxembourg",
    "placeId": "place:2745038464",
    "kind": "restaurant",
-   "archetype": "generic",
+   "archetype": "casual_dining",
    "x": 200.5,
    "z": -2160.8,
    "tile": "tile:0,-4",
    "reasons": [
-    "no identity evidence; category default for kind restaurant (generic, low confidence)",
-    "structured evidence corroborates but does not name an archetype (Overture Places)"
+    "Overture Places: Overture category restaurant (match 0.99)",
+    "NY SLA liquor licenses: SLA license 0340 Restaurant (match 0.95)",
+    "PLUTO: PLUTO class D6 land use 4 (match 0.90)"
    ],
    "id": "fine_upscale_weak:2745038464",
    "rule": "fine_upscale_without_evidence",
@@ -33221,14 +33425,14 @@
    "name": "Industry Kitchen",
    "placeId": "place:1187968991",
    "kind": "restaurant",
-   "archetype": "generic",
+   "archetype": "casual_dining",
    "x": -1632.2499999999998,
    "z": 5910.366666666666,
    "tile": "tile:-3,10",
    "reasons": [
-    "pizza evidence in name/category (slice counter room exists for name-matched places)",
-    "no identity evidence; category default for kind restaurant (generic, low confidence)",
-    "structured evidence corroborates but does not name an archetype (Overture Places)"
+    "Overture Places: Overture category restaurant (match 0.86)",
+    "NY SLA liquor licenses: SLA license 0340 Restaurant (match 0.90)",
+    "pizza evidence in name/category (slice counter room exists for name-matched places)"
    ],
    "id": "format:pizza:1187968991",
    "rule": "generic_seated_format",
@@ -33434,6 +33638,29 @@
    "expected": "owner decision",
    "detail": "Pizza (slice counter vs seated varies): pizza evidence in name/category (slice counter room exists for name-matched places)",
    "neighborhood": "Midtown",
+   "borough": "Manhattan",
+   "score": 80
+  },
+  {
+   "name": "Little Italy Pizza",
+   "placeId": "place:9543489013",
+   "kind": "fast_food",
+   "archetype": "casual_dining",
+   "x": 248.6,
+   "z": -2210,
+   "tile": "tile:0,-4",
+   "reasons": [
+    "Overture Places: Overture category restaurant (match 0.98)",
+    "NY SLA liquor licenses: SLA license 0240 Restaurant (match 0.90)",
+    "PLUTO: PLUTO class D4 land use 3 (match 0.90)",
+    "pizza evidence in name/category (slice counter room exists for name-matched places)"
+   ],
+   "id": "format:pizza:9543489013",
+   "rule": "generic_seated_format",
+   "severity": "medium",
+   "expected": "owner decision",
+   "detail": "Pizza (slice counter vs seated varies): pizza evidence in name/category (slice counter room exists for name-matched places)",
+   "neighborhood": "Upper West Side",
    "borough": "Manhattan",
    "score": 80
   },
@@ -34364,6 +34591,28 @@
    "score": 80
   },
   {
+   "name": "CBD Kratom",
+   "placeId": "place:9543455273",
+   "kind": "cannabis",
+   "archetype": "generic",
+   "x": 232.3,
+   "z": -2180.7,
+   "tile": "tile:0,-4",
+   "reasons": [
+    "no identity evidence; category default for kind cannabis (generic, low confidence)",
+    "discarded Overture Places evidence (Overture category car_repair): match score 0.61 below 0.62 or no tenant proof",
+    "structured evidence corroborates but does not name an archetype (PLUTO)"
+   ],
+   "id": "low_score_link:9543455273",
+   "rule": "low_score_link",
+   "severity": "medium",
+   "expected": "match >= 0.62 or no link",
+   "detail": "tile carries discarded evidence: overture_match 0.61",
+   "neighborhood": "Upper West Side",
+   "borough": "Manhattan",
+   "score": 80
+  },
+  {
    "name": "Chi Restaurant",
    "placeId": "place:13715232901",
    "kind": "restaurant",
@@ -34407,6 +34656,29 @@
    "score": 80
   },
   {
+   "name": "Rutgers Church",
+   "placeId": "place:269289735",
+   "kind": "place_of_worship",
+   "archetype": "worship",
+   "x": 254.94444444444446,
+   "z": -2401.344444444445,
+   "tile": "tile:0,-4",
+   "reasons": [
+    "PLUTO: PLUTO class M1 land use 8 (match 0.90)",
+    "Wikidata: Wikidata instance of church building (match 0.95)",
+    "OpenStreetMap: OSM kind place_of_worship (match 0.85)",
+    "discarded Overture Places evidence (Overture category place_of_worship): match score 0.61 below 0.62 or no tenant proof"
+   ],
+   "id": "low_score_link:269289735",
+   "rule": "low_score_link",
+   "severity": "medium",
+   "expected": "match >= 0.62 or no link",
+   "detail": "tile carries discarded evidence: overture_match 0.61",
+   "neighborhood": "Upper West Side",
+   "borough": "Manhattan",
+   "score": 80
+  },
+  {
    "name": "Sussex Wine & Spirits",
    "placeId": "place:2711712837",
    "kind": "alcohol",
@@ -34426,6 +34698,24 @@
    "detail": "tile carries discarded evidence: overture_match 0.52",
    "neighborhood": "Murray Hill",
    "borough": "Manhattan",
+   "score": 80
+  },
+  {
+   "id": "park_no_enclosure:lowe's esplanade",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Lowe's Esplanade",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -895,
+   "z": 9417.075,
+   "tile": "tile:-1,16",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Park Slope",
+   "borough": "Brooklyn",
    "score": 80
   },
   {
@@ -34622,7 +34912,7 @@
    "reasons": [
     "pizza evidence in name/category (slice counter room exists for name-matched places)",
     "no identity evidence; category default for kind restaurant (generic, low confidence)",
-    "structured evidence corroborates but does not name an archetype (Overture Places)"
+    "structured evidence corroborates but does not name an archetype (Overture Places, PLUTO)"
    ],
    "id": "format:pizza:10617089797",
    "rule": "generic_seated_format",
@@ -34666,7 +34956,7 @@
    "reasons": [
     "pizza evidence in name/category (slice counter room exists for name-matched places)",
     "no identity evidence; category default for kind restaurant (generic, low confidence)",
-    "structured evidence corroborates but does not name an archetype (Overture Places)"
+    "structured evidence corroborates but does not name an archetype (Overture Places, PLUTO)"
    ],
    "id": "format:pizza:4872523321",
    "rule": "generic_seated_format",
@@ -34745,14 +35035,15 @@
    "name": "Il Brigante",
    "placeId": "place:4850229121",
    "kind": "restaurant",
-   "archetype": "generic",
+   "archetype": "casual_dining",
    "x": -1444.1,
    "z": 5634.7,
    "tile": "tile:-2,9",
    "reasons": [
-    "pizza evidence in name/category (slice counter room exists for name-matched places)",
-    "no identity evidence; category default for kind restaurant (generic, low confidence)",
-    "structured evidence corroborates but does not name an archetype (Overture Places)"
+    "Overture Places: Overture category restaurant (match 1.00)",
+    "NY SLA liquor licenses: SLA license 0340 Restaurant (match 0.90)",
+    "PLUTO: PLUTO class RR land use 4 (match 0.90)",
+    "pizza evidence in name/category (slice counter room exists for name-matched places)"
    ],
    "id": "format:pizza:4850229121",
    "rule": "generic_seated_format",
@@ -35122,20 +35413,23 @@
    "score": 79
   },
   {
-   "id": "tier1_no_sheet:jacob k javits convention center",
-   "rule": "tier1_missing_reference_sheet",
+   "name": "Madison",
+   "placeId": "place:5171942128",
+   "kind": "alcohol",
+   "archetype": "generic",
+   "x": -1082.1,
+   "z": 5113.9,
+   "tile": "tile:-2,9",
+   "reasons": [
+    "no identity evidence; category default for kind alcohol (generic, low confidence)",
+    "discarded Overture Places evidence (Overture category supermarket): match score 0.58 below 0.62 or no tenant proof"
+   ],
+   "id": "low_score_link:5171942128",
+   "rule": "low_score_link",
    "severity": "medium",
-   "name": "Jacob K. Javits Convention Center",
-   "placeId": null,
-   "kind": null,
-   "archetype": null,
-   "expected": "reference sheet in docs/landmarks/",
-   "x": -1363.3227272727277,
-   "z": 2.2863636363636326,
-   "tile": "tile:-2,0",
-   "detail": "landmark-hunt place present in stored tiles with no Tier 1 reference sheet yet",
-   "reasons": [],
-   "neighborhood": "Chelsea",
+   "expected": "match >= 0.62 or no link",
+   "detail": "tile carries discarded evidence: overture_match 0.58",
+   "neighborhood": "Chinatown",
    "borough": "Manhattan",
    "score": 79
   },
@@ -35712,13 +36006,14 @@
    "name": "Breeze",
    "placeId": "place:11264964167",
    "kind": "restaurant",
-   "archetype": "generic",
+   "archetype": "casual_dining",
    "x": 2951.2,
    "z": 3893.7,
    "tile": "tile:5,7",
    "reasons": [
-    "no identity evidence; category default for kind restaurant (generic, low confidence)",
-    "structured evidence corroborates but does not name an archetype (Overture Places)"
+    "Overture Places: Overture category restaurant (match 0.97)",
+    "NY SLA liquor licenses: SLA license 0340 Restaurant (match 0.68)",
+    "PLUTO: PLUTO class S2 land use 4 (match 0.90)"
    ],
    "id": "fine_upscale_weak:11264964167",
    "rule": "fine_upscale_without_evidence",
@@ -35967,7 +36262,8 @@
    "tile": "tile:6,7",
    "reasons": [
     "pizza evidence in name/category (slice counter room exists for name-matched places)",
-    "no identity evidence; category default for kind restaurant (generic, low confidence)"
+    "no identity evidence; category default for kind restaurant (generic, low confidence)",
+    "structured evidence corroborates but does not name an archetype (PLUTO)"
    ],
    "id": "format:pizza:2840034864",
    "rule": "generic_seated_format",
@@ -36011,7 +36307,7 @@
    "reasons": [
     "pizza evidence in name/category (slice counter room exists for name-matched places)",
     "no identity evidence; category default for kind restaurant (generic, low confidence)",
-    "structured evidence corroborates but does not name an archetype (Overture Places)"
+    "structured evidence corroborates but does not name an archetype (Overture Places, PLUTO)"
    ],
    "id": "format:pizza:4838600621",
    "rule": "generic_seated_format",
@@ -36202,6 +36498,229 @@
    "reasons": [],
    "neighborhood": "Upper East Side",
    "borough": "Manhattan",
+   "score": 77
+  },
+  {
+   "name": "Gallery",
+   "placeId": "place:2710141162",
+   "kind": "photographer",
+   "archetype": "generic",
+   "x": 1134,
+   "z": -1044.7,
+   "tile": "tile:2,-2",
+   "reasons": [
+    "no identity evidence; category default for kind photographer (generic, low confidence)",
+    "discarded Overture Places evidence (Overture category museum): match score 0.59 below 0.62 or no tenant proof"
+   ],
+   "id": "low_score_link:2710141162",
+   "rule": "low_score_link",
+   "severity": "medium",
+   "expected": "match >= 0.62 or no link",
+   "detail": "tile carries discarded evidence: overture_match 0.59",
+   "neighborhood": "Midtown",
+   "borough": "Manhattan",
+   "score": 77
+  },
+  {
+   "name": "Xi'an Famous Foods",
+   "placeId": "place:12438085767",
+   "kind": "fast_food",
+   "archetype": "fast_food",
+   "x": 12798.9,
+   "z": -161.5,
+   "tile": "tile:21,0",
+   "reasons": [
+    "no identity evidence; category default for kind fast_food (generic, low confidence)",
+    "discarded Overture Places evidence (Overture category restaurant): match score 0.58 below 0.62 or no tenant proof",
+    "structured evidence corroborates but does not name an archetype (PLUTO)"
+   ],
+   "id": "low_score_link:12438085767",
+   "rule": "low_score_link",
+   "severity": "medium",
+   "expected": "match >= 0.62 or no link",
+   "detail": "tile carries discarded evidence: overture_match 0.58",
+   "neighborhood": "Flushing",
+   "borough": "Queens",
+   "score": 77
+  },
+  {
+   "id": "park_no_enclosure:dewitt clinton park",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "DeWitt Clinton Park",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -756.6777777777778,
+   "z": -1127.4333333333334,
+   "tile": "tile:-1,-2",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Midtown",
+   "borough": "Manhattan",
+   "score": 77
+  },
+  {
+   "id": "park_no_enclosure:father studzinski square",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Father Studzinski Square",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 3211.2000000000003,
+   "z": 3907.3833333333337,
+   "tile": "tile:5,7",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Williamsburg",
+   "borough": "Brooklyn",
+   "score": 77
+  },
+  {
+   "id": "park_no_enclosure:fidelity memorial park",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Fidelity Memorial Park",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 3680.525,
+   "z": 4020.725,
+   "tile": "tile:6,7",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Williamsburg",
+   "borough": "Brooklyn",
+   "score": 77
+  },
+  {
+   "id": "park_no_enclosure:frost playground",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Frost Playground",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 3890.7599999999998,
+   "z": 4377.280000000001,
+   "tile": "tile:6,7",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Williamsburg",
+   "borough": "Brooklyn",
+   "score": 77
+  },
+  {
+   "id": "park_no_enclosure:holy name square",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Holy Name Square",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 3377.05,
+   "z": 4059.225,
+   "tile": "tile:6,7",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Williamsburg",
+   "borough": "Brooklyn",
+   "score": 77
+  },
+  {
+   "id": "park_no_enclosure:lentol garden",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Lentol Garden",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 3404.535294117648,
+   "z": 4192.794117647059,
+   "tile": "tile:6,7",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Williamsburg",
+   "borough": "Brooklyn",
+   "score": 77
+  },
+  {
+   "id": "park_no_enclosure:playground 11",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Playground 11",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 757.2642857142857,
+   "z": 2981.7785714285715,
+   "tile": "tile:1,5",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "East Village",
+   "borough": "Manhattan",
+   "score": 77
+  },
+  {
+   "id": "park_no_enclosure:ramone aponte park",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Ramone Aponte Park",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -328.5111111111112,
+   "z": -383.0333333333333,
+   "tile": "tile:-1,-1",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Midtown",
+   "borough": "Manhattan",
+   "score": 77
+  },
+  {
+   "id": "park_no_enclosure:stuyvesant oval",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Stuyvesant Oval",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 648.7855263157895,
+   "z": 2916.3894736842108,
+   "tile": "tile:1,5",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "East Village",
+   "borough": "Manhattan",
+   "score": 77
+  },
+  {
+   "id": "park_no_enclosure:tom stofka garden",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Tom Stofka Garden",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 2913.15,
+   "z": 4108.694999999999,
+   "tile": "tile:5,7",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Williamsburg",
+   "borough": "Brooklyn",
    "score": 77
   },
   {
@@ -36842,6 +37361,24 @@
    "expected": "match >= 0.62 or no link",
    "detail": "tile carries discarded evidence: overture_match 0.58",
    "neighborhood": "Midtown",
+   "borough": "Manhattan",
+   "score": 76
+  },
+  {
+   "id": "park_no_enclosure:30 lincoln plaza",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "30 Lincoln Plaza",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 338.06666666666666,
+   "z": -1429.8666666666668,
+   "tile": "tile:1,-2",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Upper West Side",
    "borough": "Manhattan",
    "score": 76
   },
@@ -37489,6 +38026,60 @@
    "score": 75
   },
   {
+   "id": "park_no_enclosure:admiral triangle",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Admiral Triangle",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -1322.4285714285713,
+   "z": 9019.214285714286,
+   "tile": "tile:-2,15",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Park Slope",
+   "borough": "Brooklyn",
+   "score": 75
+  },
+  {
+   "id": "park_no_enclosure:samuel n bennerson 2nd playground",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Samuel N. Bennerson 2nd Playground",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -123.82000000000001,
+   "z": -1751.3799999999999,
+   "tile": "tile:0,-3",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Upper West Side",
+   "borough": "Manhattan",
+   "score": 75
+  },
+  {
+   "id": "park_no_enclosure:sol goldman recreation center and pool",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Sol Goldman Recreation Center and Pool",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -1496.1454545454544,
+   "z": 9489.745454545455,
+   "tile": "tile:-2,16",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Park Slope",
+   "borough": "Brooklyn",
+   "score": 75
+  },
+  {
    "name": "Graffiti Hall of Fame",
    "placeId": "place:5941231085",
    "kind": "gallery",
@@ -37921,14 +38512,15 @@
    "name": "Best Pizza",
    "placeId": "place:5962563885",
    "kind": "restaurant",
-   "archetype": "generic",
+   "archetype": "casual_dining",
    "x": 2699.3,
    "z": 4719.3,
    "tile": "tile:5,8",
    "reasons": [
-    "pizza evidence in name/category (slice counter room exists for name-matched places)",
-    "no identity evidence; category default for kind restaurant (generic, low confidence)",
-    "structured evidence corroborates but does not name an archetype (Overture Places)"
+    "Overture Places: Overture category restaurant (match 1.00)",
+    "NY SLA liquor licenses: SLA license 0240 Restaurant (match 0.70)",
+    "PLUTO: PLUTO class S3 land use 4 (match 0.90)",
+    "pizza evidence in name/category (slice counter room exists for name-matched places)"
    ],
    "id": "format:pizza:5962563885",
    "rule": "generic_seated_format",
@@ -38016,6 +38608,42 @@
    "reasons": [],
    "neighborhood": "Park Slope",
    "borough": "Brooklyn",
+   "score": 73
+  },
+  {
+   "id": "park_no_enclosure:badame sessa memorial square",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Badame Sessa Memorial Square",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 3128.4000000000005,
+   "z": 4547.125,
+   "tile": "tile:5,8",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Williamsburg",
+   "borough": "Brooklyn",
+   "score": 73
+  },
+  {
+   "id": "park_no_enclosure:washington commons",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Washington Commons",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -1924.685714285714,
+   "z": 2172.1142857142854,
+   "tile": "tile:-3,4",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Chelsea",
+   "borough": "Manhattan",
    "score": 73
   },
   {
@@ -38405,6 +39033,24 @@
    "score": 71
   },
   {
+   "id": "park_no_enclosure:daniel carter beard mall",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Daniel Carter Beard Mall",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 13104.971428571429,
+   "z": -606.3214285714287,
+   "tile": "tile:22,-1",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Flushing",
+   "borough": "Queens",
+   "score": 71
+  },
+  {
    "name": "Aurora SoHo",
    "placeId": "place:5515220109",
    "kind": "restaurant",
@@ -38680,6 +39326,42 @@
    "reasons": [],
    "neighborhood": "Downtown Brooklyn",
    "borough": "Brooklyn",
+   "score": 70
+  },
+  {
+   "id": "park_no_enclosure:community island pond",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Community Island Pond",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -1690.794117647059,
+   "z": 6167.305882352941,
+   "tile": "tile:-3,10",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Financial District",
+   "borough": "Manhattan",
+   "score": 70
+  },
+  {
+   "id": "park_no_enclosure:east river esplanade",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "East River Esplanade",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 1276.2333333333333,
+   "z": 1440.2944444444447,
+   "tile": "tile:2,2",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Murray Hill",
+   "borough": "Manhattan",
    "score": 70
   },
   {
@@ -38971,13 +39653,14 @@
    "name": "Bonnie's",
    "placeId": "place:2842244614",
    "kind": "restaurant",
-   "archetype": "generic",
+   "archetype": "casual_dining",
    "x": 3287.7,
    "z": 4472.4,
    "tile": "tile:5,7",
    "reasons": [
-    "no identity evidence; category default for kind restaurant (generic, low confidence)",
-    "structured evidence corroborates but does not name an archetype (Overture Places)"
+    "Overture Places: Overture category restaurant (match 0.99)",
+    "NY SLA liquor licenses: SLA license 0340 Restaurant (match 0.95)",
+    "PLUTO: PLUTO class S4 land use 4 (match 0.90)"
    ],
    "id": "fine_upscale_weak:2842244614",
    "rule": "fine_upscale_without_evidence",
@@ -39020,7 +39703,7 @@
    "reasons": [
     "pizza evidence in name/category (slice counter room exists for name-matched places)",
     "no identity evidence; category default for kind restaurant (generic, low confidence)",
-    "structured evidence corroborates but does not name an archetype (Overture Places)"
+    "structured evidence corroborates but does not name an archetype (Overture Places, PLUTO)"
    ],
    "id": "format:pizza:10733191695",
    "rule": "generic_seated_format",
@@ -39129,6 +39812,80 @@
    "score": 67
   },
   {
+   "name": "T-Mobile",
+   "placeId": "place:10733191682",
+   "kind": "mobile_phone",
+   "archetype": "phone_store",
+   "x": 12642,
+   "z": 64.2,
+   "tile": "tile:21,0",
+   "reasons": [
+    "known chain via brand: T-Mobile (phone store), tier ceiling standard"
+   ],
+   "id": "low_score_link:10733191682",
+   "rule": "low_score_link",
+   "severity": "medium",
+   "expected": "match >= 0.62 or no link",
+   "detail": "tile carries discarded evidence: overture_match 0.60",
+   "neighborhood": "Flushing",
+   "borough": "Queens",
+   "score": 67
+  },
+  {
+   "id": "park_no_enclosure:ericsson playground",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Ericsson Playground",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 3128.057142857143,
+   "z": 4176.2,
+   "tile": "tile:5,7",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Williamsburg",
+   "borough": "Brooklyn",
+   "score": 67
+  },
+  {
+   "id": "park_no_enclosure:father popieluszko square",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Father Popieluszko Square",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 2764.6124999999997,
+   "z": 3911.925,
+   "tile": "tile:5,7",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Williamsburg",
+   "borough": "Brooklyn",
+   "score": 67
+  },
+  {
+   "id": "park_no_enclosure:pvt sonsire triangle",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Pvt. Sonsire Triangle",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": 2781.7250000000004,
+   "z": 4403.65,
+   "tile": "tile:5,7",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Williamsburg",
+   "borough": "Brooklyn",
+   "score": 67
+  },
+  {
    "name": "Libertador",
    "placeId": "place:6949714236",
    "kind": "restaurant",
@@ -39205,24 +39962,6 @@
    "reasons": [],
    "neighborhood": "Upper West Side",
    "borough": "Manhattan",
-   "score": 66
-  },
-  {
-   "id": "tier1_no_sheet:arthur ashe stadium",
-   "rule": "tier1_missing_reference_sheet",
-   "severity": "medium",
-   "name": "Arthur Ashe Stadium",
-   "placeId": null,
-   "kind": null,
-   "archetype": null,
-   "expected": "reference sheet in docs/landmarks/",
-   "x": 11677.141666666668,
-   "z": 898.4,
-   "tile": "tile:19,1",
-   "detail": "landmark-hunt place present in stored tiles with no Tier 1 reference sheet yet",
-   "reasons": [],
-   "neighborhood": "Elmhurst",
-   "borough": "Queens",
    "score": 66
   },
   {
@@ -39461,6 +40200,26 @@
    "neighborhood": "Jamaica",
    "borough": "Queens",
    "score": 65
+  },
+  {
+   "name": "Dunkin'",
+   "placeId": "place:9755747432",
+   "kind": "fast_food",
+   "archetype": "cafe",
+   "x": -86.6,
+   "z": 19547.7,
+   "tile": "tile:0,33",
+   "reasons": [
+    "known chain via brand: Dunkin' (cafe), tier ceiling cafe"
+   ],
+   "id": "door_no_host:9755747432",
+   "rule": "door_wrong_building",
+   "severity": "medium",
+   "expected": "host building footprint at the door",
+   "detail": "nearest building footprint is 28 m away; the door lands on the wrong building or the street — fuel-station tenant beside BP (canopy mapped building=roof, never extruded; door at the station point)",
+   "neighborhood": "Coney Island",
+   "borough": "Brooklyn",
+   "score": 64
   },
   {
    "name": "Badaboom",
@@ -39828,6 +40587,42 @@
    "score": 58
   },
   {
+   "id": "park_no_enclosure:300 huntington esplanade",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "300 Huntington Esplanade",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -896.8333333333334,
+   "z": 9249.716666666665,
+   "tile": "tile:-1,15",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Park Slope",
+   "borough": "Brooklyn",
+   "score": 58
+  },
+  {
+   "id": "park_no_enclosure:gowanus waterfront park",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Gowanus Waterfront Park",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -348.4883720930232,
+   "z": 8955.613953488373,
+   "tile": "tile:-1,15",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Park Slope",
+   "borough": "Brooklyn",
+   "score": 58
+  },
+  {
    "id": "tier1_no_sheet:governors island",
    "rule": "tier1_missing_reference_sheet",
    "severity": "medium",
@@ -39843,24 +40638,6 @@
    "reasons": [],
    "neighborhood": "Financial District",
    "borough": "Manhattan",
-   "score": 57
-  },
-  {
-   "id": "tier1_no_sheet:queens museum",
-   "rule": "tier1_missing_reference_sheet",
-   "severity": "medium",
-   "name": "Queens Museum",
-   "placeId": null,
-   "kind": null,
-   "archetype": null,
-   "expected": "reference sheet in docs/landmarks/",
-   "x": 11699.849397590362,
-   "z": 1347.606024096386,
-   "tile": "tile:19,2",
-   "detail": "landmark-hunt place present in stored tiles with no Tier 1 reference sheet yet",
-   "reasons": [],
-   "neighborhood": "Forest Hills",
-   "borough": "Queens",
    "score": 57
   },
   {
@@ -40266,6 +41043,24 @@
    "score": 53
   },
   {
+   "id": "park_no_enclosure:catherine slip malls",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Catherine Slip Malls",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -893.3444444444444,
+   "z": 5342.677777777779,
+   "tile": "tile:-1,9",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Chinatown",
+   "borough": "Manhattan",
+   "score": 53
+  },
+  {
    "id": "landmark_no_curated:284856408",
    "rule": "landmark_without_curated_entry",
    "severity": "medium",
@@ -40379,6 +41174,27 @@
     "no identity evidence; category default for kind restaurant (generic, low confidence)",
     "structured evidence corroborates but does not name an archetype (Overture Places)"
    ],
+   "id": "door_no_host:9459121054",
+   "rule": "door_wrong_building",
+   "severity": "medium",
+   "expected": "host building footprint at the door",
+   "detail": "nearest building footprint is 96 m away; the door lands on the wrong building or the street — pier/vessel venue with no building footprint to host a door — the restaurant node stands on the West Harlem Piers decking (OSM man_made=pier ways 1268262537 and 439824228; West Harlem Piers Park 77 m east) with seasonal March-November hours; a decked vessel restaurant has no building footprint, so the door is at its gangway point (curated evidence, verified 2026-12-27)",
+   "neighborhood": "Harlem",
+   "borough": "Manhattan",
+   "score": 50
+  },
+  {
+   "name": "Baylander Steel Beach",
+   "placeId": "place:9459121054",
+   "kind": "restaurant",
+   "archetype": "generic",
+   "x": 1967.7,
+   "z": -6811.4,
+   "tile": "tile:3,-11",
+   "reasons": [
+    "no identity evidence; category default for kind restaurant (generic, low confidence)",
+    "structured evidence corroborates but does not name an archetype (Overture Places)"
+   ],
    "id": "fine_upscale_weak:9459121054",
    "rule": "fine_upscale_without_evidence",
    "severity": "medium",
@@ -40435,14 +41251,15 @@
    "name": "Peperino",
    "placeId": "place:8333740821",
    "kind": "restaurant",
-   "archetype": "generic",
+   "archetype": "casual_dining",
    "x": -436.4,
    "z": -1646.3,
    "tile": "tile:-1,-3",
    "reasons": [
-    "pizza evidence in name/category (slice counter room exists for name-matched places)",
-    "no identity evidence; category default for kind restaurant (generic, low confidence)",
-    "structured evidence corroborates but does not name an archetype (Overture Places)"
+    "Overture Places: Overture category restaurant (match 0.81)",
+    "NY SLA liquor licenses: SLA license 0267 Food & Beverage Business (match 0.84)",
+    "PLUTO: PLUTO class RM land use 4 (match 0.90)",
+    "pizza evidence in name/category (slice counter room exists for name-matched places)"
    ],
    "id": "format:pizza:8333740821",
    "rule": "generic_seated_format",
@@ -40470,6 +41287,24 @@
    "neighborhood": "Jackson Heights",
    "borough": "Queens",
    "score": 45
+  },
+  {
+   "id": "landmark_no_curated:285950768",
+   "rule": "landmark_without_curated_entry",
+   "severity": "medium",
+   "name": "Pier 17",
+   "placeId": "building:285950768",
+   "kind": "commercial",
+   "archetype": null,
+   "expected": "curated entry or Tier 1/2 recipe",
+   "x": -1336.12,
+   "z": 5865.110000000001,
+   "tile": "tile:-2,10",
+   "detail": "Wikidata/Commons-notable building with no curated venue entry and no reference sheet",
+   "reasons": [],
+   "neighborhood": "Financial District",
+   "borough": "Manhattan",
+   "score": 44
   },
   {
    "id": "landmark_no_curated:250386859",
@@ -40534,6 +41369,29 @@
    "score": 43
   },
   {
+   "name": "IPIC Theaters",
+   "placeId": "place:6935388093",
+   "kind": "cinema",
+   "archetype": "cinema",
+   "x": -1481.2,
+   "z": 5713.1,
+   "tile": "tile:-2,10",
+   "reasons": [
+    "NY SLA liquor licenses: SLA license 0340 Restaurant (match 0.85)",
+    "Wikidata: Wikidata instance of IPIC (match 0.95)",
+    "OpenStreetMap: OSM kind cinema (match 0.85)",
+    "NY SLA liquor licenses evidence (SLA license 0340 Restaurant) describes a co-tenant; own kind cinema keeps its dedicated room"
+   ],
+   "id": "door_no_host:6935388093",
+   "rule": "door_wrong_building",
+   "severity": "medium",
+   "expected": "host building footprint at the door",
+   "detail": "nearest building footprint is 42 m away; the door lands on the wrong building or the street — host building swallowed by a roof multipolygon in older tiles — the host is the Fulton Market Building, 11 Fulton Street (OSM way 278084740, building=commercial, edge 29 m from the cinema node), mapped as the inner member of a building=roof multipolygon (relation 15090497); the tile recipe suppressed relation members wholesale, deleting the host — fixed at TILE_VERSION 29, so this flag clears when the Seaport tile re-pulls (curated evidence, verified 2026-12-27)",
+   "neighborhood": "Financial District",
+   "borough": "Manhattan",
+   "score": 42
+  },
+  {
    "name": "Queens Drive-In",
    "placeId": "place:7816410041",
    "kind": "cinema",
@@ -40583,7 +41441,7 @@
    "tile": "tile:-2,10",
    "reasons": [
     "no identity evidence; category default for kind restaurant (generic, low confidence)",
-    "structured evidence corroborates but does not name an archetype (Overture Places)"
+    "structured evidence corroborates but does not name an archetype (Overture Places, PLUTO)"
    ],
    "id": "fine_upscale_weak:4470023992",
    "rule": "fine_upscale_without_evidence",
@@ -40659,6 +41517,48 @@
    "neighborhood": "Financial District",
    "borough": "Manhattan",
    "score": 42
+  },
+  {
+   "name": "South Street Seaport",
+   "placeId": "place:320948228",
+   "kind": "attraction",
+   "archetype": "generic",
+   "x": -1467.7,
+   "z": 5816.4,
+   "tile": "tile:-2,10",
+   "reasons": [
+    "no identity evidence; category default for kind attraction (generic, low confidence)",
+    "discarded Overture Places evidence (Overture category museum): match score 0.59 below 0.62 or no tenant proof",
+    "structured evidence corroborates but does not name an archetype (Wikidata)"
+   ],
+   "id": "low_score_link:320948228",
+   "rule": "low_score_link",
+   "severity": "medium",
+   "expected": "match >= 0.62 or no link",
+   "detail": "tile carries discarded evidence: overture_match 0.59",
+   "neighborhood": "Financial District",
+   "borough": "Manhattan",
+   "score": 42
+  },
+  {
+   "name": "The Glade",
+   "placeId": "place:9026893489",
+   "kind": "theatre",
+   "archetype": "theatre",
+   "x": -2125,
+   "z": 1826.2,
+   "tile": "tile:-4,3",
+   "reasons": [
+    "OpenStreetMap: OSM kind theatre (match 0.85)"
+   ],
+   "id": "door_no_host:9026893489",
+   "rule": "door_wrong_building",
+   "severity": "medium",
+   "expected": "host building footprint at the door",
+   "detail": "nearest building footprint is 67 m away; the door lands on the wrong building or the street — address-less venue beside mapped wood (7 m; outdoor venue, door at its outdoor point)",
+   "neighborhood": "Chelsea",
+   "borough": "Manhattan",
+   "score": 41
   },
   {
    "name": "Made In Mexico",
@@ -40795,10 +41695,46 @@
    "score": 40
   },
   {
+   "id": "park_no_enclosure:pier 46 lawn",
+   "rule": "park_without_enclosure",
+   "severity": "medium",
+   "name": "Pier 46 Lawn",
+   "placeId": null,
+   "kind": "park",
+   "archetype": null,
+   "expected": "mapped barrier/gates or verified open edge",
+   "x": -2175.7200000000003,
+   "z": 2656.615,
+   "tile": "tile:-4,4",
+   "detail": "named park in current (v28+) tiles with no mapped barrier on its boundary and no documented perimeter wall; either OSM barrier coverage is missing or the park truly opens to the street",
+   "reasons": [],
+   "neighborhood": "Greenwich Village",
+   "borough": "Manhattan",
+   "score": 40
+  },
+  {
    "id": "tier1_not_in_tiles:cathedral-of-st-john-the-divine",
    "rule": "tier1_missing_entrance",
    "severity": "medium",
    "name": "cathedral-of-st-john-the-divine",
+   "placeId": null,
+   "kind": null,
+   "archetype": null,
+   "expected": "stored tile with its entrance",
+   "x": null,
+   "z": null,
+   "tile": null,
+   "detail": "Tier 1 landmark not present in the stored tiles swept, so its entrance cannot be verified offline (its tile may simply be unvisited)",
+   "reasons": [],
+   "neighborhood": "citywide",
+   "borough": "",
+   "score": 40
+  },
+  {
+   "id": "tier1_not_in_tiles:katzs-delicatessen",
+   "rule": "tier1_missing_entrance",
+   "severity": "medium",
+   "name": "katzs-delicatessen",
    "placeId": null,
    "kind": null,
    "archetype": null,

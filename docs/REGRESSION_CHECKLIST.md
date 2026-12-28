@@ -495,6 +495,88 @@ exit resident streets, roof fall, BWW, Comedy Club, karaoke,
 concert, KBBQ, CVS, Barnes & Noble, Target, Planet Fitness,
 AMNH/Guggenheim/walls/flight, report action).
 
+## Phase 5 overnight slice: doors 7 -> 0 high, Tier 1 batch 2, Met + Guggenheim (2026-12-27)
+
+Pane-only, not zipped/pushed; owner morning retest is the gate.
+Audit (`bun tools/audit-city.ts --write` + `--check`): stored
+tiles 870, 43,689 places, 2,163 flags, high-severity 7 -> 0,
+baseline re-recorded at 0. door_wrong_building 23 medium
+(16 prior context + the 7 resolved by class, none hidden).
+Tier 1: 40 sheets (24 -> 40), 34/150 landmark-hunt places
+covered, 33 sheet landmarks found in stored tiles.
+
+- Remaining 7 missing-host doors resolved by class with
+  evidence (live OSM read 2026-12-27): Gracefully = lot tenant,
+  host set back across its grounds (lot way 269205561);
+  Old Iron = industrial-lot tenant, host footprint unmapped
+  (landuse way 686682874); Poetica Coffee = takeaway-only park
+  kiosk (general evidence rule); Dunkin' Cropsey Ave =
+  fuel-station tenant under canopy (general rule; canopy
+  building=roof way 248841442); Baylander Steel Beach =
+  pier/vessel venue, no building host (pier ways 1268262537,
+  439824228); IPIC Theaters = recipe bug, host swallowed by a
+  building=roof multipolygon (Fulton Market Building way
+  278084740, relation 15090497) — `roofRelationSparesMember`
+  in both fetch paths, TILE_VERSION 29, tiles re-pull on
+  approach; The Glade = address-less outdoor venue beside
+  mapped green/bleachers (general rule). Curated entries in
+  server/src/doorContexts.ts are id + 60 m fence, carry
+  evidence/source/verifiedOn/confidence, and downgrade only
+  to medium — flags stay on the worklist.
+- Tier 1 second batch, 16 sheets with Commons photos/
+  attribution (Wikipedia/Wikidata/Commons read 2026-12-27):
+  Apollo Theater, Brooklyn Museum, Woolworth Building, New
+  York Stock Exchange, The Dakota, Washington Square Arch,
+  Katz's Delicatessen, Chelsea Market, Rockefeller Center,
+  The Plaza, Jacob K. Javits Convention Center, Intrepid
+  Museum, The Cloisters, Arthur Ashe Stadium, Queens Museum,
+  Vessel. Skipped honestly (weak stored-name evidence):
+  MoMA, Radio City, Whitney, Barclays Center, Unisphere,
+  Little Island, Belvedere Castle/Bethesda Terrace.
+- Met entrance recipe to the AMNH standard
+  (entranceSteps.ts MET_FRAME/MET_STEPS/MET_MASSES): real
+  grand staircase 13.5 ft / 4.1 m high, 47 m wide, terrace,
+  limestone pavilion embedded in the mapped footprint,
+  recessed wings, paired columns, arched window, bronze
+  doors, frieze, Koch Plaza fountains with solid rims. One
+  box list draws/surfaces/collides steps (STEP_RECIPES now
+  carries AMNH + Met for surface/fall/spawn); side approach
+  at street level meets cheeks, never lifts. Teleport arrival
+  and interior exit stand on the terrace. Great Hall interior
+  with walkable grand stair. Generic portal/storefront door
+  suppressed; clear zones own the stair/fountain approaches.
+- Guggenheim spiral interior shipped: five-turn helical ramp
+  around the open well, art wall, parapet, skylight oculus,
+  rotunda floor + admission desk (roomStairs.ts SpiralRamp:
+  continuity-gated turn selection, seam crossing, annulus
+  clamp on ramp, open floor under turns). Ramp is one ribbon
+  geometry; visitors stay on the rotunda floor.
+- `bun run test` 2,373 checks (guards 848, Phases 1-5
+  187/876/205/101/28, venue formats 128), typecheck clean,
+  audit gate 0 -> 0. test/check scripts restored (again) and
+  now include Phase 5. Phone budget: no new per-frame work
+  beyond one spiral height lookup inside one room; Met front
+  is batched boxes in one tile; Guggenheim ramp one geometry.
+
+Morning smoke (named places): Gracefully (101 West End Ave),
+Old Iron (70 9th St, by Smith-9th), Poetica Coffee (Prospect
+Park Willink entrance), Dunkin' 2978 Cropsey Ave (BP canopy),
+Baylander Steel Beach (West Harlem Piers), IPIC / Fulton
+Market Building 11 Fulton St (host building back after tile
+re-pull, cinema door on it), The Glade (Little Island);
+Met: teleport "Metropolitan Museum of Art" lands on terrace
+facing doors, climb steps from Koch Plaza between fountains,
+side approach blocked by cheeks, enter Great Hall, climb its
+stair, exit back onto terrace; Guggenheim: enter Fifth Ave
+door, walk the spiral to the top landing and back down,
+parapet holds, rotunda floor open under turns, exit;
+owner-verified unchanged: Royal Seafood route, teleport/
+arrival/exit, roof fall, Buffalo Wild Wings, Broadway Comedy
+Club, karaoke, concert hall, KBBQ, CVS, Barnes & Noble,
+Target, Planet Fitness, AMNH steps/Rose Center, Guggenheim
+exterior rings/walls/flight, Central Park wall, report +
+export.
+
 ## Teleport arrival pipeline (2026-12-26 pre-zip investigation)
 
 Owner: streets around a teleport landing build slower than
@@ -573,7 +655,7 @@ the phase reports). `tsx` is not pinned and the package
 set is runtime-reviewed, so the decision is Bun-only; do not add
 `npx tsx` without pinning it through the package flow.
 
-- `bun run test` (guards + accuracy Phases 1–4 + venue formats)
+- `bun run test` (guards + accuracy Phases 1–5 + venue formats)
 - `bun run check` (tests + typecheck + audit high-severity gate)
 - `bun tests/guards.check.ts`
 - `bun tests/accuracy-phase1.check.ts`
@@ -581,6 +663,7 @@ set is runtime-reviewed, so the decision is Bun-only; do not add
 - `bun tests/venue-formats.check.ts`
 - `bun tests/accuracy-phase3.check.ts`
 - `bun tests/accuracy-phase4.check.ts`
+- `bun tests/accuracy-phase5.check.ts`
 - `bun tools/audit-city.ts --write` (regenerates `docs/AUDIT_REPORT.md`
   + `docs/audit-worklist.csv` / `.json`)
 - `bun tools/audit-city.ts --check` (high-severity ratchet)

@@ -24,7 +24,12 @@
 
 ## Entrances / interior
 
-Enterable as museum venue from Fifth Avenue; spiral ramp interior is future work.
+Fifth Avenue (west) entrance into the rotunda. Interior
+landed 2026-12-27: five-turn helical ramp around the open
+well under the skylight oculus, art on the outer wall,
+parapet on the void, rotunda floor and admission desk below
+(roomStairs.ts SpiralRamp — continuity-gated turn selection,
+annulus clamp on the ramp, open floor under the turns).
 
 ## Game facade / massing recipe
 
