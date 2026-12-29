@@ -530,11 +530,14 @@ function check(name: string, condition: unknown): void {
     game.includes("stairRampTopAt(st, x, z)") &&
     game.includes("offer(modeledSurfaceY(x, z))") &&
     game.includes("const spawnYAt"));
-  check("wiring: teleport arrival uses the AMNH terrace anchor",
-    game.includes("AMNH_TELEPORT_ANCHOR") &&
+  // Generic recipe teleport/exit since the Tier 1 remainder
+  // batch; the AMNH anchors themselves are pinned above and
+  // ride in STEP_RECIPES.
+  check("wiring: teleport arrival uses the recipe terrace anchor",
+    game.includes("recipe.teleport.x") &&
     game.includes("y: spawnYAt(px, pz, 0.1)"));
   check("wiring: interior exit lands on the entrance surface",
-    game.includes("AMNH_EXIT_ANCHOR") &&
+    game.includes("stepRecipeFor(door.id)?.exit.x") &&
     game.includes("groundY = spawnYAt(pos.x, pos.z);\n    safeLanding();"));
   check("wiring: placePlayer and arrival fallbacks spawn-resolve",
     game.includes("groundY = spawnYAt(pos.x, pos.z, knownY ?? 0)") &&

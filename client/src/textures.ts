@@ -5149,9 +5149,30 @@ export function pennConcourseTexture(): THREE.CanvasTexture {
 }
 
 /** Arena wall above the bowl: suites, ribbon boards, banners, catwalks and
- * lighting rigs, so the Garden does not end in a plain dark shell. */
-export function arenaWallTexture(): THREE.CanvasTexture {
-  return cachedLandmarkTexture("arena-wall", () => {
+ * lighting rigs, so the Garden does not end in a plain dark shell.
+ * Variants carry each venue's own identity (owner 2026-12-28:
+ * Barclays wore the Garden's NY court and banners by default):
+ * the Garden keeps its blue/orange, Barclays is black-and-white
+ * Nets/Liberty, Ashe is navy US Open. */
+export type ArenaWallVariant = "garden" | "barclays" | "ashe" | "neutral";
+export function arenaWallTexture(
+  variant: ArenaWallVariant = "garden",
+): THREE.CanvasTexture {
+  return cachedLandmarkTexture(`arena-wall-${variant}`, () => {
+    const identity = {
+      garden: { banners: ["#17456e", "#d96a1e"], words: ["MSG", "NY"],
+        sub: "NEW YORK", ribbon: "#0d2c4f", trim: "#d96a1e",
+        ribbonText: "MADISON SQUARE GARDEN  ·  NEW YORK  ·  THE GARDEN" },
+      barclays: { banners: ["#101114", "#f2f0e9"], words: ["NETS", "BKN"],
+        sub: "BROOKLYN", ribbon: "#101114", trim: "#f2f0e9",
+        ribbonText: "BARCLAYS CENTER  ·  BROOKLYN NETS  ·  NEW YORK LIBERTY" },
+      ashe: { banners: ["#14264a", "#1d4e89"], words: ["US OPEN", "ASHE"],
+        sub: "NEW YORK", ribbon: "#14264a", trim: "#7fb2d9",
+        ribbonText: "ARTHUR ASHE STADIUM  ·  US OPEN  ·  PRESSURE IS A PRIVILEGE" },
+      neutral: { banners: ["#2c3e5a", "#39424a"], words: ["ARENA", "NYC"],
+        sub: "NEW YORK", ribbon: "#1d2733", trim: "#c8a45c",
+        ribbonText: "ARENA  ·  NEW YORK CITY" },
+    }[variant];
     const [c, g] = canvas(1024, 512);
     const rand = rng(1968);
     g.fillStyle = "#232936"; g.fillRect(0, 0, 1024, 512);
@@ -5166,14 +5187,18 @@ export function arenaWallTexture(): THREE.CanvasTexture {
       g.beginPath(); g.moveTo(x, 34); g.lineTo(x + 64, 72); g.moveTo(x + 64, 34); g.lineTo(x, 72); g.stroke();
       g.fillStyle = "#fff2cf"; g.beginPath(); g.arc(x + 32, 88, 8, 0, Math.PI * 2); g.fill();
     }
-    // Banners in Garden blue and orange, generic presentation.
+    // Banners in the venue's own colors, generic presentation.
     for (let i = 0; i < 8; i++) {
       const x = 34 + i * 128;
-      g.fillStyle = i % 2 ? "#d96a1e" : "#17456e"; g.fillRect(x, 104, 72, 132);
-      g.fillStyle = "rgba(255,255,255,0.9)"; g.fillRect(x + 7, 112, 58, 5); g.fillRect(x + 7, 218, 58, 5);
+      g.fillStyle = identity.banners[i % 2] ?? "#17456e";
+      g.fillRect(x, 104, 72, 132);
+      g.fillStyle = variant === "barclays" && i % 2
+        ? "rgba(16,17,20,0.9)" : "rgba(255,255,255,0.9)";
+      g.fillRect(x + 7, 112, 58, 5); g.fillRect(x + 7, 218, 58, 5);
       g.font = "800 25px Archivo, system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
-      g.fillText(i % 2 ? "NY" : "MSG", x + 36, 158);
-      g.font = "700 13px Archivo, system-ui, sans-serif"; g.fillText("NEW YORK", x + 36, 190);
+      g.fillText(identity.words[i % 2] ?? "", x + 36, 158);
+      g.font = "700 13px Archivo, system-ui, sans-serif";
+      g.fillText(identity.sub, x + 36, 190);
     }
     // Suites with people and warm glass.
     g.fillStyle = "#101820"; g.fillRect(0, 258, 1024, 112);
@@ -5194,11 +5219,11 @@ export function arenaWallTexture(): THREE.CanvasTexture {
       g.beginPath(); g.moveTo(x + 54, 272); g.lineTo(x + 54, 356); g.stroke();
     }
     // Ribbon board and concourse fascia.
-    g.fillStyle = "#0d2c4f"; g.fillRect(0, 386, 1024, 58);
-    g.fillStyle = "#d96a1e"; g.fillRect(0, 386, 1024, 7); g.fillRect(0, 437, 1024, 7);
+    g.fillStyle = identity.ribbon; g.fillRect(0, 386, 1024, 58);
+    g.fillStyle = identity.trim; g.fillRect(0, 386, 1024, 7); g.fillRect(0, 437, 1024, 7);
     g.fillStyle = "#ffffff"; g.font = "800 30px Archivo, system-ui, sans-serif";
     g.textAlign = "center"; g.textBaseline = "middle";
-    g.fillText("MADISON SQUARE GARDEN  ·  NEW YORK  ·  THE GARDEN", 512, 416);
+    g.fillText(identity.ribbonText, 512, 416);
     g.fillStyle = "#39424a"; g.fillRect(0, 452, 1024, 60);
     for (let x = 16; x < 1024; x += 64) { g.fillStyle = "#20262e"; g.fillRect(x, 464, 38, 36); }
     return toTexture(c);
@@ -5206,9 +5231,25 @@ export function arenaWallTexture(): THREE.CanvasTexture {
 }
 
 /** A polished basketball court: maple boards, painted lanes and lines.
- * Presentation geometry, not a claim about that day's event. */
-export function basketballCourtTexture(): THREE.CanvasTexture {
-  return cachedLandmarkTexture("basketball-court", () => {
+ * Presentation geometry, not a claim about that day's event.
+ * The Garden variant is the original; Barclays wears the Nets'
+ * black-and-white, and a neutral gym court claims no team. */
+export type BasketballCourtVariant = "garden" | "nets" | "neutral";
+export function basketballCourtTexture(
+  variant: BasketballCourtVariant = "garden",
+): THREE.CanvasTexture {
+  return cachedLandmarkTexture(`basketball-court-${variant}`, () => {
+    const identity = {
+      garden: { lane: "#24507f", center: "#24507f", word: "NY",
+        wordColor: "#ffb020", baseline: "NEW YORK",
+        baselineColor: "rgba(217,106,30,0.92)" },
+      nets: { lane: "#101114", center: "#101114", word: "B",
+        wordColor: "#f2f0e9", baseline: "BROOKLYN",
+        baselineColor: "rgba(16,17,20,0.94)" },
+      neutral: { lane: "#31556b", center: "#31556b", word: "",
+        wordColor: "#f2f0e9", baseline: "",
+        baselineColor: "rgba(49,85,107,0.9)" },
+    }[variant];
     const [c, g] = canvas(1024, 548);
     const rand = rng(1946);
     g.fillStyle = "#c89858"; g.fillRect(0, 0, 1024, 548);
@@ -5227,13 +5268,14 @@ export function basketballCourtTexture(): THREE.CanvasTexture {
     const line = (w = 6) => { g.strokeStyle = "#f6f0e2"; g.lineWidth = w; };
     line(8); g.strokeRect(18, 18, 988, 512);
     g.beginPath(); g.moveTo(512, 18); g.lineTo(512, 530); g.stroke();
-    g.fillStyle = "#24507f"; g.beginPath(); g.arc(512, 274, 66, 0, Math.PI * 2); g.fill();
+    g.fillStyle = identity.center; g.beginPath(); g.arc(512, 274, 66, 0, Math.PI * 2); g.fill();
     line(6); g.beginPath(); g.arc(512, 274, 66, 0, Math.PI * 2); g.stroke();
-    g.fillStyle = "#ffb020"; g.font = "800 34px Archivo, system-ui, sans-serif";
-    g.textAlign = "center"; g.textBaseline = "middle"; g.fillText("NY", 512, 274);
+    g.fillStyle = identity.wordColor; g.font = "800 34px Archivo, system-ui, sans-serif";
+    g.textAlign = "center"; g.textBaseline = "middle";
+    if (identity.word) g.fillText(identity.word, 512, 274);
     for (const side of [0, 1]) {
       const x0 = side ? 1024 : 0, dir = side ? -1 : 1;
-      g.fillStyle = "#24507f";
+      g.fillStyle = identity.lane;
       g.fillRect(side ? 1024 - 218 : 18, 184, 200, 180);
       line(6); g.strokeRect(side ? 1024 - 218 : 18, 184, 200, 180);
       g.beginPath(); g.arc(x0 + dir * 218, 274, 66, 0, Math.PI * 2); g.stroke();
@@ -5241,11 +5283,56 @@ export function basketballCourtTexture(): THREE.CanvasTexture {
       g.moveTo(x0 + dir * 18, 54); g.lineTo(x0 + dir * 150, 54);
       g.arc(x0 + dir * 92, 274, 238, side ? Math.PI * 1.22 : -Math.PI * 0.22, side ? Math.PI * 0.78 : Math.PI * 0.22, side === 1);
       g.lineTo(x0 + dir * 18, 494); g.stroke();
-      g.fillStyle = "rgba(217,106,30,0.92)";
+      g.fillStyle = identity.baselineColor;
       g.font = "800 25px Archivo, system-ui, sans-serif";
       g.save(); g.translate(x0 + dir * 58, 274); g.rotate(side ? Math.PI / 2 : -Math.PI / 2);
-      g.fillText("NEW YORK", 0, 0); g.restore();
+      if (identity.baseline) g.fillText(identity.baseline, 0, 0); g.restore();
     }
+    return toTexture(c, false);
+  });
+}
+
+
+/** A US Open hard court: blue playing surface inside a green
+ * surround, doubles and singles sidelines, service boxes and
+ * center mark. Drawn at court-plus-runoff proportions; the
+ * net, posts and umpire chair are geometry in game.ts. */
+export function tennisCourtTexture(): THREE.CanvasTexture {
+  return cachedLandmarkTexture("tennis-court", () => {
+    const [c, g] = canvas(1024, 512);
+    const rand = rng(1968);
+    g.fillStyle = "#2e6b46"; g.fillRect(0, 0, 1024, 512);
+    for (let i = 0; i < 2600; i++) {
+      g.fillStyle = shade("#2e6b46", 0.9 + rand() * 0.2);
+      g.fillRect(rand() * 1024, rand() * 512, 3, 2);
+    }
+    // Blue court field inside the green surround.
+    g.fillStyle = "#1d5fa8"; g.fillRect(92, 62, 840, 388);
+    for (let i = 0; i < 1800; i++) {
+      g.fillStyle = shade("#1d5fa8", 0.94 + rand() * 0.12);
+      g.fillRect(92 + rand() * 840, 62 + rand() * 388, 3, 2);
+    }
+    g.strokeStyle = "#f6f2e8"; g.lineWidth = 7;
+    // Doubles sidelines and baselines.
+    g.strokeRect(150, 96, 724, 320);
+    // Singles sidelines.
+    g.beginPath();
+    g.moveTo(150, 132); g.lineTo(874, 132);
+    g.moveTo(150, 380); g.lineTo(874, 380);
+    g.stroke();
+    // Service lines and center service line.
+    g.beginPath();
+    g.moveTo(330, 132); g.lineTo(330, 380);
+    g.moveTo(694, 132); g.lineTo(694, 380);
+    g.moveTo(330, 256); g.lineTo(694, 256);
+    g.stroke();
+    // Center marks.
+    g.beginPath();
+    g.moveTo(150, 256); g.lineTo(168, 256);
+    g.moveTo(856, 256); g.lineTo(874, 256);
+    g.stroke();
+    // Net shadow line across the middle.
+    g.fillStyle = "rgba(10,18,28,0.35)"; g.fillRect(506, 62, 12, 388);
     return toTexture(c, false);
   });
 }

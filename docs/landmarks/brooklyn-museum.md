@@ -24,8 +24,22 @@
 
 ## Entrances / interior
 
-Enterable as a museum venue on Eastern Parkway; entrance front faces the parkway plaza.
+Enterable landmark door at the top of the Eastern Parkway
+plaza stair (entranceSteps.ts BROOKLYN_MUSEUM_FRAME, origin
+on the mapped main-entrance node OSM 13162999856 on the
+north facade edge of OSM way 1432069915); Beaux-Arts court
+interior.
 
 ## Game facade / massing recipe
 
-Generic museum pipeline on the mapped footprint; Tier 1 identity from this sheet. Next recipe step: Beaux-Arts portico front with columns and entrance stair in the facade frame, AMNH/Met standard.
+Tier 1 recipe landed 2026-12-28 to the AMNH/Met standard
+(entranceSteps.ts BROOKLYN_MUSEUM_FRAME/STEPS/MASSES, shared
+renderer in game.ts): Beaux-Arts pavilion embedded in the
+mapped footprint, wings set back either side, six portico
+columns carrying the entablature back into the front, the
+glass entrance pavilion integrated as the door wall between
+the columns, banners, frieze inscription, broad plaza stair
+solid tread by tread with cheek walls, teleport arrival and
+interior exit stand on the terrace at 1.8 m. Beaux-Arts
+court interior with banners, plinths, benches and admission
+desk.

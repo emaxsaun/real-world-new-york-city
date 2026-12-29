@@ -45,6 +45,7 @@ import { edgeTransition, fallDamage, groundedForStreet, isAirborne } from "./fal
 import {
   isComedyClub, matchChain, matchCuratedOverride,
   resolveVenueIdentity, scoreVenueMatch, type VenueArchetype,
+  classifyVenueSport, venueExteriorRecipe, type VenueSport,
 } from "./venueIdentity";
 import { restaurantTier } from "../../server/src/restaurantTier";
 import {
@@ -295,6 +296,11 @@ import { findInteriorEntry } from "./interiorEntry";
 import { RECOVERY_NO_ROAD, RECOVERY_RADII, recoveryDecision, recoveryLandedMessage, recoveryLevelScore } from "./recovery";
 import { ACTION_SECONDS, SEATED_ACTIONS, serviceStaging, type VisibleAction } from "./visibleActions";
 import { heldVerb, heldVerbPhrase, type HeldVerb } from "./heldVerbs";
+import {
+  FRIENDLY_SHOW_RANGE, friendlyDecision, friendlyDialogue, friendlyDuration,
+  friendlyPose, warmthFromSeed,
+  type FriendlyEscalation, type FriendlyOutcome, type FriendlyVenue,
+} from "./friendly";
 import { venueWork } from "./venueWork";
 import { steerSmoothingRate, steeringYawRate, type SteeringKind } from "./steering";
 import {
@@ -375,6 +381,7 @@ marbleFloorTexture,
 pennConcourseTexture,
 arenaWallTexture,
 basketballCourtTexture,
+tennisCourtTexture,
 stadiumSeatTexture,
 subwaySignTexture,
 waterTexture,
@@ -403,11 +410,11 @@ import { classifyLandmarkTier, tier2BlocksModernSlab } from "./landmarkTiers";
 import { planParkEnclosure, parkBoundaryEdges, walledPark } from "./parkEnclosure";
 import {
   AMNH_FRAME, AMNH_STEPS, AMNH_MASSES, AMNH_COLUMNS_U, AMNH_COLUMN_V,
-  AMNH_TELEPORT_ANCHOR, AMNH_EXIT_ANCHOR,
   MET_FRAME, MET_STEPS, MET_MASSES, MET_COLUMNS_U, MET_COLUMN_V,
-  MET_FOUNTAINS, MET_TELEPORT_ANCHOR, MET_EXIT_ANCHOR, STEP_RECIPES,
+  MET_FOUNTAINS, NYPL_LIONS_U, NYPL_LION_V, STEP_RECIPES,
   localToWorld, massColliders, resolveSpawnY, stairRampTopAt,
-  stepColliders, stepSurfaceY, stepTopAt,
+  stepColliders, stepRecipeFor, stepSurfaceY, stepTopAt,
+  type StepRecipe,
 } from "./entranceSteps";
 import {
   AMNH_COMPLEX_HEIGHT, ROSE_CENTER, AMNH_TURRET,
@@ -7706,6 +7713,40 @@ export function createGame(
     // the spiral rotunda owns this entrance; a generic portal
     // would float off the curved cream wall.
     { id: "guggenheim", name: "Solomon R. Guggenheim Museum", kind: "guggenheim", x: 2215, z: -2775, cx: 2232, cz: -2775, w: 60, d: 60, h: 30, detail: "1071 Fifth Avenue · Wright spiral ramp · skylight rotunda", nx: -1, nz: 0, snapped: true },
+    // Tier 1 entrance recipes, 2026-12-28: each door stands on
+    // its mapped facade plane at the top of its modeled stair
+    // (entranceSteps.ts NYPL/BROOKLYN_MUSEUM/FEDERAL_HALL
+    // frames). snapped: the recipe owns the entrance — terrace,
+    // steps, columns and doors in the facade's own frame, no
+    // generic portal at sidewalk level.
+    { id: "nypl", name: "New York Public Library Main Branch", kind: "nypl", x: 315.4, z: 555.4, cx: 272, cz: 534, w: 76, d: 50, h: 17, detail: "476 Fifth Avenue · Astor Hall · Patience and Fortitude on the steps", nx: 0.872, nz: 0.489, snapped: true },
+    { id: "brooklyn-museum", name: "Brooklyn Museum", kind: "brooklyn-museum", x: 1825.6, z: 9622.3, cx: 1834, cz: 9658, w: 76, d: 50, h: 18, detail: "200 Eastern Parkway · Beaux-Arts court · glass entrance pavilion", nx: -0.21, nz: -0.978, snapped: true },
+    { id: "federal-hall", name: "Federal Hall", kind: "federal-hall", x: -2099.4, z: 5632.5, cx: -2084, cz: 5644, w: 58, d: 42, h: 15, detail: "26 Wall Street · Washington's inauguration · the Broad Street portico", nx: -0.804, nz: -0.594, snapped: true },
+    // Tier 1 entrance recipes, fourth batch 2026-12-28: each
+    // door on its mapped facade plane at the top of its
+    // modeled stair (entranceSteps.ts CITY_HALL /
+    // LOW_LIBRARY / NYSE frames). snapped: the recipe owns
+    // the entrance, no generic portal at sidewalk level.
+    { id: "city-hall", name: "New York City Hall", kind: "city-hall", x: -1736.5, z: 5050, cx: -1725, cz: 5033, w: 72, d: 48, h: 16, detail: "260 Broadway · City Hall Park · the front steps and rotunda", nx: -0.559, nz: 0.829, snapped: true },
+    { id: "low-library", name: "Low Memorial Library", kind: "low-library", x: 1979.2, z: -5563.7, cx: 1990, cz: -5584, w: 76, d: 50, h: 18, detail: "Columbia University · Alma Mater on the Low Library Steps", nx: -0.485, nz: 0.874, snapped: true },
+    { id: "nyse", name: "New York Stock Exchange", kind: "nyse", x: -2186.3, z: 5661.7, cx: -2168, cz: 5671, w: 72, d: 48, h: 18, detail: "11 Wall Street · the Broad Street portico · trading floor", nx: -0.894, nz: -0.447, snapped: true },
+    // Tier 1 entrance recipes, fifth batch 2026-12-28: each
+    // door on its mapped facade plane at the top of its
+    // modeled stair (entranceSteps.ts BPL_CENTRAL /
+    // ST_PATRICKS / GRANTS_TOMB frames). snapped: the recipe
+    // owns the entrance, no generic portal at sidewalk level.
+    { id: "bpl-central", name: "Brooklyn Public Library Central Library", kind: "bpl-central", x: 1439.1, z: 9516.6, cx: 1468, cz: 9560, w: 76, d: 50, h: 17, detail: "10 Grand Army Plaza · gilded screen · reading rooms", nx: -0.844, nz: -0.537, snapped: true },
+    { id: "st-patricks", name: "St. Patrick's Cathedral", kind: "st-patricks", x: 738.2, z: -83.6, cx: 786, cz: -65, w: 76, d: 50, h: 22, detail: "625 Fifth Avenue · twin spires · the nave", nx: -0.872, nz: -0.489, snapped: true },
+    { id: "grants-tomb", name: "Grant's Tomb", kind: "grants-tomb", x: 1887.9, z: -6159.8, cx: 1893, cz: -6173, w: 58, d: 42, h: 16, detail: "501 Riverside Drive · General Grant National Memorial · the rotunda", nx: -0.359, nz: 0.934, snapped: true },
+    // Tier 1 entrance recipes, final batch 2026-12-28: each
+    // door on its mapped facade plane at the top of its
+    // modeled stair (entranceSteps.ts ST_JOHN_DIVINE /
+    // CUSTOM_HOUSE / TRINITY_CHURCH frames). snapped: the
+    // recipe owns the entrance, no generic portal at
+    // sidewalk level.
+    { id: "st-john-divine", name: "Cathedral of Saint John the Divine", kind: "st-john-divine", x: 1929.7, z: -5131.8, cx: 1995, cz: -5112, w: 84, d: 54, h: 22, detail: "1047 Amsterdam Avenue · the unfinished west front · the nave", nx: -0.88, nz: -0.475, snapped: true },
+    { id: "custom-house", name: "Alexander Hamilton U.S. Custom House", kind: "custom-house", x: -2381.7, z: 5958.7, cx: -2378, cz: 6001, w: 76, d: 50, h: 18, detail: "1 Bowling Green · National Museum of the American Indian · the rotunda", nx: 0.0139, nz: -0.9999, snapped: true },
+    { id: "trinity-church", name: "Trinity Church", kind: "trinity-church", x: -2220.7, z: 5581.5, cx: -2252, cz: 5562, w: 64, d: 44, h: 20, detail: "89 Broadway at Wall Street · Richard Upjohn · the nave and spire", nx: 0.85, nz: 0.53, snapped: true },
   ];
 
   // --- one tile of the city ---------------------------------------------------
@@ -9524,6 +9565,14 @@ export function createGame(
         data.buildings.forEach((b, bi) => {
           if (b.part) return;
           const poly = polys[bi]; if (!poly) return;
+          // A stadium shell stands on its outline: parts covering
+          // it must not hide or podium-cap the footprint the
+          // shell, its collider and its door all live on (Louis
+          // Armstrong's part covered its outline, the shell was
+          // skipped as hidden, and the part drew as a tan slab).
+          if (venueExteriorRecipe({
+            name: b.name, kind: b.kind, use: b.use, area: poly.area,
+          })) return;
           // Parts whose footprints touch this outline at all — a part
           // reaching in from the next lot covers ground here even when
           // its center sits outside, and a part centered here may
@@ -9695,6 +9744,14 @@ export function createGame(
           conflictPairs.filter(([a, b]) => !hiddenWalls.has(a) && !hiddenWalls.has(b)));
       }
       let frontDetails = 0;
+      // Stadium outlines in this tile: a building:part inside one
+      // is the bowl's own mass, not a generic slab over the shell.
+      const shellOutlinePolys = data.buildings.flatMap((q, qi) => {
+        const qp = polys[qi];
+        return qp && !q.part && venueExteriorRecipe({
+          name: q.name, kind: q.kind, use: q.use, area: qp.area,
+        }) ? [qp] : [];
+      });
       for (let bi = 0; bi < data.buildings.length; bi++) {
         if (hiddenBuildings.has(bi)) continue;
         if (bi % 5 === 4) yield;
@@ -9705,6 +9762,23 @@ export function createGame(
         // Icons with their own geometry below keep their footprint as a
         // collider and skip the generic extrusion.
         if (["Empire State Building", "Chrysler Building", "One World Trade Center", "Yankee Stadium", "Citi Field"].includes(b.name ?? "")) continue;
+        // Stadium/arena footprints keep their collider and skip the
+        // generic facade/storefront extrusion in every tile; the
+        // modeled shell (Barclays steel/oculus, Ashe octagon/ramps/
+        // roof, sport class otherwise) draws once at its anchor or
+        // footprint center in the icon pass. This is what dressed
+        // Barclays as an office slab and Ashe as apartments.
+        if (venueExteriorRecipe({
+          name: b.name, kind: b.kind, use: b.use, area: poly.area,
+        })) continue;
+        // The part inside a stadium outline keeps its footprint
+        // collider and skips the generic extrusion with its
+        // outline: drawn generic, it was the flickering tan
+        // window wall standing in front of the shell.
+        if (b.part && shellOutlinePolys.some((qp) =>
+          poly.cx >= qp.minX && poly.cx <= qp.maxX &&
+          poly.cz >= qp.minZ && poly.cz <= qp.maxZ &&
+          pointInPoly(poly.cx, poly.cz, qp.pts))) continue;
         const buildingContext = buildingContexts[bi] ?? { area: poly.area, span: 0, shortSpan: 0, urban: true, house: false, commercial: false };
         const identity = facadeIdentity(b, buildingContext);
         const styleId = identity.styleId;
@@ -10848,6 +10922,439 @@ export function createGame(
         return bi >= 0 ? { b: data.buildings[bi] as Building, poly: polys[bi] as Poly } : null;
       };
 
+      // --- Stadium shells (owner 2026-12-28) -------------------------
+      // Barclays read as a dark office slab and Arthur Ashe as a
+      // red-brick apartment house because both took the generic
+      // facade/storefront extrusion. Their shells now stand on
+      // the mapped footprints themselves, modeled from the
+      // Commons reference sheets: Barclays' weathered-steel
+      // louver bands over a glass base, oculus canopy and plaza;
+      // Ashe's octagonal tiers, blue truss, external ramps,
+      // retractable-roof ring and President's Entry. Every other
+      // stadium/arena footprint gets its sport's shell by class
+      // (venueSport.ts), never apartment windows. All of it rides
+      // the tile's merged batches — no new draw calls per band.
+      const shellEdges = (pts: [number, number][], cx: number, cz: number) =>
+        pts.map((a, i) => {
+          const b = pts[(i + 1) % pts.length] ?? a;
+          const dx = b[0] - a[0], dz = b[1] - a[1];
+          const len = Math.hypot(dx, dz) || 1;
+          let nx = -dz / len, nz = dx / len;
+          const mx = (a[0] + b[0]) / 2, mz = (a[1] + b[1]) / 2;
+          if ((mx + nx - cx) ** 2 + (mz + nz - cz) ** 2 <
+              (mx - cx) ** 2 + (mz - cz) ** 2) { nx = -nx; nz = -nz; }
+          return { a, b, dx: dx / len, dz: dz / len, len, nx, nz, mx, mz };
+        }).filter((e) => e.len > 0.4);
+      const scaledPts = (pts: [number, number][], cx: number, cz: number,
+        scale: number): [number, number][] =>
+        pts.map(([x, z]): [number, number] =>
+          [cx + (x - cx) * scale, cz + (z - cz) * scale]);
+      /** A wall band around a footprint, pushed `out` metres proud
+       * of the mapped line so bands layer without z-fighting. */
+      const shellWall = (pts: [number, number][], cx: number, cz: number,
+        y0: number, y1: number, color: number, out = 0.18) => {
+        for (const e of shellEdges(pts, cx, cz)) {
+          trim.wall(
+            [e.a[0] + e.nx * out, e.a[1] + e.nz * out],
+            [e.b[0] + e.nx * out, e.b[1] + e.nz * out],
+            y0, y1, 0, 0, 1, 1, C(color));
+        }
+      };
+      /** Sloped tier surface between two scaled copies of the
+       * footprint — the bowl underside / seating rake. */
+      const shellSlope = (pts: [number, number][], cx: number, cz: number,
+        s0: number, y0: number, s1: number, y1: number,
+        colors: number[]) => {
+        const lo = scaledPts(pts, cx, cz, s0);
+        const hi = scaledPts(pts, cx, cz, s1);
+        lo.forEach((a, i) => {
+          const b = lo[(i + 1) % lo.length] ?? a;
+          const c2 = hi[(i + 1) % hi.length] ?? b;
+          const d2 = hi[i] ?? a;
+          trim.quad([a[0], y0, a[1]], [b[0], y0, b[1]],
+            [c2[0], y1, c2[1]], [d2[0], y1, d2[1]],
+            0, 0, 1, 1, C(colors[i % colors.length] ?? colors[0] ?? 0x888888));
+        });
+      };
+      const shellCap = (poly: Poly, y: number, color: number,
+        scale = 0.99) => {
+        const pts = scaledPts(poly.pts, poly.cx, poly.cz, scale);
+        try {
+          const contour = pts.map(([x, z]) => new THREE.Vector2(x, z));
+          const holes = poly.holes.map((h) =>
+            h.map(([x, z]) => new THREE.Vector2(x, z)));
+          const flat = [...pts, ...poly.holes.flat()];
+          for (const tri of THREE.ShapeUtils.triangulateShape(contour, holes)) {
+            const [a, b, c2] = tri.map((i): [number, number] =>
+              flat[i] ?? [poly.cx, poly.cz]);
+            if (!a || !b || !c2) continue;
+            trim.triangle([a[0], y, a[1]], [b[0], y, b[1]], [c2[0], y, c2[1]],
+              [[a[0] / 9, a[1] / 9], [b[0] / 9, b[1] / 9], [c2[0] / 9, c2[1] / 9]],
+              C(color));
+          }
+        } catch {
+          // A self-crossing outline keeps its walls, loses the cap.
+        }
+      };
+      /** Vertical fins/mullions along every footprint edge. */
+      const shellFins = (pts: [number, number][], cx: number, cz: number,
+        y0: number, y1: number, color: number, step: number,
+        out = 0.42, r = 0.09) => {
+        for (const e of shellEdges(pts, cx, cz)) {
+          const n = Math.max(1, Math.floor(e.len / step));
+          for (let i = 0; i <= n; i++) {
+            const t = i / n;
+            const x = e.a[0] + (e.b[0] - e.a[0]) * t + e.nx * out;
+            const z = e.a[1] + (e.b[1] - e.a[1]) * t + e.nz * out;
+            solid.rod([x, y0, z], [x, y1, z], r, C(color));
+          }
+        }
+      };
+      const shellSign = (lines: string[], w: number, h: number,
+        x: number, y: number, z: number, nx: number, nz: number,
+        bg: string, fg: string) => {
+        const sign = textSign(lines, w, h, bg, fg);
+        sign.position.set(x, y, z);
+        sign.rotation.y = Math.atan2(nx, nz);
+        group.add(sign);
+        return sign;
+      };
+
+      /** Barclays Center: weathered-steel louver bands and lattice
+       * over a glass lobby base, the oculus canopy over the
+       * Atlantic/Flatbush plaza with its LED screen ring. */
+      const barclaysExterior = (b: Building, poly: Poly) => {
+        const { cx, cz } = poly;
+        const H = Math.max(29, Math.min(37, b.height || 35));
+        // Glass base: the lobby/concourse behind dark glass,
+        // mullioned, glowing at the doors — not shopfronts.
+        shellWall(poly.pts, cx, cz, 0, 7.4, 0x1c2c3c, 0.16);
+        shellWall(poly.pts, cx, cz, 6.9, 7.4, 0x9fc4d8, 0.3);
+        shellFins(poly.pts, cx, cz, 0, 7.4, 0x39424a, 4.6, 0.34, 0.07);
+        // Weathered steel: horizontal louver bands in rust tones,
+        // alternating proud/recessed so the shell reads as layered
+        // panels from the street, vertical fins over them, and a
+        // diagonal lattice across the lower steel where the real
+        // facade opens over the lobbies.
+        const rust = [0x7a4a34, 0x8a5638, 0x6e4230, 0x96603c, 0x7f4f36];
+        let band = 0;
+        for (let y = 7.4; y < H - 0.4; y += 2.35, band++) {
+          shellWall(poly.pts, cx, cz, y, Math.min(H, y + 2.35),
+            rust[band % rust.length] ?? 0x7a4a34,
+            0.3 + (band % 2) * 0.34);
+        }
+        shellFins(poly.pts, cx, cz, 7.4, H, 0x5d3826, 7.5, 0.78, 0.11);
+        for (const e of shellEdges(poly.pts, cx, cz)) {
+          const n = Math.max(1, Math.floor(e.len / 9));
+          for (let i = 0; i < n; i++) {
+            const p = (t: number, y: number): [number, number, number] => [
+              e.a[0] + (e.b[0] - e.a[0]) * t + e.nx * 0.86, y,
+              e.a[1] + (e.b[1] - e.a[1]) * t + e.nz * 0.86];
+            solid.rod(p(i / n, 7.6), p((i + 1) / n, 14.6), 0.09, C(0x4e2e20));
+            solid.rod(p(i / n, 14.6), p((i + 1) / n, 7.6), 0.09, C(0x4e2e20));
+          }
+        }
+        shellWall(poly.pts, cx, cz, H - 0.7, H, 0x4e2e20, 0.55);
+        shellCap(poly, H, 0x3d4a42, 0.985);
+        // The blue name on the steel, Atlantic Avenue side.
+        shellSign(["BARCLAYS CENTER"], 26, 2.6, 806, 19.5, 8322,
+          -0.42, -0.91, "#123a6e", "#bcd8ff");
+        shellSign(["BROOKLYN NETS · NEW YORK LIBERTY"], 20, 1.5,
+          806, 16.4, 8322, -0.42, -0.91, "#101114", "#f2f0e9");
+        // Oculus canopy over the entrance plaza, northwest prow:
+        // a steel annulus cantilevered over open paving, the
+        // oculus opening framing the sky, its inner depth lined
+        // with the 360-degree LED screen ring.
+        const oc = { x: 742, z: 8278 };
+        const axis = -0.62;
+        const ellipse = (t: number, rx: number, rz: number): [number, number] => {
+          const lx = Math.cos(t) * rx, lz = Math.sin(t) * rz;
+          return [oc.x + lx * Math.cos(axis) - lz * Math.sin(axis),
+            oc.z + lx * Math.sin(axis) + lz * Math.cos(axis)];
+        };
+        // Plaza paving under the canopy.
+        for (let i = 0; i < 40; i++) {
+          const a0 = ellipse(i / 40 * Math.PI * 2, 40, 24);
+          const a1 = ellipse((i + 1) / 40 * Math.PI * 2, 40, 24);
+          trim.flat([[oc.x, oc.z], a0, a1, a1], 0.14,
+            [[0, 0], [1, 0], [1, 1], [1, 1]],
+            C(i % 2 ? 0x9a938a : 0xa8a198));
+        }
+        const led = [0x2b6cb0, 0xf2f0e9, 0x63b3d9, 0x101114];
+        for (let i = 0; i < 44; i++) {
+          const t0 = i / 44 * Math.PI * 2, t1 = (i + 1) / 44 * Math.PI * 2;
+          const o0 = ellipse(t0, 34, 19.5), o1 = ellipse(t1, 34, 19.5);
+          const i0 = ellipse(t0, 18, 8.5), i1 = ellipse(t1, 18, 8.5);
+          // Canopy top in weathered steel, underside dark.
+          trim.quad([o0[0], 10.4, o0[1]], [o1[0], 10.4, o1[1]],
+            [i1[0], 10.9, i1[1]], [i0[0], 10.9, i0[1]],
+            0, 0, 1, 1, C(rust[i % rust.length] ?? 0x7a4a34));
+          trim.quad([o1[0], 9.3, o1[1]], [o0[0], 9.3, o0[1]],
+            [i0[0], 9.8, i0[1]], [i1[0], 9.8, i1[1]],
+            0, 0, 1, 1, C(0x2c2622));
+          // Outer rim and the glowing oculus screen inside.
+          trim.quad([o0[0], 9.3, o0[1]], [o1[0], 9.3, o1[1]],
+            [o1[0], 10.4, o1[1]], [o0[0], 10.4, o0[1]],
+            0, 0, 1, 1, C(0x5d3826));
+          glowSolid.box((i0[0] + i1[0]) / 2, 10.35, (i0[1] + i1[1]) / 2,
+            Math.hypot(i1[0] - i0[0], i1[1] - i0[1]) + 0.15, 1.15, 0.18,
+            C(led[i % led.length] ?? 0x2b6cb0),
+            Math.atan2(i1[0] - i0[0], i1[1] - i0[1]) + Math.PI / 2);
+        }
+        // Slender plaza columns on the open side; cantilever rods
+        // back into the steel shell on the building side. Columns
+        // collide where they stand, the plaza stays walkable.
+        for (const t of [2.2, 2.75, 3.3, 3.85, 4.4]) {
+          const [px, pz] = ellipse(t, 31, 17.5);
+          solid.rod([px, 0, pz], [px, 9.3, pz], 0.34, C(0x39424a));
+          colliders.push({ x: px, z: pz, r: 0.55, y: 0, h: 9.3 });
+        }
+        for (const [fx, fz] of [[798, 8328], [824, 8312], [778, 8344]] as
+            [number, number][]) {
+          solid.rod([oc.x + 16, 10.6, oc.z + 12], [fx, 15.5, fz],
+            0.16, C(0x4e2e20));
+        }
+        shellSign(["BARCLAYS CENTER"], 17, 1.7, oc.x - 20, 8.2, oc.z - 13,
+          -0.62, -0.78, "#123a6e", "#bcd8ff");
+        // Lobby doors glowing through the glass at the prow, and
+        // plaza benches/planters clear of the entrance walk.
+        for (let i = -2; i <= 2; i++) {
+          glowSolid.box(782 + i * 7.5, 3.1, 8338 - Math.abs(i) * 2.2,
+            5.6, 6.2, 0.3, C(0xffd9a0), -0.5);
+        }
+        for (const t of [2.5, 3.05, 3.6, 4.15]) {
+          const [px, pz] = ellipse(t, 35, 20.5);
+          solid.box(px, 0.45, pz, 4.6, 0.9, 1.1, C(0x5a4a3a), -axis);
+          colliders.push({ x: px, z: pz, r: 1.5, y: 0, h: 0.9 });
+        }
+      };
+
+      /** Arthur Ashe Stadium: octagonal stadium massing —
+       * terracotta base and glass concourse, ribbed sloped bowl
+       * underside with blue truss and white columns, external
+       * ramps, suite rim, and the retractable roof ring with
+       * cream membrane panels pulled open. President's Entry on
+       * the south plaza with its gates and draw boards. */
+      const asheExterior = (b: Building, poly: Poly,
+        named: boolean) => {
+        const { cx, cz } = poly;
+        const span = Math.max(poly.maxX - poly.minX,
+          poly.maxZ - poly.minZ);
+        const k = Math.max(0.45, Math.min(1.15, span / 174));
+        const baseH = 8.5 * k + 1.5;
+        const terraceY = baseH + 2;
+        const rimY = terraceY + 13 * k + 2;
+        const roofY = rimY + 4.2 * k + 1;
+        // Terracotta base with a glass concourse band.
+        shellWall(poly.pts, cx, cz, 0, baseH * 0.62, 0x8a5a48, 0.18);
+        shellWall(poly.pts, cx, cz, baseH * 0.62, baseH, 0x22384a, 0.3);
+        shellFins(poly.pts, cx, cz, baseH * 0.62, baseH, 0x9aa2aa,
+          5.2, 0.46, 0.07);
+        shellWall(poly.pts, cx, cz, baseH, terraceY, 0xb8b0a0, 0.5);
+        // Ribbed sloped underside of the bowl, widening as it
+        // rises — the stadium silhouette, not a slab.
+        shellSlope(poly.pts, cx, cz, 1.02, terraceY, 1.09, rimY,
+          [0xa89a88, 0x9c8e7c, 0xb2a48e]);
+        for (const f of [0.22, 0.45, 0.68, 0.9]) {
+          const s = 1.02 + (1.09 - 1.02) * f;
+          const y = terraceY + (rimY - terraceY) * f;
+          const ring = scaledPts(poly.pts, cx, cz, s);
+          ring.forEach((a, i) => {
+            const c2 = ring[(i + 1) % ring.length] ?? a;
+            solid.rod([a[0], y, a[1]], [c2[0], y, c2[1]], 0.14,
+              C(0x7d7264));
+          });
+        }
+        // Blue raker truss diagonals and white columns.
+        for (const e of shellEdges(scaledPts(poly.pts, cx, cz, 1.045),
+            cx, cz)) {
+          const n = Math.max(1, Math.floor(e.len / 13));
+          for (let i = 0; i < n; i++) {
+            const p = (t: number, y: number, s: number):
+                [number, number, number] => {
+              const x = e.a[0] + (e.b[0] - e.a[0]) * t;
+              const z = e.a[1] + (e.b[1] - e.a[1]) * t;
+              return [cx + (x - cx) * s / 1.045, y,
+                cz + (z - cz) * s / 1.045];
+            };
+            solid.rod(p(i / n, terraceY + 0.4, 1.03),
+              p((i + 0.5) / n, rimY - 0.4, 1.1), 0.2, C(0x1d3a5e));
+            solid.rod(p((i + 1) / n, terraceY + 0.4, 1.03),
+              p((i + 0.5) / n, rimY - 0.4, 1.1), 0.2, C(0x1d3a5e));
+          }
+        }
+        poly.pts.forEach(([x, z]) => {
+          const ox = cx + (x - cx) * 1.06, oz = cz + (z - cz) * 1.06;
+          solid.rod([ox, 0, oz], [ox, rimY, oz], 0.42, C(0xe8e2d4));
+          // Solid where it stands: the columns ring the shell
+          // outside the footprint collider, so without their own
+          // the player walked through white steel to reach the
+          // base wall.
+          colliders.push({ x: ox, z: oz, r: 0.55, y: 0, h: rimY });
+        });
+        // Suite rim and ribbon over the bowl.
+        const rimPts = scaledPts(poly.pts, cx, cz, 1.09);
+        shellWall(rimPts, cx, cz, rimY, rimY + 2.6, 0x22384a, 0.2);
+        shellWall(rimPts, cx, cz, rimY + 2.6, rimY + 3.4, 0x1d4e89, 0.34);
+        // Retractable roof: outer ring, inner opening, cream
+        // membrane panels pulled to the sides, exposed trusses,
+        // eight tripod corner supports.
+        const outer = scaledPts(poly.pts, cx, cz, 1.13);
+        const inner = scaledPts(poly.pts, cx, cz, 0.6);
+        outer.forEach((a, i) => {
+          const b2 = outer[(i + 1) % outer.length] ?? a;
+          const c2 = inner[(i + 1) % inner.length] ?? b2;
+          const d2 = inner[i] ?? a;
+          const mx = (a[0] + b2[0]) / 2 - cx;
+          const mz = (a[1] + b2[1]) / 2 - cz;
+          const sidePanel = Math.abs(mx) > Math.abs(mz) * 0.72;
+          if (sidePanel) {
+            trim.quad([a[0], roofY, a[1]], [b2[0], roofY, b2[1]],
+              [c2[0], roofY + 2.6, c2[1]], [d2[0], roofY + 2.6, d2[1]],
+              0, 0, 1, 1, C(i % 2 ? 0xe9e1cf : 0xf2ead8));
+          }
+          solid.rod([a[0], roofY, a[1]], [b2[0], roofY, b2[1]],
+            0.3, C(0xd8d2c4));
+          solid.rod([d2[0], roofY + 2.6, d2[1]],
+            [c2[0], roofY + 2.6, c2[1]], 0.26, C(0xd8d2c4));
+          solid.rod([a[0], roofY, a[1]], [d2[0], roofY + 2.6, d2[1]],
+            0.18, C(0x9aa2aa));
+          solid.rod([(a[0] + b2[0]) / 2, roofY, (a[1] + b2[1]) / 2],
+            [(d2[0] + c2[0]) / 2, roofY + 2.6, (d2[1] + c2[1]) / 2],
+            0.14, C(0x9aa2aa));
+        });
+        const corners = poly.pts.filter((_, i) =>
+          i % Math.max(1, Math.floor(poly.pts.length / 8)) === 0)
+          .slice(0, 8);
+        for (const [x, z] of corners) {
+          const top: [number, number, number] =
+            [cx + (x - cx) * 1.12, roofY, cz + (z - cz) * 1.12];
+          for (const s of [1.03, 1.09]) {
+            solid.rod([cx + (x - cx) * s, 0, cz + (z - cz) * s],
+              top, 0.3, C(0x1d3a5e));
+          }
+          colliders.push({ x: cx + (x - cx) * 1.05,
+            z: cz + (z - cz) * 1.05, r: 0.8, y: 0, h: 6 });
+        }
+        // South front: President's Entry, gates, draw boards,
+        // diagonal ramps, fountain plaza.
+        const southZ = poly.maxZ;
+        shellSign([named ? "ARTHUR ASHE STADIUM" : (b.name ?? "TENNIS STADIUM").toUpperCase()],
+          30, 3.2, cx, rimY - 3.4, southZ + 7.5, 0, 1,
+          "#22384a", "#f2ead8");
+        shellSign(["US OPEN"], 16, 2.2, cx - 34 * k, baseH + 3.4,
+          southZ + 4.5, 0, 1, "#1d4e89", "#ffffff");
+        shellSign(["US OPEN"], 16, 2.2, cx + 34 * k, baseH + 3.4,
+          southZ + 4.5, 0, 1, "#1d4e89", "#ffffff");
+        trim.flat([[cx - 46 * k, southZ + 2], [cx + 46 * k, southZ + 2],
+          [cx + 52 * k, southZ + 34 * k], [cx - 52 * k, southZ + 34 * k]],
+          0.14, [[0, 0], [1, 0], [1, 1], [0, 1]], C(0xa89a88));
+        for (const sx of [-1, 1]) {
+          // Diagonal external ramp to the terrace.
+          const x0 = cx + sx * 44 * k, x1 = cx + sx * 15 * k;
+          const z0 = southZ + 20 * k, z1 = southZ + 3;
+          trim.quad([x0, 0.4, z0], [x0 + sx * 5, 0.4, z0],
+            [x1 + sx * 5, terraceY, z1], [x1, terraceY, z1],
+            0, 0, 1, 1, C(0xb8b0a0));
+          solid.rod([x0, 1.3, z0], [x1, terraceY + 0.9, z1],
+            0.09, C(0x1d3a5e));
+          solid.rod([x0 + sx * 5, 1.3, z0],
+            [x1 + sx * 5, terraceY + 0.9, z1], 0.09, C(0x1d3a5e));
+          railings.push({ ax: x0, az: z0, bx: x1, bz: z1,
+            ay: 0, by: terraceY, top: terraceY + 1.2 });
+          railings.push({ ax: x0 + sx * 5, az: z0,
+            bx: x1 + sx * 5, bz: z1, ay: 0, by: terraceY,
+            top: terraceY + 1.2 });
+        }
+        // Entry gates between brick piers, draw boards above.
+        for (let i = -3; i <= 3; i++) {
+          const gx = cx + i * 7.2 * k;
+          solid.box(gx, 2.6, southZ + 3.2, 1.6, 5.2, 1.6, C(0x7a4a3c));
+          colliders.push({ x: gx, z: southZ + 3.2, r: 1.1, y: 0, h: 5.2 });
+          if (i < 3) {
+            glowSolid.box(gx + 3.6 * k, 2.4, southZ + 3.2,
+              5.4 * k, 4.8, 0.24, C(0x22384a));
+            // The gate glass is solid where it is drawn, in
+            // circles that hug the segment — never a bulge past
+            // its faces, never a walk-through pane.
+            for (const off of [-1.8, 0, 1.8])
+              colliders.push({ x: gx + (3.6 + off) * k,
+                z: southZ + 3.2, r: 0.95 * k, y: 0, h: 4.8 });
+          }
+        }
+        shellSign([named ? "PRESIDENT'S ENTRY" : "MAIN ENTRY"],
+          22, 1.8, cx, 6.6, southZ + 4.4, 0, 1, "#14264a", "#ffffff");
+        for (const sx of [-1, 1]) {
+          solid.box(cx + sx * 15 * k, baseH + 6.4, southZ + 4.2,
+            17 * k, 6.4, 0.7, C(0x101820));
+          shellSign(["US OPEN", "DRAW"], 12 * k, 3.4,
+            cx + sx * 15 * k, baseH + 6.4, southZ + 4.7, 0, 1,
+            "#14264a", "#ffd166");
+        }
+        // Fountain basin on the plaza axis. Its collider is the
+        // basin's own rectangle, a row of circles along its
+        // length — one r=8 circle bulged 4.5 m past the basin's
+        // faces on the entry axis (an invisible wall on the
+        // plaza approach) and left its ends walk-through.
+        solid.box(cx, 0.45, southZ + 24 * k, 26 * k, 0.9, 7 * k,
+          C(0x8d8578));
+        glowSolid.box(cx, 0.95, southZ + 24 * k, 24 * k, 0.18, 5.4 * k,
+          C(0x63b3d9));
+        for (const off of [-9.5, -4.75, 0, 4.75, 9.5])
+          colliders.push({ x: cx + off * k, z: southZ + 24 * k,
+            r: 3.6 * k, y: 0, h: 1 });
+      };
+
+      /** The class shells: a basketball arena, a ballpark or a
+       * neutral stadium footprint that is not a named landmark
+       * still stands as a bowl — glass/concourse base, tier
+       * bands, rim — never as apartments or offices. */
+      const genericStadiumExterior = (b: Building, poly: Poly,
+        recipe: string) => {
+        const { cx, cz } = poly;
+        const H = Math.max(16, Math.min(34, b.height || 20));
+        const name = (b.name ?? "STADIUM").toUpperCase();
+        if (recipe === "tennis-stadium") {
+          asheExterior(b, poly, false);
+          return;
+        }
+        if (recipe === "basketball-arena") {
+          shellWall(poly.pts, cx, cz, 0, 6.4, 0x1c2c3c, 0.16);
+          shellFins(poly.pts, cx, cz, 0, 6.4, 0x39424a, 4.6, 0.34, 0.07);
+          const panels = [0x5a6672, 0x6b7682, 0x4c5866, 0x77828e];
+          let band = 0;
+          for (let y = 6.4; y < H - 0.4; y += 3.1, band++) {
+            shellWall(poly.pts, cx, cz, y, Math.min(H, y + 3.1),
+              panels[band % panels.length] ?? 0x5a6672,
+              0.3 + (band % 2) * 0.3);
+          }
+          shellFins(poly.pts, cx, cz, 6.4, H, 0x39424a, 8, 0.72, 0.1);
+          shellCap(poly, H, 0x39424a, 0.985);
+        } else if (recipe === "ballpark") {
+          shellWall(poly.pts, cx, cz, 0, H * 0.55, 0x8a5a48, 0.18);
+          shellWall(poly.pts, cx, cz, H * 0.55, H * 0.72, 0xcabfa6, 0.34);
+          shellSlope(poly.pts, cx, cz, 1.0, H * 0.72, 0.82, H,
+            [0x2c4a3a, 0x35543f, 0x2c4a3a]);
+          shellWall(scaledPts(poly.pts, cx, cz, 0.82), cx, cz,
+            H, H + 1.6, 0x1e4634, 0.2);
+        } else {
+          shellWall(poly.pts, cx, cz, 0, H * 0.4, 0x8d8578, 0.18);
+          shellSlope(poly.pts, cx, cz, 1.0, H * 0.4, 1.06, H * 0.88,
+            [0xa89a88, 0x9c8e7c, 0xb2a48e]);
+          shellWall(scaledPts(poly.pts, cx, cz, 1.06), cx, cz,
+            H * 0.88, H, 0x22384a, 0.2);
+          shellCap(poly, H, 0x5a6672, 0.9);
+        }
+        const south = shellEdges(poly.pts, cx, cz)
+          .sort((a2, c2) => c2.mz - a2.mz)[0];
+        if (south) {
+          shellSign([name], Math.min(30, Math.max(12, south.len * 0.55)),
+            2.4, south.mx + south.nx * 1.2, H * 0.62,
+            south.mz + south.nz * 1.2, south.nx, south.nz,
+            "#14264a", "#ffffff");
+        }
+      };
+
       /** A ballpark that reads as one: wall that collides, tiered seating
        * bowl in the home colors, grass with a dirt diamond and foul lines,
        * outfield wall, scoreboard, light towers and a frieze. */
@@ -11178,8 +11685,409 @@ export function createGame(
         }
       };
 
+      // The shared Tier 1 front renderer (2026-12-28): NYPL,
+      // Brooklyn Museum and Federal Hall draw from the same
+      // recipe data entranceSteps.ts surfaces and collides —
+      // pavilion and wing masses embedded in the mapped
+      // footprint, terrace and treads from the one box list,
+      // columns carrying an entablature back into the facade,
+      // arched doors on the terrace. Style carries only what
+      // differs (stone, inscription, lions, statue, pediment,
+      // glass door wall); the geometry contract is identical,
+      // so no front can be drawn solid and walked through, and
+      // nothing is dressing slapped on a generic slab — the
+      // masses are the front. Merged into the tile batches:
+      // no new draw calls, phone budget unchanged in kind.
+      const drawStepRecipe = (recipe: StepRecipe, style: {
+        stone: number; stoneDark: number; pale: number;
+        inscription: string; doors: number;
+        banner?: number; glassFront?: boolean;
+        pediment?: boolean; lions?: boolean; statue?: boolean;
+        gothic?: boolean; gilded?: boolean; dome?: boolean;
+        gothicWest?: boolean; gothicSpire?: boolean;
+        continents?: boolean;
+      }) => {
+        const F = recipe.frame;
+        const rotY = Math.atan2(F.nx, F.nz);
+        const at = (u: number, v: number) => localToWorld(F, u, v);
+        const box = (u: number, y: number, v: number,
+          su: number, sy: number, sv: number, color: THREE.Color) => {
+          const p = at(u, v);
+          solid.box(p.x, y, p.z, su, sy, sv, color, rotY);
+        };
+        const disc = (u: number, y: number, v: number,
+          r: number, depth: number, color: THREE.Color) => {
+          const p = at(u, v);
+          const q = new THREE.Quaternion()
+            .setFromEuler(new THREE.Euler(0, rotY, 0))
+            .multiply(new THREE.Quaternion()
+              .setFromEuler(new THREE.Euler(Math.PI / 2, 0, 0)));
+          solid.add(new THREE.CylinderGeometry(r, r, depth, 24), color,
+            new THREE.Matrix4().compose(
+              new THREE.Vector3(p.x, y, p.z), q,
+              new THREE.Vector3(1, 1, 1)));
+        };
+        const stone = C(style.stone), stoneDark = C(style.stoneDark);
+        const pale = C(style.pale), glass = C(0x24343f);
+        const bronze = C(0x4a3a2c);
+        const pavilion = recipe.masses.find((m) => m.kind === "pavilion")
+          ?? recipe.masses[0] as StepRecipe["masses"][number];
+        const terrace = recipe.steps[0] as StepRecipe["steps"][number];
+        const top = terrace.top;
+        const footV = Math.max(...recipe.steps.map((s) => s.maxV));
+        // Pavilion + wings: mass first, dressing on its faces.
+        for (const m of recipe.masses) {
+          box((m.minU + m.maxU) / 2, m.h / 2, (m.minV + m.maxV) / 2,
+            m.maxU - m.minU, m.h, m.maxV - m.minV,
+            m.kind === "pavilion" ? stone : stoneDark);
+        }
+        colliders.push(...massColliders(F, [...recipe.masses]));
+        // Plaza paving at the stair foot, flush with the grade
+        // surfaceAt answers, so feet never sink or float.
+        box(0, 0.025, footV + 4.5,
+          (terrace.maxU - terrace.minU) + 26, 0.05, 9, C(0xcabfa5));
+        // Terrace and stair, drawn from the same boxes
+        // surfaceAt stands feet on; cheek walls continue the
+        // terrace edge down the treads.
+        for (const s of recipe.steps) {
+          box((s.minU + s.maxU) / 2, s.top / 2, (s.minV + s.maxV) / 2,
+            s.maxU - s.minU, s.top, s.maxV - s.minV,
+            s.kind === "terrace" ? stone : stoneDark);
+          if (s.kind === "tread") {
+            box((s.minU + s.maxU) / 2, s.top + 0.015, s.maxV - 0.09,
+              s.maxU - s.minU, 0.03, 0.18, pale);
+            for (const side of [-1, 1])
+              box(side * (s.maxU + 0.4), (s.top + 0.55) / 2,
+                (s.minV + s.maxV) / 2, 0.8, s.top + 0.55,
+                s.maxV - s.minV, stoneDark);
+          }
+        }
+        colliders.push(...stepColliders(F, [...recipe.steps]));
+        for (const side of [-1, 1]) {
+          const cheekU = side * (terrace.maxU + 0.4);
+          box(cheekU, (top + 0.55) / 2, terrace.maxV / 2,
+            0.8, top + 0.55, terrace.maxV, stoneDark);
+          box(cheekU, top + 0.62, terrace.maxV / 2,
+            1.05, 0.14, terrace.maxV + 0.2, pale);
+          for (let v = 0.4; v <= terrace.maxV; v += 1.1) {
+            const p = at(cheekU, v);
+            colliders.push({ x: p.x, z: p.z, r: 0.48, y: 0, h: top + 0.7 });
+          }
+          for (const s of recipe.steps) {
+            if (s.kind !== "tread") continue;
+            const p = at(side * (s.maxU + 0.4), (s.minV + s.maxV) / 2);
+            colliders.push({ x: p.x, z: p.z, r: 0.48, y: 0, h: s.top + 0.55 });
+          }
+        }
+        // Pavilion dressing: plinth at terrace level, string
+        // courses, pilasters at the pavilion corners.
+        const pavHalf = (pavilion.maxU - pavilion.minU) / 2;
+        box(0, top + 0.45, 1.0, pavHalf * 2, 0.9, 0.45, stoneDark);
+        for (const y of [top + 5.5, pavilion.h - 6])
+          box(0, y, 0.95, pavHalf * 2, 0.35, 0.3, pale);
+        for (const side of [-1, 1]) {
+          box(side * (pavHalf - 1.4), (top + pavilion.h) / 2, 0.95,
+            1.6, pavilion.h - top - 1, 0.4, stoneDark);
+          box(side * (pavHalf - 1.4), pavilion.h - 2.6, 0.95,
+            2.1, 0.55, 0.55, pale);
+        }
+        // The entrance itself: arched glass over bronze doors
+        // standing on the terrace, or Brooklyn's glass door
+        // wall between the portico columns.
+        if (style.glassFront) {
+          box(0, top + 4.6, 0.95, 30, 9.2, 0.35, glass);
+          for (let u = -15; u <= 15; u += 3)
+            box(u, top + 4.6, 1.18, 0.16, 9.2, 0.12, bronze);
+          box(0, top + 7.4, 1.18, 30, 0.16, 0.12, bronze);
+        } else {
+          disc(0, top + 8.6, 0.95, 5.2, 0.45, stoneDark);
+          disc(0, top + 8.6, 1.02, 4.5, 0.55, glass);
+          box(0, top + 4.3, 1.02, 9, 8.6, 0.55, glass);
+          for (const side of [-1, 1])
+            box(side * 5.1, top + 4.3, 1.0, 1.3, 9.2, 0.55, stoneDark);
+          for (const u of [-3, 0, 3])
+            box(u, top + 6.4, 1.38, 0.16, 11.4, 0.14, bronze);
+        }
+        const doorUs = style.doors === 1 ? [0]
+          : Array.from({ length: style.doors },
+            (_, i) => (i - (style.doors - 1) / 2) * 3.2);
+        for (const u of doorUs) {
+          box(u, top + 2.0, 1.32, 2.6, 4.0, 0.28, C(0x3a2f24));
+          box(u, top + 2.45, 1.5, 1.9, 2.9, 0.1, C(0x2e4a5e));
+          box(u + (u < 0 ? 0.95 : -0.95), top + 1.8, 1.55,
+            0.08, 1.4, 0.08, C(0xc7ccd3));
+        }
+        // Columns on the terrace carrying the entablature back
+        // into the pavilion front; banners between them where
+        // the real front flies them.
+        const colTop = pavilion.h - 2.4;
+        const colH = colTop - top;
+        for (const u of recipe.columnsU) {
+          const p = at(u, recipe.columnV);
+          box(u, top + 0.25, recipe.columnV, 2.1, 0.5, 2.1, stoneDark);
+          solid.cyl(p.x, top + colH / 2, p.z, 0.78, colH, stone, 14);
+          box(u, colTop + 0.25, recipe.columnV, 2.1, 0.5, 2.1, stoneDark);
+          colliders.push({ x: p.x, z: p.z, r: 0.92, y: top, h: colH + 0.5 });
+        }
+        const entV = recipe.columnV / 2 + 0.55;
+        // A Gothic front and an Art Deco screen carry no
+        // classical entablature: St. Patrick's towers and
+        // Brooklyn Central's gilded screen are the identity,
+        // drawn below on the same masses. St. John the
+        // Divine's unfinished west front and Trinity's
+        // spire front are Gothic the same way.
+        if (!style.gothic && !style.gilded &&
+            !style.gothicWest && !style.gothicSpire) {
+          box(0, pavilion.h - 1.55, entV, pavHalf * 2, 1.15,
+            recipe.columnV + 1.7, stone);
+          box(0, pavilion.h - 2.2, entV, pavHalf * 2, 0.28,
+            recipe.columnV + 1.9, pale);
+        }
+        if (style.gilded) {
+          // Brooklyn Central's gilded screen over the doors:
+          // gold grille bars on the entrance glass, solid
+          // where they stand on the terrace front.
+          const gold = C(0xc8a45c);
+          for (let u = -6; u <= 6; u += 1.5)
+            box(u, top + 5.2, 1.45, 0.18, 10.4, 0.14, gold);
+          for (const y of [top + 2.2, top + 5.2, top + 8.2, top + 10.2])
+            box(0, y, 1.45, 12.6, 0.2, 0.14, gold);
+          box(0, top + 11.0, 1.1, 15, 0.7, 0.6, stoneDark);
+        }
+        if (style.gothic) {
+          // Twin towers and spires flanking the rose window,
+          // standing on the pavilion mass corners; colliders
+          // hug the tower fronts where they meet the terrace.
+          for (const side of [-1, 1]) {
+            const tu = side * (pavHalf - 3.6);
+            box(tu, 26, -2, 8.6, 52, 8.6, stone);
+            box(tu, 44, 2.35, 2.2, 9, 0.3, glass);
+            box(tu, 34, 2.35, 2.2, 7, 0.3, glass);
+            box(tu, 52.6, -2, 9.4, 1.2, 9.4, stoneDark);
+            const spireAt = at(tu, -2);
+            solid.add(new THREE.CylinderGeometry(0.4, 5.6, 22, 8),
+              stoneDark, new THREE.Matrix4().makeTranslation(
+                spireAt.x, 64, spireAt.z));
+            for (const du of [-3.4, 3.4]) {
+              const p = at(tu + du, 2.0);
+              colliders.push({ x: p.x, z: p.z, r: 0.9, y: top, h: 52 });
+            }
+          }
+          // The rose window over the bronze doors.
+          disc(0, top + 15.5, 0.95, 4.6, 0.45, stoneDark);
+          disc(0, top + 15.5, 1.05, 3.9, 0.55, C(0x31556b));
+          disc(0, top + 15.5, 1.12, 1.6, 0.6, C(0x8e1f2f));
+        }
+        if (style.gothicWest) {
+          // St. John the Divine's unfinished west front:
+          // twin tower stubs that never got their spires,
+          // flanking the great rose window over the three
+          // portals; colliders hug the tower fronts where
+          // they meet the terrace.
+          for (const side of [-1, 1]) {
+            const tu = side * (pavHalf - 4.2);
+            box(tu, 22, -2, 10, 44, 10, stone);
+            box(tu, 36, 3.15, 2.6, 10, 0.3, glass);
+            box(tu, 25, 3.15, 2.6, 8, 0.3, glass);
+            box(tu, 44.6, -2, 10.8, 1.2, 10.8, stoneDark);
+            for (const du of [-4, 4]) {
+              const p = at(tu + du, 2.6);
+              colliders.push({ x: p.x, z: p.z, r: 0.9, y: top, h: 44 });
+            }
+          }
+          // The great rose window over the portals.
+          disc(0, top + 17, 0.95, 5.6, 0.45, stoneDark);
+          disc(0, top + 17, 1.05, 4.8, 0.55, C(0x31556b));
+          disc(0, top + 17, 1.12, 2.0, 0.6, C(0x8e1f2f));
+          // Pointed gable over the rose, between the stubs.
+          const gableAt = at(0, 0.4);
+          const gableQ = new THREE.Quaternion()
+            .setFromEuler(new THREE.Euler(0, rotY, 0))
+            .multiply(new THREE.Quaternion()
+              .setFromEuler(new THREE.Euler(Math.PI / 2, 0, Math.PI)));
+          solid.add(new THREE.CylinderGeometry(1, 1, 2.2, 3), stone,
+            new THREE.Matrix4().compose(
+              new THREE.Vector3(gableAt.x, pavilion.h + 2.2, gableAt.z),
+              gableQ, new THREE.Vector3(pavHalf * 0.62, 1, 3.4)));
+        }
+        if (style.gothicSpire) {
+          // Trinity's single tower and spire over the
+          // Broadway front: brownstone tower, pointed
+          // window, octagonal spire — the tallest thing
+          // in the city when it was consecrated in 1846.
+          box(0, 23, -3.5, 10.5, 46, 10.5, stone);
+          box(0, 36, 1.9, 2.8, 11, 0.3, glass);
+          box(0, 24, 1.9, 2.8, 8, 0.3, glass);
+          box(0, 46.6, -3.5, 11.4, 1.2, 11.4, stoneDark);
+          for (const side of [-1, 1]) {
+            const pinAt = at(side * 4.9, 1.2);
+            solid.add(new THREE.CylinderGeometry(0.25, 1.1, 7, 8),
+              stoneDark, new THREE.Matrix4().makeTranslation(
+                pinAt.x, 50, pinAt.z));
+          }
+          const spireAt = at(0, -3.5);
+          solid.add(new THREE.CylinderGeometry(0.35, 6.4, 30, 8),
+            stoneDark, new THREE.Matrix4().makeTranslation(
+              spireAt.x, 62, spireAt.z));
+          solid.sphere(spireAt.x, 77.6, spireAt.z, 0.55, C(0xc8a45c));
+          // The pointed window over the porch doors.
+          disc(0, top + 11.5, 0.95, 3.2, 0.45, stoneDark);
+          disc(0, top + 11.5, 1.05, 2.6, 0.55, C(0x31556b));
+        }
+        if (style.continents) {
+          // The Four Continents flanking the Custom House
+          // staircase: two seated figures each side on
+          // their pedestals at the terrace edge, solid
+          // where they sit. Stylized stone, honestly
+          // statue-shaped, like NYPL's lions.
+          for (const side of [-1, 1]) {
+            for (const [du, v] of [[13.9, 2.6], [15.4, 5.2]] as
+                [number, number][]) {
+              const u = side * du;
+              const p = at(u, v);
+              box(u, top + 0.8, v, 2.4, 1.6, 2.4, stoneDark);
+              box(u, top + 2.1, v, 1.7, 1.1, 1.5, stone);
+              solid.cyl(p.x, top + 3.4, p.z, 0.5, 1.7, stone, 10, 0.38);
+              solid.sphere(p.x, top + 4.65, p.z, 0.34, stone);
+              colliders.push({ x: p.x, z: p.z, r: 1.55, y: top, h: 5 });
+            }
+          }
+        }
+        if (style.dome) {
+          // Grant's dome over the portico: drum and cap on
+          // the pavilion mass, behind the pediment.
+          const domeAt = at(0, -6);
+          solid.cyl(domeAt.x, pavilion.h + 3, domeAt.z, 10.5, 6,
+            stone, 24);
+          solid.sphere(domeAt.x, pavilion.h + 6, domeAt.z, 10.5,
+            stoneDark, 0.82);
+          solid.cyl(domeAt.x, pavilion.h + 15.2, domeAt.z, 2.2, 3.4,
+            stone, 16);
+        }
+        if (style.banner != null) {
+          for (const side of [-1, 1]) {
+            box(side * 8, top + colH * 0.52, 1.15, 3.0, colH * 0.62,
+              0.18, C(style.banner));
+            box(side * 8, top + colH * 0.8, 1.3, 3.0, 0.5, 0.1,
+              C(0xc8a45c));
+          }
+        }
+        // Frieze inscription on the entablature face and the
+        // continuous cornice tying pavilion to wings.
+        if (!style.gothic && !style.gothicWest &&
+            !style.gothicSpire) {
+          const frieze = textSign([style.inscription],
+            Math.min(34, pavHalf * 1.7), 1.05, "#bfae90", "#3d3428");
+          const friezeAt = at(0,
+            style.gilded ? 1.15 : recipe.columnV + 1.48);
+          frieze.position.set(friezeAt.x, pavilion.h - 1.55, friezeAt.z);
+          frieze.rotation.y = rotY;
+          group.add(frieze);
+        }
+        box(0, pavilion.h - 0.55, 0.35, pavHalf * 2 + 1.5, 0.75, 2.4, pale);
+        box(0, pavilion.h + 0.35, -2.5, pavHalf * 2 - 6, 1.4, 5, stoneDark);
+        if (style.pediment) {
+          // Federal Hall's pediment over the portico: a low
+          // triangular prism spanning the columns, its base on
+          // the entablature, apex over the doors.
+          const p = at(0, recipe.columnV - 0.4);
+          const q = new THREE.Quaternion()
+            .setFromEuler(new THREE.Euler(0, rotY, 0))
+            .multiply(new THREE.Quaternion()
+              .setFromEuler(new THREE.Euler(Math.PI / 2, 0, Math.PI)));
+          solid.add(new THREE.CylinderGeometry(1, 1, 3.4, 3), stone,
+            new THREE.Matrix4().compose(
+              new THREE.Vector3(p.x, pavilion.h + 0.9, p.z), q,
+              new THREE.Vector3(pavHalf * 1.02, 1, 2.1)));
+        }
+        // Wings set back either side: cornice, string course
+        // and arched windows dressed on the facade plane the
+        // mapped footprint stands on, two levels.
+        for (const m of recipe.masses) {
+          if (m.kind !== "wing") continue;
+          const midU = (m.minU + m.maxU) / 2;
+          const span = m.maxU - m.minU;
+          box(midU, m.h - 0.4, -0.2, span, 0.7, 1.6, pale);
+          box(midU, m.h * 0.55, -0.28, span, 0.32, 0.3, pale);
+          box(midU, 0.8, -0.28, span, 1.6, 0.35, stoneDark);
+          const bays = Math.max(1, Math.floor(span / 10));
+          for (let i = 0; i < bays; i++) {
+            const u = m.minU + (i + 0.5) * (span / bays);
+            for (const wy of [m.h * 0.3, m.h * 0.72]) {
+              box(u, wy, -0.3, 3.0, 5.2, 0.3, stoneDark);
+              disc(u, wy + 2.6, -0.3, 1.5, 0.3, stoneDark);
+              box(u, wy, -0.18, 2.3, 4.8, 0.26, glass);
+              disc(u, wy + 2.4, -0.18, 1.15, 0.26, glass);
+              box(u, wy + 0.4, -0.02, 0.14, 5.2, 0.1, bronze);
+            }
+          }
+        }
+        if (style.lions) {
+          // Patience and Fortitude flanking the stair foot:
+          // pedestal, seated body, mane and head, solid where
+          // they sit. Stylized stone, honestly lion-shaped.
+          for (const u of NYPL_LIONS_U) {
+            const p = at(u, NYPL_LION_V);
+            box(u, 0.85, NYPL_LION_V, 2.6, 1.7, 4.6, stoneDark);
+            box(u, 1.85, NYPL_LION_V, 2.9, 0.3, 4.9, pale);
+            box(u, 2.75, NYPL_LION_V - 0.5, 1.7, 1.5, 3.1, stone);
+            for (const side of [-1, 1])
+              box(u + side * 0.55, 2.35, NYPL_LION_V + 1.15,
+                0.55, 1.1, 0.7, stone);
+            const mane = at(u, NYPL_LION_V + 1.05);
+            solid.sphere(mane.x, 3.85, mane.z, 0.95, stoneDark, 1.05);
+            const head = at(u, NYPL_LION_V + 1.55);
+            solid.sphere(head.x, 3.8, head.z, 0.62, stone, 0.95);
+            const tailA = at(u + 0.8, NYPL_LION_V - 1.9);
+            const tailB = at(u + 1.15, NYPL_LION_V - 0.6);
+            solid.rod([tailA.x, 2.1, tailA.z], [tailB.x, 2.9, tailB.z],
+              0.13, stoneDark);
+            colliders.push({ x: p.x, z: p.z, r: 1.9, y: 0, h: 4.6 });
+          }
+        }
+        if (style.statue) {
+          // Washington on his pedestal at the terrace front,
+          // arm raised over Broad Street; spawn anchors step
+          // aside of him (entranceSteps.ts).
+          const p = at(0, 4.3);
+          box(0, top + 0.8, 4.3, 2.8, 1.6, 2.8, stoneDark);
+          box(0, top + 1.75, 4.3, 3.1, 0.3, 3.1, pale);
+          solid.cyl(p.x, top + 3.1, p.z, 0.52, 2.5, bronze, 12, 0.38);
+          solid.sphere(p.x, top + 4.65, p.z, 0.34, bronze);
+          const hand = at(1.15, 4.9);
+          solid.rod([p.x, top + 4.0, p.z], [hand.x, top + 4.9, hand.z],
+            0.13, bronze);
+          const low = at(-0.95, 4.55);
+          solid.rod([p.x, top + 4.0, p.z], [low.x, top + 3.1, low.z],
+            0.13, bronze);
+          colliders.push({ x: p.x, z: p.z, r: 1.75, y: top, h: 5.2 });
+        }
+        // Lamps along the stair foot.
+        for (const side of [-1, 1]) {
+          const u = side * (terrace.maxU + 3);
+          const p = at(u, footV + 2.5);
+          solid.rod([p.x, 0, p.z], [p.x, 4.4, p.z], 0.08, bronze);
+          glowSolid.sphere(p.x, 4.65, p.z, 0.34, C(0xffd9a0));
+          colliders.push({ x: p.x, z: p.z, r: 0.32, y: 0, h: 4.4 });
+        }
+      };
+
       for (const anchor of LANDMARK_ANCHORS) {
-        if (!inCore(anchor.x, anchor.z)) continue;
+        // Stadium shells stand on a mapped footprint, and a
+        // footprint is owned by the tile that holds its centroid
+        // — which need not be the anchor's tile. Arthur Ashe's
+        // centroid sits at z 898.5 in tile 19,1 while its anchor
+        // (11675, 903) falls in 19,2, where the building is not
+        // in the tile data at all: the shell drew in neither
+        // tile, the generic extrusion was suppressed in both,
+        // and the footprint collider stood alone — the invisible
+        // wall outside Ashe (owner 2026-12-28). Shell anchors
+        // therefore ask with a pad, and buildingNear answers
+        // only in the owning tile, so the shell draws exactly
+        // once, where its footprint lives.
+        const shellAnchor = anchor.id === "barclays" ||
+          anchor.id === "arthur-ashe";
+        if (!inCore(anchor.x, anchor.z, shellAnchor ? 170 : 0)) continue;
         yield;
         const { x, z } = anchor;
         if (anchor.id === "vessel") {
@@ -12282,6 +13190,101 @@ export function createGame(
                 GUGGENHEIM.annexH));
           }
           flightVolumes.push(...guggenheimVolumes(cx, cz, annexDrawn));
+        } else if (anchor.id === "nypl" ||
+            anchor.id === "brooklyn-museum" ||
+            anchor.id === "federal-hall" ||
+            anchor.id === "city-hall" ||
+            anchor.id === "low-library" ||
+            anchor.id === "nyse" ||
+            anchor.id === "bpl-central" ||
+            anchor.id === "st-patricks" ||
+            anchor.id === "grants-tomb" ||
+            anchor.id === "st-john-divine" ||
+            anchor.id === "custom-house" ||
+            anchor.id === "trinity-church") {
+          // Tier 1 entrance recipes, 2026-12-28 (reference
+          // sheets docs/landmarks/new-york-public-library-main-branch.md,
+          // brooklyn-museum.md, federal-hall.md): integrated
+          // mapped fronts to the AMNH/Met standard through the
+          // shared renderer — solid steps and terrace, spawn
+          // and exit anchors on the terrace, no slapped-on
+          // pieces. Each front's own identity: NYPL's lions
+          // and three arches, Brooklyn's glass door wall and
+          // banners between portico columns, Federal Hall's
+          // pediment and Washington statue.
+          const recipe = stepRecipeFor(anchor.id);
+          if (recipe) drawStepRecipe(recipe,
+            anchor.id === "nypl" ? {
+              stone: 0xdcd2bc, stoneDark: 0xc2b498, pale: 0xece2cc,
+              inscription: "THE NEW YORK PUBLIC LIBRARY",
+              doors: 3, lions: true,
+            } : anchor.id === "brooklyn-museum" ? {
+              stone: 0xd8cdb4, stoneDark: 0xbfae90, pale: 0xe6dcc4,
+              inscription: "BROOKLYN MUSEUM",
+              doors: 3, glassFront: true, banner: 0x14555a,
+            } : anchor.id === "federal-hall" ? {
+              stone: 0xe2d8c2, stoneDark: 0xc8ba9c, pale: 0xf0e8d4,
+              inscription: "FEDERAL HALL",
+              doors: 1, pediment: true, statue: true,
+            } : anchor.id === "city-hall" ? {
+              // Fourth batch: City Hall's recessed central
+              // pavilion between projecting wings, Low
+              // Library's ten-column portico with Alma Mater
+              // on the stair, the Stock Exchange's six
+              // Corinthian columns and pediment over Broad
+              // Street — same shared renderer, same contract.
+              stone: 0xe6ddc8, stoneDark: 0xcabfa2, pale: 0xf2ead6,
+              inscription: "CITY HALL",
+              doors: 3, pediment: true,
+            } : anchor.id === "low-library" ? {
+              stone: 0xdcd2bc, stoneDark: 0xbfb096, pale: 0xece2cc,
+              inscription: "LOW MEMORIAL LIBRARY",
+              doors: 3, pediment: true, statue: true,
+            } : anchor.id === "bpl-central" ? {
+              // Fifth batch: Brooklyn Central's gilded screen,
+              // St. Patrick's twin spires and rose window,
+              // Grant's dome over its portico — same shared
+              // renderer, same contract.
+              stone: 0xdcd2bc, stoneDark: 0xbfb096, pale: 0xece2cc,
+              inscription: "BROOKLYN PUBLIC LIBRARY",
+              doors: 3, gilded: true,
+            } : anchor.id === "st-patricks" ? {
+              stone: 0xe6e0d2, stoneDark: 0xc9c0aa, pale: 0xf2ecdc,
+              inscription: "SAINT PATRICK'S CATHEDRAL",
+              doors: 3, gothic: true,
+            } : anchor.id === "grants-tomb" ? {
+              stone: 0xe2d8c2, stoneDark: 0xc8ba9c, pale: 0xf0e8d4,
+              inscription: "GENERAL GRANT NATIONAL MEMORIAL",
+              doors: 1, pediment: true, dome: true,
+            } : anchor.id === "st-john-divine" ? {
+              // Final batch: St. John the Divine's unfinished
+              // west front, the Custom House colonnade with
+              // its Four Continents, Trinity's single spire
+              // over Broadway — same shared renderer, same
+              // contract.
+              stone: 0xd8cfc0, stoneDark: 0xb8ab94, pale: 0xe8e0d0,
+              inscription: "CATHEDRAL OF SAINT JOHN THE DIVINE",
+              doors: 3, gothicWest: true,
+            } : anchor.id === "custom-house" ? {
+              stone: 0xe2d8c2, stoneDark: 0xc8ba9c, pale: 0xf0e8d4,
+              inscription: "ALEXANDER HAMILTON U.S. CUSTOM HOUSE",
+              doors: 3, pediment: true, continents: true,
+            } : anchor.id === "trinity-church" ? {
+              stone: 0x9a7a5e, stoneDark: 0x7c5f46, pale: 0xb89a7a,
+              inscription: "TRINITY CHURCH",
+              doors: 1, gothicSpire: true,
+            } : {
+              stone: 0xe8e0cc, stoneDark: 0xc6b894, pale: 0xf4ecd8,
+              inscription: "NEW YORK STOCK EXCHANGE",
+              doors: 3, pediment: true,
+            });
+        } else if (anchor.id === "barclays" || anchor.id === "arthur-ashe") {
+          const found = buildingNear(x, z,
+            anchor.id === "barclays" ? "barclays" : "arthur ashe");
+          if (found) {
+            if (anchor.id === "barclays") barclaysExterior(found.b, found.poly);
+            else asheExterior(found.b, found.poly, true);
+          }
         } else if (anchor.id === "unisphere") {
           const steel = C(0xaeb8c0);
           const steelDark = C(0x77828c);
@@ -12336,6 +13339,24 @@ export function createGame(
           colliders.push({ x, z, r: 25.5, y: 0, h: 10 });
         }
       }
+      // Stadium/arena footprints by class: the shell stands in
+      // the tile that owns the footprint center, the generic
+      // extrusion is suppressed in every tile (building loop).
+      // Yankee/Citi keep their modeled ballpark grounds; MSG
+      // keeps its drum; named shells drew at their anchors.
+      data.buildings.forEach((b, i) => {
+        const poly = polys[i] as Poly;
+        if (!poly || poly.hidden) return;
+        if (poly.cx < core.minX || poly.cx >= core.maxX ||
+            poly.cz < core.minZ || poly.cz >= core.maxZ) return;
+        const recipe = venueExteriorRecipe({
+          name: b.name, kind: b.kind, use: b.use, area: poly.area,
+        });
+        if (!recipe || recipe === "barclays" || recipe === "arthur-ashe") return;
+        const nm = (b.name ?? "").toLowerCase();
+        if (nm.includes("yankee") || nm.includes("citi field")) return;
+        genericStadiumExterior(b, poly, recipe);
+      });
       for (const [id, batch] of iconBatches) {
         if (batch.empty) continue;
         const mesh = batch.build(facadeMaterial(id, mode), true, true);
@@ -12582,7 +13603,7 @@ export function createGame(
       };
       const batches = new Map<string, { batch: QuadBatch; brand: BrandDef }>();
       const modeledLandmarkPlace = (name: string) =>
-        /^(madison square garden|penn station|pennsylvania station|new york penn station|grand central( terminal| station)?|yankee stadium|citi field|empire state building|american museum of natural history|hayden planetarium|metropolitan museum of art|the met|solomon r\.? guggenheim museum|guggenheim museum)$/i.test(name.trim());
+        /^(madison square garden|penn station|pennsylvania station|new york penn station|grand central( terminal| station)?|yankee stadium|citi field|empire state building|american museum of natural history|hayden planetarium|metropolitan museum of art|the met|solomon r\.? guggenheim museum|guggenheim museum|stephen a\.? schwarzman building|new york public library( main branch| - stephen a\.? schwarzman building)?|brooklyn museum|federal hall( national memorial)?|new york city hall|city hall|low memorial library|new york stock exchange|brooklyn public library|central library|saint patrick[’']s cathedral|st\.? patrick[’']s cathedral|general grant national memorial|grant[’']s tomb|cathedral of saint john the divine|cathedral of st\.? john the divine|alexander hamilton u\.?s\.? custom house|national museum of the american indian|trinity church)$/i.test(name.trim());
       // Candidate walls for the frontage solver in storefronts.ts. The
       // solver owns assignment, order, widths and intervals; this tile
       // code owns only local truth: which walls are honest, which street
@@ -16500,15 +17521,41 @@ export function createGame(
     window.setTimeout(step, 900);
   }
 
+  /** The tile that owns a named stadium shell (Barclays, Arthur
+   * Ashe) while the player is at the venue. Ashe's footprint
+   * centroid sits 1.5 m inside tile 19,1 while its south wall,
+   * plaza and President's Entry stand in 19,2 where the player
+   * approaches: judged by tile-rect distance the shell tile was
+   * scenery 115 m away — budget-evicted, fade-dithered over its
+   * massing twin, room-gated at >70 m — so the phone showed a
+   * flickering tan wall with a floating sign and no collider
+   * (owner video 2026-12-28). Judged by the venue, that tile is
+   * the ground the player is standing at: it installs solid,
+   * is never evicted or dropped near the anchor, rebuilds after
+   * an eviction, and builds past the soft budget like near
+   * ground. One tile, only within 320 m of the anchor; the
+   * phone budget sheds other scenery first. */
+  const shellTileNearPlayer = (data: WorldData): boolean =>
+    LANDMARK_ANCHORS.some((anchor) =>
+      (anchor.id === "barclays" || anchor.id === "arthur-ashe") &&
+      Math.hypot(pos.x - anchor.x, pos.z - anchor.z) < 320 &&
+      data.buildings.some((b) => venueExteriorRecipe({
+        name: b.name, kind: b.kind, use: b.use,
+      }) === anchor.id));
+
   const installTile = (tile: TileRuntime) => {
     const old = tiles.get(tile.key);
     replacements.delete(tile.key);
-    const fadePlan = tileFadePlan({
+    const fadePlan0 = tileFadePlan({
       phone, lowPower,
       distanceM: rectDist(pos.x, pos.z, tile.data.bounds),
       replacement: !!old, heldTiles: tiles.size,
       experimentOff: benchPhaseGOff,
     });
+    // A shell tile at its venue installs solid, never dithered
+    // over massing (which no longer draws the shell at all).
+    const fadePlan = shellTileNearPlayer(tile.data)
+      ? { ...fadePlan0, fade: false } : fadePlan0;
     // The new copy goes in BEFORE the old one comes out. Unloading first
     // freed the photo, subway and brand textures the replacement was
     // about to wear — a frame of missing surfaces, the flickering tile
@@ -16803,7 +17850,7 @@ export function createGame(
       const here = tileAt(pos.x, pos.z);
       const order = hardEvictionOrder([...tiles.values()]
         .filter((t) => t.key !== keepKey && !replacements.has(t.key) &&
-          building?.key !== t.key)
+          building?.key !== t.key && !shellTileNearPlayer(t.data))
         .map((t) => ({
           key: t.key, cost: tileCost(t.data),
           distM: rectDist(pos.x, pos.z, t.data.bounds),
@@ -16907,6 +17954,11 @@ export function createGame(
           // simulated circling flight installs measurably fewer tiles.
           const loyalty = flightState ? 140 : groundY > 40 ? 100 : 60; // free-fly altitude is groundY, so it inherits this
           let dist = Math.min(rectDist(pos.x, pos.z, b), rectDist(cx, cz, b) - 60) - (tiles.has(key) ? loyalty : 0);
+          // The shell tile at its venue outranks scenery: its
+          // rect can sit a seam away from the plaza the player
+          // stands on (Ashe 19,1 from the 19,2 approach).
+          const cachedShell = tileCache.get(key);
+          if (cachedShell && shellTileNearPlayer(cachedShell)) dist -= 240;
           if (superFlyTrip) {
             // Corridor score: tiles ahead of the body along the
             // trip line outrank the built city behind it, which
@@ -17088,6 +18140,16 @@ export function createGame(
       if (b.part || (b.minHeight ?? 0) > 3.5 || b.height < 2.5) return;
       const p = toPoly(b, i);
       if (!inCore(p.cx, p.cz) || footprintOnModeledGround(p)) return;
+      // A modeled stadium shell is never massing: the tan window
+      // slab this drew for Arthur Ashe (inset 0.4 m, no collider)
+      // flickered over the shell's fade and could be walked
+      // through whenever its tile was budget-held (owner phone
+      // video 2026-12-28). The shell tile is protected near the
+      // venue instead (shellTileNearPlayer); until it installs,
+      // honest park ground beats a wrong building.
+      if (venueExteriorRecipe({
+        name: b.name, kind: b.kind, use: b.use, area: p.area,
+      })) return;
       // The buried Times Square complex must not return as a slab just
       // because this tile is only massing (guards.ts owns the verdict).
       if (b.kind === "train_station" &&
@@ -17323,7 +18385,8 @@ export function createGame(
             // Its parsed copy aged out of the cache: refetching a
             // far evicted tile is the same peak in JSON form.
             if (distM > 70) continue;
-          } else if (!budgetEvictedMayRebuild({
+          } else if (!shellTileNearPlayer(cached) &&
+              !budgetEvictedMayRebuild({
             distM, underfoot: want.tx === here.tx && want.tz === here.tz,
             heldCost: builtCost(), cost: tileCost(cached),
             budget: PHONE_TILE_BUDGET,
@@ -17351,6 +18414,7 @@ export function createGame(
         : phone ? 175 : 360);
       for (const tile of [...tiles.values()]) {
         if (tile.tx === here.tx && tile.tz === here.tz) continue;
+        if (shellTileNearPlayer(tile.data)) continue;
         if (rectDist(pos.x, pos.z, tile.data.bounds) > dropAt) unloadTile(tile);
       }
       // And never over the cap, whatever the geometry of a corner says —
@@ -17361,6 +18425,7 @@ export function createGame(
       while (tiles.size > MAX_TILES) {
         const far = [...tiles.values()]
           .filter((t) => !(t.tx === here.tx && t.tz === here.tz) &&
+            !shellTileNearPlayer(t.data) &&
             rectDist(pos.x, pos.z, t.data.bounds) > 70)
           .sort((a, b) => rectDist(pos.x, pos.z, b.data.bounds) - rectDist(pos.x, pos.z, a.data.bounds))[0];
         if (!far) break;
@@ -17474,7 +18539,8 @@ export function createGame(
         // geometry exists — peak memory is the cap, never cap-plus-one.
         const here = tileAt(pos.x, pos.z);
         const far = [...tiles.values()]
-          .filter((t) => !(t.tx === here.tx && t.tz === here.tz) && t.key !== k)
+          .filter((t) => !(t.tx === here.tx && t.tz === here.tz) && t.key !== k &&
+            !shellTileNearPlayer(t.data))
           .sort((a, b) => rectDist(pos.x, pos.z, b.data.bounds) - rectDist(pos.x, pos.z, a.data.bounds))[0];
         // A replacement always makes room first, so peak memory stays at
         // the cap even while the new copy exists beside the old. For a
@@ -17489,6 +18555,7 @@ export function createGame(
           // from beside the player. A replacement may, because its own
           // tile is the ground in question.
           .filter((t) => !(t.tx === here.tx && t.tz === here.tz) && t.key !== k &&
+            !shellTileNearPlayer(t.data) &&
             (replacements.has(k) || rectDist(pos.x, pos.z, t.data.bounds) > 70))
           .sort((a, b) => {
             const aDesired = desiredKeys.has(a.key) ? 1 : 0;
@@ -17497,6 +18564,7 @@ export function createGame(
               streamScore(b.key, b.data.bounds) - streamScore(a.key, a.data.bounds);
           })[0];
         if (evictable && (replacements.has(k) || newDist < 120 ||
+            shellTileNearPlayer(data) ||
             tileYieldsBudget(streamScore(evictable.key, evictable.data.bounds), newScore,
               desiredKeys.has(evictable.key), aerialStreaming()))) {
           unloadTile(evictable);
@@ -17533,6 +18601,7 @@ export function createGame(
         while (builtCost() + tileCost(data) > PHONE_TILE_BUDGET || byteBlocked()) {
           const far = [...tiles.values()]
             .filter((t) => !(t.tx === here.tx && t.tz === here.tz) && t.key !== k &&
+              !shellTileNearPlayer(t.data) &&
               rectDist(pos.x, pos.z, t.data.bounds) > 70 &&
               tileYieldsBudget(streamScore(t.key, t.data.bounds), newScore,
                 desiredKeys.has(t.key), aerialStreaming()))
@@ -17552,8 +18621,12 @@ export function createGame(
             replacement: false,
           }), k);
         }
-        if ((builtCost() + tileCost(data) > PHONE_TILE_BUDGET && newDist > 70 && tiles.size > 0) ||
-            byteBlocked()) {
+        // The shell tile at its venue is near ground however far
+        // its rect sits across the seam: hardEvictToCap above has
+        // already shed scenery to the cap for it.
+        if (!shellTileNearPlayer(data) &&
+            ((builtCost() + tileCost(data) > PHONE_TILE_BUDGET && newDist > 70 && tiles.size > 0) ||
+            byteBlocked())) {
           room = false;
         }
       }
@@ -18028,6 +19101,9 @@ export function createGame(
     hasDog?: boolean;
     /** What a paused person is actually looking at (their dog, say). */
     pauseLook?: { x: number; z: number } | null;
+    /** Mid-greeting with the player (friendly.ts): the instanced
+     * arms, lean and head answer in kind while pauseT holds them. */
+    friendly?: { outcome: FriendlyOutcome; t: number; dur: number };
     /** Crowd-clock times (see crowdClock): last in view, last
      * placement. The recycle/admission guards read these so nobody
      * the player just saw vanishes or materializes in plain sight. */
@@ -18782,9 +19858,21 @@ export function createGame(
       if ((ped.downT ?? 0) > 0) {
         // The gameplay layer draws the fallen person; the instanced
         // walker must not also stand there.
+        ped.friendly = undefined;
         ped.rx = ped.freeX ?? ped.x; ped.rz = ped.freeZ ?? ped.z;
         for (const mesh of pedPartMeshes) setPart(mesh, i, ped.rx, -6, ped.rz, 0, 0, 0.0001);
         return;
+      }
+      // A greeting ends the moment it stops being one: a swing, a
+      // flight or its own clock. The pose never outlives the mood.
+      if (ped.friendly) {
+        ped.friendly.t += dt;
+        // An accepted greeting ends if the mood turns; a blocked
+        // one's guard pose plays out against the fight or flight.
+        if (ped.friendly.t >= ped.friendly.dur ||
+            (ped.friendly.outcome === "accept" &&
+              ((ped.hostileT ?? 0) > 0 || (ped.fleeT ?? 0) > 0)))
+          ped.friendly = undefined;
       }
       if ((ped.pauseT ?? 0) > 0 && (ped.hostileT ?? 0) <= 0 && (ped.fleeT ?? 0) <= 0) {
         ped.pauseT = Math.max(0, (ped.pauseT ?? 0) - dt);
@@ -19083,13 +20171,15 @@ export function createGame(
         }
       }
 
-      // Step around the player rather than through them
+      // Step around the player rather than through them — except
+      // mid-greeting, when arm's length is the whole point and the
+      // avoidance offset would shove a greeting apart.
       const awayX = ped.x - px;
       const awayZ = ped.z - pz;
       const awayD = Math.hypot(awayX, awayZ);
       let wantX = 0;
       let wantZ = 0;
-      if (awayD < 1.8 && awayD > 0.001) {
+      if (!ped.friendly && awayD < 1.8 && awayD > 0.001) {
         wantX = (awayX / awayD) * (1.8 - awayD) * 0.9;
         wantZ = (awayZ / awayD) * (1.8 - awayD) * 0.9;
       }
@@ -19160,7 +20250,14 @@ export function createGame(
       const run = Math.min(1, ped.alarm * 0.52 + Math.max(0, ped.speed - 1.35) * 0.55 + escSpeed * 0.11);
       const reactU = (ped.reactionT ?? 0) > 0 ? 1 - (ped.reactionT ?? 0) / Math.max(0.1, ped.reactionDur ?? 0.6) : 1;
       const react = (ped.reactionT ?? 0) > 0 ? Math.pow(Math.sin(reactU * Math.PI), 0.7) * (ped.reactionPower ?? 1) : 0;
-      const lean = 0.025 + run * 0.12 + ped.profile.lean - 0.42 * react + Math.sin(reactU * 17) * 0.13 * react;
+      // Their half of the greeting, instanced body and near-LOD
+      // skinned body alike (ped.pose carries it to characterModel).
+      const fPose = ped.friendly
+        ? friendlyPose(ped.friendly.outcome,
+            ped.friendly.t / ped.friendly.dur, ped.friendly.t)
+        : null;
+      const lean = 0.025 + run * 0.12 + ped.profile.lean - 0.42 * react + Math.sin(reactU * 17) * 0.13 * react
+        + (fPose ? fPose.lean : 0);
       const wobble = (ped.stumble > 0 ? Math.sin(ped.stumble * 13 + ped.gait * 7) * 0.18 * ped.stumble : 0) + Math.sin(reactU * 13) * 0.24 * react;
       const rx = Math.cos(yaw);
       const rz = -Math.sin(yaw);
@@ -19211,22 +20308,25 @@ export function createGame(
       const wipeEnv = (ped.wipeT ?? 0) > 0
         ? Math.sin(Math.min(1, (2.4 - (ped.wipeT ?? 0)) / 2.4) * Math.PI) : 0;
       const headYaw = yaw + Math.sin(ped.phase * 0.5 + i) * 0.07 - twist * 0.5
-        + Math.sin((2.4 - (ped.wipeT ?? 0)) * 14) * 0.2 * wipeEnv; // shaking it off
+        + Math.sin((2.4 - (ped.wipeT ?? 0)) * 14) * 0.2 * wipeEnv // shaking it off
+        + (fPose ? fPose.headYaw : 0); // the decline's head shake, the recoil's turned cheek
       ped.pose.headYaw = headYaw;
+      const headPitch = lean * 0.25 + (fPose ? fPose.headPitch : 0);
+      ped.pose.headPitch = headPitch;
       setPart(pedParts.neck, i, headX - fx * 0.015 * sc, gy + (1.52 + bob) * sc, headZ - fz * 0.015 * sc, yaw, lean * 0.5, sc);
-      setPart(pedParts.head, i, headX, headY, headZ, headYaw, lean * 0.25, sc);
-      setPart(pedParts.eyes, i, headX, headY, headZ, headYaw, lean * 0.25, sc);
-      setPart(pedParts.brows, i, headX, headY, headZ, headYaw, lean * 0.25, sc);
-      setPart(pedParts.beard, i, headX, headY, headZ, headYaw, lean * 0.25,
+      setPart(pedParts.head, i, headX, headY, headZ, headYaw, headPitch, sc);
+      setPart(pedParts.eyes, i, headX, headY, headZ, headYaw, headPitch, sc);
+      setPart(pedParts.brows, i, headX, headY, headZ, headYaw, headPitch, sc);
+      setPart(pedParts.beard, i, headX, headY, headZ, headYaw, headPitch,
         ped.faceStyle === 1 || ped.faceStyle === 4 ? sc : 0.0001);
-      setPart(pedParts.glasses, i, headX, headY, headZ, headYaw, lean * 0.25,
+      setPart(pedParts.glasses, i, headX, headY, headZ, headYaw, headPitch,
         ped.faceStyle === 2 || ped.faceStyle === 5 ? sc : 0.0001);
       const hairMeshes = [pedParts.hair, pedParts.hairLong, pedParts.hairBun, pedParts.hairCurly, null, pedParts.cap];
       hairMeshes.forEach((mesh, style) => {
-        if (mesh) setPart(mesh, i, headX, headY, headZ, headYaw, lean * 0.25, style === ped.hairStyle ? sc : 0.0001);
+        if (mesh) setPart(mesh, i, headX, headY, headZ, headYaw, headPitch, style === ped.hairStyle ? sc : 0.0001);
       });
       // The hair under a cap is hair-coloured, not cap-coloured.
-      setPart(pedParts.capHair, i, headX, headY, headZ, headYaw, lean * 0.25,
+      setPart(pedParts.capHair, i, headX, headY, headZ, headYaw, headPitch,
         ped.hairStyle === 5 ? sc : 0.0001);
       setPart(pedParts.scarf, i, headX - fx * 0.02 * sc, gy + (1.52 + bob) * sc, headZ - fz * 0.02 * sc, yaw, lean * 0.4, ped.scarf ? sc : 0.0001, 0, buildW);
       // Desktop detail accessories ride the head/torso transforms
@@ -19241,9 +20341,9 @@ export function createGame(
         const accScale = sc * accessoryScale(
           Math.hypot(x - camera.position.x, z - camera.position.z));
         setPart(pedAccessories.hat, i, headX, headY, headZ,
-          headYaw, lean * 0.25, worn.includes("hat") ? accScale : 0.0001);
+          headYaw, headPitch, worn.includes("hat") ? accScale : 0.0001);
         setPart(pedAccessories.headphones, i, headX, headY, headZ,
-          headYaw, lean * 0.25,
+          headYaw, headPitch,
           worn.includes("headphones") ? accScale : 0.0001);
         setPart(pedAccessories.layer, i, x, gy + (1.2 + bob) * sc, z,
           yaw + twist, lean + wobble * 0.4,
@@ -19320,16 +20420,26 @@ export function createGame(
           shoulder += (UMBRELLA_POSE.shoulder - shoulder) * grip;
           elbow += (UMBRELLA_POSE.elbow - elbow) * grip;
         }
+        // Mid-greeting the friendly pose owns both arms outright —
+        // wave, palms-up decline or warning, shove, swing — over
+        // gait, phone and umbrella alike. A swing still wins: the
+        // friendly state clears the frame hostility starts.
+        let friendlyRoll: number | null = null;
+        if (fPose && !swing) {
+          shoulder = side < 0 ? fPose.shoulderL : fPose.shoulderR;
+          elbow = side < 0 ? fPose.elbowL : fPose.elbowR;
+          friendlyRoll = side < 0 ? fPose.rollL : fPose.rollR;
+        }
         if (side < 0) {
           ped.pose.shoulderL = shoulder; ped.pose.elbowL = elbow;
-          ped.pose.rollL = side * (0.13 + ped.alarm * 0.16 + ped.build * 0.04);
+          ped.pose.rollL = friendlyRoll ?? side * (0.13 + ped.alarm * 0.16 + ped.build * 0.04);
         } else {
           ped.pose.shoulderR = shoulder; ped.pose.elbowR = elbow;
-          ped.pose.rollR = side * (0.13 + ped.alarm * 0.16 + ped.build * 0.04);
+          ped.pose.rollR = friendlyRoll ?? side * (0.13 + ped.alarm * 0.16 + ped.build * 0.04);
         }
         const sx = x + rx * side * 0.2 * sc * buildW + fx * lean * 0.12 * sc;
         const sz = z + rz * side * 0.2 * sc * buildW + fz * lean * 0.12 * sc;
-        const roll = side * (0.13 + ped.alarm * 0.16 + ped.build * 0.04);
+        const roll = friendlyRoll ?? side * (0.13 + ped.alarm * 0.16 + ped.build * 0.04);
         setPart(upper, i, sx, shoulderY, sz, yaw + twist, shoulder, sc, roll, buildW);
         // The elbow is where the upper sleeve actually ends: the
         // roll's lateral reach (sin(roll) of the segment, not a
@@ -20146,14 +21256,29 @@ export function createGame(
   // catch balance, or accelerate down, settle, breathe, sit, crouch and
   // stand. This runs after role updates so their down-state bookkeeping
   // cannot pop the model over.
-  interface PersonReaction { kind:"flinch"|"stagger"|"fall"|"thanks"|"wipe"; t:number; dur:number; power:number; side:number; baseY:number;
-    lastX?: number; lastZ?: number; gait?: number }
+  interface PersonReaction { kind:"flinch"|"stagger"|"fall"|"thanks"|"wipe"|"friendly"; t:number; dur:number; power:number; side:number; baseY:number;
+    lastX?: number; lastZ?: number; gait?: number;
+    /** Say hi (friendly.ts): how it landed, and the yaw that
+     * faces the player in this body's own frame — world outdoors,
+     * room-local indoors, site-local at work. */
+    outcome?: FriendlyOutcome; faceYaw?: number }
   const personReactions = new Map<THREE.Group, PersonReaction>();
   const startPersonReaction = (g:THREE.Group, kind:PersonReaction["kind"], power=1, dur?:number) => {
     if (personReactions.get(g)?.kind === "fall" && kind !== "fall") return;
     g.rotation.order = "YXZ";
     personReactions.set(g,{kind,t:0,dur:dur ?? (kind==="flinch"?0.52:kind==="stagger"?1.05:kind==="thanks"?2.2:kind==="wipe"?2.4:7.65),power,
       side:(Math.sin(g.position.x*12.9898+g.position.z*78.233)>0?1:-1),baseY:g.position.y});
+  };
+  /** Their half of a greeting: turn to Fred and answer in kind —
+   * wave back, palms up, warn, shove or swing. A body already
+   * falling stays falling; a swing still interrupts this,
+   * because startPersonReaction replaces the entry. */
+  const startFriendlyReaction = (g:THREE.Group,
+      outcome:FriendlyOutcome, faceYaw:number) => {
+    if (personReactions.get(g)?.kind === "fall") return;
+    g.rotation.order = "YXZ";
+    personReactions.set(g,{kind:"friendly",t:0,dur:friendlyDuration(outcome),
+      power:1,side:1,baseY:g.position.y,outcome,faceYaw});
   };
   const updatePersonReactions = (dt:number) => {
     for (const [g,r] of personReactions) {
@@ -20176,8 +21301,29 @@ export function createGame(
         limb("kneeL", 0.06 + Math.max(0, -Math.cos((r.gait ?? 0) - 0.35)) * 0.62 * gaitAmt);
         limb("kneeR", 0.06 + Math.max(0, Math.cos((r.gait ?? 0) - 0.35)) * 0.62 * gaitAmt);
       };
-      if (r.t >= r.dur) { g.rotation.x=0; g.rotation.z=0; g.position.y=r.baseY; animatePersonWalk(g,0,0); personReactions.delete(g); continue; }
-      if (r.kind === "flinch") {
+      if (r.t >= r.dur) { g.rotation.x=0; g.rotation.z=0; g.position.y=r.baseY;
+        const head=limbOf(g,"head"); if(head){head.rotation.x=0;head.rotation.y=0;}
+        animatePersonWalk(g,0,0); personReactions.delete(g); continue; }
+      if (r.kind === "friendly" && r.outcome) {
+        // The answer in kind, on the same clock as Fred's half.
+        // Group elbows bend negative; friendly.ts speaks the
+        // crowd's positive-bend convention, so convert here.
+        if (r.faceYaw != null) turnToward(g, r.faceYaw, dt, 6);
+        const pose = friendlyPose(r.outcome, r.t / r.dur, r.t);
+        g.rotation.x = pose.lean; g.rotation.z = 0;
+        g.position.y = r.baseY;
+        limb("armL", pose.shoulderL, pose.rollL);
+        limb("elbowL", -pose.elbowL);
+        limb("armR", pose.shoulderR, pose.rollR);
+        limb("elbowR", -pose.elbowR);
+        const head = limbOf(g, "head");
+        if (head) { head.rotation.x = pose.headPitch; head.rotation.y = pose.headYaw; }
+        // A seated chess player stays seated; everyone else's legs
+        // settle under the greeting, gait still blended if moving.
+        if (!g.userData.chessSeat) { limb("legL", 0.03, -0.06); limb("legR", -0.03, 0.06);
+          limb("kneeL", 0.06); limb("kneeR", 0.06); }
+        gaitLegs();
+      } else if (r.kind === "flinch") {
         const u=r.t/r.dur,k=Math.sin(Math.min(1,u)*Math.PI)*r.power;
         g.rotation.x=-0.34*k; g.rotation.z=0.1*r.side*k; g.position.y=r.baseY-0.075*k;
         limb("armL",-1.05*k,-0.38*k-0.07); limb("armR",-0.82*k,0.3*k+0.07);
@@ -21502,6 +22648,9 @@ export function createGame(
   let mealT = 0;
   // The thing a bubble describes, actually happening (visibleActions.ts).
   let actAnim: { kind: VisibleAction; t: number } | null = null;
+  // Fred's half of a greeting (friendly.ts), on the same clock as
+  // theirs. Movement, a swing or a jump ends it, like every act.
+  let friendlyAnim: { outcome: FriendlyOutcome; t: number; dur: number } | null = null;
   // Scraping shoes clean is a few seconds of curb work, not a bubble:
   // cleanliness climbs from where it started as each shoe drags, and
   // walking off mid-scrape keeps only the cleaning already done.
@@ -22626,7 +23775,8 @@ export function createGame(
       // melee clock, running, then walking back to their place in line.
       if (!updatePerformerCombat(q, dt) && Math.hypot(q.x - pos.x, q.z - pos.z) < 200) {
         q.phase += dt * 1.1;
-        turnToward(q.g, q.homeYaw, dt, 3);
+        if (personReactions.get(q.g)?.kind !== "friendly")
+          turnToward(q.g, q.homeYaw, dt, 3);
         animatePersonWalk(q.g, q.phase, 0.05);
       }
       q.y = q.g.position.y;
@@ -23574,6 +24724,7 @@ export function createGame(
     // which read as a dead button. People can only be hit on the street,
     // where the pedestrians actually are.
     if (!started || driving || cycloneRide) return;
+    friendlyAnim = null; // a swing ends the greeting, cleanly
     // A swing aboard is a swing: get up or let go first, cleanly, so the
     // punch or kick is never swallowed by a seated or gripping pose.
     if (transitState?.kind === "train" || transitState?.kind === "bus") {
@@ -26771,11 +27922,24 @@ export function createGame(
     const industrialRoom = ["parking_garage","warehouse","construction"].includes(kind);
     const civicRoom = ["police","fire_station","courthouse","townhall","public_building","community_centre","social_facility","post_office","embassy"].includes(kind);
     const musicVenue = venueIdentity.archetype === "music_venue";
-    const w = asianJewels ? 26 : royalSeafood ? 21 : theatreLike ? 26 : comedyClub || musicVenue ? 20 : schoolLike ? 28 : kind === "hospital" || industrialRoom ? 30 : civicRoom ? 24 : bigRoom || ["hotel","fitness_centre","sports_centre","supermarket","department_store","museum","library","place_of_worship","mall","marketplace","food_court"].includes(kind) ? 20 : 16;
-    const d = asianJewels ? 19 : royalSeafood ? 16 : theatreLike ? 24 : comedyClub || musicVenue ? 16 : schoolLike || w === 30 ? 20 : w === 24 ? 18 : w === 20 ? 16 : 12;
+    const arenaLike = venueIdentity.archetype === "arena" ||
+      kind === "stadium" || kind === "arena";
+    // Which sport's bowl this is (owner 2026-12-28: Barclays and
+    // Arthur Ashe opened as the same small generic basketball
+    // room). Curated subtype, mapped sport traits and the name
+    // decide once, in venueSport.ts, shared with the exterior
+    // shell and the audit.
+    const venueSport: VenueSport = arenaLike ? classifyVenueSport({
+      name: place.name, kind, sub: place.sub,
+      subtype: venueIdentity.subtype, traits: place.traits,
+    }) : "arena";
+    const w = asianJewels ? 26 : royalSeafood ? 21 : arenaLike ? 84 : theatreLike ? 26 : comedyClub || musicVenue ? 20 : schoolLike ? 28 : kind === "hospital" || industrialRoom ? 30 : civicRoom ? 24 : bigRoom || ["hotel","fitness_centre","sports_centre","supermarket","department_store","museum","library","place_of_worship","mall","marketplace","food_court"].includes(kind) ? 20 : 16;
+    const d = asianJewels ? 19 : royalSeafood ? 16 : arenaLike ? 64 : theatreLike ? 24 : comedyClub || musicVenue ? 16 : schoolLike || w === 30 ? 20 : w === 24 ? 18 : w === 20 ? 16 : 12;
     // A comedy club ceiling is low on purpose: the room presses the
     // audience toward the stage. Not a theatre house, not a bar.
-    const h = asianJewels ? 6.8 : royalSeafood ? 5.3 : theatreLike ? 8.5 : comedyClub ? 4.1 : industrialRoom ? 7.2 : schoolLike || kind === "hospital" ? 6.4 : civicRoom ? 6 : w === 20 ? 5.6 : 4.6;
+    // An arena bowl stands at the Garden's scale (84 x 64 x 22),
+    // not a shop with seats around it.
+    const h = asianJewels ? 6.8 : royalSeafood ? 5.3 : arenaLike ? 22 : theatreLike ? 8.5 : comedyClub ? 4.1 : industrialRoom ? 7.2 : schoolLike || kind === "hospital" ? 6.4 : civicRoom ? 6 : w === 20 ? 5.6 : 4.6;
     const interiorPlan = planInterior(venueIdentity.archetype, w, d);
     const cx = anchorX - ox * d / 2, cz = anchorZ - oz * d / 2;
     const g = new THREE.Group();
@@ -26802,6 +27966,7 @@ export function createGame(
       community_centre:[0xe6dcc8,0x6a6250,"#2f5a3a"], social_facility:[0xe0e2d4,0x62685c,"#31556b"],
       parking_garage:[0xb9bcc0,0x555b62,"#20242c"], warehouse:[0xcac2b2,0x66605a,"#39424a"],
       construction:[0xc9c2b4,0x6a6258,"#8a4a12"], veterinary:[0xe2ece4,0x728078,"#2f5a3a"],
+      stadium:[0x2c3138,0x39424a,"#101820"], arena:[0x2c3138,0x39424a,"#101820"],
     };
     const identityPalettes: [number,number,string][] = [
       [0xe4d6c2,0x6a4a3a,"#5a2c20"],[0xdde5df,0x46534e,"#17453c"],[0xe8dfd2,0x74624a,"#6e2230"],
@@ -28191,6 +29356,294 @@ export function createGame(
       counter("WASH & FOLD");
       for(const side of[-1,1])for(let i=0;i<6;i++){const z=-3.5+i*1.25;tBox(g,side*6.7,0.75,z,1.1,1.5,1.05,0xdde3e8);const door=new THREE.Mesh(new THREE.CylinderGeometry(0.38,0.38,0.08,20),transitMat(0x31556b));door.rotation.z=Math.PI/2;door.position.set(side*6.05,0.78,z);g.add(door);tBox(g,side*6.05,1.35,z,0.06,0.18,0.7,0x20242c);}for(const side of[-1,1])solidRect(side*6.7,-0.4,0.62,3.75);
       for(const x of[-3,0,3]){tBox(g,x,0.9,1.8,2.2,0.1,1,0xd8d2c4);for(const a of[-0.95,0.95])for(const b of[-0.38,0.38])tBox(g,x+a,0.43,1.8+b,0.09,0.86,0.09,0x6b7c84);solidRect(x,1.8,1.16,0.56);}
+    } else if (arenaLike) {
+      // A bowl at the Garden's scale, in its own sport (owner
+      // 2026-12-28: Barclays and Arthur Ashe opened as the same
+      // small generic basketball room with red/blue/cream blocks;
+      // Barclays should feel like MSG, Ashe is a tennis stadium).
+      // By class, citywide: concourse and vomitory by the door,
+      // lower and upper bowl tiers with ribbon boards and suites,
+      // four-sided scoreboard, crowd on the seat rows — and the
+      // playing surface the venue's own evidence names:
+      // basketball court with hoops, tennis hard court with net
+      // and umpire chair, baseball diamond, or a neutral event
+      // floor where no sport is known. MSG keeps its landmark
+      // interior; Yankee/Citi their modeled bowls outdoors.
+      const isBarclays = /barclays/i.test(place.name);
+      const isAshe = /arthur ashe/i.test(place.name);
+      const seatPalette = venueSport === "tennis"
+        ? [0x1d3a5e, 0x24466e, 0x182f4c]
+        : isBarclays ? [0x101114, 0x1c1e24, 0x2c2e36]
+        : [0x27355e, 0x31556b, 0x1f2c4a];
+      detail = venueSport === "tennis"
+        ? `${place.name} · tennis stadium · hard court · net · umpire chair · tiered bowl · retractable roof`
+        : venueSport === "baseball"
+        ? `${place.name} · ballpark · diamond · outfield wall · bowl seats · scoreboard`
+        : venueSport === "basketball"
+        ? `${place.name} · arena bowl · court · concourse · scoreboard`
+        : `${place.name} · arena bowl · event floor · concourse · scoreboard`;
+      // Concourse by the door: tickets, concessions, team store,
+      // and the vomitory sightline into the bowl. No counter on
+      // the door axis, ever (owner 2026-12-28: the centre store
+      // counter stood across the entry at Barclays and Ashe and
+      // the spawn wedged in the slot behind it): the stands
+      // flank a clear entry corridor from the door to the
+      // vomitory, by class for every arena bowl.
+      counter("TICKETS", -16, d / 2 - 2.2, 0x20242c);
+      counter("CONCESSIONS", 16, d / 2 - 2.2, 0x39424a);
+      counter(isBarclays ? "NETS STORE" : venueSport === "tennis"
+        ? "US OPEN SHOP" : "TEAM STORE", 30, d / 2 - 2.2,
+        isBarclays ? 0x101114 : 0x27355e);
+      actionU = -16; actionV = d / 2 - 4.2;
+      // Arena wall texture above the bowl on all four sides:
+      // suites, ribbon, banners in the venue's own colors.
+      const wallVariant = isBarclays ? "barclays" as const
+        : isAshe || venueSport === "tennis" ? "ashe" as const
+        : "neutral" as const;
+      texPlane(g, arenaWallTexture(wallVariant), w - 1, 9,
+        0, 16.5, -d / 2 + 0.42, 0, 0, [4, 1]);
+      texPlane(g, arenaWallTexture(wallVariant), w - 1, 9,
+        0, 16.5, d / 2 - 0.42, Math.PI, 0, [4, 1]);
+      texPlane(g, arenaWallTexture(wallVariant), d - 1, 9,
+        -w / 2 + 0.42, 16.5, 0, Math.PI / 2, 0, [3, 1]);
+      texPlane(g, arenaWallTexture(wallVariant), d - 1, 9,
+        w / 2 - 0.42, 16.5, 0, -Math.PI / 2, 0, [3, 1]);
+      // Bowl tiers. A row is a solid stepped band with seat
+      // blocks; the entrance side splits around the vomitory.
+      const bowlRow = (u: number, v: number, len: number,
+        y: number, alongU: boolean, tier: number) => {
+        tBox(g, u, y / 2, v, alongU ? len : 1.15, y,
+          alongU ? 1.15 : len, seatPalette[tier % 3] as number);
+        solidRect(u, v, alongU ? len / 2 : 0.62,
+          alongU ? 0.62 : len / 2, y + 0.55);
+        const seats = Math.floor(len / 2.4);
+        for (let i = 0; i < seats; i++) {
+          const off = (i - (seats - 1) / 2) * 2.4;
+          tBox(g, alongU ? u + off : u, y + 0.3,
+            alongU ? v : v + off, 0.95, 0.55, 0.8,
+            seatPalette[(i + tier) % 3] as number);
+        }
+      };
+      const crowdPts: number[] = [];
+      const crowdRow = (u: number, v: number, len: number,
+        y: number, alongU: boolean) => {
+        const n = Math.floor(len / 1.35);
+        for (let i = 0; i < n; i++) {
+          if (seeded(i * 31 + Math.round(y * 10) + Math.round(u + v)) < 0.42)
+            continue;
+          const off = (i - (n - 1) / 2) * 1.35;
+          crowdPts.push(alongU ? u + off : u, y + 0.85,
+            alongU ? v : v + off);
+        }
+      };
+      // Lower bowl: 9 rows; ribbon and suites; upper bowl: 6.
+      for (let tier = 0; tier < 9; tier++) {
+        const y = 0.8 + tier * 0.72;
+        const inset = tier * 1.18;
+        bowlRow(0, -17.5 - inset, 62 - tier * 0.7, y, true, tier);
+        bowlRow(-24.5 - inset, -2, 34, y, false, tier);
+        bowlRow(24.5 + inset, -2, 34, y, false, tier);
+        const segLen = 24 - tier * 0.5;
+        bowlRow(-(segLen / 2 + 4.6), 13.5 + inset, segLen, y, true, tier);
+        bowlRow(segLen / 2 + 4.6, 13.5 + inset, segLen, y, true, tier);
+        crowdRow(0, -17.5 - inset, 60, y, true);
+        crowdRow(-24.5 - inset, -2, 32, y, false);
+        crowdRow(24.5 + inset, -2, 32, y, false);
+      }
+      // Ribbon boards and suite fascia between the bowls.
+      const ribbon = isBarclays ? 0x101114
+        : venueSport === "tennis" ? 0x14264a : 0x0d2c4f;
+      tBox(g, 0, 7.6, -28.6, 66, 1.1, 0.4, ribbon);
+      tBox(g, -35.6, 7.6, -2, 0.4, 1.1, 38, ribbon);
+      tBox(g, 35.6, 7.6, -2, 0.4, 1.1, 38, ribbon);
+      tBox(g, 0, 7.6, 24.6, 58, 1.1, 0.4, ribbon);
+      wallSign(isBarclays
+        ? "BARCLAYS CENTER · BROOKLYN NETS · NEW YORK LIBERTY"
+        : isAshe ? "ARTHUR ASHE STADIUM · US OPEN"
+        : `${place.name.toUpperCase()}`, 0, 7.6, -28.3, 34, 0,
+        isBarclays ? "#101114" : "#14264a", "#ffffff");
+      for (let tier = 0; tier < 6; tier++) {
+        const y = 8.6 + tier * 0.78;
+        const inset = tier * 1.2;
+        bowlRow(0, -29.5 - inset * 0.4, 68, y, true, tier + 1);
+        bowlRow(-36.5 - inset * 0.4, -2, 40, y, false, tier + 1);
+        bowlRow(36.5 + inset * 0.4, -2, 40, y, false, tier + 1);
+        crowdRow(0, -29.5 - inset * 0.4, 64, y, true);
+        crowdRow(-36.5 - inset * 0.4, -2, 38, y, false);
+        crowdRow(36.5 + inset * 0.4, -2, 38, y, false);
+      }
+      for (const x of [-9, -4.5, 0, 4.5, 9])
+        addRoomSeat(g, "arena seat", x, -17.5, 0, 1);
+      if (crowdPts.length) {
+        const crowdGeo = new THREE.BufferGeometry();
+        crowdGeo.setAttribute("position",
+          new THREE.Float32BufferAttribute(crowdPts, 3));
+        const crowd = new THREE.Points(crowdGeo,
+          new THREE.PointsMaterial({ color: 0xd8c8b0, size: 0.32 }));
+        g.add(crowd);
+      }
+      // Vomitory tunnel from the concourse into the bowl.
+      for (const sx of [-1, 1]) {
+        tBox(g, sx * 4.4, 2.2, 19, 0.5, 4.4, 11, 0x39424a);
+        solidRect(sx * 4.4, 19, 0.35, 5.6, 4.4);
+      }
+      tBox(g, 0, 4.7, 19, 9.3, 0.5, 11, 0x2c3138);
+      wallSign(isAshe ? "PRESIDENT'S ENTRY"
+        : isBarclays ? "OCULUS · MAIN CONCOURSE" : "MAIN CONCOURSE",
+        0, 5.6, 24.2, 10, 0, "#101820", "#ffd166");
+      if (isAshe) {
+        // The plaque in the entrance passageway.
+        wallSign("PRESSURE IS A PRIVILEGE", 0, 3.1, 24.2, 9, 0,
+          "#14264a", "#f2ead8");
+      }
+      if (isBarclays) {
+        // The oculus over the concourse: an elliptical LED ring
+        // echoing the canopy outside, over the entry sightline.
+        for (let i = 0; i < 36; i++) {
+          const t = i / 36 * Math.PI * 2;
+          const x = Math.cos(t) * 13, z = 24 + Math.sin(t) * 5.5;
+          tBox(g, x, 12.6, z, 2.4, 0.9, 0.3,
+            [0x2b6cb0, 0xf2f0e9, 0x63b3d9][i % 3] as number);
+        }
+        wallSign("BROOKLYN", 0, 10.8, 29.6, 12, Math.PI,
+          "#101114", "#ffffff");
+      }
+      // Four-sided scoreboard on its truss.
+      tBox(g, 0, 18.6, -2, 11, 0.4, 0.4, 0x39424a);
+      tBox(g, 0, 18.6, -2, 0.4, 0.4, 7, 0x39424a);
+      for (const sx of [-4.5, 4.5]) tBox(g, sx, 20.2, -2, 0.18, 3.4, 0.18, 0x39424a);
+      tBox(g, 0, 15.9, -2, 10.6, 4.6, 6.6, 0x101820);
+      const boardLines = venueSport === "tennis"
+        ? [place.name.toUpperCase(), "US OPEN · SET 1"]
+        : venueSport === "baseball"
+        ? [place.name.toUpperCase(), "HOME · VISITORS"]
+        : [place.name.toUpperCase(), "HOME · GUEST"];
+      for (const [bx, bz, ry] of [[0, 1.36, 0], [0, -5.36, Math.PI],
+          [-5.36, -2, Math.PI / 2], [5.36, -2, -Math.PI / 2]] as
+          [number, number, number][]) {
+        const board = textSign(boardLines, ry === 0 || ry === Math.PI ? 10 : 6,
+          4.2, "#101820", "#ffd166");
+        board.position.set(bx, 15.9, bz); board.rotation.y = ry;
+        g.add(board);
+      }
+      // The playing surface, by sport.
+      if (venueSport === "basketball") {
+        tBox(g, 0, INTERIOR_FLOOR.carpet - 0.03, -2, 38, 0.06, 23, 0x8a6a44);
+        texPlane(g, basketballCourtTexture(isBarclays ? "nets" : "neutral"),
+          28.65, 15.24, 0, INTERIOR_FLOOR.inlay, -2, 0, -Math.PI / 2);
+        for (const sx of [-1, 1]) {
+          tBox(g, sx * 15.6, 1.9, -2, 1.1, 3.8, 1.6, isBarclays ? 0x101114 : 0x27355e);
+          tBox(g, sx * 14.9, 3.95, -2, 1.5, 0.16, 0.16, 0x39424a);
+          tBox(g, sx * 14.18, 3.62, -2, 0.08, 1.15, 1.85, 0xd8e4ec);
+          tBox(g, sx * 14.1, 3.38, -2, 0.04, 0.55, 0.72, 0xc43a32);
+          const rim = new THREE.Mesh(
+            new THREE.TorusGeometry(0.26, 0.025, 8, 20),
+            transitMat(0xd96a1e));
+          rim.rotation.x = Math.PI / 2;
+          rim.position.set(sx * 13.78, 3.08, -2); g.add(rim);
+          const net = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.26, 0.16, 0.42, 10, 3, true),
+            new THREE.MeshStandardMaterial({ color: 0xf2eee4,
+              wireframe: true, roughness: 0.9 }));
+          net.position.set(sx * 13.78, 2.85, -2); g.add(net);
+          solid(sx * 15.6, -2, 0.85, 3.8);
+        }
+        const ball = new THREE.Group();
+        ball.add(new THREE.Mesh(new THREE.SphereGeometry(0.24, 18, 13),
+          new THREE.MeshStandardMaterial({ color: 0xc25e24, roughness: 0.82 })));
+        for (const [rx, rz] of [[0, 0], [Math.PI / 2, 0], [0, Math.PI / 2]] as
+            [number, number][]) {
+          const seam = new THREE.Mesh(
+            new THREE.TorusGeometry(0.242, 0.008, 5, 28),
+            transitMat(0x2c1c12));
+          seam.rotation.set(rx, 0, rz); ball.add(seam);
+        }
+        ball.position.set(0, INTERIOR_FLOOR.inlay + 0.24, -2); g.add(ball);
+        g.userData.basketball = ball;
+        g.userData.court = {
+          hoops: [{ u: -13.78, v: -2 }, { u: 13.78, v: -2 }],
+          minU: -15, maxU: 15, minV: -9.6, maxV: 5.6,
+          label: place.name, stat: "basketball",
+          floor: INTERIOR_FLOOR.inlay + 0.24 };
+      } else if (venueSport === "tennis") {
+        // Blue hard court in a green surround, net across the
+        // middle, umpire chair, player benches, officials.
+        tBox(g, 0, INTERIOR_FLOOR.carpet - 0.03, -2, 44, 0.06, 30, 0x2e6b46);
+        texPlane(g, tennisCourtTexture(), 40, 20, 0,
+          INTERIOR_FLOOR.inlay, -2, 0, -Math.PI / 2);
+        // Net: posts, mesh, white top tape, center strap.
+        for (const sz of [-1, 1]) {
+          tBox(g, 0, 0.55, -2 + sz * 6.4, 0.14, 1.1, 0.14, 0x1d3a5e);
+          solid(0, -2 + sz * 6.4, 0.24, 1.1);
+        }
+        const netMesh = new THREE.Mesh(
+          new THREE.PlaneGeometry(12.8, 0.95, 24, 4),
+          new THREE.MeshStandardMaterial({ color: 0x101820,
+            wireframe: true, roughness: 0.9 }));
+        netMesh.rotation.y = Math.PI / 2;
+        netMesh.position.set(0, 0.58, -2); g.add(netMesh);
+        tBox(g, 0, 1.08, -2, 0.08, 0.09, 12.8, 0xf6f2e8);
+        tBox(g, 0, 0.5, -2, 0.05, 1.0, 0.09, 0xf6f2e8);
+        // Umpire chair at the net post, ladder and canopy.
+        tBox(g, 1.9, 1.15, 4.9, 0.9, 2.3, 0.9, 0x1d4e89);
+        tBox(g, 1.9, 2.55, 4.9, 1.0, 0.55, 1.0, 0x14264a);
+        tBox(g, 1.9, 3.35, 4.9, 1.7, 0.1, 1.7, 0xf2ead8);
+        for (let i = 0; i < 4; i++)
+          tBox(g, 1.9, 0.35 + i * 0.5, 5.75 - i * 0.12, 0.7, 0.07, 0.3, 0x9aa2aa);
+        solid(1.9, 4.9, 0.75, 2.9);
+        // Player benches, towels, ball hopper, line judges.
+        for (const sx of [-1, 1]) {
+          tBox(g, sx * 3.4, 0.5, 5.6, 2.6, 0.18, 0.7, 0x1d4e89);
+          tBox(g, sx * 3.4, 0.95, 5.95, 2.6, 0.75, 0.14, 0x14264a);
+          tBox(g, sx * 2.6, 0.66, 5.6, 0.7, 0.1, 0.5, 0xf2f0e9);
+          solidRect(sx * 3.4, 5.7, 1.4, 0.5, 1.3);
+          addRoomSeat(g, "player bench", sx * 3.4, 5.55, 0, -1);
+        }
+        tBox(g, -2.2, 0.4, 5.2, 0.7, 0.8, 0.7, 0x39424a);
+        for (let i = 0; i < 6; i++) {
+          const tb = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8),
+            transitMat(0xc8d94a));
+          tb.position.set(-2.4 + (i % 3) * 0.22, 0.9, 5.05 + Math.floor(i / 3) * 0.22);
+          g.add(tb);
+        }
+        // Open retractable roof: cream membrane panels pulled to
+        // the sides, exposed trusses, sky over the court.
+        for (const sx of [-1, 1]) {
+          const panel = tBox(g, sx * 30, 20.6, -2, 20, 0.35, 52, 0xe9e1cf);
+          panel.rotation.z = sx * 0.1;
+          for (let i = 0; i < 7; i++) {
+            const z = -26 + i * 8;
+            const truss = tBox(g, sx * 24, 19.4, z, 30, 0.28, 0.28, 0x9aa2aa);
+            truss.rotation.z = sx * 0.1;
+          }
+        }
+        tBox(g, 0, 21.4, -2, 0.4, 0.4, 54, 0xd8d2c4);
+        for (const sz of [-1, 1]) {
+          const end = tBox(g, 0, 20.9, -2 + sz * 27, 44, 0.35, 8, 0xf2ead8);
+          end.rotation.x = sz * 0.1;
+        }
+      } else if (venueSport === "baseball") {
+        // Diamond, grass, dirt, outfield wall — never hoops.
+        tBox(g, 0, INTERIOR_FLOOR.carpet - 0.03, -6, 52, 0.06, 34, 0x2e6b46);
+        const diamond = tBox(g, 0, INTERIOR_FLOOR.inlay, 2, 19, 0.05, 19, 0xb08954);
+        diamond.rotation.y = Math.PI / 4;
+        for (const [bx, bz] of [[0, 11.5], [9.5, 2], [0, -7.5], [-9.5, 2]] as
+            [number, number][])
+          tBox(g, bx, INTERIOR_FLOOR.inlay + 0.05, bz, 0.5, 0.08, 0.5, 0xf6f2e8);
+        tBox(g, 0, INTERIOR_FLOOR.inlay + 0.12, 2, 2.6, 0.18, 2.6, 0xb08954);
+        tBox(g, 0, 2.2, -16.5, 58, 4.4, 0.5, 0x1e4634);
+        wallSign(`${place.name.toUpperCase()} · 408`, 0, 3.4, -16.1, 24, 0,
+          "#1e4634", "#ffd166");
+        solidRect(0, -16.5, 29, 0.5, 4.4);
+      } else {
+        // Neutral arena: event floor, no invented team or sport.
+        tBox(g, 0, INTERIOR_FLOOR.carpet - 0.03, -2, 40, 0.06, 24, 0x39424a);
+        tBox(g, 0, INTERIOR_FLOOR.inlay, -2, 18, 0.05, 10, 0x2c3138);
+      }
+      peopleSpots = [[-16, d / 2 - 4.2, Math.PI], [16, d / 2 - 4.2, Math.PI],
+        [30, d / 2 - 4.2, Math.PI],
+        [-6, 24, 2.8], [6, 24, -2.8], [0, 26, Math.PI],
+        [-12, 18, 1.2], [12, 18, -1.2]];
     } else if (["fitness_centre","sports_centre"].includes(kind)) {
       const courtGym = kind === "sports_centre" || /ymca|recreation|basketball|gymnasium|sports|athletic|field house|fieldhouse/.test(lname);
       if (courtGym) {
@@ -28199,7 +29652,7 @@ export function createGame(
         // and every school gym, because anyone may walk into this one.
         counter("FRONT DESK",0,d/2-1.6,0x20242c); actionV=d/2-3.2;
         tBox(g,0,INTERIOR_FLOOR.carpet-0.03,-1,17.5,0.06,10.5,0xc8a06a);
-        texPlane(g,basketballCourtTexture(),17.5,10.5,0,INTERIOR_FLOOR.inlay,-1,0,-Math.PI/2);
+        texPlane(g,basketballCourtTexture("neutral"),17.5,10.5,0,INTERIOR_FLOOR.inlay,-1,0,-Math.PI/2);
         for(const sx of[-1,1]){
           tBox(g,sx*8.4,2.4,-1,0.18,4.8,0.18,0x39424a);
           tBox(g,sx*7.95,3.85,-1,0.9,0.14,0.14,0x39424a);
@@ -29359,7 +30812,11 @@ export function createGame(
         const bulb=new THREE.Mesh(new THREE.SphereGeometry(0.065,10,8),new THREE.MeshBasicMaterial({color:0xffe2b0}));
         bulb.position.set(x,h-1.16,z); g.add(bulb);
       }
-      for (const x of [-2.4,2.4]) {
+      // Door planters flank the entry — clear of it. In an arena
+      // the pair at ±2.4 stood in the spawn slot behind the old
+      // centre counter and closed the trap (owner 2026-12-28);
+      // there they flank the concourse corridor instead.
+      for (const x of arenaLike ? [-9.5,9.5] : [-2.4,2.4]) {
         tBox(g,x,0.32,d/2-0.8,0.62,0.64,0.62,0x4a3220);
         for (let i=0;i<7;i++) { const leaf=new THREE.Mesh(new THREE.CapsuleGeometry(0.07,0.55,4,8),transitMat(i%2?0x2f5a3a:0x3d6b45));
           leaf.position.set(x+Math.cos(i*2.4)*0.18,1.0,d/2-0.8+Math.sin(i*2.4)*0.18);
@@ -29649,7 +31106,14 @@ export function createGame(
     // at ground level behind the terrace — part of why the front
     // read as disconnected pieces. Its portal collider in
     // collide() still guards the recipe doors.
-    if (door.id === "amnh" || door.id === "met" || door.id === "guggenheim") continue;
+    if (door.id === "amnh" || door.id === "met" || door.id === "guggenheim" ||
+        door.id === "nypl" || door.id === "brooklyn-museum" ||
+        door.id === "federal-hall" || door.id === "city-hall" ||
+        door.id === "low-library" || door.id === "nyse" ||
+        door.id === "bpl-central" || door.id === "st-patricks" ||
+        door.id === "grants-tomb" || door.id === "st-john-divine" ||
+        door.id === "custom-house" ||
+        door.id === "trinity-church") continue;
     const stone = door.kind === "msg" ? 0x9a8d78 : 0xb8a888;
     const trim = door.kind === "penn" ? 0x17456e : door.kind === "msg" ? 0x0d2c4f : door.kind === "empire" ? 0x3a2f22 : 0x39424a;
     // One portal in the actual facade. The old ticket/shop bays ran in a
@@ -29809,7 +31273,13 @@ export function createGame(
     id: 0, name: door.name,
     kind: door.kind === "grand-central" || door.kind === "penn" ? "train_station"
       : door.kind === "msg" ? "stadium"
-      : door.kind === "empire" ? "observatory" : "museum",
+      : door.kind === "empire" ? "observatory"
+      : door.kind === "nypl" || door.kind === "low-library" ||
+        door.kind === "bpl-central" ? "library"
+      : door.kind === "st-patricks" ||
+        door.kind === "st-john-divine" ||
+        door.kind === "trinity-church" ? "place_of_worship"
+      : door.kind === "city-hall" ? "townhall" : "museum",
     sub: null, address: null, x: door.x, z: door.z, traits: [],
   } as Place);
   const buildLandmarkInterior = (
@@ -29847,7 +31317,7 @@ export function createGame(
       obstacles.push({ u, v, r: Math.max(hw, hd), hw, hd });
     {
       const wallTex = door.kind === "empire" ? empireLobbyWallTexture()
-        : door.kind === "grand-central" || door.kind === "amnh" || door.kind === "hayden" || door.kind === "met" ? grandCentralWallTexture()
+        : door.kind === "grand-central" || door.kind === "amnh" || door.kind === "hayden" || door.kind === "met" || door.kind === "nypl" || door.kind === "brooklyn-museum" || door.kind === "federal-hall" || door.kind === "city-hall" || door.kind === "low-library" || door.kind === "nyse" || door.kind === "bpl-central" || door.kind === "st-patricks" || door.kind === "grants-tomb" || door.kind === "st-john-divine" || door.kind === "custom-house" || door.kind === "trinity-church" ? grandCentralWallTexture()
         : door.kind === "penn" ? pennConcourseTexture() : arenaWallTexture();
       const repeats: [number, number] = door.kind === "msg" ? [2.4, 1] : [3, 1];
       // The Guggenheim's walls are Wright's plain cream cylinder,
@@ -30244,6 +31714,268 @@ export function createGame(
         }
       }
       actionU = 0; actionV = d / 2 - 12;
+    } else if (door.kind === "nypl" ||
+        door.kind === "brooklyn-museum" ||
+        door.kind === "federal-hall" ||
+        door.kind === "city-hall" ||
+        door.kind === "low-library" ||
+        door.kind === "nyse" ||
+        door.kind === "bpl-central" ||
+        door.kind === "st-patricks" ||
+        door.kind === "grants-tomb" ||
+        door.kind === "st-john-divine" ||
+        door.kind === "custom-house" ||
+        door.kind === "trinity-church") {
+      // Tier 1 interiors, 2026-12-28: each hall is its own
+      // room, not a generic museum box — NYPL's Astor Hall
+      // with its grand stair and reading tables, the Brooklyn
+      // Museum's Beaux-Arts court with banners and plinths,
+      // Federal Hall's rotunda under its dome with Washington
+      // at the center. Bounded presentations like the Met's
+      // Great Hall: columns, signed wings, admission desk.
+      const cfg = door.kind === "nypl" ? {
+        title: "THE NEW YORK PUBLIC LIBRARY",
+        sub: "Astor Hall · Stephen A. Schwarzman Building",
+        desk: "INFORMATION", deskSub: "Reading rooms · stacks · exhibitions",
+        wings: ["MAIN READING ROOM", "CATALOG ROOM"] as const,
+        banner: 0x1d4a42, stair: true, tables: true, rotunda: false,
+      } : door.kind === "brooklyn-museum" ? {
+        title: "BROOKLYN MUSEUM",
+        sub: "Beaux-Arts Court · 200 Eastern Parkway",
+        desk: "ADMISSION", deskSub: "Pay what you wish · game economy",
+        wings: ["EGYPTIAN ART", "AMERICAN ART"] as const,
+        banner: 0x14555a, stair: false, tables: false, rotunda: false,
+      } : door.kind === "federal-hall" ? {
+        title: "FEDERAL HALL",
+        sub: "Washington's inauguration · April 30, 1789",
+        desk: "NATIONAL MEMORIAL", deskSub: "Exhibits · rotunda · Wall Street",
+        wings: ["INAUGURATION GALLERY", "CUSTOM HOUSE"] as const,
+        banner: 0x27355e, stair: false, tables: false, rotunda: true,
+      } : door.kind === "city-hall" ? {
+        // Fourth batch interiors: City Hall's rotunda, Low
+        // Library's reading room up its stair, the Stock
+        // Exchange trading floor with its posts and screens.
+        title: "NEW YORK CITY HALL",
+        sub: "Seat of city government since 1812 · City Hall Park",
+        desk: "CITY HALL", deskSub: "Rotunda · Council Chamber · Mayor's Office",
+        wings: ["COUNCIL CHAMBER", "GOVERNOR'S ROOM"] as const,
+        banner: 0x27355e, stair: false, tables: false, rotunda: true,
+      } : door.kind === "low-library" ? {
+        title: "LOW MEMORIAL LIBRARY",
+        sub: "Columbia University · Alma Mater on the steps",
+        desk: "INFORMATION", deskSub: "Reading room · rotunda · College Walk",
+        wings: ["READING ROOM", "ROTUNDA"] as const,
+        banner: 0x1d3a6e, stair: true, tables: true, rotunda: false,
+      } : door.kind === "bpl-central" ? {
+        // Fifth batch interiors: Brooklyn Central's lobby
+        // and reading rooms, St. Patrick's nave, Grant's
+        // rotunda over the crypt.
+        title: "BROOKLYN PUBLIC LIBRARY",
+        sub: "Central Library · 10 Grand Army Plaza",
+        desk: "INFORMATION", deskSub: "Reading rooms · stacks · exhibitions",
+        wings: ["MAIN READING ROOM", "CHILDREN'S LIBRARY"] as const,
+        banner: 0x1d4a42, stair: true, tables: true, rotunda: false,
+      } : door.kind === "st-patricks" ? {
+        title: "ST. PATRICK'S CATHEDRAL",
+        sub: "625 Fifth Avenue · James Renwick Jr.",
+        desk: "CATHEDRAL", deskSub: "Nave · chapels · Lady Chapel",
+        wings: ["LADY CHAPEL", "SACRED HEART CHAPEL"] as const,
+        banner: 0x27355e, stair: false, tables: false, rotunda: false,
+      } : door.kind === "grants-tomb" ? {
+        title: "GENERAL GRANT NATIONAL MEMORIAL",
+        sub: "Grant's Tomb · Riverside Drive at West 122nd Street",
+        desk: "NATIONAL MEMORIAL", deskSub: "Rotunda · crypt · exhibits",
+        wings: ["EXHIBITS", "CRYPT"] as const,
+        banner: 0x27355e, stair: false, tables: false, rotunda: true,
+      } : door.kind === "st-john-divine" ? {
+        // Final batch interiors: St. John the Divine's
+        // nave, the Custom House rotunda, Trinity's nave.
+        title: "CATHEDRAL OF SAINT JOHN THE DIVINE",
+        sub: "1047 Amsterdam Avenue · the unfinished cathedral",
+        desk: "CATHEDRAL", deskSub: "Nave · chapels · the great rose window",
+        wings: ["CHAPEL OF ST. SAVIOUR", "POETS' CORNER"] as const,
+        banner: 0x27355e, stair: false, tables: false, rotunda: false,
+      } : door.kind === "custom-house" ? {
+        title: "ALEXANDER HAMILTON U.S. CUSTOM HOUSE",
+        sub: "1 Bowling Green · National Museum of the American Indian",
+        desk: "MUSEUM", deskSub: "Rotunda · exhibits · the Four Continents",
+        wings: ["EXHIBITS", "ROTUNDA"] as const,
+        banner: 0x14555a, stair: false, tables: false, rotunda: true,
+      } : door.kind === "trinity-church" ? {
+        title: "TRINITY CHURCH",
+        sub: "89 Broadway at Wall Street · Richard Upjohn, 1846",
+        desk: "CHURCH", deskSub: "Nave · churchyard · the spire",
+        wings: ["CHURCHYARD", "ST. PAUL'S CHAPEL"] as const,
+        banner: 0x27355e, stair: false, tables: false, rotunda: false,
+      } : {
+        title: "NEW YORK STOCK EXCHANGE",
+        sub: "11 Wall Street · the Broad Street portico",
+        desk: "TRADING FLOOR", deskSub: "Posts · screens · the opening bell",
+        wings: ["TRADING POSTS", "BELL PODIUM"] as const,
+        banner: 0x14555a, stair: false, tables: false, rotunda: false,
+      };
+      const title = textSign([cfg.title, cfg.sub],
+        26, 2.6, "#3d3428", "#e6dcc4");
+      title.position.set(0, h - 2.4, -d / 2 + 0.8); g.add(title);
+      for (const x of [-w / 2 + 8, -w / 4, w / 4, w / 2 - 8])
+        for (const z of [-d / 4, d / 4]) {
+          const col = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.9, 1.05, h - 2, 14),
+            transitMat(0xd8cdb4));
+          col.position.set(x, (h - 2) / 2, z); g.add(col);
+          tBox(g, x, h - 1.7, z, 2.5, 0.7, 2.5, 0xbfae90);
+          tBox(g, x, 0.35, z, 2.5, 0.7, 2.5, 0xbfae90);
+          obstacles.push({ u: x, v: z, r: 1.2 });
+        }
+      for (const sx of [-1, 1]) for (const z of [-d / 4, d / 4]) {
+        const win = new THREE.Mesh(new THREE.PlaneGeometry(6.5, 10),
+          new THREE.MeshBasicMaterial({ color: 0xf2e3bc }));
+        win.position.set(sx * (w / 2 - 0.42), 8.5, z);
+        win.rotation.y = sx < 0 ? Math.PI / 2 : -Math.PI / 2;
+        g.add(win);
+        for (const dz of [-2.1, 0, 2.1])
+          tBox(g, sx * (w / 2 - 0.5), 8.5, z + dz, 0.12, 10, 0.18, 0x8a7a5c);
+      }
+      for (const x of [-w / 4, w / 4]) {
+        tBox(g, x, h - 4.4, 0, 3.1, 7.2, 0.16, cfg.banner);
+        tBox(g, x, h - 1.0, 0, 3.1, 0.5, 0.2, 0xc8a45c);
+        tBox(g, x, h - 7.8, 0, 3.1, 0.4, 0.2, 0xc8a45c);
+      }
+      if (cfg.stair) {
+        // Astor Hall's grand stair at the back, walkable over
+        // its treads (roomStairs.ts) to the reading-room
+        // landing, balustrades solid either side.
+        const steps = 14, rise = 0.24, run = 0.85, z0 = -6.5;
+        const top = steps * rise;
+        for (let i = 0; i < steps; i++) {
+          const sh = rise * (i + 1);
+          tBox(g, 0, sh / 2, z0 - run * (i + 0.5), 15, sh, run + 0.04,
+            i % 2 ? 0xdcd2bc : 0xcabfa5);
+        }
+        const zTop = z0 - run * steps;
+        tBox(g, 0, top / 2, (zTop - d / 2) / 2, 15.6, top, zTop + d / 2,
+          0xcabfa5);
+        const slope = Math.atan2(top, run * steps);
+        for (const sx of [-7.8, 7.8]) {
+          const rail = tBox(g, sx, top / 2 + 1.0, z0 - run * steps / 2,
+            0.24, 0.14, Math.hypot(top, run * steps) + 0.6, 0x8a7a5c);
+          rail.rotation.x = slope;
+          solidRect(sx, (z0 + 0.4 - d / 2) / 2, 0.2, (z0 + 0.4 + d / 2) / 2);
+        }
+        ((g.userData.ramps ??= []) as RoomRamp[]).push({
+          u: 0, hw: 7.4, v0: z0 + 0.3, v1: zTop, end: -d / 2,
+          y0: INTERIOR_FEET_Y, y1: top + INTERIOR_FEET_Y,
+        });
+        for (const [x, label] of [[-4.5, cfg.wings[0]],
+            [4.5, cfg.wings[1]]] as [number, string][]) {
+          tBox(g, x, top + 2.3, -d / 2 + 0.55, 4.4, 4.6, 0.3, 0x3a2f24);
+          tBox(g, x, top + 2.3, -d / 2 + 0.75, 3.4, 4.0, 0.14, 0x2e4a5e);
+          const sign = textSign([label], 6.5, 0.8, "#3d3428", "#e6dcc4");
+          sign.position.set(x, top + 5.3, -d / 2 + 0.8); g.add(sign);
+        }
+      } else {
+        // Signed gallery doors on the far wall.
+        for (const [x, label] of [[-9, cfg.wings[0]],
+            [9, cfg.wings[1]]] as [number, string][]) {
+          tBox(g, x, 2.6, -d / 2 + 0.55, 5, 5.2, 0.3, 0x3a2f24);
+          tBox(g, x, 2.6, -d / 2 + 0.75, 4, 4.6, 0.14, 0x2e4a5e);
+          const sign = textSign([label], 7.5, 0.85, "#3d3428", "#e6dcc4");
+          sign.position.set(x, 5.9, -d / 2 + 0.8); g.add(sign);
+        }
+      }
+      if (cfg.rotunda) {
+        // The dome over the rotunda and Washington at its
+        // center, exhibit cases around the colonnade.
+        const dome = new THREE.Mesh(
+          new THREE.SphereGeometry(13, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2),
+          new THREE.MeshBasicMaterial({
+            color: 0xe8dfc8, side: THREE.DoubleSide }));
+        dome.position.set(0, h - 3.5, 0); dome.scale.y = 0.42; g.add(dome);
+        const oculus = new THREE.Mesh(new THREE.CircleGeometry(3.4, 24),
+          new THREE.MeshBasicMaterial({ color: 0xf6ead0 }));
+        oculus.rotation.x = Math.PI / 2;
+        oculus.position.set(0, h + 1.85, 0); g.add(oculus);
+        tBox(g, 0, 0.8, 0, 3.2, 1.6, 3.2, 0xbfae90);
+        const figure = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.42, 0.62, 2.6, 12),
+          transitMat(0x4a3a2c));
+        figure.position.set(0, 2.9, 0); g.add(figure);
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.36, 12, 10),
+          transitMat(0x5a4634));
+        head.position.set(0, 4.55, 0); g.add(head);
+        obstacles.push({ u: 0, v: 0, r: 2.0 });
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2 + 0.39;
+          const x = Math.cos(a) * 15, z = Math.sin(a) * 12;
+          tBox(g, x, 0.75, z, 3.4, 1.5, 1.1, 0x3a2f24);
+          tBox(g, x, 1.62, z, 3.2, 0.24, 0.95, 0x9fc4d4);
+          obstacles.push({ u: x, v: z, r: 1.7 });
+        }
+      }
+      if (cfg.tables) {
+        // Reading tables with lamps and chairs, stacks along
+        // the side walls: a library floor, not a gallery.
+        for (const x of [-13, 13]) for (const z of [-8, 4]) {
+          tBox(g, x, 0.78, z, 9, 0.16, 2.2, 0x5a4634);
+          for (const dx of [-4, 4])
+            tBox(g, x + dx, 0.39, z, 0.3, 0.78, 1.9, 0x4a3826);
+          solidRect(x, z, 4.5, 1.1);
+          for (const dx of [-3, 0, 3]) {
+            tBox(g, x + dx, 1.25, z, 0.14, 0.8, 0.14, 0x2f6b4f);
+            const shade = new THREE.Mesh(
+              new THREE.ConeGeometry(0.42, 0.4, 12),
+              transitMat(0x2f6b4f));
+            shade.position.set(x + dx, 1.75, z); g.add(shade);
+            addRoomSeat(g, "reading chair", x + dx, z + 1.9, Math.PI, 1);
+            addRoomSeat(g, "reading chair", x + dx, z - 1.9, 0, 1);
+          }
+        }
+        for (const sx of [-1, 1]) for (const z of [-10, 0, 10]) {
+          tBox(g, sx * (w / 2 - 2.2), 2.6, z, 1.6, 5.2, 8, 0x4a3826);
+          for (let shelf = 0; shelf < 4; shelf++)
+            tBox(g, sx * (w / 2 - 3.05), 1.1 + shelf * 1.15, z,
+              0.18, 0.85, 7.6,
+              [0x6e2230, 0x27355e, 0x2f5a3a, 0x8a6a2a][shelf] as number);
+          solidRect(sx * (w / 2 - 2.2), z, 0.9, 4.1);
+        }
+      } else if (!cfg.rotunda) {
+        // Sculpture plinths and benches in the court; at the
+        // Stock Exchange the same posts carry trading screens.
+        for (const [x, z] of [[-18, -8], [18, -8], [-18, 8],
+            [18, 8]] as [number, number][]) {
+          tBox(g, x, 0.8, z, 1.7, 1.6, 1.7, 0xbfae90);
+          if (door.kind === "nyse") {
+            tBox(g, x, 2.5, z, 2.6, 1.5, 0.18, 0x101820);
+            tBox(g, x, 2.5, z + 0.12, 2.3, 1.2, 0.06, 0x1d4a3a);
+            tBox(g, x, 2.5, z - 0.12, 2.3, 1.2, 0.06, 0x27355e);
+          }
+          const figure = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.34, 0.58, 2.4, 10),
+            transitMat(0x9a8d78));
+          figure.position.set(x, 2.8, z); g.add(figure);
+          const head = new THREE.Mesh(
+            new THREE.SphereGeometry(0.35, 12, 10),
+            transitMat(0xa89a82));
+          head.position.set(x, 4.3, z); g.add(head);
+          obstacles.push({ u: x, v: z, r: 1.1 });
+        }
+        for (const x of [-11, 11]) {
+          tBox(g, x, 0.55, 0, 6.5, 0.18, 0.62, 0x5a4634);
+          tBox(g, x, 1.0, -0.36, 6.5, 0.75, 0.16, 0x4a3826);
+          solidRect(x, -0.05, 3.25, 0.55);
+          for (const dx of [-2.2, 0, 2.2])
+            addRoomSeat(g, "court bench", x + dx, 0, 0, 1);
+        }
+      }
+      // Admission / information desk in front of the doors.
+      tBox(g, 0, 0.7, d / 2 - 8, 15, 1.25, 1.7, 0x3a2f24);
+      tBox(g, 0, 1.42, d / 2 - 8, 15.5, 0.16, 2.0, 0xd8cdb4);
+      solidRect(0, d / 2 - 8, 7.7, 0.95);
+      const desk = textSign([cfg.desk, cfg.deskSub],
+        11, 1.5, "#3d3428", "#ffffff");
+      desk.position.set(0, 2.9, d / 2 - 8.9);
+      desk.rotation.y = Math.PI; g.add(desk);
+      actionU = 0; actionV = d / 2 - 12;
     } else if (door.kind === "guggenheim") {
       // Wright's rotunda as a walkable spiral (roomStairs.ts
       // SpiralRamp): five turns of ramp around the open well,
@@ -30562,10 +32294,11 @@ export function createGame(
       } : undefined));
     enterInterior({
       id: door.id, name: door.name, kind: door.kind, cx: door.cx, cz: door.cz, rot: 0, w, d, h,
-      exitX: door.id === "amnh" ? AMNH_EXIT_ANCHOR.x
-        : door.id === "met" ? MET_EXIT_ANCHOR.x : door.x + door.nx * 4.2,
-      exitZ: door.id === "amnh" ? AMNH_EXIT_ANCHOR.z
-        : door.id === "met" ? MET_EXIT_ANCHOR.z : door.z + door.nz * 4.2, group: g, obstacles, actionU, actionV,
+      // Recipe fronts exit onto their terrace anchor; every
+      // other landmark door steps out its own normal.
+      exitX: stepRecipeFor(door.id)?.exit.x ?? door.x + door.nx * 4.2,
+      exitZ: stepRecipeFor(door.id)?.exit.z ?? door.z + door.nz * 4.2,
+      group: g, obstacles, actionU, actionV,
       detail: closed ? `Closed · dark and empty · ${door.detail}` : door.detail,
       exitYaw: Math.atan2(door.nx, door.nz), closed,
     });
@@ -31067,6 +32800,7 @@ export function createGame(
         n.z = n.group.position.z - n.person.position.x * sn + n.person.position.z * c;
         continue;
       }
+      if (personReactions.get(n.person)?.kind === "friendly") continue; // mid-greeting: stay and answer
       if (n.kind === "walking") {
         const t = Math.sin(n.phase * 0.16);
         const dx = Math.sin(n.rot), dz = Math.cos(n.rot);
@@ -34067,7 +35801,7 @@ export function createGame(
       const dx = saxPerformer.x - pos.x, dz = saxPerformer.z - pos.z;
       const d = Math.hypot(dx, dz) || 1;
       const fighting = updatePerformerCombat(saxPerformer, dt);
-      if (!fighting) {
+      if (!fighting && personReactions.get(saxPerformer.g)?.kind !== "friendly") {
         saxPerformer.g.rotation.y = Math.atan2(pos.x - saxSpot.x, pos.z - saxSpot.z) + Math.sin(gameplayTime * 0.4) * 0.3;
         saxPerformer.g.position.y = (surfaceAt(saxSpot.x, saxSpot.z, 0)?.y ?? 0) + Math.abs(Math.sin(gameplayTime * 2.2)) * 0.03;
       }
@@ -36554,6 +38288,18 @@ export function createGame(
         else if (!detail.includes(near.d.name)) detail = detail ? `${detail} · ${guide}` : guide;
       }
     }
+    // SAY HI rides at the end of the card: doors, carts and
+    // counters keep their learned first place, and the person in
+    // reach is named in the label. With nothing else here, they
+    // own the card. No HUD row: the card and key 1 are the verb.
+    const friendly = friendlyTargetNow();
+    if (friendly) {
+      if (!title) {
+        title = friendly.label;
+        detail = "Say hi — most people answer in kind. Some would rather you didn't";
+      }
+      actions.push(...friendlyCardActions());
+    }
     return { title, detail, actions };
   };
   type CourtDesc = { hoops: { u: number; v: number }[]; minU: number; maxU: number; minV: number; maxV: number; label: string; stat: string; floor: number };
@@ -36854,6 +38600,426 @@ export function createGame(
     facing = Math.atan2(x - pos.x, z - pos.z);
     seatState = null;
     actAnim = { kind, t: ACTION_SECONDS[kind] };
+  };
+
+  // --- say hi (friendly.ts) -------------------------------------------
+  // The one friendly verb, in the person's card and on key 1 —
+  // no HUD row (2026-12-28 owner verdict: the row mucked up the
+  // mobile UI, and shake/hug added little). Approach anyone —
+  // pedestrian, staff, performer, neighbor, the cart seller, the
+  // line at the door — and SAY HI names them in the card. It
+  // plays both halves: Fred's body and theirs, and a bubble with
+  // both lines. Mood, venue, the hour, heat and the law decide
+  // the answer, and it has stakes: some decline, a touchy few
+  // warn you off, and pestering past a warning can earn a shove
+  // or a swing. A polite no is animated, never a dead button.
+  interface FriendlyTarget {
+    key: string; label: string; speaker: string;
+    npcName: string | null; venueName: string | null;
+    venue: FriendlyVenue; x: number; z: number; dist: number;
+    seed: number; affinity: number; visits: number;
+    hostile: boolean; fleeing: boolean; busy: boolean;
+    memoryName: string; memoryKind: string;
+    /** The most physical this family can get over a greeting. */
+    escalation: FriendlyEscalation;
+    /** Their half: pause, face Fred, play the answering pose. */
+    apply: (outcome: FriendlyOutcome, dur: number) => void;
+    /** The hostile turn after an attack answer, on the family's
+     * own chase-and-swing system; a shove-only family walks off. */
+    escalate?: () => void;
+  }
+  const friendlyLast = new Map<string, number>();
+  /** Pestering memory per person: recent greetings and whether
+   * they already warned Fred off. The warning is what makes a
+   * later shove or swing fair, so it is remembered exactly. */
+  const friendlyRecent = new Map<string,
+    { count: number; last: number; warned: boolean }>();
+  /** Hostile turns waiting for the greeting pose to land: the
+   * swing reads first, then the chase starts on the melee clock. */
+  const pendingHostile: { at: number; start: () => void }[] = [];
+  let friendlyCache: { at: number; target: FriendlyTarget | null } =
+    { at: -1e9, target: null };
+
+  const nearestFriendlyTarget = (): FriendlyTarget | null => {
+    if (transitState || driving || flightState || parachuteState ||
+        freeFlyState || cycloneRide || wheelRide || downState ||
+        sleepState || swimming) return null;
+    const found: FriendlyTarget[] = [];
+    const consider = (t: FriendlyTarget) => {
+      if (t.dist <= FRIENDLY_SHOW_RANGE) found.push(t);
+    };
+    const remembered = (key: string) => {
+      const mem = memoryOf(key);
+      return { affinity: mem?.affinity ?? 0, visits: mem?.visits ?? 0 };
+    };
+    if (interiorState) {
+      const s = interiorState;
+      const people = (s.group.userData.people ?? []) as InteriorPerson[];
+      for (const q of people) {
+        if (q.downT > 0) continue;
+        const dist = Math.hypot(q.g.position.x - s.u, q.g.position.z - s.v);
+        const world = interiorWorld(s, q.g.position.x, q.g.position.z);
+        const key = q.staff ? `place:${s.id}` : `person:customer:${s.id}:${q.seed}`;
+        consider({
+          key,
+          label: q.staff ? `Staff · ${s.name}` : "A customer",
+          speaker: q.staff ? "Staff" : "Customer",
+          npcName: null, venueName: s.name,
+          venue: q.staff ? "staff" : "customer",
+          x: world.x, z: world.z, dist, seed: q.seed,
+          ...remembered(key),
+          hostile: q.hostileT > 0, fleeing: q.fleeT > 0,
+          busy: q.staff && people.length >= 8,
+          memoryName: q.staff ? s.name : `Customer at ${s.name}`,
+          memoryKind: q.staff ? "shopkeeper" : "person",
+          // Staff warn verbally; a pestered customer can swing.
+          escalation: q.staff ? "none" : "attack",
+          escalate: () => { if (!q.staff) { q.hostileT = 10; q.fleeT = 0; } },
+          apply: (outcome, dur) => {
+            q.waitT = Math.max(q.waitT ?? 0, dur + 0.3);
+            q.targetU = undefined; q.targetV = undefined;
+            startFriendlyReaction(q.g, outcome,
+              Math.atan2(s.u - q.g.position.x, s.v - q.g.position.z));
+          },
+        });
+      }
+    } else {
+      for (const ped of peds.slice(0, pedLimit)) {
+        if ((ped.downT ?? 0) > 0 || Math.abs(ped.y - groundY) > 2.6) continue;
+        const dist = Math.hypot(ped.rx - pos.x, ped.rz - pos.z);
+        if (dist > FRIENDLY_SHOW_RANGE) continue;
+        const key = pedMemoryKey(ped);
+        consider({
+          key, label: ped.identity.name, speaker: ped.identity.name,
+          npcName: ped.identity.name, venueName: null,
+          venue: "pedestrian", x: ped.rx, z: ped.rz, dist,
+          seed: Math.abs(hashText(ped.identity.name)),
+          ...remembered(key),
+          hostile: (ped.hostileT ?? 0) > 0, fleeing: (ped.fleeT ?? 0) > 0,
+          busy: (ped.phoneT ?? 0) > 0,
+          memoryName: ped.identity.name, memoryKind: "person",
+          escalation: "attack",
+          escalate: () => {
+            ped.hostileT = 10; ped.fleeT = 0; ped.friendly = undefined;
+            ped.freeX = ped.rx; ped.freeZ = ped.rz;
+          },
+          apply: (outcome, dur) => {
+            ped.pauseT = Math.max(ped.pauseT ?? 0, dur + 0.5);
+            ped.pauseLook = { x: pos.x, z: pos.z };
+            ped.friendly = { outcome, t: 0, dur };
+          },
+        });
+      }
+      for (const q of allPerformers()) {
+        if (q.downT > 0 || Math.abs(q.g.position.y - groundY) > 2.6) continue;
+        const key = `person:${q.label}:${q.seed}`;
+        consider({
+          key, label: q.label, speaker: q.label,
+          npcName: null, venueName: null, venue: "performer",
+          x: q.x, z: q.z, dist: Math.hypot(q.x - pos.x, q.z - pos.z),
+          seed: q.seed, ...remembered(key),
+          hostile: q.hostileT > 0, fleeing: q.fleeT > 0,
+          busy: !!q.g.userData.chessSeat,
+          memoryName: q.label, memoryKind: "person",
+          // A performer mid-set warns; they do not swing at a greeter.
+          escalation: "none",
+          apply: (outcome) => startFriendlyReaction(q.g, outcome,
+            Math.atan2(pos.x - q.x, pos.z - q.z)),
+        });
+      }
+      for (const n of neighbors) {
+        if ((n.downT ?? 0) > 0) continue;
+        if (n.kind !== "standing" && n.kind !== "walking") continue;
+        const key = `neighbor:${n.id}`;
+        const mem = remembered(key);
+        consider({
+          key, label: "A neighbor", speaker: "Neighbor",
+          npcName: null, venueName: null, venue: "neighbor",
+          x: n.x, z: n.z, dist: Math.hypot(n.x - pos.x, n.z - pos.z),
+          seed: Math.abs(hashText(n.id)),
+          affinity: mem.affinity + (n.helped || helpedNeighbors.has(n.id) ? 3 : 0),
+          visits: mem.visits + (n.helped ? 1 : 0),
+          hostile: false, fleeing: (n.fleeT ?? 0) > 0, busy: false,
+          memoryName: "A neighbor", memoryKind: "neighbor",
+          // Pestered past a warning, a neighbor shoves Fred off
+          // and walks away — no chase from the stoop.
+          escalation: "shove",
+          escalate: () => {
+            const dirX = n.x - pos.x, dirZ = n.z - pos.z;
+            const d = Math.hypot(dirX, dirZ) || 1;
+            n.dx = (dirX / d) * Math.cos(n.rot) - (dirZ / d) * Math.sin(n.rot);
+            n.dz = (dirX / d) * Math.sin(n.rot) + (dirZ / d) * Math.cos(n.rot);
+            n.fleeT = 5;
+          },
+          apply: (outcome) => startFriendlyReaction(n.person, outcome,
+            Math.atan2(pos.x - n.x, pos.z - n.z) - n.rot),
+        });
+      }
+      for (const vendor of allVendors()) {
+        const people = vendor.people ?? [];
+        people.forEach((person, index) => {
+          if (person.downT > 0) return;
+          const c = Math.cos(vendor.rot), sn = Math.sin(vendor.rot);
+          const x = vendor.x + person.g.position.x * c + person.g.position.z * sn;
+          const z = vendor.z - person.g.position.x * sn + person.g.position.z * c;
+          const seller = index === 0;
+          const key = seller ? `vendor:${vendor.id}`
+            : `person:cart-queue:${vendor.id}:${index}`;
+          consider({
+            key,
+            label: seller
+              ? `${vendor.label[0]?.toUpperCase()}${vendor.label.slice(1)} seller`
+              : "In line at the cart",
+            speaker: seller ? "Seller" : "Customer",
+            npcName: null, venueName: vendor.label,
+            venue: seller ? "vendor" : "customer",
+            x, z, dist: Math.hypot(x - pos.x, z - pos.z),
+            seed: Math.abs(hashText(key)), ...remembered(key),
+            hostile: false, fleeing: person.fleeT > 0,
+            busy: seller && people.length - 1 >= 3,
+            memoryName: seller ? vendor.label : "Cart customer",
+            memoryKind: seller ? "vendor" : "person",
+            // The seller warns across the cart; the line can shove.
+            escalation: seller ? "none" : "shove",
+            apply: (outcome) => startFriendlyReaction(person.g, outcome,
+              Math.atan2(pos.x - x, pos.z - z) - vendor.rot),
+          });
+        });
+      }
+      for (const site of workSites) {
+        if (site.closingT > 0) continue;
+        const queue = site.people.filter((f) => f.kind === "queue").length;
+        for (const figure of site.people) {
+          if (figure.downT > 0) continue;
+          const world = workFigureWorld(site, figure);
+          const staffLike = figure.kind === "staff" || figure.kind === "service";
+          const key = staffLike ? `worksite:${site.id}`
+            : `person:work-queue:${site.id}:${figure.kind}:${Math.round(figure.homeX * 10)}`;
+          consider({
+            key,
+            label: staffLike ? `${site.plan.staffRole} · ${site.name}`
+              : figure.kind === "courier" ? "A courier" : "In line",
+            speaker: staffLike ? site.plan.staffRole : "Customer",
+            npcName: null, venueName: site.name,
+            venue: staffLike ? "worksite" : "customer",
+            x: world.x, z: world.z,
+            dist: Math.hypot(world.x - pos.x, world.z - pos.z),
+            seed: Math.abs(hashText(key)), ...remembered(key),
+            hostile: false, fleeing: figure.fleeT > 0,
+            busy: staffLike && queue >= 3,
+            memoryName: staffLike ? site.name : "In line",
+            memoryKind: staffLike ? "staff" : "person",
+            // Door staff warn verbally; the line can shove.
+            escalation: staffLike ? "none" : "shove",
+            apply: (outcome, dur) => {
+              figure.waitT = Math.max(figure.waitT, dur + 0.3);
+              const dx = pos.x - site.x, dz = pos.z - site.z;
+              const lx = dx * Math.cos(site.rot) - dz * Math.sin(site.rot);
+              const lz = dx * Math.sin(site.rot) + dz * Math.cos(site.rot);
+              startFriendlyReaction(figure.g, outcome,
+                Math.atan2(lx - figure.g.position.x, lz - figure.g.position.z));
+            },
+          });
+        }
+      }
+      for (const q of ballplayers) {
+        if (q.downT > 0) continue;
+        const x = q.g.position.x, z = q.g.position.z;
+        const key = `person:ball:${q.label}:${q.seed}`;
+        consider({
+          key, label: q.label, speaker: q.label,
+          npcName: null, venueName: null, venue: "ballplayer",
+          x, z, dist: Math.hypot(x - pos.x, z - pos.z),
+          seed: q.seed, ...remembered(key),
+          hostile: q.hostileT > 0, fleeing: q.fleeT > 0,
+          busy: q.role === "batter" || q.role === "pitcher" || q.role === "catcher",
+          memoryName: q.label, memoryKind: "person",
+          escalation: "attack",
+          escalate: () => { q.hostileT = 10; q.fleeT = 0; },
+          apply: (outcome) => startFriendlyReaction(q.g, outcome,
+            Math.atan2(pos.x - x, pos.z - z)),
+        });
+      }
+      for (const q of busStopPeople) {
+        if (q.downT > 0 || Math.abs(q.y - groundY) > 2.6) continue;
+        const key = `person:bus-stop:${q.seed}`;
+        consider({
+          key, label: q.label, speaker: q.label,
+          npcName: null, venueName: null, venue: "busstop",
+          x: q.x, z: q.z, dist: Math.hypot(q.x - pos.x, q.z - pos.z),
+          seed: q.seed, ...remembered(key),
+          hostile: q.hostileT > 0, fleeing: q.fleeT > 0, busy: false,
+          memoryName: q.label, memoryKind: "person",
+          escalation: "attack",
+          escalate: () => { q.hostileT = 10; q.fleeT = 0; },
+          apply: (outcome) => startFriendlyReaction(q.g, outcome,
+            Math.atan2(pos.x - q.x, pos.z - q.z)),
+        });
+      }
+    }
+    found.sort((a, b) => a.dist - b.dist);
+    return found[0] ?? null;
+  };
+
+  /** The greeting target for the card, refreshed on a short
+   * clock: the scan touches only already-active nearby families,
+   * never the whole city, and a press always re-reads it fresh. */
+  const friendlyTargetNow = (force = false): FriendlyTarget | null => {
+    if (force || gameplayTime - friendlyCache.at > 0.25) {
+      friendlyCache = { at: gameplayTime, target: nearestFriendlyTarget() };
+    }
+    return friendlyCache.target;
+  };
+
+  const friendlyCardActions = (): NonNullable<HudUpdate["transit"]>["actions"] => {
+    const target = friendlyTargetNow();
+    if (!target) return [];
+    return [{ id: "friendly:hi", label: `Say hi to ${target.label}` }];
+  };
+
+  const doFriendly = () => {
+    if (!started || driving || flightState || parachuteState ||
+        freeFlyState || cycloneRide || wheelRide || downState ||
+        sleepState || swimming || transitState) return;
+    if (friendlyAnim) return; // one greeting at a time, both bodies
+    const target = friendlyTargetNow(true);
+    if (!target) {
+      say("Nobody close enough — walk up to someone, then say hi.", 3.6);
+      return;
+    }
+    const repeat = gameplayTime - (friendlyLast.get(target.key) ?? -1e9) < 45;
+    // Pestering memory: greetings to this same person inside
+    // 75 s, and whether they already warned Fred off. Outside
+    // the window the slate is clean — people cool down.
+    const recent = friendlyRecent.get(target.key);
+    const fresh = recent && gameplayTime - recent.last < 75 ? recent : null;
+    const pesters = fresh?.count ?? 0;
+    const decision = friendlyDecision({
+      venue: target.venue, wanted: progress.wanted,
+      affinity: target.affinity, visits: target.visits,
+      hostile: target.hostile, fleeing: target.fleeing, down: false,
+      busy: target.busy, warmth: warmthFromSeed(target.seed), repeat,
+      pesters, warned: fresh?.warned ?? false, hour: sceneHour,
+      escalation: target.escalation,
+    });
+    friendlyRecent.set(target.key, {
+      count: pesters + 1, last: gameplayTime,
+      warned: (fresh?.warned ?? false) ||
+        decision.outcome === "warn" || decision.outcome === "shove" ||
+        decision.outcome === "attack",
+    });
+    const dur = friendlyDuration(decision.outcome);
+    // Face them: pos is synced to the room's world frame indoors,
+    // so one yaw rule serves street and counter alike.
+    facing = Math.atan2(target.x - pos.x, target.z - pos.z);
+    // Stage to arm's length on an accepted greeting — and on a
+    // shove or swing, which need Fred in reach to land — the
+    // socialGesture rule: real ground, clear of buildings, never
+    // through a counter. Staff, sellers and door staff are
+    // greeted across theirs when already close, and they never
+    // get physical, so no staging ever puts Fred in their lap.
+    // A decline or a warning keeps its distance: that is the point.
+    const physical = decision.outcome === "shove" ||
+      decision.outcome === "attack";
+    if (decision.outcome === "accept" || physical) {
+      const reach = physical ? 1.15 : 2.4;
+      const acrossCounter = (target.venue === "staff" ||
+        target.venue === "vendor" || target.venue === "worksite") &&
+        target.dist <= 2.9;
+      if (target.dist > reach && !acrossCounter) {
+        if (interiorState) {
+          const s = interiorState;
+          const people = (s.group.userData.people ?? []) as InteriorPerson[];
+          const me = people.find((q) =>
+            Math.hypot(interiorWorld(s, q.g.position.x, q.g.position.z).x - target.x,
+              interiorWorld(s, q.g.position.x, q.g.position.z).z - target.z) < 0.01);
+          if (me) {
+            const dx = s.u - me.g.position.x, dz = s.v - me.g.position.z;
+            const d = Math.hypot(dx, dz) || 1;
+            const nu = me.g.position.x + dx / d * reach;
+            const nv = me.g.position.z + dz / d * reach;
+            const clear = Math.abs(nu) < s.w / 2 - 0.65 &&
+              Math.abs(nv) < s.d / 2 - 0.65 &&
+              !s.obstacles.some((o) => o.hw && o.hd
+                ? Math.abs(nu - o.u) < o.hw + 0.3 && Math.abs(nv - o.v) < o.hd + 0.3
+                : Math.hypot(nu - o.u, nv - o.v) < o.r + 0.3);
+            if (clear) { s.u = nu; s.v = nv; syncInteriorPlayer(); }
+          }
+        } else {
+          const dx = pos.x - target.x, dz = pos.z - target.z;
+          const d = Math.hypot(dx, dz) || 1;
+          const nx = target.x + dx / d * reach;
+          const nz = target.z + dz / d * reach;
+          if (!buildingAt(nx, nz) && validSurface(nx, nz, groundY)) {
+            pos.x = nx; pos.z = nz;
+          }
+        }
+      }
+    }
+    seatState = null;
+    actAnim = null;
+    friendlyAnim = { outcome: decision.outcome, t: 0, dur };
+    target.apply(decision.outcome, dur);
+    const lines = friendlyDialogue({
+      venue: target.venue, outcome: decision.outcome,
+      reason: decision.reason, playerName: playerName(),
+      npcName: target.npcName, venueName: target.venueName,
+      hour: sceneHour, affinity: target.affinity,
+      visits: target.visits, seed: target.seed, repeat,
+    });
+    say(`${playerName()}: “${lines.player}” · ${target.speaker}: “${lines.npc}”`, 5.2);
+    if (decision.outcome === "accept") {
+      friendlyLast.set(target.key, gameplayTime);
+      if (!repeat) {
+        rememberMe(target.key, target.memoryName, target.memoryKind,
+          decision.affinity, "You said hi", true);
+        progress.stats.goodwill =
+          (progress.stats.goodwill ?? 0) + decision.goodwill;
+        addScore(decision.score, "greetings");
+        audio.chirp();
+      }
+      emitProgress();
+    } else if (decision.affinity < 0) {
+      // Bothering someone past their answer is remembered too,
+      // the same ledger the regulars warm up in.
+      rememberMe(target.key, target.memoryName, target.memoryKind,
+        decision.affinity,
+        decision.outcome === "attack" ? "You pestered them into a fight"
+          : decision.outcome === "shove" ? "You pestered them into a shove"
+            : "You kept bothering them");
+      emitProgress();
+    }
+    if (decision.outcome === "shove") {
+      // The shove itself: Fred is pushed back on real ground,
+      // staggered, no health off — the message is the distance.
+      // Being shoved earns no heat; fighting back would.
+      const dx = pos.x - target.x, dz = pos.z - target.z;
+      const d = Math.hypot(dx, dz) || 1;
+      if (interiorState) {
+        const s = interiorState;
+        const nu = s.u + dx / d * 1.2, nv = s.v + dz / d * 1.2;
+        if (Math.abs(nu) < s.w / 2 - 0.65 && Math.abs(nv) < s.d / 2 - 0.65 &&
+            !s.obstacles.some((o) => Math.hypot(nu - o.u, nv - o.v) < o.r + 0.3)) {
+          s.u = nu; s.v = nv; syncInteriorPlayer();
+        }
+      } else {
+        const nx = pos.x + dx / d * 1.3, nz = pos.z + dz / d * 1.3;
+        if (!buildingAt(nx, nz) && validSurface(nx, nz, groundY)) {
+          pos.x = nx; pos.z = nz;
+        }
+      }
+      shake = Math.max(shake, 0.35);
+      audio.punch();
+      target.escalate?.(); // a shove-only family walks off now
+    }
+    if (decision.outcome === "attack" && target.escalate) {
+      // The swing pose lands first, then their family's own
+      // chase-and-swing system takes over on the melee clock.
+      // No heat for being attacked; walking away ends it.
+      const start = target.escalate;
+      pendingHostile.push({ at: gameplayTime + dur * 0.8, start });
+    }
+    sendHud();
   };
   /** Rest, physically: walk to the bed's side, sit on the edge,
    * swing the legs in and lie down on the pillow, the room goes
@@ -37297,7 +39463,10 @@ export function createGame(
   const interiorHud = (): HudUpdate["transit"] => {
     if (!interiorState) return null;
     const s = interiorState;
-    const actions = orderPickerActions(interiorActions());
+    // SAY HI after the room's own actions: staff and customers
+    // answer in kind, services keep first place.
+    const actions = [...orderPickerActions(interiorActions()),
+      ...friendlyCardActions()];
     return {
       title: s.name,
       detail: currentCourt()
@@ -37399,6 +39568,7 @@ export function createGame(
   };
   let bankCooldown = 0;
   const gameplayAction = (id: string): boolean => {
+    if (id === "friendly:hi") { doFriendly(); return true; }
     if (id === "interior:shoot" || id === "shoot-court") { shootBasketball(); return true; }
     if (id === "pickup-prop") { pickupStreetProp(); return true; }
     if (id === "pickup-transit-prop") {
@@ -38618,6 +40788,17 @@ export function createGame(
     }
     if (actAnim) { actAnim.t -= dt; if (actAnim.t <= 0) { actAnim = null;
       player.head.rotation.y = 0; player.head.rotation.z = 0; player.torso.rotation.y = 0; player.torso.rotation.z = 0; } }
+    if (friendlyAnim) { friendlyAnim.t += dt; if (friendlyAnim.t >= friendlyAnim.dur) { friendlyAnim = null;
+      player.head.rotation.y = 0; player.head.rotation.z = 0; player.torso.rotation.y = 0; player.torso.rotation.z = 0; } }
+    // A pestered warning turning hostile (friendly.ts): the swing
+    // pose lands, then the family's chase-and-swing takes over.
+    for (let i = pendingHostile.length - 1; i >= 0; i--) {
+      const pending = pendingHostile[i];
+      if (pending && gameplayTime >= pending.at) {
+        pendingHostile.splice(i, 1);
+        if (!downState && !driving && !transitState) pending.start();
+      }
+    }
     if (!started) return;
     // An interior owns the player's position for as long as it exists.
     // Street recovery used to see "inside a building", teleport pos to
@@ -38690,6 +40871,13 @@ export function createGame(
           }
           if (hostile) npcMelee(q, q.g, dt, Math.hypot(s.u - q.g.position.x, s.v - q.g.position.z),
             1.7, 7, `Staff at ${s.name} fought back`, showT <= 0, 1.2);
+        } else if (personReactions.get(q.g)?.kind === "friendly") {
+          // Mid-greeting: face Fred and answer in kind. No wander,
+          // no bump-shove — a greeting across the counter needs
+          // the body to stay put while it answers.
+          q.targetU = undefined; q.targetV = undefined;
+          turnToward(q.g, Math.atan2(s.u - q.g.position.x, s.v - q.g.position.z), dt, 6);
+          animatePersonWalk(q.g, q.phase, 0.04);
         } else {
           // Living room, not statues: staff work their counter, customers
           // browse/queue between collision-checked points, everybody
@@ -39358,6 +41546,28 @@ export function createGame(
         player.armL.joint.rotation.z = -0.5; player.armR.joint.rotation.z = 0.5;
         player.armL.mid.rotation.x = -0.2; player.armR.mid.rotation.x = -0.2;
       }
+      return;
+    }
+    if (friendlyAnim && !driving && !transitState) {
+      // Fred's half of the greeting (friendly.ts): the wave, the
+      // palms-up step back when declined or warned, the recoil
+      // when shoved or swung at. Player elbows bend negative;
+      // the pose speaks positive.
+      const pose = friendlyPose(friendlyAnim.outcome,
+        friendlyAnim.t / friendlyAnim.dur, friendlyAnim.t, "player");
+      player.root.rotation.y = facing;
+      player.head.rotation.y = pose.headYaw; player.head.rotation.z = 0;
+      player.head.rotation.x = pose.headPitch;
+      player.torso.rotation.y = 0; player.torso.rotation.z = 0;
+      player.torso.rotation.x = pose.lean;
+      player.armL.joint.rotation.x = pose.shoulderL;
+      player.armL.joint.rotation.z = pose.rollL;
+      player.armL.mid.rotation.x = -pose.elbowL;
+      player.armR.joint.rotation.x = pose.shoulderR;
+      player.armR.joint.rotation.z = pose.rollR;
+      player.armR.mid.rotation.x = -pose.elbowR;
+      player.legL.joint.rotation.x = 0.04; player.legR.joint.rotation.x = -0.04;
+      player.legL.mid.rotation.x = 0.08; player.legR.mid.rotation.x = 0.08;
       return;
     }
     if (actAnim && !driving && !transitState) {
@@ -46878,6 +49088,7 @@ export function createGame(
     if (press === "buffer") { jumpBufferedUntil = performance.now() + JUMP_BUFFER_MS; return; }
     if (press !== "jump") return;
     jumpBufferedUntil = 0;
+    friendlyAnim = null; // airborne is not a greeting
     if (roofRide) leaveRoof(); // absolute height kept, street becomes the floor
     vy = interiorState || transitState ? 5.8 : 7.4;
   };
@@ -51214,7 +53425,19 @@ export function createGame(
         : /\b(hayden planetarium|rose center)\b/.test(askedLabel) ? "hayden"
         : /\b(american museum of natural history|museum of natural history|natural history museum|amnh)\b/.test(askedLabel) ? "amnh"
         : /\b(metropolitan museum of art|the met)\b/.test(askedLabel) ? "met"
-        : /\bguggenheim\b/.test(askedLabel) ? "guggenheim" : null;
+        : /\bguggenheim\b/.test(askedLabel) ? "guggenheim"
+        : /\b(new york public library|schwarzman building|nypl)\b/.test(askedLabel) ? "nypl"
+        : /\bbrooklyn museum\b/.test(askedLabel) ? "brooklyn-museum"
+        : /\bfederal hall\b/.test(askedLabel) ? "federal-hall"
+        : /\b(new york city hall|city hall)\b/.test(askedLabel) ? "city-hall"
+        : /\b(low memorial library|low library|columbia university)\b/.test(askedLabel) ? "low-library"
+        : /\b(new york stock exchange|stock exchange|nyse)\b/.test(askedLabel) ? "nyse"
+        : /\b(brooklyn public library|central library|grand army plaza library)\b/.test(askedLabel) ? "bpl-central"
+        : /\b(st patrick s cathedral|saint patrick s cathedral|st patricks cathedral)\b/.test(askedLabel) ? "st-patricks"
+        : /\b(grant s tomb|general grant national memorial|grants tomb)\b/.test(askedLabel) ? "grants-tomb"
+        : /\b(cathedral of saint john the divine|cathedral of st john the divine|st john the divine)\b/.test(askedLabel) ? "st-john-divine"
+        : /\b(alexander hamilton u s custom house|custom house|national museum of the american indian)\b/.test(askedLabel) ? "custom-house"
+        : /\btrinity church\b/.test(askedLabel) ? "trinity-church" : null;
       if (kind) {
         snapLandmarkDoors(true);
         // Grand Central by name means the 42nd Street front, never
@@ -51224,20 +53447,18 @@ export function createGame(
             Math.hypot(d.cx - x, d.cz - z) < 300)
           .sort((a, b) => (a.id === "grand-central" ? -1 : b.id === "grand-central" ? 1 : 0) ||
             Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z))[0];
-        if (door?.id === "met" && clear(MET_TELEPORT_ANCHOR.x, MET_TELEPORT_ANCHOR.z, 0)) {
-          // The defined anchor: on the terrace at the top of
-          // the grand staircase, facing the Great Hall doors.
-          const look = Math.atan2(door.x - MET_TELEPORT_ANCHOR.x, door.z - MET_TELEPORT_ANCHOR.z);
-          return { x: MET_TELEPORT_ANCHOR.x, z: MET_TELEPORT_ANCHOR.z,
-            y: spawnYAt(MET_TELEPORT_ANCHOR.x, MET_TELEPORT_ANCHOR.z, MET_TELEPORT_ANCHOR.y),
-            camYaw: look + Math.PI, facing: look };
-        }
-        if (door?.id === "amnh" && clear(AMNH_TELEPORT_ANCHOR.x, AMNH_TELEPORT_ANCHOR.z, 0)) {
-          // The defined anchor: on the terrace in front of the
-          // bronze doors, at terrace height, facing them.
-          const look = Math.atan2(door.x - AMNH_TELEPORT_ANCHOR.x, door.z - AMNH_TELEPORT_ANCHOR.z);
-          return { x: AMNH_TELEPORT_ANCHOR.x, z: AMNH_TELEPORT_ANCHOR.z,
-            y: spawnYAt(AMNH_TELEPORT_ANCHOR.x, AMNH_TELEPORT_ANCHOR.z, AMNH_TELEPORT_ANCHOR.y),
+        // Recipe fronts land on their defined terrace anchor,
+        // at terrace height, facing the doors — AMNH, the Met,
+        // NYPL, Brooklyn Museum and Federal Hall alike
+        // (entranceSteps.ts STEP_RECIPES).
+        const recipe = door ? stepRecipeFor(door.id) : null;
+        if (door && recipe &&
+            clear(recipe.teleport.x, recipe.teleport.z, 0)) {
+          const look = Math.atan2(door.x - recipe.teleport.x,
+            door.z - recipe.teleport.z);
+          return { x: recipe.teleport.x, z: recipe.teleport.z,
+            y: spawnYAt(recipe.teleport.x, recipe.teleport.z,
+              recipe.teleport.y),
             camYaw: look + Math.PI, facing: look };
         }
         if (door) for (const out of [10, 8, 12, 6, 14, 4.5]) for (const side of [0, 2, -2, 4, -4]) {
@@ -51887,6 +54108,7 @@ export function createGame(
 
   const GAME_KEYS = new Set([
     "KeyW", "KeyA", "KeyS", "KeyD", "KeyF", "KeyR", "KeyJ", "KeyK", "KeyG", "KeyT", "KeyH", "KeyN", "KeyP", "Enter", "Space",
+    "Digit1",
     "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ShiftLeft", "ShiftRight",
     "ControlLeft", "ControlRight", "KeyC",
   ]);
@@ -51953,6 +54175,9 @@ export function createGame(
     if (!e.repeat && started && !flightState && !parachuteState && !freeFlyState) {
       if (e.code === "KeyJ") attack("punch");
       else if (e.code === "KeyK") attack("kick");
+      // Say hi beside the fighting keys: 1, or the person's card.
+      // No HUD row and no shake/hug (friendly.ts).
+      else if (e.code === "Digit1") doFriendly();
       else if (e.code === "KeyG") useItem();
       else if (e.code === "KeyT") throwItem();
       else if (e.code === "KeyH") horn();
@@ -52455,6 +54680,9 @@ export function createGame(
     };
   };
   const sendHud = () => {
+    // Refresh the greeting target first so the card names the
+    // person in reach in this same frame.
+    friendlyTargetNow();
     const road = nearestRoadGlobal(pos.x, pos.z, true);
     let nearest: HudUpdate["nearest"] = null;
     let nearestPlace: Place | null = null;
@@ -52919,6 +55147,7 @@ export function createGame(
       if (cycloneRide?.phase === "station" && mag > 0.35) endCyclone();
       if (seatState && mag > 0.35) standUp(); // moving stands you up first
       if (actAnim && mag > 0.35) actAnim = null; // and ends whatever you were doing
+      if (friendlyAnim && mag > 0.35) friendlyAnim = null; // walking off ends the greeting
       if (handholdState && mag > 0.35) handholdState = null; // moving lets go first
       if (handholdState && (driving || interiorState || transitState?.kind !== handholdState.kind)) handholdState = null;
       if (seatState && (driving || (seatState.kind === "interior" ? !interiorState : !!interiorState) ||

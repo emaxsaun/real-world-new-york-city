@@ -4093,8 +4093,9 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
       game.includes("INTERIOR_FLOOR.carpet - 0.03, 0, w - 2") &&
       game.includes("INTERIOR_FLOOR.finish - 0.05, 0, 38") &&
       game.includes("28.65, 15.24, 0, INTERIOR_FLOOR.inlay") &&
-      // Balls rest on the court they are drawn on, all three courts.
-      (game.match(/floor: ?INTERIOR_FLOOR\.inlay ?\+ ?0\.24/g) ?? []).length === 3 &&
+      // Balls rest on the court they are drawn on, all four courts
+      // (gym, Garden, school, and the arena class room 2026-12-28).
+      (game.match(/floor: ?INTERIOR_FLOOR\.inlay ?\+ ?0\.24/g) ?? []).length === 4 &&
       // The old private heights are gone, not shadowed.
       !game.includes("0, 0.185,") && !game.includes("x, 0.185,") &&
       !game.includes("0, 0.165, 0") && !game.includes("0, 0.145, 0") &&

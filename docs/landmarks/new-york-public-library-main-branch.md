@@ -26,8 +26,24 @@
 
 ## Entrances / interior
 
-Enterable library archetype; Fifth Avenue steps.
+Enterable landmark door at the top of the Fifth Avenue steps
+(entranceSteps.ts NYPL_FRAME, origin on the mapped
+main-entrance node OSM 1634448982 on the facade edge of OSM
+way 265302076, mapped entrance steps OSM way 702073693);
+Astor Hall interior with grand stair and reading tables.
 
 ## Game facade / massing recipe
 
-Beaux-Arts marble flagship: grand entrance stair, columns, lion statues flanking the steps, Bryant Park behind.
+Tier 1 recipe landed 2026-12-28 to the AMNH/Met standard
+(entranceSteps.ts NYPL_FRAME/NYPL_STEPS/NYPL_MASSES, shared
+renderer in game.ts): marble entrance pavilion embedded in
+the mapped footprint, lower wings set back either side,
+columns carrying the entablature back into the front, three
+arched doors on the terrace, frieze inscription, continuous
+cornice, Patience and Fortitude on pedestals flanking the
+stair foot. Steps are one box list for drawing, surface and
+collision — climbable tread by tread, cheeks and terrace
+back solid, teleport arrival and interior exit stand on the
+terrace at 2.7 m. Astor Hall interior with walkable grand
+stair, reading tables with lamps, stacks and information
+desk.

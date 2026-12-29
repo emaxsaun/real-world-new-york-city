@@ -24,8 +24,12 @@
 
 ## Entrances / interior
 
-Enterable church archetype; photo facade on Broadway.
+Enterable church at 89 Broadway; Broadway-front entrance
+recipe landed 2026-12-28 (final Tier 1 batch): porch
+terrace and steps on the mapped main-entrance node (OSM
+node 10301699116, way 278039453), nave interior, terrace
+teleport/exit anchors.
 
 ## Game facade / massing recipe
 
-Gothic Revival brownstone church and spire at Broadway/Wall Street, churchyard beside it.
+Gothic Revival brownstone church and spire at Broadway/Wall Street, churchyard beside it. Single tower and spire over the porch are the modeled identity (entranceSteps.ts TRINITY_CHURCH frame).

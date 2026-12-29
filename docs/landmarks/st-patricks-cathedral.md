@@ -29,8 +29,8 @@
 
 ## Entrances / interior
 
-Enterable church archetype.
+Enterable landmark door at the top of the Fifth Avenue steps (entranceSteps.ts ST_PATRICKS_FRAME, origin at the midpoint of the mapped west facade edge of OSM way 266010379); nave and chapels inside.
 
 ## Game facade / massing recipe
 
-Gothic Revival marble cathedral, twin spires on Fifth Avenue, rose window, pointed-arch portals.
+Tier 1 recipe landed 2026-12-28 to the AMNH/Met standard: Gothic Revival marble front integrated in the mapped footprint, twin towers and spires flanking the rose window and bronze doors, steps solid tread by tread, teleport arrival and interior exit on the terrace. Nave interior.

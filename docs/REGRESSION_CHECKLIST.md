@@ -646,6 +646,118 @@ fall, BWW, Comedy Club, karaoke, concert, KBBQ, CVS, Barnes
 flight, report action); several rapid teleports between
 dense neighbourhoods watching map fill and massing.
 
+## Say hi only, with stakes (2026-12-28)
+
+Pane-only, not zipped/pushed; owner test is the gate. Owner
+playtest verdict on the friendly slice: the SAY HI / SHAKE /
+HUG HUD row mucked up the UI, especially on mobile, and
+shake/hug added little. Stripped to SAY HI only, in the
+person's card menu + keyboard 1, no HUD row. Second verdict:
+say hi needs real stakes — not every NPC is okay with it.
+Both halves still always: word bubble with both lines AND
+bodies answering in kind (`client/src/friendly.ts` pure
+decision / dialogue / pose; game.ts finds the person, stages
+them, and owns knockback, the hostile chase and memory).
+
+- Approach anyone within 4.6 m and their card offers
+  "Say hi to <name>" at the end of the picker (doors/counters
+  keep first place); key 1 on a keyboard. No HUD row, no
+  SHAKE/HUG buttons or keys 2/3 anywhere. Families:
+  pedestrians (instanced + near-LOD pose), interior
+  staff/customers, street performers incl. Tuesday sax and
+  seated chess (busy nod), neighbors (standing/walking), cart
+  seller + queue, worksite staff/queue/courier, ballplayers
+  (batter/pitcher/catcher busy), bus-stop line.
+- Fred waves; they wave back, decline palms-up with a head
+  shake, warn, shove, or swing — Fred recoils, never shoves
+  himself. Accepted greetings stage to arm's length on real
+  clear ground; staff, sellers and door staff are greeted
+  across their counter. Movement, a swing or a jump ends
+  Fred's half; hostility/flight/down ends theirs.
+- Stakes, fairly: a first hello never gets physical. Some
+  street strangers decline (not in the mood), a touchy few
+  warn cold — wider late at night. Pestering (3rd greeting
+  inside 75 s) earns a warning; pestering past a warning
+  shoves, and the worst of it (grudge, small hours, touchy
+  temper, 4th greeting) swings into the family's own
+  chase-and-swing melee clock. Staff, sellers, performers
+  and worksite crews only ever warn verbally; neighbors and
+  queues cap at a shove (neighbor then walks off); regulars
+  never turn. Warning bubble + palms-up pose always precede
+  hands, so the shove is readable before it lands.
+- Consequences: wanted star blocks friendly outright
+  (refusal bubble + guard pose, card stays so the press
+  answers); heat >= 0.35 wary nod only, pestering it warns;
+  grudge (affinity <= -3) declines, then warns, then hands.
+  Accepted: memory affinity +0.5, goodwill, score, stats
+  greetings; repeat inside 45 s animates and talks, pays
+  nothing. Bothering is remembered negative (-0.25 warn cold
+  to -2.5 pestered into a fight). Shove pushes Fred back on
+  real ground, staggered, no health off. Being shoved or
+  attacked earns no heat; fighting back is a street fight
+  like any other; walking away ends the chase. Friendly
+  never buys heat down.
+- Guide: Controls explains card + key 1, no extra buttons,
+  regulars/grudge/heat/star and the stakes; Street life says
+  most wave back, some decline or warn, wider at night.
+- Phone HUD: PUNCH/KICK/JUMP/PAUSE and the card sit exactly
+  where they sat before the friendly slice; nothing stacks
+  above the thumbs near a person.
+
+Named smoke (one line each):
+- Spawn/Times Square pedestrian: card Say hi — Fred waves,
+  they wave back, bubble shows both lines with names; no row
+  above PUNCH/KICK at any point.
+- Same pedestrian again right away: repeat line, no score
+  farm; third hello inside a minute: warning bubble +
+  palms-up; fourth: shove back, staggered, no heat.
+- Touchy stranger (keep greeting new pedestrians; wider at
+  night): decline or cold warning, never hands first.
+- Warned pedestrian pestered again at night / a grudge
+  pestered: swing pose, then chase on the melee clock;
+  walk away and it ends; fight back and heat builds.
+- Street performer corner: Say hi — set pauses, they answer,
+  case/instrument stay, tip still works; pestering warns
+  verbally, never hands.
+- Washington Square Tuesday sax (Tue 10-20): greet; tip
+  still works; chess player seated: busy nod.
+- Indoor cafe/shop: staff Say hi across counter; buy/eat/
+  work actions unchanged and first; pestering staff warns
+  verbally. A pestered customer can swing.
+- Cart seller: greet across cart; buy/work/delivery stay;
+  seller warns verbally, the line can shove.
+- Neighbor standing: greet; give $5/$20/food stays;
+  pestering past a warning: shove, then they walk off.
+- Worksite door staff + line: greet; ask-about-shift stays.
+- Ballfield: fielder greet; batter busy-nod only.
+- Heat, then a star: friendly refused with bubble + body
+  language, no affinity/score gain, heat unchanged.
+- Hostile/fleeing person: friendly does not cancel fight/flight.
+- Phone HUD clean near people; held-item row + card do not
+  cover each other; PAUSE/PUNCH/KICK/JUMP unmoved.
+- Keyboard 1 works; 2/3 do nothing; J/K punch/kick,
+  F/Enter/Tab unchanged.
+- Guide: Controls + Street life explain card/key/stakes.
+- Owner-verified unchanged: Met terrace/steps/Great Hall/exit,
+  Guggenheim spiral, seven Phase 5 doors, Royal Seafood route,
+  arrival/exit, archetypes (BWW/karaoke/KBBQ), roof fall,
+  report + export, high-severity 0.
+
+## Ashe flickering wall (2026-12-28, owner phone video)
+
+- Arthur Ashe park approach (south/west plaza): octagonal
+  shell, ribbed bowl slope, blue truss, white columns, roof
+  ring, ramps, President's Entry sign on its gates — no tan
+  generic window wall, no flicker, sign not floating.
+- Walk into shell base, columns, gate glass, fountain: solid
+  where drawn, no clip-through; enter Ashe (tennis interior,
+  clear corridor), exit back to plaza.
+- Grandstand / Louis Armstrong beside Ashe: stadium shells,
+  not tan apartment slabs.
+- Barclays approach/enter/exit unchanged (verified good);
+  MSG, SAY HI card/key 1, identity, high-severity 0, phone
+  budget unchanged.
+
 ## Commands and device/perf gate
 
 Current reality (2026-12-26, Phase 2 + broad-category and
@@ -655,7 +767,7 @@ the phase reports). `tsx` is not pinned and the package
 set is runtime-reviewed, so the decision is Bun-only; do not add
 `npx tsx` without pinning it through the package flow.
 
-- `bun run test` (guards + accuracy Phases 1–5 + venue formats)
+- `bun run test` (guards + accuracy Phases 1–5 + venue formats + friendly)
 - `bun run check` (tests + typecheck + audit high-severity gate)
 - `bun tests/guards.check.ts`
 - `bun tests/accuracy-phase1.check.ts`

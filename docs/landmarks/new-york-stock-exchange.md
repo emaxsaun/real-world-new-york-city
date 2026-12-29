@@ -27,8 +27,8 @@
 
 ## Entrances / interior
 
-Attraction point on Broad Street; trading floor is not a public interior in game.
+Enterable landmark door at the top of the Broad Street portico steps (entranceSteps.ts NYSE_FRAME, origin at the midpoint of the mapped west facade chain of OSM way 278053530); trading-floor interior.
 
 ## Game facade / massing recipe
 
-Facade photo asset (nyse.jpg) on the mapped footprint; Tier 1 identity from this sheet. Next recipe step: Corinthian portico with pediment sculpture as modeled geometry over the Broad Street front.
+Tier 1 recipe landed 2026-12-28 to the AMNH/Met standard: six Corinthian columns and pediment as modeled geometry over the Broad Street front, embedded in the mapped footprint, portico stair solid tread by tread, teleport arrival and interior exit on the terrace. Trading-floor interior with posts and screens.

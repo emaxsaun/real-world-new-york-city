@@ -523,8 +523,14 @@ const actions = readFileSync(
   // updated 2026-12-27: ice_cream_shop, candy_shop and
   // korean_dining added (worklist slice); old-archetypes-only
   // snapshot still hashes to ac0b9586…, existing rooms untouched.
+  // Hash updated 2026-12-28: arena template now records the
+  // real arena room (tickets/concessions/court/bowl) after the
+  // Barclays-as-store screenshot; no other template changed.
+  // Hash updated again 2026-12-28: arena detail now names the
+  // sport-class bowl (Barclays/Ashe generic-room screenshot);
+  // template parts unchanged.
   check("templates: golden snapshot unchanged",
-    hash === "d93e79442e6f6a1975dbccb3e828560f3c54af00741265ff456d20f7fd928e95");
+    hash === "50345ce07a811449d00a5b5552bb0a397ce16c81a241d134add0a53e32ff94f4");
   const music = planInterior("music_venue", 20, 16);
   check("templates: music venue has stage/speakers/bar/tickets",
     ["stage", "speaker_stacks", "bar", "box_office"]

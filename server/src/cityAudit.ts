@@ -26,7 +26,7 @@
 
 import {
   archetypeForKind, isComedyClub, matchChain, normalizeVenueName,
-  resolveVenue, MIN_MATCH_SCORE,
+  resolveVenue, venueSportMismatch, MIN_MATCH_SCORE,
   type CanonicalVenue, type VenueArchetype,
 } from "./venueIdentity";
 import { detectRestaurantFormat } from "./restaurantFormats";
@@ -659,6 +659,56 @@ export function auditCity(
         break;
       }
 
+      // Arena-as-store sweep (owner screenshot 2026-12-28:
+      // Barclays Center opened as a checkout store). A
+      // stadium/arena kind, or a place naming itself an
+      // arena/stadium, must resolve to the arena archetype —
+      // retail, generic or co-tenant evidence re-rooming it
+      // is high severity, citywide.
+      // Name alone is not identity: Stadium Goods, a Regal
+      // Stadium cinema and a Stadium deli are shops that
+      // borrow the word. The sweep claims the arena class —
+      // stadium/arena kinds, or an arena/stadium name on a
+      // generic building/attraction record with no trade of
+      // its own.
+      if ((["stadium", "arena"].includes(place.kind) ||
+          (/\b(arena|stadium)\b/i.test(place.name) &&
+            ["yes", "building", "attraction", "generic"]
+              .includes(place.kind))) &&
+          resolved.archetype !== "arena") {
+        pushFlag({
+          ...base, id: `arena_as_store:${place.id}`,
+          rule: "arena_as_store", severity: "high",
+          expected: "arena",
+          detail: `${place.name} [${place.kind}] resolves to ` +
+            `${resolved.archetype} via ${resolved.stage}; ` +
+            `an arena interior is court/bowl/concourse, ` +
+            `never a retail store`,
+        });
+      }
+
+      // Arena sport mismatch (owner 2026-12-28: Arthur Ashe,
+      // a tennis stadium, opened with basketball hoops because
+      // every arena built the same room). The venue's own
+      // evidence — curated identity, mapped sport trait,
+      // subtype — must agree with the subtype it resolved to;
+      // tennis/baseball evidence building as a basketball bowl
+      // is high severity, citywide.
+      const sportMismatch = venueSportMismatch({
+        name: place.name, kind: place.kind, sub: place.sub,
+        traits: place.traits, resolvedSubtype: resolved.subtype,
+      });
+      if (sportMismatch && resolved.archetype === "arena") {
+        pushFlag({
+          ...base, id: `arena_sport_mismatch:${place.id}`,
+          rule: "arena_sport_mismatch", severity: "high",
+          expected: sportMismatch.expected,
+          detail: `${place.name} [${place.kind}] is a ` +
+            `${sportMismatch.expected} venue but resolved subtype ` +
+            `"${resolved.subtype}" builds ${sportMismatch.resolved}`,
+        });
+      }
+
       // Fine/upscale on weak evidence alone.
       if (tierCall &&
           (tierCall.tier === "fine" || tierCall.tier === "upscale")) {
@@ -999,6 +1049,12 @@ export function auditCity(
   const entranceExempt = new Set([
     "central-park", "prospect-park", "brooklyn-bridge",
     "george-washington-bridge",
+    // Fourth batch landscapes/plazas (2026-12-28): a
+    // cemetery, an elevated park, an island park, a plaza
+    // and a traffic square are entered by walking in, not
+    // through a door record.
+    "green-wood-cemetery", "high-line", "little-island",
+    "grand-army-plaza-brooklyn", "times-square",
   ]);
   const slugNames = new Map<string, string[]>();
   for (const [normalized, slug] of Object.entries(reference.tier1Sheets)) {

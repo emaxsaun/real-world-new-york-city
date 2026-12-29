@@ -42,6 +42,10 @@ export {
   detectRestaurantFormat, RESTAURANT_FORMAT_ARCHETYPES,
   type RestaurantFormatInput, type RestaurantFormatMatch,
 } from "./restaurantFormats";
+export {
+  classifyVenueSport, venueExteriorRecipe, venueSportMismatch,
+  type VenueSport, type VenueSportInput, type VenueExteriorRecipe,
+} from "./venueSport";
 
 export type VenueResolutionStage =
   | "curated" | "brand" | "structured" | "heuristic" | "default";

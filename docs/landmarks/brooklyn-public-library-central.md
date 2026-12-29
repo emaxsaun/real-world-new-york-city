@@ -22,8 +22,8 @@
 
 ## Entrances / interior
 
-Enterable library archetype at Grand Army Plaza.
+Enterable landmark door at the top of the entrance steps (entranceSteps.ts BPL_CENTRAL_FRAME, origin on mapped main-entrance node 6168939576); lobby and reading rooms inside.
 
 ## Game facade / massing recipe
 
-Art Deco limestone Central Library, concave entrance facade with gilded screen, at Grand Army Plaza. Note: the Wikidata entity is the library system; the building facts here are the Central Library's and are marked lower confidence.
+Tier 1 recipe landed 2026-12-28 to the AMNH/Met standard: Art Deco limestone front integrated in the mapped footprint, gilded screen over the doors, broad stair solid tread by tread, teleport arrival and interior exit on the terrace. Note: the Wikidata entity is the library system; the building facts here are the Central Library's and are marked lower confidence.

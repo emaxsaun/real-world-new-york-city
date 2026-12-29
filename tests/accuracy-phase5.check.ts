@@ -142,8 +142,10 @@ check("met wiring: recipe, door, interior, teleport anchor",
   game.includes('anchor.id === "met"') &&
   game.includes('id: "met", name: "Metropolitan Museum of Art"') &&
   game.includes('door.kind === "met"') &&
-  game.includes("MET_TELEPORT_ANCHOR") &&
-  game.includes("MET_EXIT_ANCHOR") &&
+  // Generic recipe teleport/exit since the Tier 1 remainder
+  // batch; the Met anchors themselves are pinned above.
+  game.includes("stepRecipeFor(door.id)?.exit.x") &&
+  game.includes("recipe.teleport.x") &&
   game.includes("STEP_RECIPES"));
 
 // --- Guggenheim spiral ---------------------------------------------
@@ -199,7 +201,10 @@ check("guggenheim wiring: door, spiral interior, clamp, people",
 const sheetFiles = readdirSync("docs/landmarks")
   .filter((f) => f.endsWith(".md") && f !== "README.md")
   .map((f) => f.replace(/\.md$/, ""));
-check("tier1: 40 reference sheets on disk", sheetFiles.length === 40);
+// 40 after this batch; the third batch (2026-12-28) took it to
+// 56 and pins the exact count in accuracy-tier1-batch3.
+check("tier1: at least the 40 second-batch sheets on disk",
+  sheetFiles.length >= 40);
 check("tier1: every mapped slug has a sheet file",
   Object.values(TIER1_LANDMARKS).every((slug) =>
     sheetFiles.includes(slug)));

@@ -143,6 +143,46 @@ export const LANDMARK_ANCHORS: LandmarkAnchor[] = [
   // front recipe stands in this facade's own frame
   // (entranceSteps.ts MET_FRAME).
   { id: "met", x: 1941, z: -2376 },
+  // Tier 1 entrance recipes, 2026-12-28: mapped main-entrance
+  // nodes (NYPL OSM node 1634448982, Brooklyn Museum OSM node
+  // 13162999856) and the Federal Hall front-edge midpoint
+  // (OSM way 109337830); frames in entranceSteps.ts.
+  { id: "nypl", x: 315, z: 555 },
+  { id: "brooklyn-museum", x: 1826, z: 9623 },
+  { id: "federal-hall", x: -2099, z: 5633 },
+  // Tier 1 entrance recipes, 2026-12-28 (fourth batch):
+  // mapped main-entrance nodes (City Hall OSM node
+  // 9368527083 on way 575213527, Low Library OSM node
+  // 3347295524 on way 274995757) and the NYSE Broad Street
+  // facade midpoint (OSM way 278053530); frames in
+  // entranceSteps.ts.
+  { id: "city-hall", x: -1736, z: 5049 },
+  { id: "low-library", x: 1980, z: -5565 },
+  { id: "nyse", x: -2186, z: 5662 },
+  // Stadium shells, 2026-12-28: footprint centers read from
+  // the mapped outlines themselves (Barclays OSM relation
+  // 8610205, Arthur Ashe OSM way 284859611). The modeled
+  // exteriors stand on those footprints; the anchors only say
+  // which tile owns the shell.
+  { id: "barclays", x: 856, z: 8398 },
+  { id: "arthur-ashe", x: 11675, z: 903 },
+  // Tier 1 entrance recipes, 2026-12-28 (fifth batch):
+  // mapped main-entrance node (Brooklyn Central Library OSM
+  // node 6168939576 on way 250229992) and facade-edge
+  // midpoints (St. Patrick's OSM way 266010379, Grant's Tomb
+  // OSM way 271922197); frames in entranceSteps.ts.
+  { id: "bpl-central", x: 1440, z: 9517 },
+  { id: "st-patricks", x: 739, z: -83 },
+  { id: "grants-tomb", x: 1888, z: -6161 },
+  // Tier 1 entrance recipes, 2026-12-28 (final batch):
+  // mapped main-entrance nodes (St. John the Divine OSM
+  // node 1810077295 on relation 3624833, Custom House OSM
+  // node 1693416827 on relation 3695753, Trinity Church
+  // OSM node 10301699116 on way 278039453); frames in
+  // entranceSteps.ts.
+  { id: "st-john-divine", x: 1931, z: -5131 },
+  { id: "custom-house", x: -2382, z: 5960 },
+  { id: "trinity-church", x: -2222, z: 5581 },
 ];
 
 /** What an outline building does when grounded building:parts stand

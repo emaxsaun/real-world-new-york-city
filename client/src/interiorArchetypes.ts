@@ -298,12 +298,18 @@ export const INTERIOR_TEMPLATES: Record<VenueArchetype, InteriorTemplate> = {
     ],
   },
   arena: {
+    // Drawn by the arena branch in game.ts since the Barclays
+    // screenshot (2026-12-28): before that no room claimed
+    // stadium/arena kinds and the generic retail fallback
+    // (shelves + CHECKOUT) did. Migrated = the branch is the
+    // record; the plan parts name what it builds.
     archetype: "arena", migrated: true,
-    detail: "Arena · concourse · bowl · seats",
+    detail: "Arena bowl by sport · concourse · court/field · bowl seats · scoreboard",
     parts: [
-      part("counter", -0.3, 0.4, "TICKETS"),
-      part("seating_cluster", 0, 0, "bowl seats"),
-      part("stage", 0, -0.3, "court / field"),
+      part("counter", -0.25, 0.42, "TICKETS"),
+      part("counter", 0.25, 0.42, "CONCESSIONS"),
+      part("seating_cluster", 0, -0.3, "bowl seats"),
+      part("stage", 0, -0.05, "court"),
     ],
   },
   // Distinct-format restaurants (2026-12-26 Koreatown follow-up):

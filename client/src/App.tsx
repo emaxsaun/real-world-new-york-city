@@ -1779,6 +1779,7 @@ function GameScreen({
   const cardAction = hud?.transit?.actions[Math.min(hud.transit.selected ?? 0, Math.max(0, hud.transit.actions.length - 1))];
   // Just clear of the thumbs that are actually on screen, not a fixed
   // 210px: JUMP ends at 92, PUNCH/KICK at 144, a held item's row at 196.
+  // SAY HI lives in the card itself, so no friendly row lifts it.
   const cardBottom = hud?.freeFly ? 148 : !hud?.controls.fight ? 100 : hud.progress.heldItem ? 204 : 152;
   // One owner per HUD slot (hudLayers.ts): the interaction card, the
   // near-vehicle pill, the dead-engine card and the radio name used to
@@ -2892,6 +2893,7 @@ function GameScreen({
             )}
             <GuideSub>Getting around</GuideSub>
             <ul className="guide-list">
+              <li>You are Fred — the ring at his feet and the name tag over his head are him, on unless you turn the marker off in Pause, where his name can be changed too. Everyone else is a New Yorker going about their day</li>
               <li>Left stick or WASD / arrows — walk</li>
               <li>Drag the city — look around, and drag up past level to look up a building from the pavement, street to rooftop · Q / E turn · scroll, pinch or − / + zooms, and the distance is remembered. That drag camera is the default on a desktop too, and your cursor is always yours for the on-screen controls: mouse capture is off unless you turn it on above. With capture on, click the city and the mouse or trackpad becomes the camera, cursor hidden — Chrome shows its own banner the first time. Esc only frees the cursor — Esc again closes a panel, puts a pill message away, or pauses, one layer at a time; with capture off, Esc closes and pauses exactly the same way, just without the cursor step. Opening a panel, the map or a text field releases capture too; click the city to capture it again. Inside an embedded pane the browser may refuse capture, and on the direct site Chrome may ask for a second after Esc: either way dragging works exactly as before, no dead mouse</li>
               <li>RUN or Shift — run · JUMP or Space — jump. One press, one jump: holding Space will not bunny-hop you down the avenue, so let go and press again. A press just before you land still counts</li>
@@ -2921,6 +2923,7 @@ function GameScreen({
             <ul className="guide-list">
               <li>P — pick up the nearest trash can, traffic cone or item in reach (on touch, tap its “Pick up” button) · G does what the button says — SET DOWN, EAT, DRINK or USE, named for what is in your hand · T throws it</li>
               <li>PUNCH and KICK on touch · J punch · K kick · H horn or bike bell · M city map · N radio in cars and buses · cones and trash cans can be knocked over, picked up and thrown</li>
+              <li>Walk up to anyone — a pedestrian, shop staff, a street performer, a neighbor — and their card offers Say hi by name (key 1 on a keyboard). No extra buttons: the card and the key are the verb. You wave, they wave back, and the bubble carries both lines. People remember: regulars warm up and greet you by name, a grudge declines, heat earns only a wary nod and a star blocks friendly outright. And it has stakes — some people are not in the mood and say so, a touchy few warn you off, and pestering someone who warned you can earn a shove or a swing. Staff and performers only ever warn; being attacked never earns you heat, but fighting back is a street fight like any other, and walking away ends it</li>
               <li>Enter stores to shop, eat, work and more. Cart food can be eaten, splashed or thrown</li>
             </ul>
             <GuideSub>Trouble &amp; the law</GuideSub>
@@ -2936,6 +2939,7 @@ function GameScreen({
             </ul>
             <GuideSub>Street life</GuideSub>
             <ul className="guide-list">
+              <li>New Yorkers answer in kind. Say hi and most wave back; some decline, a few warn you off — late at night more of them — and the city remembers every greeting, kind or pestering</li>
               <li>People walk their dogs throughout the city. Pet a dog, feed it what you are holding or throw it a hot dog. Hurt one, and expect the owner, the crowd and the law to respond</li>
               <li>Most owners clean up after their dogs. If one does not, stepping in it costs 75 points and dirties your shoes, but never hurts your health. You can bag it for karma, call the owner out, or throw it. Vehicle tires flatten any pile they roll over and leave a smear; a pile between the wheels survives</li>
               <li>Neighbors gather on stoops, with weekend sales in season. Shoe-shine stands clean your shoes for $7, alternate-side parking signs govern the parked rows, carts steam, hydrants open in summer, and doormen bring out umbrellas in the rain</li>

@@ -22,8 +22,32 @@
 
 ## Entrances / interior
 
-Stadium at Flushing Meadows; event venue, court inside the bowl.
+President's Entry on the south plaza; blue hard court with
+green surround, net, umpire chair and tiered navy bowl
+inside; "Pressure is a privilege" plaque in the entrance
+passageway.
 
 ## Game facade / massing recipe
 
-Generic stadium pipeline; Tier 1 identity from this sheet. Next recipe step: modeled bowl with retractable roof ring and court, ballpark-recipe standard.
+Modeled octagonal stadium shell on the mapped footprint
+(OSM way 284859611, read 2026-12-28) since 2026-12-28, from
+the Commons photos above plus the exterior front view
+(https://commons.wikimedia.org/wiki/File:Arthur_Ashe_Stadium_Exterior.jpg
+— Alexisrael, 2007, pre-roof: ribbed sloped bowl underside,
+dark blue raker truss, white columns, external diagonal
+ramps, brick/glass base, central ARTHUR ASHE STADIUM sign,
+draw boards, fountain plaza): terracotta base and glass
+concourse, terrace, ribbed sloped underside widening to the
+suite rim, blue truss diagonals, white columns, external
+ramps with rails, President's Entry gates between brick
+piers, US Open draw boards and banners, fountain plaza,
+eight tripod roof supports and the cream retractable-roof
+ring with membrane panels pulled open. Interior is a tennis
+stadium by class (venueSport.ts): blue hard court, net and
+posts, umpire chair, player benches, steep navy bowl,
+suites/ribbon/video boards, open roof trusses. Owner
+screenshots 2026-12-28 caught the red-brick apartment-slab
+exterior and the basketball-hoops interior; no prior tennis
+interior existed in the shipped code to restore — this is
+the first. Heights are modeled (mapped height 17.6 m reads
+as a slab), not surveyed; owner device is the visual gate.

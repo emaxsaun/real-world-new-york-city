@@ -25,8 +25,12 @@
 
 ## Entrances / interior
 
-Enterable church archetype.
+Enterable cathedral at 1047 Amsterdam Avenue; west-front
+entrance recipe landed 2026-12-28 (final Tier 1 batch):
+terrace and grand stair on the mapped main-entrance node
+(OSM node 1810077295, relation 3624833), nave interior,
+terrace teleport/exit anchors.
 
 ## Game facade / massing recipe
 
-Unfinished Gothic/Romanesque cathedral, great west front with rose window and portals, Amsterdam Avenue.
+Unfinished Gothic/Romanesque cathedral, great west front with rose window and portals, Amsterdam Avenue. Twin tower stubs without spires and the great rose window are the modeled identity (entranceSteps.ts ST_JOHN_DIVINE frame).

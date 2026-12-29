@@ -12,6 +12,16 @@
 // threshold without crossing one, preferring a point that can also
 // reach the room's action spot. The door stays where it was; the
 // player simply steps in beside the table, not inside it.
+//
+// The arena concourse is the second lesson (owner 2026-12-28):
+// counters stood on the door wall, so the nearest reachable cell
+// was the slot between the centre counter and the door — clear by
+// 3 cm, planters at both shoulders, "blocked right when i enter
+// by a table" at Barclays and Ashe alike. Nearest-to-door is not
+// inside the room. When the flood proves a path to the action
+// spot, the spawn is the nearest reachable cell at least 2.6 m
+// past the threshold: stepped in, facing the room, never wedged
+// behind the furniture that guards the door.
 
 export interface InteriorObstacle {
   u: number;
@@ -98,20 +108,26 @@ export function findInteriorEntry(input: {
     }
     if (bestCell >= 0) { reached[bestCell] = 1; queue.push(bestCell); }
   }
-  for (let head = 0; head < queue.length; head++) {
-    const index = queue[head] as number;
-    const i = index % cols;
-    const j = Math.floor(index / cols);
-    for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
-      const ni = i + di;
-      const nj = j + dj;
-      if (ni < 0 || nj < 0 || ni >= cols || nj >= rows) continue;
-      const next = nj * cols + ni;
-      if (!free[next] || reached[next]) continue;
-      reached[next] = 1;
-      queue.push(next);
+  const flood = (seen: Uint8Array, seeds: number[]) => {
+    const q = [...seeds];
+    for (const index of q) seen[index] = 1;
+    for (let head = 0; head < q.length; head++) {
+      const index = q[head] as number;
+      const i = index % cols;
+      const j = Math.floor(index / cols);
+      for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+        const ni = i + di;
+        const nj = j + dj;
+        if (ni < 0 || nj < 0 || ni >= cols || nj >= rows) continue;
+        const next = nj * cols + ni;
+        if (!free[next] || seen[next]) continue;
+        seen[next] = 1;
+        q.push(next);
+      }
     }
-  }
+    return seen;
+  };
+  flood(reached, queue);
   // Prefer a spawn that can reach the room's action spot; fall back to
   // any reachable clear ground near the door.
   const actionU = input.actionU ?? 0;
@@ -120,6 +136,9 @@ export function findInteriorEntry(input: {
   let bestScore = Infinity;
   let fallback: { u: number; v: number } | null = null;
   let fallbackScore = Infinity;
+  // The most open ground the threshold flood can reach. A sealed
+  // pocket behind door furniture never gets near half a metre.
+  let openGround = 0;
   for (let j = 0; j < rows; j++) {
     for (let i = 0; i < cols; i++) {
       const index = j * cols + i;
@@ -127,6 +146,7 @@ export function findInteriorEntry(input: {
       const { u, v } = at(i, j);
       const clearance = interiorClearance(u, v, obstacles);
       if (clearance < 0.02) continue;
+      if (clearance > openGround) openGround = clearance;
       // Near the door first, with a small reward for breathing room.
       const score = Math.hypot(u - ideal.u, v - ideal.v) - Math.min(clearance, 0.6) * 0.35;
       if (score < fallbackScore) { fallbackScore = score; fallback = { u, v }; }
@@ -140,9 +160,14 @@ export function findInteriorEntry(input: {
       if (v <= d / 2 - 2.6 && score < bestScore) { bestScore = score; best = { u, v }; }
     }
   }
-  // If the flood reaches the action neighbourhood, the nearest-to-door
-  // reachable spawn can walk there too; otherwise prefer the deepest
-  // proof of a path, then plain reachable ground.
+  // If the flood reaches the action neighbourhood, a spawn stepped
+  // into the room can walk there too — and only that spawn is
+  // inside: the nearest reachable cell to the door can be the slot
+  // behind a door-wall counter (the arena trap above), reachable
+  // and clear and still a wedge. Prefer the stepped-in cell;
+  // fall back to plain reachable ground only when no cell that
+  // deep is reachable (a counter across the room keeps the spawn
+  // on the door side of it, as it should).
   let actionReached = false;
   for (let j = 0; j < rows && !actionReached; j++) {
     for (let i = 0; i < cols; i++) {
@@ -151,6 +176,43 @@ export function findInteriorEntry(input: {
       if (Math.hypot(u - actionU, v - actionV) < 2.6) { actionReached = true; break; }
     }
   }
-  if (actionReached && fallback) return fallback;
+  if (actionReached && best) return best;
+  if (!actionReached && openGround < 0.45) {
+    // A sealed pocket: the threshold flood reaches no open ground
+    // and cannot walk to the action spot — the arena slot, where
+    // counter, planters and door wall closed every gap at player
+    // width. Spawning there is the trap, however clear the cell.
+    // Step through into the room proper instead: flood from the
+    // action neighbourhood and take its nearest stepped-in cell
+    // to the door. A room merely divided by a counter keeps its
+    // door-side spawn above, because that side has open ground.
+    const seeds: number[] = [];
+    for (let j = 0; j < rows; j++) {
+      for (let i = 0; i < cols; i++) {
+        if (!free[j * cols + i]) continue;
+        const { u, v } = at(i, j);
+        if (Math.hypot(u - actionU, v - actionV) < 2.6)
+          seeds.push(j * cols + i);
+      }
+    }
+    if (seeds.length) {
+      const roomSide = flood(new Uint8Array(cols * rows), seeds);
+      let roomBest: { u: number; v: number } | null = null;
+      let roomScore = Infinity;
+      for (let j = 0; j < rows; j++) {
+        for (let i = 0; i < cols; i++) {
+          if (!roomSide[j * cols + i]) continue;
+          const { u, v } = at(i, j);
+          if (v > d / 2 - 2.6) continue;
+          const clearance = interiorClearance(u, v, obstacles);
+          if (clearance < 0.02) continue;
+          const score = Math.hypot(u - ideal.u, v - ideal.v) -
+            Math.min(clearance, 0.6) * 0.35;
+          if (score < roomScore) { roomScore = score; roomBest = { u, v }; }
+        }
+      }
+      if (roomBest) return roomBest;
+    }
+  }
   return best ?? fallback ?? ideal;
 }
