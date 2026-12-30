@@ -233,8 +233,16 @@ export function atmosphereState(input: AtmosphereInput): AtmosphereState {
   // far edge just past the built city, weather caps), so streaming,
   // flight and the governor keep their semantics; only the curve
   // between the anchors changes.
-  let fogNear = 140 + dayness * 80;
-  let fogFar = loadRadius + 180 + dayness * 40;
+  // Option 2 (2026-12-29): live-look haze restored. The deep
+  // pass tightened the clear-day anchor (130 + 45 dayness,
+  // load + 180) and strengthened haze to dissolve the proxy
+  // edge; the owner read the result as considerably worse than
+  // live. The proxy now reads as a street (cornices, trees,
+  // lamps, curbs — game.ts buildAerialTile), so the air can go
+  // back to clear: near street crisp, far edge just past the
+  // built city. Baked constants — zero per-frame cost.
+  let fogNear = 185 + dayness * 55;
+  let fogFar = loadRadius + 280 + dayness * 60;
   if (weather === "fog") {
     fogNear = Math.min(fogNear, 55);
     fogFar = Math.min(fogFar, 360);
@@ -260,7 +268,7 @@ export function atmosphereState(input: AtmosphereInput): AtmosphereState {
     sunDiscStrength: sunVisible * weatherSun,
     sunGlowStrength: (0.08 + golden * 0.92 + dayness * 0.35) * sunVisible *
       (weather === "clear" ? 1 : weatherSun + 0.12),
-    hazeStrength: weather === "fog" ? 0.9 : weather === "clear" ? 0.24 : 0.6,
+    hazeStrength: weather === "fog" ? 0.9 : weather === "clear" ? 0.2 : 0.55,
     fogNear, fogFar,
     exposure: exposureFor(elevationDeg, weather),
     environmentIntensity: weather === "clear"

@@ -1142,6 +1142,9 @@ export function facadeMaterial(id: string, mode: LightMode): THREE.MeshStandardM
         }
       : {}),
   }), detail[0], detail[1], detail[2]));
+  // Phase 1 ?draw=buildings isolation (perfProbe.ts): material tags
+  // are how a layer experiment knows a facade from a road.
+  mat.userData.perfLayer = "buildings";
   facadeCache.set(key, mat);
   return mat;
 }
@@ -1616,6 +1619,7 @@ export function storefrontMaterial(id: string, mode: LightMode): THREE.MeshStand
       ? { emissive: new THREE.Color(0xffffff), emissiveMap: toTexture(emissive), emissiveIntensity: STOREFRONT_EMISSIVE_SCALE }
       : {}),
   }), "glass", 6, 2, 0.18));
+  mat.userData.perfLayer = "buildings";
   shopCache.set(key, mat);
   return mat;
 }

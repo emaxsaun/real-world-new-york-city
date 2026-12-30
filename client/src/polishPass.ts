@@ -62,9 +62,22 @@ export interface PolishFocus {
 
 export interface PolishPass {
   enabled: boolean;
+  /** Scene-target MSAA samples actually allocated (perf report). */
+  samples: number;
+  /** Bloom term multiplier actually in the shader (1 shipped, 0 = ?bloom=0). */
+  bloom: number;
   render: (scene: THREE.Scene, camera: THREE.PerspectiveCamera, focus: PolishFocus) => void;
   disable: () => void;
   dispose: () => void;
+}
+
+/** Phase 1 instrumentation hooks (perfProbe.ts): kill-switch values and
+ * a per-pass wrapper so GPU timer queries can bracket scene / blur /
+ * composite separately. Absent in ordinary play — shipped values. */
+export interface PolishOptions {
+  samples?: number;
+  bloom?: number;
+  onPass?: (label: "scene" | "lensBlur" | "lensComposite", fn: () => void) => void;
 }
 
 /** How much of the blurred image a distance earns. Exported as plain
@@ -145,6 +158,7 @@ const COMPOSITE_FRAG = /* glsl */ `
   uniform float strength;
   uniform float exposure;
   uniform float aspect;
+  uniform float bloom;
   ${DEPTH}
 
   vec3 rrtAndOdtFit(vec3 v) {
@@ -201,7 +215,7 @@ const COMPOSITE_FRAG = /* glsl */ `
     // on glass — spills, and only a little. Daylight sky stays sky,
     // and a faint ring at the feet is far under the threshold.
     float lum = dot(soft, vec3(0.2126, 0.7152, 0.0722));
-    color += soft * smoothstep(0.62, 1.4, lum) * 0.23;
+    color += soft * smoothstep(0.62, 1.4, lum) * 0.23 * bloom;
     // The corners of a lens, barely: enough to seat the subject,
     // never enough to darken a street sign the player is reading.
     vec2 centred = (vUv - 0.5) * vec2(aspect, 1.0);
@@ -220,15 +234,20 @@ const COMPOSITE_FRAG = /* glsl */ `
 /** Build the lens, or return null where it must not exist. The caller
  * decides eligibility (desktop, real GPU); a GPU that refuses the
  * targets simply keeps the direct render. */
-export function createPolishPass(renderer: THREE.WebGLRenderer): PolishPass | null {
+export function createPolishPass(
+  renderer: THREE.WebGLRenderer,
+  options: PolishOptions = {},
+): PolishPass | null {
   try {
+    const samples = options.samples ?? 4;
+    const bloom = options.bloom ?? 1;
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
     let width = Math.max(2, size.x);
     let height = Math.max(2, size.y);
     const depthTexture = new THREE.DepthTexture(width, height);
     const sceneTarget = new THREE.WebGLRenderTarget(width, height, {
       type: THREE.HalfFloatType,
-      samples: 4,
+      samples,
       depthTexture,
       depthBuffer: true,
       stencilBuffer: false,
@@ -268,6 +287,7 @@ export function createPolishPass(renderer: THREE.WebGLRenderer): PolishPass | nu
         strength: { value: 1 },
         exposure: { value: 1.14 },
         aspect: { value: width / height },
+        bloom: { value: bloom },
       },
     });
     const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), blurMaterial);
@@ -276,6 +296,8 @@ export function createPolishPass(renderer: THREE.WebGLRenderer): PolishPass | nu
 
     const pass: PolishPass = {
       enabled: true,
+      samples,
+      bloom,
       render: (scene, camera, focus) => {
         // The drawing buffer is the one truth about size: a resize, a
         // governor pixel-ratio step and a context-loss recovery all
@@ -301,14 +323,15 @@ export function createPolishPass(renderer: THREE.WebGLRenderer): PolishPass | nu
         if (u.strength) u.strength.value = focus.strength;
         if (u.exposure) u.exposure.value = renderer.toneMappingExposure;
 
+        const run = options.onPass ?? ((_label, fn) => fn());
         renderer.setRenderTarget(sceneTarget);
-        renderer.render(scene, camera);
+        run("scene", () => renderer.render(scene, camera));
         quad.material = blurMaterial;
         renderer.setRenderTarget(blurTarget);
-        renderer.render(quadScene, quadCamera);
+        run("lensBlur", () => renderer.render(quadScene, quadCamera));
         quad.material = compositeMaterial;
         renderer.setRenderTarget(null);
-        renderer.render(quadScene, quadCamera);
+        run("lensComposite", () => renderer.render(quadScene, quadCamera));
       },
       disable: () => {
         pass.enabled = false;

@@ -145,7 +145,7 @@ import { groundCovered, rollWheelSpin, tireOver, tireSquishShape, TWO_WHEELER_WH
 import {
 AERIAL_COST_FRACTION, AERIAL_LOD_DROP_ALTITUDE, aerialFitsBudget, aerialLodWanted,
 altitudeShadowBudget, flightViewBudget, massingUnderlayHeight, massingUnderlayPoint,
-streamEvictionScore, tileYieldsBudget, TRAM_NEAR,
+tileYieldsBudget, TRAM_NEAR,
 } from "./altitudeView";
 import {
 deployParachute, parachuteEligibility, parachuteRestrictedAt,
@@ -255,6 +255,27 @@ import {
   previousSessionDied, recoverTileBudget, textureGpuBytes,
   tileBuildSliceMs, tileFetchConcurrency, type TileFetchMode,
 } from "./phaseF";
+import { FrameProfile, frameProfileLine, frameRateFromEma, type FrameSection } from "./frameProfile";
+import {
+  agentSimTier, badTileMayRetry, buildSliceBudgetMs, detailLodShown,
+  governorAccumulates, governorPhonePixelFloor, governorPixelFloor,
+  governorPixelStep, governorSustainForEma, lookaheadCapM, popInGrace,
+  proxyGroundApplies, sceneryInstallDue, shadowDirtyDue,
+  shadowRefreshWanted, shouldPreemptBuild,
+  streamQueueScore, streamingBudgetMs, tileFadeAllowed, voidRecovery,
+} from "./streamPerf";
+import {
+  DYNAMIC_RECOVERY_EMA_MS, DYNAMIC_RECOVERY_SECONDS,
+  DYNAMIC_RECOVERY_STEP, desktopHomePixelRatio, locationDensity,
+} from "./renderMode";
+import {
+  budgetVerdict, renderBudget, staticMergeEligible,
+  type SceneCensus,
+} from "./renderBudget";
+import {
+  GpuTimer, PerfProbe, estimateRefreshHz, uiReactStats,
+  type PerfFlags, type TileStage,
+} from "./perfProbe";
 import {
   ceilingPanelXs, interiorLightEase, interiorLightPlan, interiorPoolRadius,
   tileFadeOpacity, tileFadePlan, type InteriorLightPlan,
@@ -648,7 +669,22 @@ export interface HudUpdate {
   /** Honest responsiveness numbers for this session, shown in the info
    * panel: the worst single frame and the worst indivisible tile-build
    * step since play started, plus the quality tier in force. */
-  perf: { worstFrameMs: number; worstBuildStepMs: number; quality: number; seamQueries?: number; seamTilesScanned?: number; heapMB?: number };
+  perf: {
+    worstFrameMs: number; worstBuildStepMs: number; quality: number;
+    seamQueries?: number; seamTilesScanned?: number; heapMB?: number;
+    /** Honest diagnostics: measured fps from the frame-interval EMA
+     * the governor judges, the world size actually rendered vs the
+     * size shown, which presentation path is live, held city bytes,
+     * and the per-frame section costs (frameProfile.ts) — ranked
+     * main-thread sections, draw calls, shadow rate, long frames.
+     * All measured this session on this device. Never a target. */
+    fps?: number; frameMs?: number;
+    renderW?: number; renderH?: number; shownW?: number; shownH?: number;
+    rendererLabel?: string; heldMB?: number;
+    profileLine?: string; jsMs?: number; drawCalls?: number;
+    triangles?: number; shadowPerSec?: number;
+    long25?: number; long50?: number;
+  };
   progress: PlayerProgress;
   notice: string | null;
   /** Where a place-bound notice belongs (a closed shutter's door), so
@@ -3282,6 +3318,17 @@ function carGeometries(kind: CarArchetype): CarGeos {
       ring.translate(out, 0, 0);
       wheel.add(ring, C(0x232529));
     }
+    // Option 2: tread blocks around the circumference, angled
+    // alternating — a tire that reads as rubber machinery at
+    // the curb and in motion, inside the same instanced wheel.
+    for (let k = 0; k < 24; k++) {
+      const a = (k / 24) * Math.PI * 2;
+      const block = new THREE.BoxGeometry(0.23, 0.028, r * 0.34);
+      block.rotateY(k % 2 ? 0.32 : -0.32);
+      block.rotateX(a);
+      block.translate(0, Math.cos(a) * r * 0.995, Math.sin(a) * r * 0.995);
+      wheel.add(block, C(k % 2 ? 0x1b1c20 : 0x212329));
+    }
   }
   const wheelGeo = wheel.geometry();
   // Trim: arches, grille, bumpers, plates, mirrors, handles, rocker
@@ -3322,6 +3369,15 @@ function carGeometries(kind: CarArchetype): CarGeos {
       trim.box(x * 0.995, profile.shutY, z, 0.018, profile.shutH, 0.022, C(0x14161a));
     }
     trim.box(x * 0.995, profile.shutY + 0.12, -0.1, 0.015, 0.03, L * 0.72, C(0x2a2d33));
+    // Option 2, every tier: gloss-black window frame and
+    // B-pillar over the glass edge, chrome beltline — the
+    // greenhouse reads as framed glass, not a dark capsule.
+    trim.box(x * 0.97, profile.handleY + 0.1, -0.12, 0.03, 0.045,
+      L * 0.56, C(0xd7dde6));
+    trim.box(x * 0.965, profile.mirrorY + 0.14, -0.22, 0.035,
+      spec.roofY - profile.mirrorY - 0.02, 0.09, C(0x101216));
+    trim.box(x * 0.965, spec.roofY - 0.1, -0.18, 0.03, 0.04,
+      L * 0.44, C(0x101216));
   }
   if (!desktopDetailAllocated) {
     // Segment 6 lean brightwork, inside the trim part that
@@ -3409,6 +3465,18 @@ function carGeometries(kind: CarArchetype): CarGeos {
     lamps.box(x, ly, L / 2 - 0.02, 0.44, 0.1, 0.07, C(0xfff2cf), sweep);
     lamps.box(x, ly + 0.085, L / 2 - 0.005, 0.48, 0.03, 0.04, C(0xeaf4ff), sweep);
     lamps.box(x, ly + 0.05, -L / 2 + 0.01, 0.42, 0.09, 0.06, C(0xd92b2b), -sweep);
+    // Option 2 car realism, every tier, same instanced lamps
+    // part: segmented LED projectors in the headlamp, a fog
+    // lamp low in the bumper, segmented tail clusters — the
+    // light signature a real NYC car wears at the curb.
+    for (let s = -1; s <= 1; s++) {
+      lamps.box(x + s * 0.13, ly, L / 2 + 0.025, 0.09, 0.055, 0.02,
+        C(0xffffff), sweep);
+      lamps.box(x + s * 0.13, ly + 0.05, -L / 2 - 0.025, 0.1, 0.05, 0.02,
+        C(0xff4a3d), -sweep);
+    }
+    lamps.box(x, ly - 0.34, L / 2 + 0.035, 0.2, 0.05, 0.02, C(0xffe9bb));
+    lamps.box(x, ly - 0.02, -L / 2 - 0.03, 0.3, 0.025, 0.02, C(0xff8a3d));
   }
   lamps.box(0, ly + 0.22, -L / 2 - 0.03, W * 0.5, 0.035, 0.03, C(0x8e1f24));
   // Halo quads for moving cars at dusk: one additive part, warm at
@@ -3912,6 +3980,12 @@ function buildCars(spots: CarSpot[], castShadow: boolean, moving = false): {
     const blob = castShadow ? undefined
       : make(carBlobGeometry(), mats.blob, entries.length);
     if (blob) blob.renderOrder = 2;
+    // Small parts a far tile rests under the detail LOD
+    // (streamPerf.ts): parked lamps, taxi signs and contact
+    // blobs are sub-pixel past 340 m, bodies/glass/trim are not.
+    lamps.userData.carPart = "lamps";
+    if (taxiMesh) taxiMesh.userData.carPart = "taxi";
+    if (blob) blob.userData.carPart = "blob";
     // Desktop detail layer: one chrome part per group, tagged so
     // the WebGPU opt-in shows and hides it with the rest of the
     // layer. Absent entirely on lean builds.
@@ -4131,7 +4205,7 @@ function buildCars(spots: CarSpot[], castShadow: boolean, moving = false): {
  * the right elbow. Outfit changes repaint palette slots, not a
  * traverse of materials. */
 function buildPlayer() {
-  const character = createSkinnedCharacter(characterAtlasTexture());
+  const character = createSkinnedCharacter(characterAtlasTexture(), cityEnvironment());
   const colors = characterPaletteColors({
     coat: "#1668c9", coatDark: "#0f4c96", shirt: "#d9d5cc", pants: "#46536e",
     skin: "#c98d64", hair: "#3a2c22", shoes: "#d63a4e", accent: "#24507f",
@@ -4538,6 +4612,24 @@ export interface GameHandle {
       /** Capability-probe signals this device can honestly report. */
       probeSignals: () => Record<string, unknown>;
     };
+    /** Phase 1 profiler (perfProbe.ts). Inert until a perf session
+     * starts — ?perf=1 / a kill switch / ?bench=1 at load, or the
+     * City Guide Controls Perf toggles at runtime (the pane and the
+     * phone have no URL bar): report() then returns the full JSON
+     * evidence object the overlay copies and the bench routes
+     * download. setExperiment flips one experiment live; none of
+     * them is a fix, each disables exactly its one system. */
+    perf: {
+      enabled: boolean;
+      flags: PerfFlags | null;
+      report: () => Record<string, unknown>;
+      reset: () => void;
+      wallHitCount: () => number;
+      /** Tiles late enough for the car to cross on proxy ground. */
+      proxyCrossingCount: () => number;
+      setExperiment: (partial: Partial<PerfFlags> & { bench?: boolean }) =>
+        PerfFlags | null;
+    };
   };
 }
 
@@ -4546,6 +4638,11 @@ export interface GameOptions {
    * debug.bench experiments. Off — the ordinary game — records nothing
    * and refuses every bench mutation. */
   bench?: boolean;
+  /** Phase 1 profiler flags (?perf=1 + kill switches, perfProbe.ts).
+   * Null/absent is the ordinary game: no probe, no timers, no gates.
+   * The City Guide Perf toggles can start a session later through
+   * debug.perf.setExperiment. */
+  perf?: PerfFlags | null;
   /** Session opt-in to the desktop WebGPU composite (?webgpu=1).
    * Ignored on lean/coarse/software tiers, which never allocate
    * WebGPU; the City Guide toggle is the persisted form. */
@@ -4851,7 +4948,19 @@ interface TileRuntime {
    * visible with the lamps. Never a dynamic light. */
   spill: THREE.Mesh | null;
   spillGlow: THREE.Points | null;
-  steam: { sprite: THREE.Sprite; x: number; z: number; phase: number }[];
+  steam: {
+    mesh: THREE.InstancedMesh | null;
+    puffs: { x: number; z: number; phase: number }[];
+  };
+  /** Desktop-detail objects in this tile (collected at install,
+   * box props excluded — they answer to taken/kick state), for
+   * the far-tile detail LOD (streamPerf.ts detailLodShown). */
+  detailMeshes?: THREE.Object3D[];
+  detailShown?: boolean;
+  steamShown?: boolean;
+  /** Parked-car small parts + prop contact blobs, rested with
+   * the far-tile detail LOD alongside steam. */
+  farSmallMeshes?: THREE.Object3D[];
   /** The 20 m cells actually drawn as land, and the mapped dry areas
    * (parks, sand, courts) — together with the streets, exactly what a
    * player may stand on. Everything else at grade is the harbor. */
@@ -5330,8 +5439,50 @@ export function createGame(
   /** Phase 0 bench session: a preallocated ring of frame intervals and
    * the experiment switches. Allocated only under ?bench=1, so an
    * ordinary session pays one boolean check per frame and nothing else. */
-  const benchMode = options.bench === true;
-  const benchFrames = benchMode ? new Float32Array(1800) : null;
+  let benchMode = options.bench === true;
+  /** Phase 1 profiler (perfProbe.ts): allocated only under ?perf=1, a
+   * kill switch, ?bench=1 (routes report through it), or when the
+   * City Guide Perf toggles start a session. Ordinary play pays the
+   * boolean checks at the hooks and nothing else — no rings, no
+   * timer queries, no long-task observer. Kill switches gate exactly
+   * their one system below; none is a fix. perfFlags is a mutable
+   * copy so a toggle flips its experiment live, mid-session. */
+  let perfFlags: PerfFlags | null =
+    options.perf?.enabled ? { ...options.perf } : null;
+  let probe: PerfProbe | null = null;
+  let gpuTimer: GpuTimer | null = null;
+  const ensureProbe = (): PerfProbe => {
+    if (!probe) {
+      if (!perfFlags) {
+        perfFlags = {
+          enabled: true, noRender: false, noUpdate: false, dpr: null,
+          lensOff: false, aoOff: false, dofOff: false, bloomOff: false,
+          msaa: null, shadowsOff: false, shadowSize: null, webgpuOff: false,
+          pedsOff: false, trafficOff: false, tiles: null, weatherOff: false,
+          interiorsOff: false, draw: null, raw: { bench: "1" },
+        };
+      }
+      probe = new PerfProbe(perfFlags);
+      gpuTimer = new GpuTimer(
+        gl as unknown as ConstructorParameters<typeof GpuTimer>[0]);
+    }
+    return probe;
+  };
+  if (perfFlags || benchMode) ensureProbe();
+  /** Whether the frame about to render re-renders the shadow map;
+   * tags the scene GPU query so shadow cost can be derived. */
+  let perfShadowThisFrame = false;
+  /** Frame-interval EMA mirrored for wall-hit records (the real
+   * frameEma is declared with the loop, far below the guard). */
+  let perfFrameEmaMs = 16;
+  /** Ground-up perf pass counters (streamPerf.ts), reported in
+   * the perf report whether or not a probe session is running:
+   * proxy crossings are the wall that no longer happens, build
+   * preemptions are scenery yielding to urgent ground. */
+  let proxyCrossings = 0;
+  let buildPreemptions = 0;
+  let lastSliceBudgetMs = 0;
+  let benchFrames = benchMode ? new Float32Array(1800) : null;
   let benchFrameHead = 0;
   let benchFrameCount = 0;
   let benchRain = false;
@@ -5393,9 +5544,17 @@ export function createGame(
   // 2.0 while a full-screen window stays near where it was; the governor
   // still degrades and recovers from there.
   const startArea = (container.clientWidth || 0) * (container.clientHeight || 0);
-  const desktopRatio = startArea > 0
-    ? Math.min(2, Math.max(1.25, Math.sqrt(5_200_000 / startArea)))
-    : 1.5;
+  // Measured dynamic resolution (renderMode.ts): the world
+  // renders at ~0.50-0.60 of shown pixels on the comparison
+  // High tier (1.10-2.11 Mpx worlds at 57-120 fps); 1:1 was
+  // their Film tier alone. Home ratio is that ceiling, and the
+  // governor scaler trades below it to protect 60, recovering
+  // on headroom. The old 5.2 Mpx backing budget paid Film
+  // pixels every frame.
+  const desktopRatio = desktopHomePixelRatio({
+    areaCssPx: startArea,
+    devicePixelRatio: window.devicePixelRatio || 1,
+  });
   // A lean-reduced compact device (memory-pressure history, budget
   // signals) never earns and never starts sharper; a strong one
   // (8+ cores, M-series iPad class) gets the larger backing
@@ -5437,7 +5596,10 @@ export function createGame(
     backingCeiling,
     leanReduced,
     budgetDevice: BUDGET_DEVICE,
-    webgpuOptIn: options.webgpu === true,
+    // Auto is the default now: a phone must not start at the old
+    // opt-in 1.15 and stripe while earning. Settled start stands;
+    // the scaler sheds if the composite copy costs frames.
+    webgpuOptIn: false,
   });
   let pixelRatio = lowPower ? 0.7 : Math.min(window.devicePixelRatio || 1,
     phone ? compactStart : coarse ? 1.25 : desktopRatio);
@@ -5450,6 +5612,10 @@ export function createGame(
     pixelRatio = Math.min(pixelRatio, Math.max(0.7,
       Math.sqrt(backingCeiling / area)));
   }
+  // ?dpr= pins the internal ratio for the experiment; the governor's
+  // pixel lever and earning are disabled below so the sweep measures
+  // one variable.
+  if (perfFlags?.dpr != null) pixelRatio = perfFlags.dpr;
   /** Where the quality governor climbs back to when frames recover. A
    * context loss lowers it for good; ordinary slowness must not. */
   let pixelRatioHome = pixelRatio;
@@ -5481,7 +5647,7 @@ export function createGame(
   let benchGradeOverride: boolean | null = null;
   let benchResolutionOverride: boolean | null = null;
   renderer.setPixelRatio(pixelRatio);
-  renderer.shadowMap.enabled = !lowPower;
+  renderer.shadowMap.enabled = !lowPower && !perfFlags?.shadowsOff;
   renderer.shadowMap.type = phone || lowPower ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.14;
@@ -5529,6 +5695,8 @@ export function createGame(
    * during the session, floored at the lean-reduced ceiling. */
   const plan = memoryPlan({ phone, coarse, lowPower, leanReduced, desktopGloss });
   MAX_TILES = plan.maxTiles;
+  // ?tiles=N: held-tile cap experiment (load radius unchanged).
+  if (perfFlags?.tiles != null) MAX_TILES = perfFlags.tiles;
   let byteCeilingMB = plan.heldCeilingMB;
   /** The plan ceiling governor cuts recover toward, beside
    * PHONE_TILE_BUDGET_HOME: recovery only ever returns to the
@@ -5541,7 +5709,15 @@ export function createGame(
    * every interior with the flat shipped pair, so the fade and
    * the room temperatures can be measured against before. */
   let benchPhaseGOff = false;
-  const polish = desktopGloss ? createPolishPass(renderer) : null;
+  let polish = desktopGloss && !perfFlags?.lensOff
+    ? createPolishPass(renderer, {
+        samples: perfFlags?.msaa ?? undefined,
+        bloom: perfFlags?.bloomOff ? 0 : undefined,
+        onPass: gpuTimer
+          ? (label, fn) => { gpuTimer?.wrap(label, perfShadowThisFrame, fn); }
+          : undefined,
+      })
+    : null;
   // WebGPU composite (phaseH.ts / webgpuComposite.ts):
   // opt-in only, off by default on every tier, mobile included
   // since 2026-12-23, and the city still renders through
@@ -5686,11 +5862,13 @@ export function createGame(
    * in the same call, so the fleet and its chrome change
    * together. A lean session allocated nothing and this is a
    * no-op there. */
+  let detailGovernorOff = false;
   function applyDesktopDetail(): void {
     const plan = desktopDetailPlan({
       desktopGloss,
       webgpuActive: webgpuState.active,
       benchOverride: benchDetailOverride,
+      governorOff: detailGovernorOff,
     });
     if (plan.visible === desktopDetailVisible) return;
     desktopDetailVisible = plan.visible;
@@ -5702,6 +5880,9 @@ export function createGame(
     applyDetailLook?.(plan.visible);
   }
 
+  // Modelling detail draws from the first tile on the gloss
+  // tier, whatever renderer Auto resolves to (desktopDetail.ts).
+  applyDesktopDetail();
   const skyDome = createSkyDome(phone || lowPower);
   const sky = skyDome.mesh;
   scene.add(sky);
@@ -5805,8 +5986,10 @@ export function createGame(
   const hemi = new THREE.HemisphereLight(0x9db1dd, 0x4a4152, 1.15);
   scene.add(hemi);
   const sun = new THREE.DirectionalLight(0xffb98a, 1.5);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(phone ? 1024 : desktopGloss ? 3072 : 1536, phone ? 1024 : desktopGloss ? 3072 : 1536);
+  sun.castShadow = !perfFlags?.shadowsOff;
+  sun.shadow.mapSize.set(
+    perfFlags?.shadowSize ?? (phone ? 1024 : desktopGloss ? 3072 : 1536),
+    perfFlags?.shadowSize ?? (phone ? 1024 : desktopGloss ? 3072 : 1536));
   sun.shadow.intensity = 0.55;
   // Static shadow map, refreshed as the player moves. Only static things
   // cast into it — the character and traffic carry contact shadows.
@@ -6267,7 +6450,69 @@ export function createGame(
       // grazing angles (the runner flicker, 2026-12-23).
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -6,
     }),
+    // Manhole steam as one instanced billboard mesh per tile
+    // (2026-12-29 settled pass): 21 sprites per tile each
+    // submitted alone. Instance matrix carries position+scale,
+    // aAlpha the per-puff fade; the quad billboards in view
+    // space exactly as a sprite did.
+    steam: new THREE.ShaderMaterial({
+      uniforms: {
+        map: { value: softCircleTexture() },
+        tint: { value: new THREE.Color(0xdfe6ee) },
+        fogColor: { value: new THREE.Color(0x0b0e1a) },
+        fogNear: { value: 185 },
+        fogFar: { value: 900 },
+      },
+      vertexShader: `
+        attribute float aAlpha;
+        varying vec2 vUv;
+        varying float vAlpha;
+        varying float vFogDepth;
+        void main() {
+          vUv = uv;
+          vAlpha = aAlpha;
+          vec4 center = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+          float scale = length(instanceMatrix[0].xyz);
+          vec4 mv = modelViewMatrix * center;
+          mv.xy += position.xy * scale;
+          vFogDepth = -mv.z;
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `
+        uniform sampler2D map;
+        uniform vec3 tint;
+        uniform vec3 fogColor;
+        uniform float fogNear;
+        uniform float fogFar;
+        varying vec2 vUv;
+        varying float vAlpha;
+        varying float vFogDepth;
+        void main() {
+          vec4 tex = texture2D(map, vUv);
+          vec3 color = tint;
+          float fogFactor = smoothstep(fogNear, fogFar, vFogDepth);
+          color = mix(color, fogColor, fogFactor);
+          gl_FragColor = vec4(color, tex.a * vAlpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+      transparent: true,
+      depthWrite: false,
+    }),
   };
+  // Phase 1 ?draw= layer tags (perfProbe.ts): roads are the ground
+  // bands, buildings the roof/massing/trim shell (facades and
+  // storefronts tag themselves in textures.ts), everything else the
+  // experiment counts as props. Tags only; no look changes.
+  for (const mat of [shared.sidewalk, shared.asphalt, shared.plaza,
+    shared.paint, shared.crosswalk, shared.land, shared.grass,
+    shared.sand, shared.court, shared.water]) {
+    mat.userData.perfLayer = "roads";
+  }
+  for (const mat of [shared.roof, shared.massing, shared.trim,
+    shared.awning, shared.fireEscape, shared.aoDecal, shared.spillDecal]) {
+    mat.userData.perfLayer = "buildings";
+  }
   // The detail layer's material half (desktopDetail.ts
   // detailSurfacePlan): sky cloud detail, street env/roughness,
   // contact grounding and shadow depth follow the opt-in, and
@@ -6710,7 +6955,7 @@ export function createGame(
   /** Weather you can feel, from the live description/alerts only — the
    * feed exposes no wind speed, so none is invented; gusts are game
    * presentation scaled by what the description actually says. */
-  let weatherMode: WeatherMode = (() => {
+  let weatherMode: WeatherMode = perfFlags?.weatherOff ? "clear" : (() => {
     try {
       const saved = localStorage.getItem("rw-weather-mode");
       return (["live", "clear", "cloudy", "rain", "storm", "snow", "fog"] as const)
@@ -7037,11 +7282,13 @@ export function createGame(
     let best: { seg: Segment; x: number; z: number; dist: number } | null = null;
     for (const seg of segments) {
       if (!accept(seg)) continue;
-      if (best) {
-        const bx = Math.max(Math.min(seg.ax, seg.bx) - x, x - Math.max(seg.ax, seg.bx), 0);
-        const bz = Math.max(Math.min(seg.az, seg.bz) - z, z - Math.max(seg.az, seg.bz), 0);
-        if (Math.hypot(bx, bz) > best.dist) continue;
-      }
+      // Bbox reject before the segment solve once a best
+      // exists: nearestRoadGlobal walks every
+      // segment of every near tile, and the solve per segment
+      // was HUD/sign-refresh cost at driving speed.
+      const bx = Math.max(Math.min(seg.ax, seg.bx) - x, x - Math.max(seg.ax, seg.bx), 0);
+      const bz = Math.max(Math.min(seg.az, seg.bz) - z, z - Math.max(seg.az, seg.bz), 0);
+      if (best && bx * bx + bz * bz > best.dist * best.dist) continue;
       const c = closestOnSegment(x, z, seg.ax, seg.az, seg.bx, seg.bz);
       if (!best || c.dist < best.dist) best = { seg, x: c.x, z: c.z, dist: c.dist };
     }
@@ -8007,7 +8254,7 @@ export function createGame(
     let spillGlow: THREE.Points | null = null;
     let lampGlow: THREE.Points | null = null;
     let lampPools: THREE.InstancedMesh | null = null;
-    const steam: TileRuntime["steam"] = [];
+    const steam: TileRuntime["steam"] = { mesh: null, puffs: [] };
     const trafficSignals: TrafficSignal[] = [];
     const railings: TileRuntime["railings"] = [];
     const signalLamps: THREE.InstancedMesh[] = [];
@@ -8235,7 +8482,7 @@ export function createGame(
     // building is only a detached house when its block says it can be.
     const buildingContexts: BuildingContext[] = [];
     for (let bi = 0; bi < data.buildings.length; bi++) {
-      if (bi % 70 === 69) yield;
+      if (bi % 24 === 23) yield;
       const b = data.buildings[bi] as Building;
       const poly = polys[bi] as Poly;
       const span = Math.max(poly.maxX - poly.minX, poly.maxZ - poly.minZ);
@@ -8337,7 +8584,7 @@ export function createGame(
       };
       let claimN = 0;
       for (const poly of polys) {
-        if (++claimN % 160 === 0) yield;
+        if (++claimN % 60 === 0) yield;
         for (let x = poly.minX - 12; x <= poly.maxX + 12; x += 10) {
           for (let z = poly.minZ - 12; z <= poly.maxZ + 12; z += 10) {
             claim(land, x, z);
@@ -8438,7 +8685,7 @@ export function createGame(
       const batch = new QuadBatch();
       let cellN = 0;
       for (const key of land) {
-        if (++cellN % 260 === 0) yield;
+        if (++cellN % 90 === 0) yield;
         const [cx = 0, cz = 0] = key.split(",").map(Number);
         const x0 = Math.max(core.minX, core.minX + cx * CELL_M);
         const z0 = Math.max(core.minZ, core.minZ + cz * CELL_M);
@@ -9698,7 +9945,7 @@ export function createGame(
         const conflictPairs: [string, string][] = [];
         let wallN = 0;
         for (const w of walls) {
-          if (++wallN % 220 === 0) yield;
+          if (++wallN % 60 === 0) yield;
           const near = new Set<WallRef>();
           const steps = Math.max(1, Math.ceil(w.edge.len / 12));
           for (let i = 0; i <= steps; i++) {
@@ -9754,7 +10001,7 @@ export function createGame(
       });
       for (let bi = 0; bi < data.buildings.length; bi++) {
         if (hiddenBuildings.has(bi)) continue;
-        if (bi % 5 === 4) yield;
+        yield; // one building per step: facade work is the indivisible unit
         const b = data.buildings[bi] as Building;
         const poly = polys[bi];
         const edges = buildingEdges[bi] ?? [];
@@ -13368,19 +13615,107 @@ export function createGame(
     yield;
 
     // --- marquees, screens, awnings, sidewalk sheds ----------------------------
+    // Small textured sign faces atlas per tile (2026-12-29
+    // settled pass): marquee faces, Times Square screens and
+    // subway entrance signs each submitted alone — dozens of
+    // calls a tile. Faces collect as quads and flush into
+    // shelf-packed atlas chunks (2048 wide, 2048 tall at most)
+    // at native canvas resolution, one material per chunk.
+    // Street-name blades atlas the same way, untinted.
+    interface SignQuad {
+      canvas: HTMLCanvasElement;
+      cx: number; y: number; cz: number;
+      dx: number; dz: number;
+      w: number; h: number;
+      /** Back face offset along the normal; 0 = single face. */
+      back: number;
+    }
+    const screenQuads: SignQuad[] = [];
+    const streetQuads: SignQuad[] = [];
+    function* flushSignAtlas(quads: SignQuad[], tinted: boolean) {
+      if (!quads.length) return;
+      const pending = quads.splice(0, quads.length);
+      let chunk: { quad: SignQuad; x: number; y: number }[] = [];
+      let shelfX = 0;
+      let shelfY = 0;
+      let shelfH = 0;
+      const emit = () => {
+        if (!chunk.length) return;
+        const height = Math.max(2, shelfY + shelfH);
+        const atlas = document.createElement("canvas");
+        atlas.width = 2048;
+        atlas.height = height;
+        const g = atlas.getContext("2d");
+        if (!g) { chunk = []; return; }
+        const batch = new QuadBatch();
+        for (const { quad, x, y } of chunk) {
+          g.drawImage(quad.canvas, x, y);
+          const pad = 2;
+          const u0 = (x + pad) / 2048;
+          const u1 = (x + quad.canvas.width - pad) / 2048;
+          const v1 = 1 - (y + pad) / height;
+          const v0 = 1 - (y + quad.canvas.height - pad) / height;
+          const nx = -quad.dz;
+          const nz = quad.dx;
+          const face = (sign: number, out: number) => {
+            const cx = quad.cx + nx * out;
+            const cz = quad.cz + nz * out;
+            batch.wall(
+              [cx - sign * quad.dx * quad.w / 2, cz - sign * quad.dz * quad.w / 2],
+              [cx + sign * quad.dx * quad.w / 2, cz + sign * quad.dz * quad.w / 2],
+              quad.y - quad.h / 2, quad.y + quad.h / 2,
+              u0, v0, u1, v1, WHITE);
+          };
+          if (quad.back > 0) {
+            face(1, quad.back);
+            face(-1, -quad.back);
+          } else {
+            face(1, 0);
+          }
+        }
+        const texture = new THREE.CanvasTexture(atlas);
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.anisotropy = phone || lowPower ? 8 : 16;
+        texture.userData.owned = true;
+        const mat = new THREE.MeshBasicMaterial({
+          map: texture, vertexColors: true,
+        });
+        if (tinted) {
+          mat.color.set(mode === "dusk" ? 0xffffff : 0xc3c9d4);
+          screenMats.push(mat);
+        }
+        ownedMats.push(mat);
+        group.add(batch.build(mat, false, false));
+        chunk = [];
+        shelfX = 0;
+        shelfY = 0;
+        shelfH = 0;
+      };
+      for (const quad of pending) {
+        const cw = quad.canvas.width;
+        const ch = quad.canvas.height;
+        if (shelfX + cw > 2048) {
+          shelfY += shelfH;
+          shelfX = 0;
+          shelfH = 0;
+        }
+        if (shelfY + ch > 2048 && chunk.length) emit();
+        chunk.push({ quad, x: shelfX, y: shelfY });
+        shelfX += cw;
+        shelfH = Math.max(shelfH, ch);
+        if (chunk.length % 16 === 0) yield;
+      }
+      emit();
+    }
     const addScreen = (
       texture: THREE.Texture, w: number, h: number,
       x: number, y: number, z: number, nx: number, nz: number,
     ) => {
-      const mat = new THREE.MeshBasicMaterial({ map: texture });
-      mat.color.set(mode === "dusk" ? 0xffffff : 0xc3c9d4);
-      screenMats.push(mat);
-      ownedMats.push(mat);
-      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
-      mesh.position.set(x, y, z);
-      mesh.rotation.y = Math.atan2(nx, nz);
-      group.add(mesh);
-      return mesh;
+      if (screenQuads.length >= (phone || lowPower ? 34 : 52)) return;
+      screenQuads.push({
+        canvas: texture.image as HTMLCanvasElement,
+        cx: x, y, cz: z, dx: nz, dz: -nx, w, h, back: 0,
+      });
     };
 
     // A mount is only as honest as the wall behind it (2026-12-24:
@@ -13921,7 +14256,7 @@ export function createGame(
       const chosen: { place: Place; left: [number, number]; right: [number, number]; width: number }[] = [];
       let frontN = 0;
       for (const request of frontRequests) {
-        if (++frontN % 16 === 0) yield;
+        if (++frontN % 6 === 0) yield;
         const alloc = frontAllocations.get(request);
         if (!alloc) continue;
         const { place, brand } = request.value;
@@ -14312,6 +14647,9 @@ export function createGame(
       .filter((q) => q.name && PHOTO_BUILDINGS.has(q.name) && q.address)
       .map((q) => [q.address as string, q.name as string]));
     for (let bi = 0; bi < data.buildings.length; bi++) {
+      // Per-tile marquee cap: the atlas bounds calls, the cap
+      // bounds canvas painting on a theatre-dense tile.
+      if (marquees >= (phone || lowPower ? 16 : 26)) break;
       const b = data.buildings[bi] as (typeof data.buildings)[number];
       if (!b.name || PHOTO_BUILDINGS.has(b.name) ||
           !isTheatreBuilding(b, theatrePlaceNames)) continue;
@@ -14518,6 +14856,7 @@ export function createGame(
         yield; // each screen paints a billboard
       }
     }
+    yield* flushSignAtlas(screenQuads, true);
 
     yield;
 
@@ -14707,6 +15046,8 @@ export function createGame(
         const edge = [...edges].sort((a, z) => z.len - a.len)[0];
         if (!edge) continue;
         const rot = Math.atan2(edge.nx, edge.nz);
+        // Grade signs share one material per grade and merge
+        // into a handful of meshes at install; 90 caps quads.
         if (b.energy && gradesDrawn < 90 && b.height >= 12) {
           const along = -Math.min(edge.len / 2 - 1.2, 7);
           const px = edge.mx + edge.dx * along + edge.nx * 0.09;
@@ -14816,9 +15157,18 @@ export function createGame(
     ) => {
       spots = spots.filter((q) => !modeledDressingClear(q.x, q.z, q.kind === "tree" ? 2.5 : 0.5));
       if (!spots.length) return;
+      // Small furniture rests with the far-tile detail LOD
+      // (owner draw-layer isolation, 2026-12-29: props were
+      // 3,259 of 3,341 calls). Trees, lamps, signals and bus
+      // shelters keep drawing — they carry the street at
+      // distance; cones/signs/bins/benches are sub-pixel past
+      // 340 m in fog.
+      const farProp = !["tree", "lamp", "signal", "bus_stop"]
+        .includes(spots[0]?.kind ?? "");
       const meshes = parts.map(({ geo, mat, cast, detail }) => {
         const mesh = new THREE.InstancedMesh(geo, mat, spots.length);
         if (detail) tagDesktopDetail(mesh);
+        if (farProp) mesh.userData.farProp = true;
         mesh.castShadow = cast ?? true;
         if (foliageDepth && mat === shared.foliage) {
           mesh.castShadow = true; mesh.customDepthMaterial = foliageDepth;
@@ -14847,6 +15197,7 @@ export function createGame(
           blobs.setMatrixAt(i, m4);
         });
         blobs.renderOrder = 1;
+        blobs.userData.propBlob = true;
         group.add(blobs);
       }
       spots.forEach((spot, i) => {
@@ -15151,7 +15502,7 @@ export function createGame(
       const spots: PropSpot[] = [];
       let treeN = 0;
       for (const p of props.filter((q) => q.kind === "tree")) {
-        if (++treeN % 24 === 0) yield;
+        if (++treeN % 10 === 0) yield;
         const at = settleProp(p.x, p.z, 0.55);
         if (!at) continue;
         const scale = 0.85 + seeded(p.id * 13) * 0.55;
@@ -15869,7 +16220,7 @@ export function createGame(
         let added = 0;
         for (let gx = Math.floor(a.minX/spacing); gx <= Math.floor(a.maxX/spacing); gx++)
           for (let gz = Math.floor(a.minZ/spacing); gz <= Math.floor(a.maxZ/spacing); gz++) {
-            if (++sampleN % 260 === 0) yield;
+            if (++sampleN % 90 === 0) yield;
             const r = hash2(gx, gz, 17), r2 = hash2(gx, gz, 43);
             if (r > cfg.keep) continue;
             const x = (gx + 0.14 + hash2(gx,gz,7) * 0.72) * spacing;
@@ -15889,7 +16240,7 @@ export function createGame(
         const spacing = 17;
         for (let gx = Math.floor(a.minX/spacing); gx <= Math.floor(a.maxX/spacing); gx++)
           for (let gz = Math.floor(a.minZ/spacing); gz <= Math.floor(a.maxZ/spacing); gz++) {
-            if (++sampleN % 300 === 0) yield;
+            if (++sampleN % 90 === 0) yield;
             if (shrubs.length >= (phone ? 240 : 620)) break;
             const r = hash2(gx, gz, 61); if (r > 0.52) continue;
             const x = (gx + hash2(gx,gz,67)) * spacing, z = (gz + hash2(gx,gz,71)) * spacing;
@@ -16074,7 +16425,7 @@ export function createGame(
         const spacing = a.kind === "cemetery" ? 5.2 : 7.5;
         for (let gx = Math.floor(a.minX/spacing); gx <= Math.floor(a.maxX/spacing); gx++)
           for (let gz = Math.floor(a.minZ/spacing); gz <= Math.floor(a.maxZ/spacing); gz++) {
-            if (++sampleN % 340 === 0) yield;
+            if (++sampleN % 90 === 0) yield;
             const r = hash2(gx,gz,a.kind === "cemetery" ? 97 : 101);
             const x = (gx + 0.2 + hash2(gx,gz,103)*0.55) * spacing;
             const z = (gz + 0.2 + hash2(gx,gz,107)*0.55) * spacing;
@@ -16303,13 +16654,24 @@ export function createGame(
     // boards were how you knew it was a game.
     const signSpots = sidewalkSpots(58, 0.7, 37, 0.82);
     {
-      const byName = new Map<string, QuadBatch>();
+      // Blades atlas per tile: batched by name they were still
+      // one call per distinct street name per tile.
+      const canvases = new Map<string, HTMLCanvasElement>();
+      let blades = 0;
+      const bladeCap = phone || lowPower ? 64 : 110;
       const blade = (name: string, x: number, z: number, rx: number, rz: number, y: number) => {
-        const batch = byName.get(name) ?? new QuadBatch();
-        byName.set(name, batch);
+        if (blades >= bladeCap) return;
+        blades++;
+        let canvas = canvases.get(name);
+        if (!canvas) {
+          canvas = streetSignTexture(name).image as HTMLCanvasElement;
+          canvases.set(name, canvas);
+        }
         const w = THREE.MathUtils.clamp(name.length * 0.115 + 0.35, 1.15, 2.5);
-        batch.signWall([x - rx * w / 2, z - rz * w / 2], [x + rx * w / 2, z + rz * w / 2],
-          y, y + 0.29, 0, 0, 1, 1, WHITE);
+        streetQuads.push({
+          canvas, cx: x, y: y + 0.145, cz: z, dx: rx, dz: rz,
+          w, h: 0.29, back: 0.03,
+        });
       };
       for (const s of signSpots) {
         blade(s.name, s.x, s.z, s.dz, -s.dx, 3.12);
@@ -16319,11 +16681,7 @@ export function createGame(
           blade(cross.seg.name, s.x, s.z, (cross.seg.bx - cross.seg.ax) / len, (cross.seg.bz - cross.seg.az) / len, 2.8);
         }
       }
-      for (const [name, batch] of byName) {
-        const mat = new THREE.MeshBasicMaterial({ map: streetSignTexture(name), vertexColors: true, side: THREE.FrontSide });
-        ownedMats.push(mat);
-        group.add(batch.build(mat, false, false));
-      }
+      yield* flushSignAtlas(streetQuads, false);
     }
     addInstancedProps(
       signSpots.map((s) => ({
@@ -16571,17 +16929,13 @@ export function createGame(
           solid.cyl(p[0], 1.25, p[2], 0.04, 2.5, iron, 7);
         }
         // Two front faces back to back, never one DoubleSide plane:
-        // the back of a single plane reads mirrored.
-        const mat = new THREE.MeshBasicMaterial({ map: texture });
-        mat.color.set(mode === "dusk" ? 0xffffff : 0xc3c9d4);
-        screenMats.push(mat);
-        ownedMats.push(mat);
-        for (const side of [1, -1]) {
-          const sign = new THREE.Mesh(new THREE.PlaneGeometry(2.9, 0.58), mat);
-          sign.position.set(signAt[0] + dx * 0.035 * side, 2.45, signAt[2] + dz * 0.035 * side);
-          sign.rotation.y = Math.atan2(dx * side, dz * side);
-          group.add(sign);
-        }
+        // the back of a single plane reads mirrored. Both faces
+        // ride the tile's sign atlas.
+        screenQuads.push({
+          canvas: texture.image as HTMLCanvasElement,
+          cx: signAt[0], y: 2.45, cz: signAt[2],
+          dx: dz, dz: -dx, w: 2.9, h: 0.58, back: 0.035,
+        });
         solid.box(signAt[0], 2.45, signAt[2], 2.94, 0.62, 0.05, C(0x14161c), Math.atan2(dx, dz));
         // Railings are solid, the mouth of the stairs is not: you enter a
         // station by walking down its stairs, not by finding a button.
@@ -17063,9 +17417,10 @@ export function createGame(
         }
       }
     }
-    // Steam rising from the manholes, cones and all
+    // Steam rising from the manholes, cones and all: one
+    // instanced billboard mesh per tile, capped at three vents
+    // of seven puffs (21 sprites submitted alone before).
     {
-      const texture = softCircleTexture();
       const vents: { x: number; z: number }[] = [];
       const named = roadLines.filter((r) => r.name && !PED_CLASSES.has(r.cls) && !HIGHWAY_CLASSES.has(r.cls) && r.cls !== "service" && Math.max(...r.ys) < 2.5);
       for (let i = 0; i < 40 && vents.length < 3; i++) {
@@ -17088,13 +17443,29 @@ export function createGame(
       );
       for (const vent of vents) {
         for (let i = 0; i < 7; i++) {
-          const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
-            map: texture, transparent: true, opacity: 0, depthWrite: false, color: 0xdfe6ee,
-          }));
-          sprite.position.set(vent.x, 1, vent.z);
-          group.add(sprite);
-          steam.push({ sprite, x: vent.x, z: vent.z, phase: i / 7 + seeded(vent.x * 10) });
+          steam.puffs.push({
+            x: vent.x, z: vent.z, phase: i / 7 + seeded(vent.x * 10),
+          });
         }
+      }
+      if (steam.puffs.length) {
+        const geo = new THREE.PlaneGeometry(1, 1);
+        geo.setAttribute("aAlpha", new THREE.InstancedBufferAttribute(
+          new Float32Array(steam.puffs.length), 1));
+        const mesh = new THREE.InstancedMesh(
+          geo, shared.steam, steam.puffs.length);
+        mesh.frustumCulled = false;
+        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        (geo.getAttribute("aAlpha") as THREE.InstancedBufferAttribute)
+          .setUsage(THREE.DynamicDrawUsage);
+        const m4 = new THREE.Matrix4();
+        steam.puffs.forEach((puff, i) => {
+          m4.makeScale(0.001, 0.001, 0.001);
+          m4.setPosition(puff.x, 1, puff.z);
+          mesh.setMatrixAt(i, m4);
+        });
+        steam.mesh = mesh;
+        group.add(mesh);
       }
     }
 
@@ -17186,6 +17557,9 @@ export function createGame(
       spillGlow.renderOrder = 3;
       group.add(spillGlow);
     }
+    // Subway entrance faces collected after the screen flush
+    // land in their own atlas chunk here.
+    yield* flushSignAtlas(screenQuads, true);
     partialBuilds.delete(partial);
     const drawn = polys.filter((q) => !q.hidden);
     const buildingBounds = drawn.length ? {
@@ -17283,7 +17657,26 @@ export function createGame(
     for (const held of aerialTiles.values()) aerialHeldBytes += walk(held.group);
     heldTextureBytes = texBytes;
     heldGeometryBytes = geoBytes;
+    heldBytesDirty = false;
+    lastHeldMeasureAt = performance.now();
   };
+  // Deep pass: the exact held-bytes walk traverses every held
+  // tile and aerial group. It used to run inside installTile,
+  // unloadTile, removeAerialTile and aerial add — twice in one
+  // install frame, on top of the build slice. Now installs and
+  // unloads adjust the totals by their per-tile estimate
+  // immediately (eviction math stays honest) and the exact
+  // recount is deferred to a budgeted streaming slot, coalesced
+  // across however many tiles changed meanwhile.
+  let heldBytesDirty = false;
+  let sweepDirty = false;
+  let lastHeldMeasureAt = 0;
+  let deferredRecounts = 0;
+  const requestHeldMeasure = (deltaBytes: number) => {
+    heldGeometryBytes = Math.max(0, heldGeometryBytes + deltaBytes);
+    heldBytesDirty = true;
+  };
+  const requestSweep = () => { sweepDirty = true; };
   /** Builds in progress, reachable by the stream manager. A generator
    * that throws or is cancelled never returns its TileRuntime, and
    * dropping the reference does not release WebGL allocations: the
@@ -17308,10 +17701,20 @@ export function createGame(
    * against a struggling upstream forever. */
   const retryAt = new Map<string, number>();
   const fetchStrikes = new Map<string, number>();
-  /** Tiles whose build threw. After three strikes a tile is left as flat
-   * ground for the session instead of being rebuilt (and crashing)
-   * forever; an explicit teleport still tries it fresh. */
+  /** Tiles whose build threw. After three strikes a tile rests
+   * for a cooldown instead of being rebuilt (and crashing) in a
+   * loop; coming back near it after the cooldown earns one more
+   * try (streamPerf.ts badTileMayRetry) — a session-long ban
+   * read as a section of city that never loaded, even on
+   * return. An explicit teleport still tries it fresh. */
   const badTiles = new Map<string, number>();
+  /** When each bad tile last struck (performance.now), for the
+   * retry cooldown above. */
+  const badTileAt = new Map<string, number>();
+  /** When each held tile installed (performance.now): furniture
+   * that popped in a moment ago in front of a fast car gets
+   * pop-in grace instead of crashing it (streamPerf.ts). */
+  const tileInstalledAt = new Map<string, number>();
   let disposed = false;
   let streamTimer = 0;
   /** When the last teleport landed: arrival boost (phaseF.ts)
@@ -17345,6 +17748,26 @@ export function createGame(
   /** The same calculation's distances, so a plane's queues can build
    * where the nose points instead of merely what is nearest the fuselage. */
   let desiredDist = new Map<string, number>();
+  /** Phase 1 tile-pipeline records (perfProbe.ts). Every hook is a
+   * no-op without a probe; with one, each tile's desired → fetch →
+   * build-queue → sliced build → install journey is timestamped so
+   * the invisible-wall question gets stage durations, not vibes. */
+  const perfTile = (key: string, tx: number, tz: number) => {
+    if (!probe?.recording) return null;
+    const rec = probe.tileRecord(key, tx, tz);
+    // A tile wanted again after eviction starts a fresh journey;
+    // yesterday's timestamps would fabricate durations.
+    if (rec.installedAt != null && !tiles.has(key)) {
+      Object.assign(rec, {
+        desiredAt: null, fetchQueuedAt: null, fetchStartAt: null,
+        fetchEndAt: null, fetchMode: null, fetchError: false,
+        fromParsedCache: false, buildQueuedAt: null, buildStartAt: null,
+        installedAt: null, buildSlices: 0, buildSliceTotalMs: 0,
+        buildSliceMaxMs: 0, lastBudgetMs: null, lastUrgent: null,
+      });
+    }
+    return rec;
+  };
   /** Shops and stations hold the streamer still: the street outside is
    * invisible, and a tile parse or build slice landing in the same frame
    * as a detailed interior was part of the phone crash peak. Trains keep
@@ -17543,9 +17966,237 @@ export function createGame(
         name: b.name, kind: b.kind, use: b.use,
       }) === anchor.id));
 
-  const installTile = (tile: TileRuntime) => {
+  /** Freeze a static subtree's matrices: a built tile never
+   * moves, yet three.js recomposed every descendant's local
+   * matrix from position/quaternion/scale on every frame —
+   * thousands of objects of pure JS before a single draw call.
+   * Instance matrices, material swaps (tile fades), visibility
+   * toggles and shader uniforms are untouched; anything that
+   * genuinely moves lives outside tile groups. The world
+   * matrices are solved once here, then never again. */
+  const freezeStaticGroup = (group: THREE.Group) => {
+    group.traverse((object) => {
+      object.updateMatrix();
+      object.matrixAutoUpdate = false;
+      object.matrixWorldAutoUpdate = false;
+    });
+    group.updateMatrixWorld(true);
+  };
+  /** Scene-graph ceiling (renderBudget.ts): every static opaque
+   * mesh in the tile subtree — not only direct children — merges
+   * by material/shadow/render-order/attributes/detail-partition
+   * into one geometry per group at install. Excluded
+   * (staticMergeEligible): anything referenced elsewhere
+   * (facade/shop material swaps, lamp/spill toggles, box props,
+   * parked-car instanced group), instanced/skinned/sprite/
+   * points/lines, transparent or multi-material meshes, morphs,
+   * and shadow casters with a custom depth material (foliage
+   * cards keep their dappled depth pass). Same triangles, same
+   * materials, same shadows — fewer submissions and a smaller
+   * scene graph every frame.
+   *
+   * Settled Times Square still submitted 3,535 calls (owner,
+   * 2026-12-29): primitive geometries carry one group and were
+   * excluded whole (grade signs, text-sign faces), shared
+   * geometry was excluded, and the desktop-detail layer —
+   * drawn in every mode since the measured pass — was
+   * userData-excluded. All three merge now (renderBudget.ts);
+   * detail meshes merge inside their own partition and the
+   * merged mesh carries the tag. The copy itself is typed
+   * arrays with chunked yields: the old merge cloned every
+   * geometry and pushed every attribute element into growable
+   * number arrays, so a dense tile's merge was a GC spike
+   * inside the settling frames it was meant to smooth. */
+  let staticMeshesMerged = 0;
+  function* mergeStaticMeshes(tile: TileRuntime): Generator<void, void, void> {
+    const excluded = new Set<THREE.Object3D>([
+      ...tile.facadeMeshes.map((f) => f.mesh),
+      ...tile.shopMeshes.map((f) => f.mesh),
+      ...tile.boxProps.map((b) => b.mesh),
+      ...tile.signalLamps,
+      ...(tile.lampGlow ? [tile.lampGlow] : []),
+      ...(tile.lampPools ? [tile.lampPools] : []),
+      ...(tile.spill ? [tile.spill] : []),
+      ...(tile.spillGlow ? [tile.spillGlow] : []),
+      ...(tile.parkedCars ? [tile.parkedCars.group] : []),
+    ]);
+    tile.group.updateMatrixWorld(true);
+    const tileInverse = new THREE.Matrix4()
+      .copy(tile.group.matrixWorld).invert();
+    const groups = new Map<string, { detail: boolean; list: THREE.Mesh[] }>();
+    const walk = (object: THREE.Object3D, ancestorDetail: boolean,
+      ancestorOtherUserData: boolean, ancestorInvisible: boolean) => {
+      for (const child of object.children) {
+        const ownDetail = child.userData.desktopDetail === true;
+        const detail = ancestorDetail || ownDetail;
+        const ownOther = Object.keys(child.userData)
+          .some((k) => k !== "desktopDetail");
+        const childInvisible = ancestorInvisible ||
+          (!child.visible && !ownDetail && !ancestorDetail);
+        const mesh = child as THREE.Mesh;
+        const material = mesh.material as THREE.Material | undefined;
+        const geo = mesh.geometry as THREE.BufferGeometry | undefined;
+        const eligible = staticMergeEligible({
+          isMesh: !!mesh.isMesh &&
+            !(child as THREE.SkinnedMesh).isSkinnedMesh,
+          isInstanced: !!(child as THREE.InstancedMesh).isInstancedMesh,
+          isSpriteOrPointsOrLine: !!(child as THREE.Sprite).isSprite ||
+            !!(child as THREE.Points).isPoints ||
+            !!(child as THREE.Line).isLine,
+          referenced: excluded.has(child),
+          transparent: !!material?.transparent,
+          multiMaterial: Array.isArray(mesh.material),
+          sharedGeometry: !!geo?.userData.shared,
+          hasUserData: ownOther,
+          ancestorHasUserData: ancestorOtherUserData,
+          ancestorInvisible: childInvisible,
+          hasPositionAndNormal: !!geo?.attributes.position &&
+            !!geo?.attributes.normal,
+          geometryGroups: geo?.groups.length ?? 1,
+        }) && !!material && !!geo &&
+          !(mesh.castShadow && mesh.customDepthMaterial) &&
+          Object.keys(geo.morphAttributes).length === 0;
+        if (eligible && material && geo) {
+          const attrs = Object.keys(geo.attributes).sort().join(",");
+          const key = [material.uuid, mesh.castShadow ? 1 : 0,
+            mesh.receiveShadow ? 1 : 0, mesh.renderOrder, attrs,
+            detail ? 1 : 0].join("|");
+          const group = groups.get(key) ?? { detail, list: [] };
+          group.list.push(mesh);
+          groups.set(key, group);
+        }
+        if (!excluded.has(child)) {
+          walk(child, detail, ancestorOtherUserData || ownOther,
+            childInvisible);
+        }
+      }
+    };
+    walk(tile.group, false, false, false);
+    const local = new THREE.Matrix4();
+    const normalMatrix = new THREE.Matrix3();
+    for (const { detail, list } of groups.values()) {
+      yield; // budgeted: one material group per step at most
+      if (list.length < 2) continue;
+      const first = list[0] as THREE.Mesh;
+      const attrNames = Object.keys(first.geometry.attributes);
+      let totalVerts = 0;
+      let totalIndex = 0;
+      for (const mesh of list) {
+        const count = mesh.geometry.attributes.position?.count ?? 0;
+        totalVerts += count;
+        totalIndex += mesh.geometry.index?.count ?? count;
+      }
+      const arrays = new Map<string, Float32Array>();
+      for (const name of attrNames) {
+        const itemSize = first.geometry.attributes[name]?.itemSize ?? 3;
+        arrays.set(name, new Float32Array(totalVerts * itemSize));
+      }
+      const index = new Uint32Array(totalIndex);
+      const posOut = arrays.get("position") as Float32Array;
+      const normOut = arrays.get("normal") as Float32Array;
+      let vertBase = 0;
+      let indexBase = 0;
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      for (const mesh of list) {
+        yield;
+        local.multiplyMatrices(tileInverse, mesh.matrixWorld);
+        normalMatrix.getNormalMatrix(local);
+        const [e0 = 1, e1 = 0, e2 = 0, , e4 = 0, e5 = 1, e6 = 0, ,
+          e8 = 0, e9 = 0, e10 = 1, , e12 = 0, e13 = 0, e14 = 0] =
+          local.elements;
+        const [n0 = 1, n1 = 0, n2 = 0, n3 = 0, n4 = 1, n5 = 0,
+          n6 = 0, n7 = 0, n8 = 1] = normalMatrix.elements;
+        const geo = mesh.geometry;
+        const pos = geo.attributes.position as THREE.BufferAttribute;
+        const norm = geo.attributes.normal as THREE.BufferAttribute;
+        const count = pos.count;
+        // Chunked so one huge batch mesh cannot spend the whole
+        // streaming slice in a single generator step.
+        for (let start = 0; start < count; start += 8192) {
+          const end = Math.min(count, start + 8192);
+          for (let i = start; i < end; i++) {
+            const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+            const wx = e0 * x + e4 * y + e8 * z + e12;
+            const wy = e1 * x + e5 * y + e9 * z + e13;
+            const wz = e2 * x + e6 * y + e10 * z + e14;
+            const o = (vertBase + i) * 3;
+            posOut[o] = wx; posOut[o + 1] = wy; posOut[o + 2] = wz;
+            if (wx < minX) minX = wx; if (wx > maxX) maxX = wx;
+            if (wy < minY) minY = wy; if (wy > maxY) maxY = wy;
+            if (wz < minZ) minZ = wz; if (wz > maxZ) maxZ = wz;
+            const nx = norm.getX(i), ny = norm.getY(i), nz = norm.getZ(i);
+            let tx = n0 * nx + n3 * ny + n6 * nz;
+            let ty = n1 * nx + n4 * ny + n7 * nz;
+            let tz = n2 * nx + n5 * ny + n8 * nz;
+            const len = Math.hypot(tx, ty, tz) || 1;
+            tx /= len; ty /= len; tz /= len;
+            normOut[o] = tx; normOut[o + 1] = ty; normOut[o + 2] = tz;
+          }
+          if (end < count) yield;
+        }
+        for (const name of attrNames) {
+          if (name === "position" || name === "normal") continue;
+          const attr = geo.attributes[name];
+          const out = arrays.get(name) as Float32Array;
+          if (!attr) continue;
+          const offset = vertBase * attr.itemSize;
+          if (attr.array instanceof Float32Array) {
+            out.set(attr.array, offset);
+          } else {
+            for (let i = 0; i < attr.array.length; i++) {
+              out[offset + i] = attr.array[i] as number;
+            }
+          }
+        }
+        if (geo.index) {
+          for (let i = 0; i < geo.index.count; i++) {
+            index[indexBase + i] = vertBase + geo.index.getX(i);
+          }
+          indexBase += geo.index.count;
+        } else {
+          for (let i = 0; i < count; i++) index[indexBase + i] = vertBase + i;
+          indexBase += count;
+        }
+        vertBase += count;
+      }
+      const merged = new THREE.BufferGeometry();
+      for (const name of attrNames) {
+        const itemSize = first.geometry.attributes[name]?.itemSize ?? 3;
+        merged.setAttribute(name,
+          new THREE.BufferAttribute(arrays.get(name) as Float32Array, itemSize));
+      }
+      merged.setIndex(new THREE.BufferAttribute(index, 1));
+      // Conservative bounds from the copy itself: the AABB's
+      // circumsphere never culls a drawn triangle and costs no
+      // second pass over a dense tile's vertices.
+      merged.boundingSphere = new THREE.Sphere(
+        new THREE.Vector3(
+          (minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2),
+        Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) / 2);
+      const mesh = new THREE.Mesh(merged, first.material);
+      mesh.castShadow = first.castShadow;
+      mesh.receiveShadow = first.receiveShadow;
+      mesh.renderOrder = first.renderOrder;
+      if (detail) tagDesktopDetail(mesh);
+      for (const old of list) {
+        old.parent?.remove(old);
+        if (!old.geometry.userData.shared) old.geometry.dispose();
+      }
+      tile.group.add(mesh);
+      staticMeshesMerged += list.length - 1;
+    }
+  }
+  const installTile = (tile: TileRuntime, preMerged = false) => {
     const old = tiles.get(tile.key);
     replacements.delete(tile.key);
+    if (probe) {
+      const rec = perfTile(tile.key, tile.tx, tile.tz);
+      if (rec && rec.installedAt == null) {
+        rec.installedAt = performance.now();
+        probe.completeTile(rec);
+      }
+    }
     const fadePlan0 = tileFadePlan({
       phone, lowPower,
       distanceM: rectDist(pos.x, pos.z, tile.data.bounds),
@@ -17554,7 +18205,11 @@ export function createGame(
     });
     // A shell tile at its venue installs solid, never dithered
     // over massing (which no longer draws the shell at all).
-    const fadePlan = shellTileNearPlayer(tile.data)
+    const fadePlan = shellTileNearPlayer(tile.data) ||
+        !tileFadeAllowed({
+          speedMps: Math.hypot(playerVel.x, playerVel.z),
+          frameEmaMs: perfFrameEmaMs,
+        })
       ? { ...fadePlan0, fade: false } : fadePlan0;
     // The new copy goes in BEFORE the old one comes out. Unloading first
     // freed the photo, subway and brand textures the replacement was
@@ -17563,6 +18218,14 @@ export function createGame(
     tiles.set(tile.key, tile);
     tilesVersion++; tilesNearCache.clear();
     tileInstalls++;
+    tileInstalledAt.set(tile.key, performance.now());
+    if (!preMerged) {
+      // Spawn/teleport installs run while rendering is paused;
+      // streamed installs arrive pre-merged under the budget.
+      const gen = mergeStaticMeshes(tile);
+      while (!gen.next().done) { /* drain */ }
+    }
+    freezeStaticGroup(tile.group);
     scene.add(tile.group);
     // Phase G: the arrival dithers in (phaseG.ts) over its
     // massing underlay — inset a step inside every footprint
@@ -17580,7 +18243,36 @@ export function createGame(
     if (old && old !== tile) unloadTile(old);
     tileTallestM.set(tile.key,
       tile.polys.reduce((m, q) => Math.max(m, q.height), 0));
-    measureHeldBytes();
+    const estBytes = tileCost(tile.data) * plan.fallbackBytesPerCost;
+    const prevBytes = tileHeldBytes.get(tile.key) ?? 0;
+    tileHeldBytes.set(tile.key, estBytes);
+    requestHeldMeasure(estBytes - prevBytes);
+    // Far-tile detail LOD registry (streamPerf.ts): the detail
+    // layer objects this tile owns, collected once here so the
+    // per-frame visibility loop toggles a list instead of
+    // traversing. Box props answer to taken/kick state and are
+    // toggled separately with that check.
+    {
+      const boxMeshes = new Set<THREE.Object3D>(
+        tile.boxProps.map((b) => b.mesh));
+      const detailMeshes: THREE.Object3D[] = [];
+      const farSmallMeshes: THREE.Object3D[] = [];
+      tile.group.traverse((object) => {
+        if (object.userData.desktopDetail && !boxMeshes.has(object)) {
+          detailMeshes.push(object);
+        }
+        if (object.userData.propBlob || object.userData.farProp) {
+          farSmallMeshes.push(object);
+        }
+      });
+      tile.parkedCars?.group.traverse((object) => {
+        if (object.userData.carPart) farSmallMeshes.push(object);
+      });
+      tile.detailMeshes = detailMeshes;
+      tile.farSmallMeshes = farSmallMeshes;
+      tile.detailShown = undefined;
+      tile.steamShown = undefined;
+    }
     shadowDirty = true;
     signsDirty = true;
   };
@@ -17702,6 +18394,22 @@ export function createGame(
     // modes. Skipped mid-build, whose tile is not in the scene yet.
     if ((phone || lowPower) && !building) pruneMaterialCaches(liveMats);
   };
+  /** Spend leftover streaming budget on the deferred exact
+   * recount / shared-cache sweep, at most one per call, and
+   * only when the frame can spare it or the debt is old
+   * (memory honesty cannot wait forever on a phone). Returns
+   * ms spent so the caller can charge its budget. */
+  const runDeferredStreamingWork = (budgetLeftMs: number): number => {
+    const now = performance.now();
+    const stale = now - lastHeldMeasureAt > 2500;
+    if (!heldBytesDirty && !sweepDirty) return 0;
+    if (budgetLeftMs < 1 && !stale) return 0;
+    if (building && !stale) return 0; // sweep waits out builds, as before
+    const t0 = now;
+    if (sweepDirty) { sweepDirty = false; sweepSharedCaches(); }
+    if (heldBytesDirty) { deferredRecounts++; measureHeldBytes(); }
+    return performance.now() - t0;
+  };
   /** A tile whose build threw: strike it, back off, forget the parsed
    * copy (the server may have repaired it by the next try) and reclaim
    * whatever its half-built streets cached. The render loop never sees
@@ -17709,12 +18417,13 @@ export function createGame(
   const strikeBadTile = (key: string, error: unknown) => {
     const strikes = (badTiles.get(key) ?? 0) + 1;
     badTiles.set(key, strikes);
+    badTileAt.set(key, performance.now());
     retryAt.set(key, performance.now() + retryDelayMs(strikes, 30_000));
     tileCache.delete(key);
     replacements.delete(key);
     console.warn(`[stream] tile ${key} failed to build (strike ${strikes})`, error);
     disposePartialBuilds(key);
-    sweepSharedCaches();
+    requestSweep();
   };
   /** Abandon a half-built streamer tile for real: close its generator and
    * reclaim its caches. Dropping the reference alone left the old
@@ -17726,7 +18435,7 @@ export function createGame(
     try { building.gen.return(undefined as never); } catch { /* already closed */ }
     building = null;
     disposePartialBuilds(key);
-    sweepSharedCaches();
+    requestSweep();
   };
   const unloadTile = (tile: TileRuntime, keepParsed = false) => {
     // A tile leaving mid-fade gives its shared originals back
@@ -17758,7 +18467,10 @@ export function createGame(
       propStates.delete(oldest);
     }
     const current = tiles.get(tile.key);
-    if (current === tile) { tiles.delete(tile.key); tilesVersion++; tilesNearCache.clear(); }
+    if (current === tile) {
+      tiles.delete(tile.key); tilesVersion++; tilesNearCache.clear();
+      tileInstalledAt.delete(tile.key);
+    }
     scene.remove(tile.group);
     const cachedTextures = new Set([...photoTextures.values(), ...subwayTextures.values()]);
     const freedMats = new Set<THREE.Material>();
@@ -17813,8 +18525,9 @@ export function createGame(
     // bounded by the parsed-cache cap the eviction helper enforces.
     if (phone && current === tile && !keepParsed) tileCache.delete(tile.key);
     if (current === tile) tileTallestM.delete(tile.key);
-    sweepSharedCaches();
-    measureHeldBytes();
+    requestSweep();
+    requestHeldMeasure(-(tileHeldBytes.get(tile.key) ?? 0));
+    tileHeldBytes.delete(tile.key);
     signsDirty = true;
   };
 
@@ -17882,8 +18595,14 @@ export function createGame(
     let lx = playerVel.x * 6;
     let lz = playerVel.z * 6;
     const len = Math.hypot(lx, lz);
-    const lookCap = phone ? 200 : 260;
-    if (len > lookCap) {
+    // Twelve seconds of travel (streamPerf.ts): the
+    // 260 m ceiling stopped the centre moving farther ahead
+    // exactly at highway speed, when warning mattered most.
+    const lookCap = lookaheadCapM({
+      speedMps: Math.hypot(playerVel.x, playerVel.z),
+      phoneOrLowPower: phone || lowPower,
+    });
+    if (len > 0.01) {
       lx *= lookCap / len;
       lz *= lookCap / len;
     }
@@ -17998,10 +18717,73 @@ export function createGame(
     if (inRegion(here.tx, here.tz) && !out.some((t) => t.tx === here.tx && t.tz === here.tz)) {
       out.push({ tx: here.tx, tz: here.tz, key: tileKey(here.tx, here.tz), dist: -1000 });
     }
+    // The tile the body enters next and the tile at the
+    // lookahead centre are guaranteed desired (2026-12-29 void
+    // pass): at a corner with the centre swung ahead, the cap
+    // could slice the very ground being driven into out of the
+    // desired set, and the queues then pruned it as stale —
+    // a section that never populated however often the car
+    // crossed it. Scenery yields its slot, never these.
+    for (const [px, pz, score] of [
+      [pos.x + playerVel.x * 2.5, pos.z + playerVel.z * 2.5, -900],
+      [cx, cz, -800],
+    ] as const) {
+      const t = tileAt(px, pz);
+      if (!inRegion(t.tx, t.tz)) continue;
+      const found = out.find((o) => o.tx === t.tx && o.tz === t.tz);
+      if (found) found.dist = Math.min(found.dist, score);
+      else out.push({ tx: t.tx, tz: t.tz, key: tileKey(t.tx, t.tz), dist: score });
+    }
     const wanted = out.sort((a, b) => a.dist - b.dist).slice(0, MAX_TILES);
     desiredKeys = new Set(wanted.map((t) => t.key));
     desiredDist = new Map(wanted.map((t) => [t.key, t.dist]));
+    if (probe) {
+      const nowMs = performance.now();
+      for (const t of wanted) {
+        if (tiles.has(t.key)) continue;
+        const rec = perfTile(t.key, t.tx, t.tz);
+        if (rec && rec.desiredAt == null) rec.desiredAt = nowMs;
+      }
+    }
     return wanted;
+  };
+
+  /** Fetch/build/aerial queue score for one tile: urgent ground
+   * (on or about to enter) first by true distance, scenery by
+   * desired score (streamPerf.ts streamQueueScore). Every queue
+   * that can starve the street under the car orders by this. */
+  const streamScoreFor = (
+    key: string,
+    bounds: { minX: number; maxX: number; minZ: number; maxZ: number },
+  ): number => {
+    const speed = Math.hypot(playerVel.x, playerVel.z);
+    const cx = (bounds.minX + bounds.maxX) / 2 - pos.x;
+    const cz = (bounds.minZ + bounds.maxZ) / 2 - pos.z;
+    const aheadM = speed > 0.01
+      ? (cx * playerVel.x + cz * playerVel.z) / speed : 0;
+    return streamQueueScore({
+      desiredDist: desiredDist.get(key),
+      rectDistM: rectDist(pos.x, pos.z, bounds),
+      aheadM, speedMps: speed,
+    });
+  };
+  /** The player is on ground whose tile has not built: void
+   * recovery widens the streaming budget until it installs. */
+  const inVoid = (): boolean => {
+    const here = tileAt(pos.x, pos.z);
+    return voidRecovery({
+      underfootBuilt: tiles.has(tileKey(here.tx, here.tz)),
+      inRegion: inRegion(here.tx, here.tz),
+    });
+  };
+  /** Furniture at a point installed a moment ago in front of a
+   * fast driven vehicle: grace, not a crash (streamPerf.ts). */
+  const popInGraceAt = (x: number, z: number, speedMps: number): boolean => {
+    const t = tileAt(x, z);
+    const at = tileInstalledAt.get(tileKey(t.tx, t.tz));
+    return at != null && popInGrace({
+      installedAgoMs: performance.now() - at, speedMps,
+    });
   };
 
   /** What a tile costs to hold built, in building-equivalents: geometry,
@@ -18084,9 +18866,16 @@ export function createGame(
       // tile's own.
       if (mesh.geometry && !mesh.geometry.userData.shared) mesh.geometry.dispose();
     });
-    measureHeldBytes();
+    requestHeldMeasure(-(held.cost * plan.fallbackBytesPerCost));
   };
-  const buildAerialTile = (raw: WorldData): THREE.Group => {
+  // Deep pass: massing builds as a generator under the same
+  // hard streaming budget as everything else. It used to build
+  // whole in one synchronous call inside the streamer tick —
+  // a dense tile's buildings, roads and areas in a single frame
+  // on a phone already at 6 fps. Yields every few dozen items;
+  // the group stands when the generator finishes, a few frames
+  // later, and the frame never pays for the whole tile at once.
+  function* buildAerialTile(raw: WorldData): Generator<void, THREE.Group, void> {
     const data = sanitizeTileData(raw);
     const core = data.bounds;
     const inCore = (x: number, z: number) =>
@@ -18095,9 +18884,24 @@ export function createGame(
     const walls = new QuadBatch();
     const roofs = new QuadBatch();
     const roads = new QuadBatch();
+    const walks = new QuadBatch();
+    const paint = new QuadBatch();
     const grass = new QuadBatch();
     const sand = new QuadBatch();
     const land = new QuadBatch();
+    // Option 2 proxy realism: cornice/parapet/awning/curb trim,
+    // rooftop bulkheads and water towers, street trees and lamps
+    // at their mapped positions — all merged batches, at most
+    // four extra draw calls per proxy tile, so the street ahead
+    // reads as New York at speed instead of bare massing (the
+    // deep-pass proxy verdict). Same technique as the detailed
+    // tile: baked geometry, shared materials, vertex colour.
+    const trim = new QuadBatch();
+    const solid = new GeoBatch();
+    const canopy = new GeoBatch();
+    const bark = new GeoBatch();
+    let proxyJoints = 0;
+    let proxyRoofs = 0;
     const triangulate = (
       batch: QuadBatch, pts: [number, number][], y: number,
       color: THREE.Color, uvM: number,
@@ -18136,10 +18940,12 @@ export function createGame(
     // are the full tile's known distance-flicker family; massing that
     // repeated them would flicker all by itself.
     const chosen = new Map<string, { b: Building; p: Poly }>();
-    data.buildings.forEach((b, i) => {
-      if (b.part || (b.minHeight ?? 0) > 3.5 || b.height < 2.5) return;
+    for (let i = 0; i < data.buildings.length; i++) {
+      if (i % 48 === 47) yield;
+      const b = data.buildings[i] as Building;
+      if (b.part || (b.minHeight ?? 0) > 3.5 || b.height < 2.5) continue;
       const p = toPoly(b, i);
-      if (!inCore(p.cx, p.cz) || footprintOnModeledGround(p)) return;
+      if (!inCore(p.cx, p.cz) || footprintOnModeledGround(p)) continue;
       // A modeled stadium shell is never massing: the tan window
       // slab this drew for Arthur Ashe (inset 0.4 m, no collider)
       // flickered over the shell's fade and could be walked
@@ -18149,19 +18955,21 @@ export function createGame(
       // honest park ground beats a wrong building.
       if (venueExteriorRecipe({
         name: b.name, kind: b.kind, use: b.use, area: p.area,
-      })) return;
+      })) continue;
       // The buried Times Square complex must not return as a slab just
       // because this tile is only massing (guards.ts owns the verdict).
       if (b.kind === "train_station" &&
-          undergroundStationOutline(b.estimated, p.pts, stationRoads)) return;
+          undergroundStationOutline(b.estimated, p.pts, stationRoads)) continue;
       const key = `${Math.round(p.cx / 2)},${Math.round(p.cz / 2)},${Math.round(p.area / 25)}`;
       const old = chosen.get(key);
       const score = (q: Building) => (q.name ? 1000 : 0) + (q.levels ?? 0) * 20 + q.height;
       if (!old || score(b) > score(old.b)) chosen.set(key, { b, p });
-    });
+    }
     const wallPalette = [0x9a7660, 0xaa866a, 0x8a7668, 0xb0967c, 0x7c6e62, 0x9d8a76];
     const towerPalette = [0x7d8794, 0x8b939c, 0x66727e, 0x99a0a6, 0x7a7268, 0x5c6a76];
+    let aerialN = 0;
     for (const { b, p } of chosen.values()) {
+      if (++aerialN % 24 === 0) yield;
       // Underlay geometry (altitudeView.ts): a step inside the
       // footprint and below the roofline, so a detailed copy of
       // this building — the neighbour tile's margin, or this
@@ -18182,9 +18990,63 @@ export function createGame(
         // Windows at window size whatever the wall: 2.6 m bays, 3.3 m
         // floors, offset per building so neighbours never share a grid
         const u0 = seeded(b.id * 7 + 1) * 3;
-        walls.wall(a, c, 0, height, u0, 0,
-          u0 + wallLen / (MASSING_BAYS * 2.6), height / (MASSING_FLOORS * 3.3), color);
+        const u1 = u0 + wallLen / (MASSING_BAYS * 2.6);
+        // Storefront band: the ground floor reads darker and
+        // denser than the shaft above it, the way the real
+        // street wall does — proxy buildings stop reading as
+        // plain slabs at driving speed.
+        const band = Math.min(4.2, height);
+        walls.wall(a, c, 0, band, u0, 0, u1,
+          band / (MASSING_FLOORS * 3.3), color.clone().multiplyScalar(0.62));
+        if (height > band) walls.wall(a, c, band, height, u0,
+          band / (MASSING_FLOORS * 3.3), u1,
+          height / (MASSING_FLOORS * 3.3), color);
+        // Cornice shadow line at the roofline and a storefront
+        // awning band over the ground floor: the two horizontal
+        // accents that make a street wall read as buildings
+        // rather than slabs, baked into the trim batch.
+        if (height > 9) {
+          trim.wall(a, c, height - 0.6, height - 0.05, 0, 0, 1, 1,
+            color.clone().multiplyScalar(0.55));
+        }
+        if (height > 6 && wallLen > 6) {
+          const awningPalette = [0x5a2e2e, 0x24382e, 0x27324a, 0x4a3a22, 0x333333];
+          const awning = C(pick(awningPalette, seeded(b.id * 41 + 3)));
+          const out = (pt: [number, number]): [number, number] => {
+            const dx = pt[0] - p.cx, dz = pt[1] - p.cz;
+            const len = Math.hypot(dx, dz) || 1;
+            return [pt[0] + dx / len * 0.45, pt[1] + dz / len * 0.45];
+          };
+          const oa = out(a), oc = out(c);
+          trim.quad(
+            [a[0], 3.55, a[1]], [c[0], 3.55, c[1]],
+            [oc[0], 3.05, oc[1]], [oa[0], 3.05, oa[1]],
+            0, 0, 1, 1, awning);
+          trim.wall(oa, oc, 2.72, 3.05, 0, 0, 1, 1,
+            awning.clone().multiplyScalar(0.8));
+        }
       });
+      // Rooftop furniture on larger roofs: bulkhead, and on some
+      // the water-tower silhouette every New York skyline wears.
+      // Merged solid batch, capped per tile.
+      if (p.area > 420 && height > 11 && proxyRoofs < 90) {
+        proxyRoofs++;
+        const bx = p.cx + (seeded(b.id * 53 + 1) - 0.5) * 6;
+        const bz = p.cz + (seeded(b.id * 59 + 2) - 0.5) * 6;
+        solid.box(bx, height + 1.1, bz, 3.4, 2.2, 2.6,
+          color.clone().multiplyScalar(0.78));
+        if (seeded(b.id * 61 + 4) > 0.62 && p.area > 700) {
+          const tx2 = p.cx + (seeded(b.id * 67 + 5) - 0.5) * 10;
+          const tz2 = p.cz + (seeded(b.id * 71 + 6) - 0.5) * 10;
+          for (const [lx, lz] of [[-0.9, -0.9], [0.9, -0.9], [-0.9, 0.9], [0.9, 0.9]] as [number, number][]) {
+            solid.rod([tx2 + lx, height, tz2 + lz],
+              [tx2 + lx * 0.72, height + 2.1, tz2 + lz * 0.72],
+              0.07, C(0x3a332c));
+          }
+          solid.cyl(tx2, height + 3.15, tz2, 1.45, 2.1, C(0x6b5138), 10);
+          solid.cone(tx2, height + 4.65, tz2, 1.6, 0.95, C(0x4c3a28), 10);
+        }
+      }
       if (!b.roofSkip) {
         const roofTone = 0.72 + seeded(b.id * 13 + 5) * 0.3;
         triangulate(roofs, insetPts, height + 0.04,
@@ -18196,7 +19058,9 @@ export function createGame(
       claim(p.cx, p.cz);
     }
 
+    let roadN = 0;
     for (const road of data.roads) {
+      if (++roadN % 32 === 0) yield;
       if (road.area || road.bridge || (road.layer ?? 0) > 0 || HIGHWAY_CLASSES.has(road.cls)) continue;
       const pts = pairs(road.pts);
       for (let i = 0; i + 1 < pts.length; i++) {
@@ -18209,14 +19073,71 @@ export function createGame(
         if (len < 1) continue;
         const half = Math.min(16, Math.max(2.2, road.width / 2));
         const nx = (-dz / len) * half, nz = (dx / len) * half;
+        const ux = dx / len, uz = dz / len;
+        // Proxy street anatomy, baked into the same merged
+        // batches (no extra draw calls beyond two per tile):
+        // a light sidewalk ribbon under a darker asphalt ribbon
+        // with centre dashes, so unbuilt ground reads as a New
+        // York street at speed instead of a bare grey plane.
+        if (!PED_CLASSES.has(road.cls)) {
+          const walkHalf = half + 3.4;
+          const wx = (-dz / len) * walkHalf, wz = (dx / len) * walkHalf;
+          walks.flat(
+            [[a[0] + wx, a[1] + wz], [c[0] + wx, c[1] + wz],
+             [c[0] - wx, c[1] - wz], [a[0] - wx, a[1] - wz]],
+            0.02,
+            [[a[0] / 6, a[1] / 6], [c[0] / 6, c[1] / 6],
+             [c[0] / 6, c[1] / 6], [a[0] / 6, a[1] / 6]],
+            C(0xd8d4c8),
+          );
+          // Curb shadow lines where sidewalk meets asphalt, and
+          // transverse slab joints across the walk — the ground
+          // plane stops reading as one poured sheet. Joints are
+          // capped per tile; curbs ride the trim batch.
+          for (const side of [-1, 1]) {
+            const cx0 = a[0] + nx * side, cz0 = a[1] + nz * side;
+            const cx1 = c[0] + nx * side, cz1 = c[1] + nz * side;
+            const ex = (-dz / len) * 0.22 * side;
+            const ez = (dx / len) * 0.22 * side;
+            trim.flat(
+              [[cx0, cz0], [cx1, cz1], [cx1 + ex, cz1 + ez], [cx0 + ex, cz0 + ez]],
+              0.055, [[0, 0], [1, 0], [1, 1], [0, 1]], C(0x8f8b82));
+          }
+          if (proxyJoints < 1100) {
+            for (let d = 3; d + 0.14 <= len && proxyJoints < 1100; d += 6) {
+              proxyJoints++;
+              const jx0 = a[0] + ux * d, jz0 = a[1] + uz * d;
+              const jx1 = a[0] + ux * (d + 0.14), jz1 = a[1] + uz * (d + 0.14);
+              trim.flat(
+                [[jx0 + wx, jz0 + wz], [jx1 + wx, jz1 + wz],
+                 [jx1 - wx, jz1 - wz], [jx0 - wx, jz0 - wz]],
+                0.035, [[0, 0], [1, 0], [1, 1], [0, 1]], C(0xa9a499));
+            }
+          }
+        }
         roads.flat(
           [[a[0] + nx, a[1] + nz], [c[0] + nx, c[1] + nz],
            [c[0] - nx, c[1] - nz], [a[0] - nx, a[1] - nz]],
           0.045,
           [[a[0] / 10, a[1] / 10], [c[0] / 10, c[1] / 10],
            [c[0] / 10, c[1] / 10], [a[0] / 10, a[1] / 10]],
-          PED_CLASSES.has(road.cls) ? C(0xb8b4aa) : WHITE,
+          PED_CLASSES.has(road.cls) ? C(0xb8b4aa) : C(0x6d727c),
         );
+        if (road.width >= 8 && !PED_CLASSES.has(road.cls)) {
+          const dashHalf = 0.11;
+          const px = (-dz / len) * dashHalf, pz = (dx / len) * dashHalf;
+          for (let d = 1.5; d + 3 <= len; d += 9) {
+            const x0 = a[0] + ux * d, z0 = a[1] + uz * d;
+            const x1 = a[0] + ux * (d + 3), z1 = a[1] + uz * (d + 3);
+            paint.flat(
+              [[x0 + px, z0 + pz], [x1 + px, z1 + pz],
+               [x1 - px, z1 - pz], [x0 - px, z0 - pz]],
+              0.06,
+              [[0, 0], [1, 0], [1, 1], [0, 1]],
+              C(0xf2ead2),
+            );
+          }
+        }
         const steps = Math.max(1, Math.ceil(len / 12));
         for (let k = 0; k <= steps; k++) {
           const x = a[0] + dx * k / steps, z = a[1] + dz * k / steps;
@@ -18227,7 +19148,9 @@ export function createGame(
     }
     for (const place of data.places) if (place.kind !== "bridge") claim(place.x, place.z);
 
+    let aerialAreaN = 0;
     for (const area of data.areas ?? []) {
+      if (++aerialAreaN % 6 === 0) yield;
       if (["water", "pool", "fountain"].includes(area.kind)) continue;
       const pts = pairs(area.pts);
       if (pts.length < 3) continue;
@@ -18244,7 +19167,9 @@ export function createGame(
         }
       }
     }
+    let cellN = 0;
     for (const key of cells) {
+      if (++cellN % 240 === 0) yield;
       const [cx = 0, cz = 0] = key.split(",").map(Number);
       const x0 = core.minX + cx * 20, z0 = core.minZ + cz * 20;
       const x1 = Math.min(core.maxX, x0 + 20), z1 = Math.min(core.maxZ, z0 + 20);
@@ -18252,106 +19177,167 @@ export function createGame(
       land.flat(
         [[x0, z0], [x1, z0], [x1, z1], [x0, z1]], -0.1,
         [[x0 / 10, z0 / 10], [x1 / 10, z0 / 10], [x1 / 10, z1 / 10], [x0 / 10, z1 / 10]],
-        new THREE.Color(0.84, 0.825, 0.78),
+        new THREE.Color(0.76, 0.74, 0.69),
       );
+    }
+    // Street trees and lamps at their mapped positions: canopy
+    // clusters over branched trunks, lamp posts with arms — the
+    // vertical rhythm a bare proxy street lacks. Merged batches,
+    // capped; the detailed tile replaces them whole on install.
+    let proxyTrees = 0;
+    let proxyLamps = 0;
+    for (const prop of data.props ?? []) {
+      if (!inCore(prop.x, prop.z)) continue;
+      if (prop.kind === "tree" && proxyTrees < 260) {
+        proxyTrees++;
+        const s = 0.85 + seeded(prop.id * 37 + 1) * 0.5;
+        bark.cyl(prop.x, 1.7 * s, prop.z, 0.14 * s, 3.4 * s,
+          C(0xffffff), 7, 0.085 * s);
+        bark.rod([prop.x, 2.7 * s, prop.z],
+          [prop.x + 0.8 * s, 4.0 * s, prop.z + 0.3 * s], 0.05 * s, C(0xffffff));
+        bark.rod([prop.x, 2.9 * s, prop.z],
+          [prop.x - 0.7 * s, 4.2 * s, prop.z - 0.4 * s], 0.045 * s, C(0xffffff));
+        const greens = [0x2c4a2e, 0x35573a, 0x3d6038, 0x243d26];
+        const green = C(pick(greens, seeded(prop.id * 43 + 2)));
+        canopy.sphere(prop.x, 5.3 * s, prop.z, 1.55 * s, green, 0.86);
+        canopy.sphere(prop.x + 0.95 * s, 4.7 * s, prop.z + 0.35 * s,
+          1.05 * s, green.clone().multiplyScalar(0.88), 0.86);
+        canopy.sphere(prop.x - 0.9 * s, 4.9 * s, prop.z - 0.3 * s,
+          1.1 * s, green.clone().multiplyScalar(1.08), 0.86);
+        canopy.sphere(prop.x + 0.15 * s, 6.2 * s, prop.z - 0.4 * s,
+          1.0 * s, green.clone().multiplyScalar(1.15), 0.86);
+      } else if (prop.kind === "street_lamp" && proxyLamps < 220) {
+        proxyLamps++;
+        solid.cyl(prop.x, 3.8, prop.z, 0.09, 7.6, C(0x2e3138), 7, 0.055);
+        solid.cyl(prop.x, 0.3, prop.z, 0.18, 0.6, C(0x2e3138), 7);
+        solid.box(prop.x, 7.72, prop.z, 0.3, 0.13, 0.85, C(0x3a3e46));
+      }
     }
     if (!land.empty) group.add(land.build(shared.land, false, true));
     if (!grass.empty) group.add(grass.build(shared.grass, false, true));
     if (!sand.empty) group.add(sand.build(shared.sand, false, true));
+    if (!walks.empty) group.add(walks.build(shared.sidewalk, false, true));
     if (!roads.empty) group.add(roads.build(shared.asphalt, false, true));
+    if (!paint.empty) group.add(paint.build(shared.paint, false, false));
     if (!walls.empty) group.add(walls.build(shared.massing, false, true));
     if (!roofs.empty) group.add(roofs.build(shared.roof, false, true));
+    if (!trim.empty) group.add(trim.build(shared.trim, false, true));
+    if (!solid.empty) group.add(solid.build(shared.solid, false, true));
+    if (!bark.empty) group.add(bark.build(shared.bark, false, true));
+    if (!canopy.empty) group.add(canopy.build(shared.canopyCore, false, true));
     return group;
-  };
-  /** Keep the massing set honest, one new tile per streaming tick so a
-   * dense arrival can never hitch the frame it was meant to steady. */
-  const updateAerialTiles = () => {
+  }
+  /** Keep the massing set honest under the hard streaming
+   * budget: one aerial build advances a slice per frame
+   * (buildAerialTile is a generator now), chosen by desired
+   * score so the street ahead stands first. Returns ms spent.
+   * A teleport arrival / super-speed arc may finish several
+   * in sequence inside the same budget — the budget, not a
+   * count, is the cap. */
+  let aerialBuilding: {
+    key: string;
+    data: WorldData;
+    gen: Generator<void, THREE.Group, void>;
+  } | null = null;
+  let aerialBuildsFinished = 0;
+  const updateAerialTiles = (budgetMs = 3): number => {
+    const t0 = performance.now();
     const altitude = flightState?.y ?? parachuteState?.y ??
       (freeFlyState && !freeFlyState.grounded ? freeFlyState.y : 0);
-    // The super-speed arc cruises lower now (82 m on a phone,
-    // under the drop altitude): it is aloft by definition, or
-    // its corridor massing would be culled mid-flight and the
-    // horizon would go back to ocean (2026-12-23).
     const aloft = !!superFlyTrip || altitude >= AERIAL_LOD_DROP_ALTITUDE;
-    // On the ground the same massing is the land itself: a desired,
-    // cached, not-yet-built tile near the player stands as claimed
-    // ground, roads and building mass instead of the water plane or
-    // black void showing through where streets have not streamed.
-    // Nearest two only, same combined budget, gone the frame the
-    // full tile installs.
     for (const key of [...aerialTiles.keys()]) {
-      // A fading tile keeps its massing underlay until the
-      // crossfade finishes (finishTileFade removes it); the
-      // cull must not pull it mid-dither.
       if (tileFades.has(key)) continue;
       if (tiles.has(key) || !desiredKeys.has(key) ||
           (!aloft && (desiredDist.get(key) ?? Infinity) > 560))
         removeAerialTile(key);
     }
-    // One per tick ordinarily; the super-speed arc crosses a
-    // tile in seconds, so its corridor massing builds three at
-    // a time and the horizon is city, not ocean (2026-12-23).
-    // A teleport arrival stands its ground stand-ins up together
-    // (phaseF.ts arrival boost): shed on the jump, they used to
-    // return one per 0.3 s tick while the player watched water.
-    for (let builtNow = 0;
-        builtNow < (superFlyTrip ? 4
-          : arrivalBoost() ? plan.aerialGroundCap : 1);
-        builtNow++) {
-      if (aerialTiles.size >= MAX_TILES) break;
-      // Four ground stand-ins, not two: a teleport arrival whose
-      // neighbors were still fetching stood on navy water at Van
-      // Cortlandt, St. George and JFK while "1 to go" never cleared.
-      if (!aloft && aerialTiles.size >= plan.aerialGroundCap) break;
-      const next = [...desiredKeys]
-        .filter((key) => !aerialTiles.has(key) && !aerialFailed.has(key) &&
-          (aloft
-            ? aerialLodWanted({ altitude: superFlyTrip ? Math.max(altitude, 120) : altitude, desired: true, built: tiles.has(key), cached: tileCache.has(key) })
-            : !tiles.has(key) && tileCache.has(key) && (desiredDist.get(key) ?? Infinity) < 520))
-        .sort((a, b) => (desiredDist.get(a) ?? 0) - (desiredDist.get(b) ?? 0))[0];
-      if (!next) break;
-      const data = tileCache.get(next);
-      if (!data) break;
-      // Combined ceiling (see altitudeView.ts): full streets
-      // plus massing at its fraction, never massing on top of a budget
-      // the ground underfoot already overran.
-      const aerialHeld = [...aerialTiles.values()].reduce((n, held) => n + held.cost, 0);
-      // The nearest unbuilt ground is not scenery the budget may refuse:
-      // it is the difference between streets and the harbor plane. Only
-      // farther stand-ins yield to the ceiling.
-      const groundUrgent = !aloft && (desiredDist.get(next) ?? Infinity) < 160;
-      if (!groundUrgent && !aerialFitsBudget(builtCost(), aerialHeld, tileCost(data),
-          PHONE_TILE_BUDGET * (superFlyTrip ? 1.5 : 1))) break;
-      // Phase F byte ceiling: massing geometry is small, but it is not
-      // free, and a far stand-in past the ceiling waits like any far
-      // tile. Ground-urgent massing stands regardless — streets, not
-      // the harbor plane.
-      if (!groundUrgent && byteCeilingBlocks({
-        heldBytes: heldBytesTotal(),
-        projectedBytes: estimateTileBytes({
-          cost: tileCost(data) * AERIAL_COST_FRACTION,
-          heldBytes: heldBytesTotal(), heldCost: builtCost(),
-          fallbackBytesPerCost: plan.fallbackBytesPerCost, replacement: false,
-        }),
-        ceilingMB: benchByteCeilingOff ? 100_000 : byteCeilingMB,
-        distanceM: rectDist(pos.x, pos.z, data.bounds),
-        heldTiles: tiles.size, replacement: false,
-      })) break;
+    if (aerialBuilding &&
+        (tiles.has(aerialBuilding.key) || !desiredKeys.has(aerialBuilding.key))) {
+      aerialBuilding = null; // ground arrived or desire moved on
+    }
+    const speedMps = Math.hypot(playerVel.x, playerVel.z);
+    // At driving speed the corridor ahead matters more than
+    // the sides: two extra stand-ins, still byte/budget gated
+    // below, so proxy streets exist where the car is going.
+    const groundCap = plan.aerialGroundCap + (speedMps > 14 ? 2 : 0);
+    while (performance.now() - t0 < budgetMs) {
+      if (!aerialBuilding) {
+        const boundsOf = (key: string) => {
+          const [tx = 0, tz = 0] = key.split(",").map(Number);
+          return tileCache.get(key)?.bounds ?? tileBounds(tx, tz);
+        };
+        const next = [...desiredKeys]
+          .filter((key) => !aerialTiles.has(key) && !aerialFailed.has(key) &&
+            (aloft
+              ? aerialLodWanted({ altitude: superFlyTrip ? Math.max(altitude, 120) : altitude, desired: true, built: tiles.has(key), cached: tileCache.has(key) })
+              : !tiles.has(key) && tileCache.has(key) && (desiredDist.get(key) ?? Infinity) < 520))
+          .sort((a, b) => streamScoreFor(a, boundsOf(a)) -
+            streamScoreFor(b, boundsOf(b)))[0];
+        if (!next) break;
+        const data = tileCache.get(next);
+        if (!data) break;
+        const groundUrgent = !aloft &&
+          rectDist(pos.x, pos.z, data.bounds) < 200;
+        if (aerialTiles.size >= MAX_TILES + 2) break;
+        if (!aloft && aerialTiles.size >= groundCap) {
+          // Urgent ground gets its proxy even at the cap: the
+          // farthest standing massing yields. A full set of
+          // scenery proxies used to leave the street under the
+          // car as bare island plane — the untextured void.
+          if (!groundUrgent) break;
+          const far = [...aerialTiles.keys()]
+            .filter((key) => !tileFades.has(key))
+            .sort((a, b) => rectDist(pos.x, pos.z, boundsOf(b)) -
+              rectDist(pos.x, pos.z, boundsOf(a)))[0];
+          if (!far || rectDist(pos.x, pos.z, boundsOf(far)) <
+              rectDist(pos.x, pos.z, data.bounds) + 150) break;
+          removeAerialTile(far);
+        }
+        const aerialHeld = [...aerialTiles.values()].reduce((n, held) => n + held.cost, 0);
+        if (!groundUrgent && !aerialFitsBudget(builtCost(), aerialHeld, tileCost(data),
+            PHONE_TILE_BUDGET * (superFlyTrip ? 1.5 : 1))) break;
+        if (!groundUrgent && byteCeilingBlocks({
+          heldBytes: heldBytesTotal(),
+          projectedBytes: estimateTileBytes({
+            cost: tileCost(data) * AERIAL_COST_FRACTION,
+            heldBytes: heldBytesTotal(), heldCost: builtCost(),
+            fallbackBytesPerCost: plan.fallbackBytesPerCost, replacement: false,
+          }),
+          ceilingMB: benchByteCeilingOff ? 100_000 : byteCeilingMB,
+          distanceM: rectDist(pos.x, pos.z, data.bounds),
+          heldTiles: tiles.size, replacement: false,
+        })) break;
+        aerialBuilding = { key: next, data, gen: buildAerialTile(data) };
+      }
+      const current = aerialBuilding;
       try {
-        const group = buildAerialTile(data);
-        aerialTiles.set(next, {
-          group, cost: tileCost(data) * AERIAL_COST_FRACTION,
-          tallestM: data.buildings.reduce((m, b) => Math.max(m, b.height), 0),
+        const left = Math.max(0.5, budgetMs - (performance.now() - t0));
+        const step = advanceBuild(current.gen,
+          (gen) => {
+            const t = performance.now();
+            const r = gen.next();
+            perf.worstBuildStepMs = Math.max(perf.worstBuildStepMs,
+              performance.now() - t);
+            return r;
+          }, left);
+        if (!step.done) break;
+        aerialBuilding = null;
+        aerialBuildsFinished++;
+        const group = step.value;
+        const cost = tileCost(current.data) * AERIAL_COST_FRACTION;
+        aerialTiles.set(current.key, {
+          group, cost,
+          tallestM: current.data.buildings.reduce((m, b) => Math.max(m, b.height), 0),
         });
+        freezeStaticGroup(group);
         scene.add(group);
-        measureHeldBytes();
+        requestHeldMeasure(cost * plan.fallbackBytesPerCost);
       } catch {
-        // Massing is scenery: one malformed outline must never take the
-        // streamer, or the frame, with it. The full tile still builds,
-        // and this key is not retried every tick.
-        aerialFailed.add(next);
+        aerialBuilding = null;
+        aerialFailed.add(current.key);
       }
     }
+    return performance.now() - t0;
   };
 
   /** Queue priority follows the nose, not the fuselage, whenever
@@ -18360,9 +19346,46 @@ export function createGame(
    * and built the city behind it first (2026-12-23). */
   const aerialStreaming = () => !!flightState || !!superFlyTrip ||
     (!!freeFlyState && !freeFlyState.grounded && freeFlyState.y > 45);
-  const updateStreaming = (dt: number) => {
+  // Deep pass hard cap: every deferrable streaming cost in a
+  // frame — tick bookkeeping, aerial slices, tile-build slice,
+  // install, deferred recount/sweep — draws from one budget
+  // (streamPerf.ts streamingBudgetMs). Work that does not fit
+  // defers to the next frame; proxy ground covers the wait.
+  // Installs queue here so a finished build never stacks its
+  // install traversal on top of the slice that finished it.
+  const pendingInstalls: {
+    tile: TileRuntime;
+    merge: Generator<void, void, void>;
+  }[] = [];
+  let streamingBudgetLastMs = 0;
+  let streamingSpentLastMs = 0;
+  let installsDeferred = 0;
+  let lastSceneryInstallAt = 0;
+  const updateStreaming = (dt: number, realDt = dt) => {
+    const streamT0 = performance.now();
+    // On unbuilt ground the budget widens (void recovery,
+    // streamPerf.ts): standing in the void at a 2 ms/frame
+    // floor shared with aerial scenery stretched a dense
+    // tile's build across a minute — "never loaded, even when
+    // going back". The widening ends the frame the tile
+    // underfoot installs.
+    const voidNow = inVoid();
+    const budgetMs = streamingBudgetMs({
+      phoneOrLowPower: phone || lowPower,
+      nonStreamingJsMs: frameProfile.nonStreamingJsMs() || null,
+      frameEmaMs: perfFrameEmaMs,
+      arrivalBoost: arrivalBoost(),
+      voidRecovery: voidNow,
+      speedMps: Math.hypot(playerVel.x, playerVel.z),
+    });
+    streamingBudgetLastMs = budgetMs;
+    const spent = () => performance.now() - streamT0;
+    const left = () => budgetMs - spent();
     updatePhotoFronts(dt);
-    streamTimer += dt;
+    // Real time, not capped sim dt: at 6 fps the old timer
+    // ticked every ~1 real second, so desired/fetch/aerial
+    // decisions lagged exactly when the car was fastest.
+    streamTimer += realDt;
     if (streamTimer > (superFlyTrip ? 0.12 : 0.3)) {
       streamTimer = 0;
       const now = performance.now();
@@ -18370,8 +19393,29 @@ export function createGame(
         if (tiles.has(want.key) || fetching.has(want.key) || building?.key === want.key) continue;
         if (buildQueue.some((d) => tileKey(d.tx ?? 0, d.tz ?? 0) === want.key)) continue;
         if (fetchQueue.some((q) => q.key === want.key)) continue;
-        if ((badTiles.get(want.key) ?? 0) >= 3) continue;
-        if (now < (retryAt.get(want.key) ?? 0)) continue;
+        const wantDistM = rectDist(pos.x, pos.z, tileBounds(want.tx, want.tz));
+        // Three build strikes rest a tile for a cooldown, not
+        // the session (streamPerf.ts badTileMayRetry): coming
+        // back near it earns one more try, queued below with
+        // the count reset to two so a fourth failure re-arms
+        // the cooldown instead of looping.
+        const strikes = badTiles.get(want.key) ?? 0;
+        if (!badTileMayRetry({
+          strikes,
+          lastStrikeAgoMs: now - (badTileAt.get(want.key) ?? -Infinity),
+          rectDistM: wantDistM,
+        })) continue;
+        // A fetch backoff (including the five-minute "outside
+        // region" answer) never holds ground the player is
+        // standing on hostage: near ground retries within
+        // seconds, scenery keeps its full backoff.
+        const retryInMs = (retryAt.get(want.key) ?? 0) - now;
+        if (retryInMs > 0) {
+          if (wantDistM <= 70 && retryInMs > 15_000)
+            retryAt.set(want.key, now + 15_000);
+          continue;
+        }
+        if (strikes >= 3) badTiles.set(want.key, 2);
         const cached = tileCache.get(want.key);
         // Anti-thrash (phaseF.ts): a tile the hard cap evicted
         // stands as massing and does not re-queue until it fits
@@ -18392,8 +19436,50 @@ export function createGame(
             budget: PHONE_TILE_BUDGET,
           })) continue;
         }
-        if (cached) buildQueue.push(cached);
-        else if (options.fetchTile) fetchQueue.push(want);
+        if (cached) {
+          buildQueue.push(cached);
+          const rec = perfTile(want.key, want.tx, want.tz);
+          if (rec) {
+            rec.fromParsedCache = true;
+            if (rec.buildQueuedAt == null) {
+              rec.buildQueuedAt = performance.now();
+            }
+          }
+        } else if (options.fetchTile) {
+          fetchQueue.push(want);
+          const rec = perfTile(want.key, want.tx, want.tz);
+          if (rec && rec.fetchQueuedAt == null) {
+            rec.fetchQueuedAt = performance.now();
+          }
+        }
+      }
+      // A GPS ride knows its whole path from the start: fetch
+      // (never build) the tiles along the route well ahead of
+      // the desired centre, so arrival finds parsed copies
+      // waiting instead of starting a first-pull at the tile
+      // edge. Fetch-queue order puts every desired tile first
+      // (queueScore), so route prefetch only spends idle lanes;
+      // the parsed-cache cap still bounds what is held, and a
+      // prefetched tile builds only when it becomes desired.
+      if (rideState?.phase === "riding" && options.fetchTile) {
+        const reachM = phone || lowPower ? 1500 : 3000;
+        for (let ahead = 600; ahead <= reachM; ahead += 300) {
+          const at = rideSample(rideState, rideState.dist + ahead);
+          const t = tileAt(at.x, at.z);
+          if (!inRegion(t.tx, t.tz)) continue;
+          const key = tileKey(t.tx, t.tz);
+          if (tiles.has(key) || tileCache.has(key) || fetching.has(key) ||
+              building?.key === key ||
+              fetchQueue.some((q) => q.key === key) ||
+              buildQueue.some((d) => tileKey(d.tx ?? 0, d.tz ?? 0) === key) ||
+              (badTiles.get(key) ?? 0) >= 3 ||
+              now < (retryAt.get(key) ?? 0)) continue;
+          fetchQueue.push({ tx: t.tx, tz: t.tz, key });
+          const rec = perfTile(key, t.tx, t.tz);
+          if (rec && rec.fetchQueuedAt == null) {
+            rec.fetchQueuedAt = performance.now();
+          }
+        }
       }
       // A half-built tile the plane has turned away from is abandoned
       // for real, not finished, installed in plain sight behind the
@@ -18449,15 +19535,44 @@ export function createGame(
           budgetEvicted.delete(key);
       }
       pruneDynamicCars();
-      // Queues follow the player: nearest first, stale requests dropped
-      const byDist = (a: { tx: number; tz: number }, b: { tx: number; tz: number }) =>
-        rectDist(pos.x, pos.z, tileBounds(a.tx, a.tz)) - rectDist(pos.x, pos.z, tileBounds(b.tx, b.tz));
-      // In flight the desired calculation already knows where the nose
-      // points; nearest-to-fuselage fetched the side street first.
+      // Corridor fetch prefetch (deep pass): at driving speed
+      // the desired set (4 tiles on a phone) cannot warn far
+      // enough ahead, so tiles 15-30 s up the velocity line
+      // fetch early into the parsed cache — fetch only, behind
+      // every desired tile in queue order. When desire reaches
+      // them, aerial proxy and build start from cache instead
+      // of from the network, and the street ahead exists.
+      {
+        const speed = Math.hypot(playerVel.x, playerVel.z);
+        if (speed > 14 && !flightState && !superFlyTrip) {
+          const ux = playerVel.x / speed, uz = playerVel.z / speed;
+          for (const aheadS of [16, 26]) {
+            const ahead = Math.min(phone || lowPower ? 850 : 1400, speed * aheadS);
+            const t = tileAt(pos.x + ux * ahead, pos.z + uz * ahead);
+            const key = tileKey(t.tx, t.tz);
+            if (!inRegion(t.tx, t.tz) || tiles.has(key) || tileCache.has(key) ||
+                fetching.has(key) || desiredKeys.has(key) ||
+                fetchQueue.some((q) => q.key === key) ||
+                (badTiles.get(key) ?? 0) >= 3 ||
+                now < (retryAt.get(key) ?? 0)) continue;
+            fetchQueue.push({ tx: t.tx, tz: t.tz, key });
+          }
+        }
+      }
+      // Queues follow where the body is going, not where it is:
+      // the desired score already prices the lookahead centre
+      // (and, on a ride, the route ahead), so it orders fetch
+      // and build on the street exactly as it always did in
+      // flight. Radial distance fetched the tile behind the car
+      // before the tile it was about to enter (streamPerf.ts).
+      // Urgent ground — on or about to enter — outranks all
+      // scenery by true distance (streamScoreFor): the desired
+      // score ties it with lookahead scenery, and insertion
+      // order decided which street existed first.
       const byDesired = (a: { tx: number; tz: number }, b: { tx: number; tz: number }) =>
-        (desiredDist.get(tileKey(a.tx, a.tz)) ?? rectDist(pos.x, pos.z, tileBounds(a.tx, a.tz))) -
-        (desiredDist.get(tileKey(b.tx, b.tz)) ?? rectDist(pos.x, pos.z, tileBounds(b.tx, b.tz)));
-      fetchQueue.sort(aerialStreaming() ? byDesired : byDist);
+        streamScoreFor(tileKey(a.tx, a.tz), tileBounds(a.tx, a.tz)) -
+        streamScoreFor(tileKey(b.tx, b.tz), tileBounds(b.tx, b.tz));
+      fetchQueue.sort(byDesired);
       for (let i = buildQueue.length - 1; i >= 0; i--) {
         const queued = buildQueue[i] as WorldData;
         const qk = tileKey(queued.tx ?? 0, queued.tz ?? 0);
@@ -18467,10 +19582,16 @@ export function createGame(
       }
       for (let i = fetchQueue.length - 1; i >= 0; i--) {
         const q = fetchQueue[i] as { tx: number; tz: number };
+        // Route-prefetch tiles are deliberately far ahead of a
+        // riding cab; everything else stale drops as before.
+        const keepReach = rideState?.phase === "riding"
+          ? (phone || lowPower ? 1800 : 3300)
+          : Math.hypot(playerVel.x, playerVel.z) > 14
+            ? (phone || lowPower ? 1100 : 1700) // corridor prefetch survives pruning
+            : LOAD_RADIUS + (phone ? 200 : 420);
         if (!desiredKeys.has(tileKey(q.tx, q.tz)) &&
-            rectDist(pos.x, pos.z, tileBounds(q.tx, q.tz)) > LOAD_RADIUS + (phone ? 200 : 420)) fetchQueue.splice(i, 1);
+            rectDist(pos.x, pos.z, tileBounds(q.tx, q.tz)) > keepReach) fetchQueue.splice(i, 1);
       }
-      updateAerialTiles();
     }
     // A few fetches at a time — one on a phone, where each answer is a
     // megabyte of JSON to parse on the same thread that draws the game.
@@ -18482,15 +19603,34 @@ export function createGame(
     // parses still land one at a time. Neighbour scenery may stand
     // from a recent recipe while it revalidates ("stale-ok"); the
     // destination tile never does.
+    // Urgent ground at the head of the queue earns one extra
+    // lane (phaseF.ts): in-flight scenery fetches cannot be
+    // preempted, and the tile under the car must not wait
+    // behind a corridor prefetch for a free lane.
+    fetchQueue.sort((a, b) =>
+      streamScoreFor(a.key, tileBounds(a.tx, a.tz)) -
+      streamScoreFor(b.key, tileBounds(b.tx, b.tz)));
+    const urgentFetchWaiting = fetchQueue.length > 0 &&
+      rectDist(pos.x, pos.z,
+        tileBounds(fetchQueue[0]?.tx ?? 0, fetchQueue[0]?.tz ?? 0)) <= 200;
     while (fetching.size < tileFetchConcurrency({
         phone, superFly: !!superFlyTrip, arrivalBoost: arrivalBoost(),
+        speedMps: Math.hypot(playerVel.x, playerVel.z),
+        urgentWaiting: urgentFetchWaiting,
       }) && fetchQueue.length && options.fetchTile) {
       const next = fetchQueue.shift() as { tx: number; tz: number; key: string };
       if (tiles.has(next.key)) continue;
       fetching.add(next.key);
+      const perfRec = perfTile(next.key, next.tx, next.tz);
+      if (perfRec) {
+        perfRec.fetchStartAt = performance.now();
+        perfRec.fetchMode = "stale-ok";
+        perfRec.fetchError = false;
+      }
       options.fetchTile(next.tx, next.tz, "stale-ok")
         .then((data) => {
           fetching.delete(next.key);
+          if (perfRec) perfRec.fetchEndAt = performance.now();
           if (disposed) return;
           if (!data) {
             // Null is outside the mapped region, not a transient: the
@@ -18509,32 +19649,63 @@ export function createGame(
           }
           if (!tiles.has(next.key) && !streamingPaused && !teleportInFlight &&
               (desiredKeys.has(next.key) ||
-                rectDist(pos.x, pos.z, data.bounds) <= LOAD_RADIUS + 200)) buildQueue.push(data);
+                rectDist(pos.x, pos.z, data.bounds) <= LOAD_RADIUS + 200)) {
+            buildQueue.push(data);
+            if (perfRec && perfRec.buildQueuedAt == null) {
+              perfRec.buildQueuedAt = performance.now();
+            }
+          }
         })
         .catch(() => {
           fetching.delete(next.key);
+          if (perfRec) {
+            perfRec.fetchEndAt = performance.now();
+            perfRec.fetchError = true;
+          }
           const strikes = (fetchStrikes.get(next.key) ?? 0) + 1;
           fetchStrikes.set(next.key, strikes);
           retryAt.set(next.key, performance.now() + retryDelayMs(strikes));
         });
     }
-    // Build a few milliseconds at a time; more when the tile is close
-    if (!building && buildQueue.length) {
-      buildQueue.sort((a, b) => aerialStreaming()
-        ? (desiredDist.get(tileKey(a.tx ?? 0, a.tz ?? 0)) ?? rectDist(pos.x, pos.z, a.bounds)) -
-          (desiredDist.get(tileKey(b.tx ?? 0, b.tz ?? 0)) ?? rectDist(pos.x, pos.z, b.bounds))
-        : rectDist(pos.x, pos.z, a.bounds) - rectDist(pos.x, pos.z, b.bounds));
-      const data = buildQueue[0] as WorldData;
+    // Urgent ground preempts a scenery build (streamPerf.ts):
+    // the single builder used to finish a far tile slice by
+    // slice while the tile the car was about to enter waited
+    // behind it whole. The discarded partial keeps its parsed
+    // copy and rebuilds when its turn honestly comes.
+    if (building && buildQueue.length && !replacements.has(building.key)) {
+      const [btx = 0, btz = 0] = building.key.split(",").map(Number);
+      const buildingDist = rectDist(pos.x, pos.z, tileBounds(btx, btz));
+      const queuedDist = Math.min(...buildQueue.map((d) =>
+        rectDist(pos.x, pos.z, d.bounds)));
+      if (shouldPreemptBuild({
+        buildingDistM: buildingDist,
+        queuedDistM: queuedDist,
+        speedMps: Math.hypot(playerVel.x, playerVel.z),
+        replacement: false,
+      })) {
+        cancelStreamerBuild();
+        buildPreemptions++;
+        streamTimer = 1; // re-ask desired order with the slot free
+      }
+    }
+    // Build a few milliseconds at a time; more when the tile is close.
+    // No head-of-line hostage (2026-12-29 void pass): the queue
+    // is tried in priority order, up to eight candidates, each
+    // with its own cap/budget eviction — a scenery tile that
+    // cannot build (cap full, budget full, nothing yields) no
+    // longer stops urgent ground behind it from starting, and
+    // urgent ground that cannot build does not stop cheaper
+    // scenery either. The old code examined only the head,
+    // plus a cheaper-tile scan that required a free tile slot.
+    const tryStartBuild = (data: WorldData): boolean => {
       const k = tileKey(data.tx ?? 0, data.tz ?? 0);
-      // Street distance on the street; in flight, the desired
-      // calculation's nose-and-loyalty score (altitudeView.ts), so a
-      // dense tile ahead is not held hostage by one behind the wing.
-      const streamScore = (key: string, bounds: WorldData["bounds"]) =>
-        streamEvictionScore(desiredDist.get(key), rectDist(pos.x, pos.z, bounds), aerialStreaming());
-      const newScore = streamScore(k, data.bounds);
       if (tiles.has(k) && !replacements.has(k)) {
-        buildQueue.shift();
-      } else if (tiles.size >= MAX_TILES) {
+        const at = buildQueue.indexOf(data);
+        if (at >= 0) buildQueue.splice(at, 1);
+        return false;
+      }
+      const newScore = streamScoreFor(k, data.bounds);
+      if (tiles.size >= MAX_TILES) {
         // At the cap, the farthest built tile makes room before any new
         // geometry exists — peak memory is the cap, never cap-plus-one.
         const here = tileAt(pos.x, pos.z);
@@ -18561,11 +19732,11 @@ export function createGame(
             const aDesired = desiredKeys.has(a.key) ? 1 : 0;
             const bDesired = desiredKeys.has(b.key) ? 1 : 0;
             return aDesired - bDesired ||
-              streamScore(b.key, b.data.bounds) - streamScore(a.key, a.data.bounds);
+              streamScoreFor(b.key, b.data.bounds) - streamScoreFor(a.key, a.data.bounds);
           })[0];
         if (evictable && (replacements.has(k) || newDist < 120 ||
             shellTileNearPlayer(data) ||
-            tileYieldsBudget(streamScore(evictable.key, evictable.data.bounds), newScore,
+            tileYieldsBudget(streamScoreFor(evictable.key, evictable.data.bounds), newScore,
               desiredKeys.has(evictable.key), aerialStreaming()))) {
           unloadTile(evictable);
         } else if (far && replacements.has(k)) {
@@ -18579,7 +19750,7 @@ export function createGame(
       // player walks toward it. Ground the player is about to stand on
       // always builds; scenery is what yields.
       let room = true;
-      if (buildQueue.length && !tiles.has(k) && !replacements.has(k)) {
+      if (!tiles.has(k) && !replacements.has(k)) {
         const here = tileAt(pos.x, pos.z);
         const newDist = rectDist(pos.x, pos.z, data.bounds);
         // Phase F: the byte ceiling beside the density proxy. The
@@ -18603,9 +19774,9 @@ export function createGame(
             .filter((t) => !(t.tx === here.tx && t.tz === here.tz) && t.key !== k &&
               !shellTileNearPlayer(t.data) &&
               rectDist(pos.x, pos.z, t.data.bounds) > 70 &&
-              tileYieldsBudget(streamScore(t.key, t.data.bounds), newScore,
+              tileYieldsBudget(streamScoreFor(t.key, t.data.bounds), newScore,
                 desiredKeys.has(t.key), aerialStreaming()))
-            .sort((a, b) => streamScore(b.key, b.data.bounds) - streamScore(a.key, a.data.bounds))[0];
+            .sort((a, b) => streamScoreFor(b.key, b.data.bounds) - streamScoreFor(a.key, a.data.bounds))[0];
           if (!far) break;
           unloadTile(far);
         }
@@ -18630,41 +19801,28 @@ export function createGame(
           room = false;
         }
       }
-      if (room && !building && buildQueue.length &&
-          (tiles.size < MAX_TILES || replacements.has(tileKey(buildQueue[0]?.tx ?? 0, buildQueue[0]?.tz ?? 0)))) {
-        const next = buildQueue.shift() as WorldData;
-        const nk = tileKey(next.tx ?? 0, next.tz ?? 0);
-        if (!tiles.has(nk) || replacements.has(nk)) building = { key: nk, gen: buildTile(next) };
-      } else if (!room && !building && tiles.size < MAX_TILES) {
-        // No head-of-line hostage: one 2,940-cost Manhattan tile waiting
-        // for budget used to stop every cheaper tile behind it in the
-        // queue, so "6 to go" stayed 6 while the plane crossed SoHo. The
-        // dense tile keeps its place and its aerial massing; a tile the
-        // budget can actually hold builds meanwhile.
-        const at = buildQueue.findIndex((d, i) => {
-          const qk = tileKey(d.tx ?? 0, d.tz ?? 0);
-          return i > 0 && !tiles.has(qk) && !replacements.has(qk) &&
-            builtCost() + tileCost(d) <= PHONE_TILE_BUDGET &&
-            !byteCeilingBlocks({
-              heldBytes: heldBytesTotal(),
-              projectedBytes: estimateTileBytes({
-                cost: tileCost(d), heldBytes: heldBytesTotal(),
-                heldCost: builtCost(),
-                fallbackBytesPerCost: plan.fallbackBytesPerCost,
-                replacement: false,
-              }),
-              ceilingMB: benchByteCeilingOff ? 100_000 : byteCeilingMB,
-              distanceM: rectDist(pos.x, pos.z, d.bounds),
-              heldTiles: tiles.size, replacement: false,
-            });
-        });
-        if (at > 0) {
-          const [next] = buildQueue.splice(at, 1);
-          if (next) building = { key: tileKey(next.tx ?? 0, next.tz ?? 0), gen: buildTile(next) };
-        }
+      if (!room || building ||
+          !(tiles.size < MAX_TILES || replacements.has(k))) return false;
+      const at = buildQueue.indexOf(data);
+      if (at < 0) return false;
+      buildQueue.splice(at, 1);
+      building = { key: k, gen: buildTile(data) };
+      const rec = perfTile(k, data.tx ?? 0, data.tz ?? 0);
+      if (rec && rec.buildStartAt == null) rec.buildStartAt = performance.now();
+      return true;
+    };
+    if (!building && buildQueue.length) {
+      buildQueue.sort((a, b) =>
+        streamScoreFor(tileKey(a.tx ?? 0, a.tz ?? 0), a.bounds) -
+        streamScoreFor(tileKey(b.tx ?? 0, b.tz ?? 0), b.bounds));
+      for (const candidate of [...buildQueue].slice(0, 8)) {
+        if (building) break;
+        if (!buildQueue.includes(candidate)) continue;
+        if (tryStartBuild(candidate)) break;
       }
     }
-    if (building) {
+    const advanceDetailedBuild = () => {
+      if (!building || left() <= 0.4) return;
       const [btx = 0, btz = 0] = building.key.split(",").map(Number);
       const urgent = rectDist(pos.x, pos.z, tileBounds(btx, btz)) < 200;
       // Small slices, always: a frame that spends 24 ms building is a
@@ -18676,18 +19834,55 @@ export function createGame(
       // frames were already slow stretched one tile build across
       // minutes of navy water on a weak GPU. A few longer frames
       // finish the streets; scenery tiles keep the small slice.
-      const budget = tileBuildSliceMs({
-        phoneOrLowPower: phone || lowPower, urgent, strained,
-        arrivalBoost: arrivalBoost(),
-      });
+      // Frame-budgeted slice (streamPerf.ts): the shipped cap
+      // is the ceiling, the frame's spare milliseconds are the
+      // budget. An 18 ms desktop urgent slice inside a 16.7 ms
+      // frame guaranteed sub-60 for as long as streaming ran;
+      // proxy ground, not the frame, now absorbs a late tile.
+      // Void recovery counts as arrival here too: the player is
+      // standing on the missing streets.
+      const boost = arrivalBoost() || voidNow;
+      const budget = Math.min(left(), buildSliceBudgetMs({
+        capMs: tileBuildSliceMs({
+          phoneOrLowPower: phone || lowPower, urgent, strained,
+          arrivalBoost: boost,
+        }),
+        frameEmaMs: frameEma,
+        nonBuildJsMs: frameProfile.nonStreamingJsMs() || null,
+        urgent,
+        arrivalBoost: boost,
+      }));
+      lastSliceBudgetMs = budget;
       const current = building;
       try {
+        const sliceT0 = probe ? performance.now() : 0;
         const step = advanceBuild(current.gen, stepGen, budget);
+        if (probe) {
+          const sliceMs = performance.now() - sliceT0;
+          probe.record("tileBuildSlice", sliceMs);
+          const rec = perfTile(current.key, btx, btz);
+          if (rec) {
+            if (rec.buildStartAt == null) rec.buildStartAt = sliceT0;
+            rec.buildSlices++;
+            rec.buildSliceTotalMs += sliceMs;
+            rec.buildSliceMaxMs = Math.max(rec.buildSliceMaxMs, sliceMs);
+            rec.lastBudgetMs = budget;
+            rec.lastUrgent = urgent;
+          }
+        }
         if (step.done) {
-          installTile(step.value);
           building = null;
           badTiles.delete(current.key);
-          sweepSharedCaches();
+          badTileAt.delete(current.key);
+          // Install in its own budgeted slot (below, next
+          // frame if this one is spent) instead of stacking
+          // freeze/fade/unload traversals on the finishing
+          // slice — that stack was part of the 150 ms frame.
+          pendingInstalls.push({
+            tile: step.value, merge: mergeStaticMeshes(step.value),
+          });
+          installsDeferred++;
+          requestSweep();
         }
       } catch (error) {
         // One malformed record must not freeze the canvas: render() is
@@ -18696,13 +19891,86 @@ export function createGame(
         building = null;
         strikeBadTile(current.key, error);
       }
+    };
+    // Aerial/proxy slices every frame under the cap, not one
+    // whole tile per 0.3 s tick: the street ahead stands as
+    // soon as its data lands, a few ms at a time. But proxy
+    // scenery no longer eats the whole budget ahead of urgent
+    // detailed ground (2026-12-29 void pass): when the tile
+    // being built is the ground under or just ahead of the
+    // body, its slice runs first and massing takes the
+    // leftover; otherwise massing stands first, as before.
+    const aerialSlice = () => {
+      if (left() > 0.5)
+        updateAerialTiles(Math.min(left(), arrivalBoost() || voidNow ? 8 : 3));
+    };
+    const buildingUrgent = !!building && (() => {
+      const [btx = 0, btz = 0] = building.key.split(",").map(Number);
+      return rectDist(pos.x, pos.z, tileBounds(btx, btz)) < 200;
+    })();
+    if (buildingUrgent) {
+      advanceDetailedBuild();
+      aerialSlice();
+    } else {
+      aerialSlice();
+      advanceDetailedBuild();
     }
+    // Budgeted install slot: one tile per frame at most, and
+    // only with budget left (or arrival boost, where the player
+    // is standing still watching it land). A tile whose ground
+    // the player already stands on installs regardless — proxy
+    // is a bridge, and underfoot detail outranks one frame.
+    // Nearest ground installs first: a scenery merge at the
+    // head must not hold the tile underfoot behind it.
+    pendingInstalls.sort((a, b) =>
+      rectDist(pos.x, pos.z, a.tile.data.bounds) -
+      rectDist(pos.x, pos.z, b.tile.data.bounds));
+    while (pendingInstalls.length) {
+      const entry = pendingInstalls[0] as typeof pendingInstalls[number];
+      const tile = entry.tile;
+      const tileDistM = rectDist(pos.x, pos.z, tile.data.bounds);
+      const underfoot = tileDistM < 40;
+      // Scenery install pacing (streamPerf.ts): first-draw
+      // upload/compile costs land one tile per 300 ms on a
+      // strained frame instead of stacking into the settling
+      // spikes. Urgent ground never waits.
+      if (!sceneryInstallDue({
+        rectDistM: tileDistM,
+        underfoot,
+        arrivalBoost: arrivalBoost(),
+        voidRecovery: voidNow,
+        frameEmaMs: perfFrameEmaMs,
+        sinceLastInstallMs: performance.now() - lastSceneryInstallAt,
+      })) break;
+      // Merge first, under the same hard cap: the merge clones
+      // and copies geometry, so it is streaming work like any
+      // other and never stacks unbounded onto an install frame.
+      const mergeBudget = underfoot || arrivalBoost() || voidNow
+        ? Math.max(left(), 6) : left();
+      if (mergeBudget < 0.4) break;
+      const mergeT0 = performance.now();
+      let mergeDone = false;
+      while (performance.now() - mergeT0 < mergeBudget) {
+        if (entry.merge.next().done) { mergeDone = true; break; }
+      }
+      if (!mergeDone) break;
+      if (left() < 1 && !underfoot && !arrivalBoost() && !voidNow) break;
+      pendingInstalls.shift();
+      installTile(tile, true);
+      if (!underfoot && !arrivalBoost() && !voidNow) {
+        lastSceneryInstallAt = performance.now();
+      }
+      if (!arrivalBoost() && !voidNow) break;
+    }
+    // Deferred exact recount / cache sweep spends what is left.
+    runDeferredStreamingWork(left());
+    streamingSpentLastMs = spent();
   };
   // "To go" means work that will actually happen: a far tile waiting
   // on the memory budget while the player stands still is not a
   // promise the counter should keep making for minutes.
   const streamingCount = () => {
-    let n = building ? 1 : 0;
+    let n = (building ? 1 : 0) + pendingInstalls.length;
     const nowMs = performance.now();
     const counts = (key: string) => streamingWorkCounts({
       desired: desiredKeys.has(key), badStrikes: badTiles.get(key) ?? 0,
@@ -19782,10 +21050,13 @@ export function createGame(
   const pedEuler = new THREE.Euler(0, 0, 0, "YXZ");
   const pedVec = new THREE.Vector3();
   const pedScl = new THREE.Vector3();
+  let pedFrame = 0;
   const updatePedestrians = (
-    dt: number, px: number, pz: number,
+    dt0: number, px: number, pz: number,
     playerCar: Vehicle | null, playerSpeed: number,
   ) => {
+    const dt = dt0;
+    pedFrame++;
     // Everything on wheels that a person might need to get out of the way
     // of: the traffic, and whatever the player is driving.
     // Scratch pool, refilled in place: no per-frame vehicle snapshots.
@@ -19847,6 +21118,23 @@ export function createGame(
       ped.pose.drawn = false;
       ped.pose.rendered = false;
       if (i >= pedLimit) return; // degraded crowd: hidden, not simulated
+      // Deep pass lower-rate far crowd: on strained frames a
+      // walker past 80 m simulates/poses every 2nd-3rd frame
+      // with dt scaled, so they travel the same sidewalk at
+      // the same speed for a third of the JS. Anyone in a
+      // story (down, hostile, fleeing, greeting) keeps full
+      // rate at any distance; instance matrices persist
+      // between their frames, so nobody flickers.
+      const tier = (ped.downT ?? 0) > 0 || (ped.hostileT ?? 0) > 0 ||
+          (ped.fleeT ?? 0) > 0 || ped.friendly
+        ? 1
+        : agentSimTier({
+            distM: Math.hypot(ped.x - px, ped.z - pz),
+            frameEmaMs: perfFrameEmaMs,
+            phoneOrLowPower: phone || lowPower,
+          });
+      if (tier > 1 && (pedFrame + i) % tier !== 0) return;
+      const dt = dt0 * tier;
       if (!ped.route) {
         // No sidewalk has streamed in yet (or the spawn tile failed):
         // a routeless walker waits out of sight and retries on the
@@ -20513,6 +21801,8 @@ export function createGame(
     let places = 0;
     let tall = 0;
     let commercial = 0;
+    let residential = 0;
+    let counted = 0;
     for (const tile of tilesNear(pos.x, pos.z, 230)) {
       for (const s of tile.places) {
         if (Math.hypot(s.x - pos.x, s.z - pos.z) < 230) places++;
@@ -20521,13 +21811,24 @@ export function createGame(
         const bx = b.pts[0] ?? 0;
         const bz = b.pts[1] ?? 0;
         if (Math.hypot(bx - pos.x, bz - pos.z) > 230) continue;
+        counted++;
         if (b.height > 32) tall++;
         if (["retail", "commercial", "office", "hotel", "theatre"].includes(b.kind)) commercial++;
+        if (["residential", "apartments", "house", "detached", "terrace", "townhouse"].includes(b.kind) ||
+            (b.kind === "yes" && b.height <= 16)) residential++;
       }
     }
     const urban = THREE.MathUtils.clamp(0.52 + places / 95 + tall / 90 + commercial / 70, 0.52, 1.22);
     const time = crowdTimeScale(sceneHour, seasonTheme());
-    let desiredPedLimit = Math.max(12, Math.min(pedQualityCap, Math.round(PED_COUNT * urban * time)));
+    // Location-tuned density (renderMode.ts): brownstone blocks
+    // stay sparse-agent with parked rows/trees carrying realism;
+    // commercial/plaza blocks carry the crowd.
+    const loc = locationDensity({
+      residentialShare: counted ? residential / counted : 0,
+      commercialShare: counted ? commercial / counted : 0,
+      places,
+    });
+    let desiredPedLimit = Math.max(12, Math.min(pedQualityCap, Math.round(PED_COUNT * urban * time * loc.ped)));
     // A dense plaza keeps its crowd through a winter afternoon:
     // the season scale thinned Times Square to a suburb, and the
     // shrink that followed read as everybody popping away.
@@ -20584,7 +21885,7 @@ export function createGame(
         hidden++;
       }
     }
-    trafficLimit = Math.max(9, Math.min(trafficQualityCap, Math.round(TRAFFIC_COUNT * (0.62 + urban * 0.42) * time)));
+    trafficLimit = Math.max(9, Math.min(trafficQualityCap, Math.round(TRAFFIC_COUNT * (0.62 + urban * 0.42) * time * loc.traffic)));
     // Hidden people cost no vertices: zero-scaled instances still ran
     // the vertex shader for every body part in the pool.
     for (const mesh of pedPartMeshes) mesh.count = pedLimit;
@@ -20599,9 +21900,18 @@ export function createGame(
     // place id, however many tiles answer.
     const spots = [...new Map(nearbyTiles.flatMap((t) => t.places)
       .map((spot) => [spot.place.id, spot])).values()];
-    const deduped = spots.filter((s, i) => !spots.slice(0, i).some((q) =>
-      q.place.name.toLowerCase() === s.place.name.toLowerCase() &&
-      Math.hypot(q.x - s.x, q.z - s.z) < 60));
+    // Name+cell dedupe in one pass: the old filter compared
+    // every spot against every earlier spot (places in near
+    // tiles run to hundreds), inside sign refresh at speed.
+    const seenNames = new Map<string, { x: number; z: number }[]>();
+    const deduped = spots.filter((s) => {
+      const name = s.place.name.toLowerCase();
+      const prior = seenNames.get(name) ?? [];
+      if (prior.some((q) => Math.hypot(q.x - s.x, q.z - s.z) < 60)) return false;
+      prior.push({ x: s.x, z: s.z });
+      seenNames.set(name, prior);
+      return true;
+    });
     const near = deduped
       .filter((s) => !/^citi ?bike\b/i.test(s.place.name) && !(matchBrand(s.place.brand ?? "") ?? matchBrand(s.place.name)))
       .map((s) => ({ s, d: Math.hypot(s.x - px, s.z - pz) }))
@@ -20612,7 +21922,8 @@ export function createGame(
     // half. A cheap footprint line-of-sight test fades the ones behind a
     // building instead, keeping the full name readable without pretending
     // the building is not there.
-    const polys = nearbyTiles.flatMap((t) => t.polys).filter((p) => p.height > 6);
+    const polys = nearbyTiles.flatMap((t) => polysNear(t, px, pz))
+      .filter((p) => p.height > 6);
     const segmentsCross = (
       ax: number, az: number, bx: number, bz: number,
       cx: number, cz: number, dx: number, dz: number,
@@ -21162,7 +22473,7 @@ export function createGame(
     // vendors, ballplayers and the fallen all pose through
     // userData.limbs exactly as before; hair styles mean what
     // people.ts says (4 is bald, 5 is the cap, 3 is curly).
-    const character = createSkinnedCharacter(characterAtlasTexture());
+    const character = createSkinnedCharacter(characterAtlasTexture(), cityEnvironment());
     const group = character.group;
     const pants = outfit?.pants ?? 0x39435a;
     const bareArms = outfit?.bareArms ?? outfit?.shortSleeves ?? false;
@@ -27569,6 +28880,8 @@ export function createGame(
   const freeServicesDone = new Set<string>();
   const enterInterior = (s: Omit<InteriorState, "u" | "v" | "enteredAt">) => {
     if (flightPending) return;
+    // ?interiors=0 experiment: entry refused, street keeps simulating.
+    if (perfFlags?.interiorsOff) return;
     mergeStaticBoxes(s.group);
     // A room stacked on the current one (a hotel floor over its lobby)
     // hides its parent for the ride back down; disposing it here is
@@ -32824,16 +34137,28 @@ export function createGame(
 
   // Citi Bike docks are steel rails, kiosks and bikes — solid to cars
   // and people, cached around the player so physics never scans the city.
-  let dockSolids: { x: number; z: number; rot: number; hw: number; hd: number }[] = [];
+  // Solid only where drawn (2026-12-29 void pass): the dock
+  // group builds only on a built tile, but these solids used
+  // to exist on any ground within 360 m — driving the
+  // untextured void, an invisible rack crashed the car out of
+  // nowhere, exactly as the owner reported. The cache also
+  // refreshes when the built set changes, so a tile installing
+  // or leaving beside the player updates solidity the same
+  // frame instead of 60 m of travel later.
+  let dockSolids: { x: number; z: number; rot: number; hw: number; hd: number; dock: true }[] = [];
   let dockSolidCenter = { x: 1e9, z: 1e9 };
+  let dockSolidTilesVersion = -1;
   const refreshDockSolids = () => {
-    if (Math.hypot(pos.x - dockSolidCenter.x, pos.z - dockSolidCenter.z) < 60) return;
+    if (Math.hypot(pos.x - dockSolidCenter.x, pos.z - dockSolidCenter.z) < 60 &&
+        dockSolidTilesVersion === tilesVersion) return;
     dockSolidCenter = { x: pos.x, z: pos.z };
+    dockSolidTilesVersion = tilesVersion;
     dockSolids = CITI_DOCKS
-      .filter(([, x, z]) => Math.hypot(x - pos.x, z - pos.z) < 360)
+      .filter(([, x, z]) => Math.hypot(x - pos.x, z - pos.z) < 360 &&
+        tiles.has(tileKey(tileAt(x, z).tx, tileAt(x, z).tz)))
       .map(([, x, z, cap]) => {
         const w = Math.min(16, Math.max(4, cap * 0.45));
-        return { x: x - 0.5, z: z + 0.35, rot: 0, hw: w / 2 + 0.9, hd: 1.3 };
+        return { x: x - 0.5, z: z + 0.35, rot: 0, hw: w / 2 + 0.9, hd: 1.3, dock: true as const };
       });
   };
 
@@ -47022,8 +48347,12 @@ export function createGame(
         else hurtNeighbor(n, Math.min(85, 18 + sp * 6), dx, dz, "driving into an encampment", true);
       } else if (sp >= 2) { n.fleeT = 6; n.person.rotation.x = 0; }
     }
-    if (car.y < 4) for (const circle of carCircles(car)) {
-      const solids: { x: number; z: number; rot: number; hw: number; hd: number; vendor?: Vendor }[] = [
+    // The solids list is built once per car, not once per body
+    // circle: rebuilding it (vendor map, six spreads, three
+    // filters) inside the circle loop was pure allocation in
+    // the hottest collision path, every car every frame.
+    if (car.y < 4) {
+      const solids: { x: number; z: number; rot: number; hw: number; hd: number; vendor?: Vendor; dock?: boolean }[] = [
         ...allVendors().map((v) => ({ x: v.x, z: v.z, rot: v.rot, hw: v.kind === "newsstand" ? 1.85 : 1.62, hd: v.kind === "newsstand" ? 1.05 : 0.78, vendor: v })),
         ...dockSolids,
         // LinkNYC kiosks, market tables, sign posts and event signs were
@@ -47045,8 +48374,13 @@ export function createGame(
         ...eventColliders.filter((c) => c.r >= 0.34).map((c) => ({ x: c.x, z: c.z, rot: 0, hw: c.r, hd: c.r })),
         ...shutterColliders.map((c) => ({ x: c.x, z: c.z, rot: 0, hw: c.r, hd: c.r })),
       ];
-      for (const q of solids) {
+      for (const circle of carCircles(car)) for (const q of solids) {
         if (Math.hypot(q.x - circle.x, q.z - circle.z) > q.hw + q.hd + circle.r + 2) continue;
+        // A dock that popped in with its tile a moment ago, in
+        // front of the fast driven vehicle, was not there to
+        // avoid: grace, not a crash (streamPerf.ts popInGrace).
+        if (q.dock && car === driving &&
+            popInGraceAt(q.x, q.z, Math.hypot(car.vx, car.vz))) continue;
         const c = Math.cos(q.rot), sn = Math.sin(q.rot);
         const dx = circle.x - q.x, dz = circle.z - q.z;
         const lx = dx * c - dz * sn, lz = dx * sn + dz * c;
@@ -47097,20 +48431,28 @@ export function createGame(
             const pz = col.z + nz * col.r;
             const v = pointVelocity(car, px, pz);
             const impact = -(v.x * nx + v.z * nz);
+            // Pop-in grace (streamPerf.ts): furniture that
+            // installed a moment ago in front of the fast driven
+            // vehicle breaks/slides without the crash pay — it
+            // was not there to be avoided.
+            const grace = car === driving &&
+              popInGraceAt(prop.x, prop.z, Math.hypot(car.vx, car.vz));
             if (impact > prop.breakSpeed && propBreakAllowed(car.kind, car === driving)) {
               // Through it, at a price: the prop goes over, the car pays
               // in speed, paint and a shake scaled to what it hit.
               knockProp(prop, v.x, v.z, Math.max(impact, Math.hypot(v.x, v.z) * 0.8));
-              const pay = Math.min(impact * 0.72, prop.resistance * (0.7 + impact / 14));
-              applyImpulse(car, nx * pay * car.mass, nz * pay * car.mass, px, pz);
-              damageCar(car, px, pz, impactAmount(impact, prop.resistance > 2.6 ? 0.62 : 0.3));
-              impactFeedback(car, px, pz, nx, nz, Math.min(1, prop.resistance / 4.4 + impact / 30), "prop");
+              if (!grace) {
+                const pay = Math.min(impact * 0.72, prop.resistance * (0.7 + impact / 14));
+                applyImpulse(car, nx * pay * car.mass, nz * pay * car.mass, px, pz);
+                damageCar(car, px, pz, impactAmount(impact, prop.resistance > 2.6 ? 0.62 : 0.3));
+                impactFeedback(car, px, pz, nx, nz, Math.min(1, prop.resistance / 4.4 + impact / 30), "prop");
+              }
               if (car.kind === "traffic") car.stunned = Math.max(car.stunned, 0.9);
             } else if (impact > -0.5) {
               const hit = resolveStatic(
                 car, { nx, nz, penetration: min - d, px, pz }, 0.1, 0.4,
               );
-              if (hit > 1.2) {
+              if (hit > 1.2 && !grace) {
                 damageCar(car, px, pz, impactAmount(hit, 0.45));
                 impactFeedback(car, px, pz, nx, nz, hit / 14, "prop");
               }
@@ -47131,7 +48473,8 @@ export function createGame(
           const px = col.x + nx * col.r;
           const pz = col.z + nz * col.r;
           const hit = resolveStatic(car, { nx, nz, penetration: min - d, px, pz }, 0.12, 0.5);
-          if (hit > 1.3) {
+          if (hit > 1.3 && !(car === driving &&
+              popInGraceAt(col.x, col.z, Math.hypot(car.vx, car.vz)))) {
             damageCar(car, px, pz, impactAmount(hit, 0.8));
             // A bench or statue base is street furniture, not a facade:
             // "building" here spawned wall cracks and rubble cubes all
@@ -47540,7 +48883,10 @@ export function createGame(
       for (const mesh of tile.signalLamps) mesh.instanceMatrix.needsUpdate = true;
     }
   };
-  const updateTraffic = (dt: number) => {
+  let trafficFrame = 0;
+  const updateTraffic = (dt0: number) => {
+    const dt = dt0;
+    trafficFrame++;
     reconcileVehicleFurniture();
     refreshDockSolids();
     signalTimer -= dt;
@@ -47589,6 +48935,19 @@ export function createGame(
     }
     for (const car of trafficCars) {
       if (!car.route) continue;
+      // Deep pass lower-rate far traffic (simRateTier): past
+      // 80 m on strained frames a car updates every 2nd-3rd
+      // frame with dt scaled — same road, same speed, a
+      // fraction of the candidate scans. Near traffic, the
+      // takeover cab and anything the player can touch keep
+      // full rate.
+      const tier = takeover?.car === car ? 1 : agentSimTier({
+        distM: Math.hypot(car.x - pos.x, car.z - pos.z),
+        frameEmaMs: perfFrameEmaMs,
+        phoneOrLowPower: phone || lowPower,
+      });
+      if (tier > 1 && (trafficFrame + car.slot) % tier !== 0) continue;
+      const dt = dt0 * tier;
       const wrecked = car.damage.dead;
       const yielding = takeover?.car === car;
       let desired = wrecked || car.stunned > 0 || yielding ? 0 : car.cruise * (1 - car.damage.total * 0.58);
@@ -48046,6 +49405,12 @@ export function createGame(
     const before = carCircles({ ...car, x: prev.x, z: prev.z, rot: prev.rot });
     const after = carCircles(car);
     const contact = (x: number, z: number) => {
+      // Body circles live within ~3.5 m of the centre and a
+      // substep travels centimetres: anyone farther than 9 m
+      // cannot be touched this substep. Without this reject the
+      // swept solve ran for every person and animal in the city
+      // pools, eight substeps a frame at highway speed.
+      if (Math.abs(x - car.x) > 9 || Math.abs(z - car.z) > 9) return null;
       for (let i = 0; i < after.length; i++) {
         const a = before[i] ?? after[i] as typeof after[number], b = after[i] as typeof after[number];
         if (closestOnSegment(x, z, a.x, a.z, b.x, b.z).dist < b.r + 0.38) return b;
@@ -48760,11 +50125,91 @@ export function createGame(
   /** Fast driving can never outrun the map into a hole. Preloading should
    * make this rare; if a tile is late, the player slides along its edge
    * for a moment instead of entering empty ground or taking crash damage. */
+  /** Where a missing tile sits in the pipeline right now (Phase 1
+   * wall-hit evidence): the stage names the late stage, so Phase 2
+   * fixes the stage that is actually late. */
+  const perfTileStage = (key: string): TileStage => {
+    if (tiles.has(key)) return "built";
+    if (building?.key === key) return "building";
+    if (buildQueue.some((d) => tileKey(d.tx ?? 0, d.tz ?? 0) === key)) {
+      return "build-queue";
+    }
+    if (fetching.has(key)) return "fetching";
+    if (fetchQueue.some((q) => q.key === key)) return "fetch-queue";
+    if ((badTiles.get(key) ?? 0) > 0) return "bad-tile";
+    if (performance.now() < (retryAt.get(key) ?? 0)) return "retry-backoff";
+    if (tileCache.has(key)) return "parsed-cache";
+    if (desiredKeys.has(key)) return "desired-not-queued";
+    return "not-requested";
+  };
   const keepOnBuiltGround = (
     o: { x: number; z: number }, prevX: number, prevZ: number,
     car?: DynamicCar,
   ) => {
     if (loadedAt(o.x, o.z) || !loadedAt(prevX, prevZ)) return false;
+    // Proxy ground (streamPerf.ts): a driven car at grade
+    // crosses onto an unbuilt tile at full speed. The shoreline
+    // and island ground planes already draw land there, aerial
+    // massing stands roads and buildings up where the parsed
+    // copy has landed, and at-grade physics already answers
+    // flat dry y=0 for an unbuilt tile — this guard zeroing or
+    // quartering velocity at the edge was the invisible wall,
+    // and loading must never stop the car. The crossing is
+    // counted and logged with the missing tile's pipeline
+    // stage: a late tile is still a bug to fix, it just no
+    // longer punishes the driver. Elevated decks and feet keep
+    // the guard below; the region edge still clamps.
+    if (car) {
+      const at = tileAt(o.x, o.z);
+      if (proxyGroundApplies({
+        carYM: car.y, inRegion: inRegion(at.tx, at.tz),
+      })) {
+        proxyCrossings++;
+        streamTimer = 1; // ask again right now
+        console.warn("[stream] proxy-ground crossing: tile late, car unslowed", {
+          tile: tileKey(at.tx, at.tz),
+          stage: perfTileStage(tileKey(at.tx, at.tz)),
+          speedMph: Math.round(Math.hypot(car.vx, car.vz) * 2.236936),
+          proxyCrossings,
+        });
+        return false;
+      }
+    }
+    if (probe?.recording) {
+      // Every activation while driving is a bug by the owner's
+      // requirement, not normal behaviour: record it loudly with
+      // speed, the missing tile's pipeline stage and the frame rate,
+      // and let the bench driving route fail on any nonzero count.
+      if (car) {
+        const attempted = { x: o.x, z: o.z };
+        const missing = tileAt(attempted.x, attempted.z);
+        const missingKey = tileKey(missing.tx, missing.tz);
+        let nearestBuilt = Infinity;
+        for (const tile of tiles.values()) {
+          nearestBuilt = Math.min(nearestBuilt,
+            rectDist(prevX, prevZ, tile.data.bounds));
+        }
+        const speedMps = Math.hypot(car.vx, car.vz);
+        const hit = {
+          atMs: performance.now(),
+          speedMps,
+          speedMph: speedMps * 2.236936,
+          x: prevX, z: prevZ,
+          attemptedX: attempted.x, attemptedZ: attempted.z,
+          missingTile: missingKey,
+          missingStage: perfTileStage(missingKey),
+          penetrationM: Math.hypot(attempted.x - prevX, attempted.z - prevZ),
+          nearestBuiltDistM: Number.isFinite(nearestBuilt) ? nearestBuilt : -1,
+          frameEmaMs: perfFrameEmaMs,
+          fps: perfFrameEmaMs > 0 ? 1000 / perfFrameEmaMs : 0,
+          streamingCount: streamingCount(),
+        };
+        probe.wallHits.push(hit);
+        console.error("[perf] INVISIBLE WALL HIT while driving", hit);
+      } else {
+        probe.walkWallHits++;
+      }
+    }
     if (loadedAt(o.x, prevZ)) {
       o.z = prevZ;
       if (car) car.vz = 0;
@@ -54613,8 +56058,35 @@ export function createGame(
   let elapsed = 0;
   let phaseEWindSecond = -1;
   let shadowCenter = { x: 1e9, z: 1e9 };
+  let lastShadowRefreshAt = 0;
+  let lastDetailVisible = desktopDetailVisible;
   let frameEma = 16;
+  let frameCount = 0;
   let intervalMs = 16.7;
+  // Per-frame section profile (frameProfile.ts): seven clock
+  // reads a frame, no allocation, sections named in diagnostics
+  // and on the FPS pill. Measurement only — it changes no system.
+  const frameProfile = new FrameProfile();
+  let profileMarkAt = 0;
+  let shadowRenderedThisFrame = false;
+  const profileMark = (section: FrameSection) => {
+    const nowMs = performance.now();
+    if (profileMarkAt > 0) {
+      frameProfile.add(section, nowMs - profileMarkAt);
+      // Phase 1: same marks, kept as distributions (p50/p95), not
+      // just the EMA the HUD pill shows.
+      probe?.record(section, nowMs - profileMarkAt, nowMs);
+    }
+    profileMarkAt = nowMs;
+  };
+  /** Phase 1 governor evidence: the state the ladder controls,
+   * diffed at 2 Hz so every step records what it actually changed
+   * (pixels, shadows, radius, crowd) instead of a bare step count. */
+  let perfGovernorPrev: Record<string, unknown> | null = null;
+  let perfGovernorAt = 0;
+  /** The governor shed the sun's shadow (baseline ladder); the Perf
+   * shadows toggle must not silently un-shed it. */
+  let governorShedShadows = false;
   let qualityTimer = 0;
   /** Last held-city pressure budget cut (governor, phaseF.ts). */
   let heldPressureAt = 0;
@@ -54680,6 +56152,7 @@ export function createGame(
     };
   };
   const sendHud = () => {
+    const perfHudT0 = probe ? performance.now() : 0;
     // Refresh the greeting target first so the card names the
     // person in reach in this same frame.
     friendlyTargetNow();
@@ -54759,7 +56232,32 @@ export function createGame(
         return { ...card, actions: card.actions.filter((a) =>
           seen.has(a.id) ? false : (seen.add(a.id), true)) };
       })(),
-      perf: { ...perf },
+      perf: {
+        ...perf,
+        fps: frameRateFromEma(frameEma),
+        frameMs: Math.round(frameEma * 10) / 10,
+        renderW: Math.round((container.clientWidth || 0) * pixelRatio),
+        renderH: Math.round((container.clientHeight || 0) * pixelRatio),
+        shownW: Math.round((container.clientWidth || 0) *
+          (window.devicePixelRatio || 1)),
+        shownH: Math.round((container.clientHeight || 0) *
+          (window.devicePixelRatio || 1)),
+        rendererLabel: webgpuState.active
+          ? "WebGPU composite over WebGL"
+          : polish?.enabled ? "WebGL with lens" : "WebGL",
+        heldMB: Math.round(heldBytesTotal() / 1_048_576),
+        ...(() => {
+          const snap = frameProfile.snapshot();
+          return {
+            profileLine: frameProfileLine(snap),
+            jsMs: Math.round(snap.jsMs * 10) / 10,
+            drawCalls: snap.drawCalls,
+            triangles: snap.triangles,
+            shadowPerSec: Math.round(snap.shadowPerSec * 10) / 10,
+            long25: snap.long25, long50: snap.long50,
+          };
+        })(),
+      },
       progress: cloneProgress(),
       notice, noticeAt, setback, setbackDetail,
       fare: fareState ? { phase: fareState.phase, label: fareState.label, seconds: Math.max(0, fareState.seconds), dist: Math.hypot(fareState.x - pos.x, fareState.z - pos.z), x: fareState.x, z: fareState.z }
@@ -54806,6 +56304,7 @@ export function createGame(
       restorable: !interiorState && !transitState && !flightState && !parachuteState && !freeFlyState && !cycloneRide && !wheelRide &&
         !swimming && !climbState && !downState,
     });
+    if (probe) probe.record("sendHud", performance.now() - perfHudT0);
   };
   sendHud();
 
@@ -54962,7 +56461,40 @@ export function createGame(
   /** The one render path, shared by the live frame and the paused
    * preview behind a panel, so the city under the scrim is the same
    * city — lens and all — not a flatter stand-in. */
+  /** ?draw= layer isolation: hide every mesh whose material tag is
+   * not the chosen layer (untagged counts as props). Re-applied at
+   * 2 Hz because tiles install and signs repaint under it; the
+   * traversal cost belongs to the experiment and is why draw rows
+   * compare against each other, not against the unflagged game. */
+  let perfDrawAppliedAt = 0;
+  const applyDrawLayer = () => {
+    const layer = perfFlags?.draw;
+    if (!layer) return;
+    const nowMs = performance.now();
+    if (nowMs - perfDrawAppliedAt < 500) return;
+    perfDrawAppliedAt = nowMs;
+    scene.traverse((object) => {
+      const mesh = object as THREE.Mesh;
+      if (!mesh.isMesh && !(object as THREE.Sprite).isSprite &&
+          !(object as THREE.Points).isPoints &&
+          !(object as THREE.Line).isLine) return;
+      const material = mesh.material as
+        THREE.Material | THREE.Material[] | undefined;
+      const mats = Array.isArray(material) ? material
+        : material ? [material] : [];
+      const tagged = (object.userData.perfLayer as string | undefined) ??
+        mats.map((m) => m.userData.perfLayer as string | undefined)
+          .find((v) => v != null) ?? "props";
+      object.visible = tagged === layer;
+    });
+    sky.visible = false;
+    stars.visible = false;
+  };
   const renderScene = () => {
+    applyDrawLayer();
+    // noRender experiment: every update still runs, the draw does
+    // not. The frame interval that remains is the CPU ceiling.
+    if (perfFlags?.noRender) return;
     // Clouds drift on wall time, title screen included; a debounced
     // PMREM rebuild lands here, once, after the slider settles.
     skyDome.setTime(performance.now() / 1000);
@@ -54977,7 +56509,9 @@ export function createGame(
       // task, while the drawing buffer is valid. A failed
       // present has already hidden the WebGPU canvas via
       // webgpuFallback; this frame is still the picture.
-      renderer.render(scene, camera);
+      if (gpuTimer) gpuTimer.wrap("plainRender", perfShadowThisFrame,
+        () => renderer.render(scene, camera));
+      else renderer.render(scene, camera);
       const enclosed = !!interiorState ||
         transitState?.kind === "station" || transitState?.kind === "train";
       // Where the sun sits in frame, for the grade's glow:
@@ -55016,7 +56550,11 @@ export function createGame(
         time: performance.now() / 1000,
       });
       webgpuState.look = look.label;
+      // WebGPU present CPU submit time; its GPU time lives on another
+      // device and is not claimed here.
+      const presentT0 = probe ? performance.now() : 0;
       webgpuHandle.present(renderer.domElement, look);
+      if (probe) probe.record("webgpuPresentCpu", performance.now() - presentT0);
     } else if (polish?.enabled) {
       const focusDist = camera.position.distanceTo(new THREE.Vector3(pos.x, groundY + 1.4, pos.z));
       // Sharp first, soft second: the block and the next one stay
@@ -55024,12 +56562,17 @@ export function createGame(
       // touched, and the sky never is. Nothing else grades the
       // frame — the occlusion/sharpening/grade stages that striped
       // flat walls and blued the feet ring are gone (polishPass.ts).
-      polish.render(scene, camera, flightState || parachuteState ||
+      polish.render(scene, camera, perfFlags?.dofOff
+        ? { focus: focusDist, sharp: 60, strength: 0 }
+        : flightState || parachuteState ||
           (freeFlyState && !freeFlyState.grounded && freeFlyAgl() > 20)
         ? { focus: focusDist, sharp: 60, strength: 0 }
         : interiorState || transitState
           ? { focus: focusDist, sharp: 11, strength: 0.45 }
           : { focus: focusDist, sharp: driving ? 46 : 34, strength: 1 });
+    } else if (gpuTimer) {
+      gpuTimer.wrap("plainRender", perfShadowThisFrame,
+        () => renderer.render(scene, camera));
     } else {
       renderer.render(scene, camera);
     }
@@ -55079,6 +56622,7 @@ export function createGame(
       }
       if (pendingResize) applyResize(); // this frame renders, so the cleared buffer is never presented
       intervalMs = now - last;
+      profileMarkAt = now; // sections measure from here
       // Bench sessions record the real frame interval (what the player
       // feels, GPU wait included) into the preallocated ring. Ordinary
       // play allocates nothing and records nothing.
@@ -55088,6 +56632,12 @@ export function createGame(
         benchFrameCount = Math.min(benchFrameCount + 1, benchFrames.length);
       }
       const dt = Math.min(0.05, Math.max(0.001, intervalMs / 1000));
+      // Real elapsed time for bookkeeping timers (streaming,
+      // HUD, signs, governor): capped sim dt stretched every
+      // one of them ~3x at 6 fps, so relief and tile decisions
+      // arrived latest exactly when frames were worst.
+      const realDt = Math.min(0.25, Math.max(0.001, intervalMs / 1000));
+      frameCount++;
       clockDt = clockStepS(intervalMs);
       last = now;
       elapsed += dt;
@@ -55122,11 +56672,40 @@ export function createGame(
         if (liveTimer > 20) { liveTimer = 0; applyLive(); }
       }
       streamingPaused = !!interiorState || transitState?.kind === "station" || now < streamingHoldUntil || teleportInFlight > 0 || ((phone || lowPower) && uiHold);
-      if (!streamingPaused) updateStreaming(dt);
+      if (!streamingPaused) updateStreaming(dt, realDt);
       // Fades finish even while streaming sleeps indoors: a tile
       // that arrived as the door closed must not still be
       // stippled when the player comes back out.
       updateTileFades(dt);
+      profileMark("streaming");
+      if (perfFlags?.noUpdate) {
+        // noUpdate experiment: streaming above still runs so the
+        // city finishes loading; everything below (player, traffic,
+        // people, gameplay, physics, HUD) is frozen and only the
+        // render remains, from a fixed orbit framing. Compare its
+        // frame interval with the unflagged game and with noRender:
+        // the three numbers separate simulation, render submit and
+        // GPU presentation.
+        camera.position.set(
+          pos.x + Math.sin(camYaw) * 9, groundY + 5,
+          pos.z + Math.cos(camYaw) * 9);
+        camera.lookAt(pos.x, groundY + 1.6, pos.z);
+        perfShadowThisFrame = renderer.shadowMap.needsUpdate;
+        if (perfShadowThisFrame) probe?.noteShadowRefresh(now);
+        renderScene();
+        profileMark("render");
+        if (probe && intervalMs > 0 && intervalMs < 250) {
+          probe.record("frameInterval", intervalMs, now);
+          probe.record("jsFrame", performance.now() - frameStart, now);
+        }
+        gpuTimer?.poll(now);
+        if (intervalMs > 0 && intervalMs < 250) {
+          frameEma += (intervalMs - frameEma) *
+            (1 - Math.exp(-intervalMs / 280)); // time-weighted: at 6 fps a per-frame EMA took seconds to admit the truth
+          perfFrameEmaMs = frameEma;
+        }
+        return;
+      }
       if (!started && !reduced) camYaw += dt * 0.07;
 
       const prevX = pos.x, prevZ = pos.z;
@@ -55366,7 +56945,8 @@ export function createGame(
       // traffic, crowds or vehicle physics behind the walls.
       const enclosedNow = transitState?.kind === "station" || transitState?.kind === "train" || !!interiorState;
       if (enclosedNow) densityTimer = 2.2; else updateDensity(dt);
-      if (!enclosedNow) updateTraffic(dt);
+      if (!enclosedNow && !perfFlags?.trafficOff) updateTraffic(dt);
+      profileMark("traffic");
       if (!driving && !flightState && !parachuteState && !seatState && !roofRide && !playgroundRide) collideGameplay(); // buses and riders moved too; nobody passes through a standing player
       updateTakeover(dt);
       updateBallpark(dt);
@@ -55383,8 +56963,13 @@ export function createGame(
         // Driving keeps anti-tunnel substeps. On foot, a slow frame must
         // never buy itself three physics steps and spiral slower.
         const steps = driving
-          ? Math.min(10, Math.max(1, Math.ceil(dt / (1 / 60)), Math.ceil(fastest * dt / 0.22)))
+          ? Math.min(frameEma > 33 ? 6 : 10,
+              Math.max(1, Math.ceil(dt / (1 / 60)), Math.ceil(fastest * dt / 0.22)))
           : dynamicCars.some((c) => Math.hypot(c.vx, c.vz) > 10) ? 2 : 1;
+        // Strained cap: dt is already capped at 0.05, so six
+        // substeps at 31 m/s still step 0.26 m — inside every
+        // collider diameter — for 40% less physics/contact JS
+        // in exactly the frames that are drowning.
         for (let i = 0; i < steps; i++) {
           const carPrev = driving ? { x: driving.x, z: driving.z, rot: driving.rot, vx: driving.vx, vz: driving.vz } : null;
           // Every vehicle rolling out driverless gets the same swept
@@ -55785,7 +57370,8 @@ export function createGame(
         }
       }
 
-      if (!enclosedNow) updatePedestrians(
+      profileMark("sim");
+      if (!enclosedNow && !perfFlags?.pedsOff) updatePedestrians(
         dt, pos.x, pos.z,
         driving ? {
           x: driving.x, z: driving.z, y: driving.y,
@@ -55798,17 +57384,39 @@ export function createGame(
       if (!enclosedNow) updateProps(dt);
       updatePersonReactions(dt);
       if (!enclosedNow) effects.update(dt);
-      if (!enclosedNow) for (const tile of tiles.values()) {
-        if (rectDist(pos.x, pos.z, tile.data.bounds) > 260) continue;
-        for (const puff of tile.steam) {
-          const t = (elapsed * (reduced ? 0.05 : 0.11) + puff.phase) % 1;
-          puff.sprite.position.set(puff.x + t * 1.4, 1.1 + t * 5.2, puff.z + Math.sin(puff.phase * 9) * t);
-          const scale = 1.1 + t * 3.6;
-          puff.sprite.scale.set(scale, scale, 1);
-          (puff.sprite.material as THREE.SpriteMaterial).opacity = 0.34 * Math.sin(t * Math.PI);
+      if (!enclosedNow) {
+        if (scene.fog instanceof THREE.Fog) {
+          shared.steam.uniforms.fogColor?.value.copy(scene.fog.color);
+          if (shared.steam.uniforms.fogNear) {
+            shared.steam.uniforms.fogNear.value = scene.fog.near;
+          }
+          if (shared.steam.uniforms.fogFar) {
+            shared.steam.uniforms.fogFar.value = scene.fog.far;
+          }
+        }
+        const steamMatrix = pedMatrix; // scratch, free after the crowd pose
+        for (const tile of tiles.values()) {
+          const mesh = tile.steam.mesh;
+          if (!mesh) continue;
+          if (rectDist(pos.x, pos.z, tile.data.bounds) > 260) continue;
+          const alpha = mesh.geometry.getAttribute("aAlpha") as
+            THREE.InstancedBufferAttribute;
+          tile.steam.puffs.forEach((puff, i) => {
+            const t = (elapsed * (reduced ? 0.05 : 0.11) + puff.phase) % 1;
+            const scale = 1.1 + t * 3.6;
+            steamMatrix.makeScale(scale, scale, scale);
+            steamMatrix.setPosition(
+              puff.x + t * 1.4, 1.1 + t * 5.2,
+              puff.z + Math.sin(puff.phase * 9) * t);
+            mesh.setMatrixAt(i, steamMatrix);
+            alpha.setX(i, 0.34 * Math.sin(t * Math.PI));
+          });
+          mesh.instanceMatrix.needsUpdate = true;
+          alpha.needsUpdate = true;
         }
       }
 
+      profileMark("people");
       if ((transitState?.kind === "bus" || (transitState?.kind === "tram" && seatState?.kind !== "tram")) &&
           performance.now() > lookHoldUntil) {
         const want = facing + Math.PI;
@@ -56397,7 +58005,27 @@ export function createGame(
       const shadowBudget = altitudeShadowBudget(shadowAltitude, phone || lowPower);
       const shadowParamsChanged = sun.shadow.camera.right !== shadowBudget.half ||
         sun.shadow.camera.far !== shadowBudget.far;
-      if (!enclosedNow && (Math.hypot(pos.x - shadowCenter.x, pos.z - shadowCenter.z) > shadowBudget.moveAt || shadowDirty || shadowParamsChanged)) {
+      const shadowMovedM = Math.hypot(pos.x - shadowCenter.x, pos.z - shadowCenter.z);
+      // Dirty-only refreshes coalesce while the city settles
+      // (streamPerf.ts shadowDirtyDue): every install sets
+      // shadowDirty, and re-rendering the whole caster pass on
+      // each one was part of the standing-still spikes. The
+      // dirty flag stays set, so the map lands exact within
+      // 350 ms; movement refreshes are never delayed.
+      const shadowDue = shadowParamsChanged ||
+        shadowMovedM > shadowBudget.moveAt ||
+        (shadowDirty && shadowDirtyDue({
+          sinceLastMs: now - lastShadowRefreshAt,
+          streamingBusy: streamingCount() > 0,
+          frameEmaMs: frameEma,
+        }));
+      if (!enclosedNow && shadowDue && (shadowParamsChanged || shadowRefreshWanted({
+        movedM: Math.max(shadowMovedM, shadowMovedM > shadowBudget.moveAt ? shadowMovedM : 0),
+        speedMps: Math.hypot(playerVel.x, playerVel.z),
+        frameEmaMs: frameEma,
+        dirty: shadowDirty || shadowMovedM > shadowBudget.moveAt,
+      }))) {
+        lastShadowRefreshAt = now;
         if (shadowParamsChanged) {
           sun.shadow.camera.left = -shadowBudget.half;
           sun.shadow.camera.right = shadowBudget.half;
@@ -56422,7 +58050,7 @@ export function createGame(
         beaconMat.opacity = 0.24 + Math.sin(elapsed * 3.2) * 0.1;
         ring.scale.setScalar(1 + Math.sin(elapsed * 3.2) * 0.12);
       }
-      signTimer += dt;
+      signTimer += realDt;
       // Name pills are depth-test-free sidewalk detail within 58 m
       // horizontally; from a plane or the tram they popped in and out
       // under the wing every refresh. The city keeps its names for the
@@ -56434,7 +58062,11 @@ export function createGame(
       if (altitudeDetailOff) {
         for (const sprite of shownSigns) sprite.visible = false;
         signsDirty = true; // repainted fresh on the way back down
-      } else if (!enclosedNow && (signTimer > (phone ? 0.85 : 0.5) || signsDirty)) {
+      } else if (!enclosedNow && (signTimer > (phone ? 0.85 : 0.5) || signsDirty) &&
+          !(Math.hypot(playerVel.x, playerVel.z) > 18 && frameEma > 30)) {
+        // Name pills at 69 mph on a strained frame are unreadable
+        // anyway; refreshSigns waits for the slowdown instead of
+        // scanning places/polys in the worst frames.
         signTimer = 0;
         refreshSigns(pos.x, pos.z);
         // Stuck recovery: a tile that streamed in around the player, or a
@@ -56450,7 +58082,7 @@ export function createGame(
         }
       }
       updatePlayerHomeMark(pos.x, pos.z);
-      hudTimer += dt;
+      hudTimer += realDt;
       if (hudTimer > (phone ? 0.25 : 0.12)) { hudTimer = 0; sendHud(); } // React HUD is not free on a phone
       // Underground visibility, enforced last: street updates re-enable
       // their own groups all frame, so anything earlier leaks floating
@@ -56465,12 +58097,48 @@ export function createGame(
         // tier. Skyline tiles keep drawing: height fog clears at
         // their tops. Visibility only; collision never reads it.
         const fogFarNow = scene.fog instanceof THREE.Fog ? scene.fog.far : Infinity;
+        // A detail-layer toggle traverses the scene and sets
+        // every tagged object visible; far tiles must re-rest
+        // their detail in this same frame, before the draw.
+        if (lastDetailVisible !== desktopDetailVisible) {
+          lastDetailVisible = desktopDetailVisible;
+          for (const tile of tiles.values()) tile.detailShown = undefined;
+        }
         for (const tile of tiles.values()) {
+          const tileDistM = rectDist(pos.x, pos.z, tile.data.bounds);
           tile.group.visible = !under && farTileDrawn({
-            rectDistanceM: rectDist(pos.x, pos.z, tile.data.bounds),
+            rectDistanceM: tileDistM,
             fogFarM: fogFarNow,
             tallestM: tileTallestM.get(tile.key) ?? 0,
           });
+          // Far-tile detail LOD (streamPerf.ts): twelve resident
+          // detailed tiles drew every curb bundle, crate, chrome
+          // trim and steam sprite inside a 900 m fog. Past 340 m
+          // the detail layer rests; buildings, storefronts,
+          // trees and parked bodies keep drawing. State-change
+          // only, so the steady frame sets nothing.
+          const lodShown = detailLodShown({
+            rectDistM: tileDistM,
+            wasShown: tile.detailShown ?? true,
+            phoneOrLowPower: phone || lowPower,
+          });
+          const detailShown = lodShown && desktopDetailVisible;
+          if (tile.detailShown !== detailShown) {
+            tile.detailShown = detailShown;
+            for (const object of tile.detailMeshes ?? []) {
+              object.visible = detailShown;
+            }
+            for (const box of tile.boxProps) {
+              if (!box.taken) box.mesh.visible = detailShown;
+            }
+          }
+          if (tile.steamShown !== lodShown) {
+            tile.steamShown = lodShown;
+            if (tile.steam.mesh) tile.steam.mesh.visible = lodShown;
+            for (const object of tile.farSmallMeshes ?? []) {
+              object.visible = lodShown;
+            }
+          }
         }
         for (const [key, held] of aerialTiles) {
           const [atx = 0, atz = 0] = key.split(",").map(Number);
@@ -56498,7 +58166,67 @@ export function createGame(
           for (const sprite of shownSigns) sprite.visible = false;
         }
       }
+      profileMark("cameraHud");
+      shadowRenderedThisFrame = renderer.shadowMap.needsUpdate;
+      perfShadowThisFrame = shadowRenderedThisFrame;
+      if (probe && shadowRenderedThisFrame) probe.noteShadowRefresh(now);
       renderScene();
+      profileMark("render");
+      frameProfile.frame(intervalMs, renderer.info.render.calls,
+        renderer.info.render.triangles, shadowRenderedThisFrame);
+      if (probe) {
+        if (intervalMs > 0 && intervalMs < 250) {
+          probe.record("frameInterval", intervalMs, now);
+        }
+        probe.record("jsFrame", performance.now() - frameStart, now);
+        probe.record("drawCalls", renderer.info.render.calls, now);
+        probe.record("triangles", renderer.info.render.triangles, now);
+        gpuTimer?.poll(now);
+        if (now - perfGovernorAt > 500) {
+          perfGovernorAt = now;
+          const state: Record<string, unknown> = {
+            pixelRatio: Math.round(pixelRatio * 1000) / 1000,
+            shadowsOn: sun.castShadow,
+            loadRadius: LOAD_RADIUS,
+            maxTiles: MAX_TILES,
+            pedQualityCap,
+            trafficQualityCap,
+            gradeGovernorOff,
+            tileBudget: PHONE_TILE_BUDGET,
+            byteCeilingMB,
+            qualitySteps: perf.quality,
+            earnedSteps,
+          };
+          if (perfGovernorPrev) {
+            const changes: Record<string, { from: unknown; to: unknown }> = {};
+            for (const [k, v] of Object.entries(state)) {
+              if (perfGovernorPrev[k] !== v) {
+                changes[k] = { from: perfGovernorPrev[k], to: v };
+              }
+            }
+            if (Object.keys(changes).length > 0) {
+              probe.governorEvents.push({
+                atMs: now, frameEmaMs: frameEma, changes,
+              });
+              if (probe.governorEvents.length > 200) {
+                probe.governorEvents.splice(
+                  0, probe.governorEvents.length - 200);
+              }
+            }
+          }
+          perfGovernorPrev = state;
+          const heapNow = (performance as Performance & {
+            memory?: { usedJSHeapSize: number };
+          }).memory;
+          if (heapNow) {
+            probe.heapSamplesMB.push(
+              Math.round(heapNow.usedJSHeapSize / 104857.6) / 10);
+            if (probe.heapSamplesMB.length > 600) {
+              probe.heapSamplesMB.splice(0, probe.heapSamplesMB.length - 600);
+            }
+          }
+        }
+      }
 
       // Degrade before anything freezes: pixels, then shadows, then how
       // much city is held, then crowd and traffic. The page itself is
@@ -56508,7 +58236,9 @@ export function createGame(
       // Judge the real frame interval, not JS submission time: a GPU-bound
       // iPhone can submit in 8 ms and still present at 30 fps, and the old
       // meter never degraded anything. Tab-switch gaps do not count.
-      if (intervalMs > 0 && intervalMs < 250) frameEma = frameEma * 0.92 + intervalMs * 0.08;
+      if (intervalMs > 0 && intervalMs < 250) frameEma += (intervalMs - frameEma) *
+            (1 - Math.exp(-intervalMs / 280)); // time-weighted: at 6 fps a per-frame EMA took seconds to admit the truth
+      perfFrameEmaMs = frameEma;
       // The timer only runs while frames are actually slow. It used to run
       // always, so after minutes of smooth play the first hitch that pushed
       // the average over the line degraded quality instantly — and nothing
@@ -56607,13 +58337,27 @@ export function createGame(
         streamTimer = 1; // neighbours may build against the restored budget
       }
       // Streaming and teleport frames prove nothing about steady
-      // state: at a fresh Times Square load they walked the whole
-      // degrade ladder in seconds and the crowd vanished under its
-      // own contact shadows (owner video, 6.5 s full, 7.6 s gone).
-      qualityTimer = frameEma > (phone || lowPower ? 19 : 26) &&
-        streamingCount() === 0 && teleportInFlight === 0
-        ? qualityTimer + dt : 0;
-      if (qualityTimer > (phone || lowPower ? 1.2 : 2.2)) {
+      // state on a phone: at a fresh Times Square load they
+      // walked the whole degrade ladder in seconds and the crowd
+      // vanished under its own contact shadows (owner video,
+      // 6.5 s full, 7.6 s gone). Desktop is the opposite case
+      // (streamPerf.ts): a 26 ms line meant sustained 40 fps
+      // never stepped, the streaming gate meant whole sessions
+      // at 18-40 fps with "Streaming... 1 to go" showing earned
+      // zero relief, and under the lens the ladder had no pixel
+      // lever at all — the governor could not hold 60 by
+      // construction. Desktop now judges 19.5 ms sustained
+      // 1.2 s, streaming or not (build slices are
+      // frame-budgeted, so the EMA is evidence), and sheds
+      // pixels under the lens to a floor; recovery below climbs
+      // back on refresh-rate frames. Phone numbers unchanged.
+      qualityTimer = governorAccumulates({
+        phoneOrLowPower: phone || lowPower,
+        frameEmaMs: frameEma,
+        streaming: streamingCount() > 0,
+        teleporting: teleportInFlight !== 0,
+      }) ? qualityTimer + realDt : 0;
+      if (qualityTimer > governorSustainForEma(frameEma)) {
         // Sustained slowness only: one streaming hitch must not pop the
         // pixel ratio and read as a flicker.
         qualityTimer = 0;
@@ -56631,17 +58375,17 @@ export function createGame(
         // not compact earning, was the settle the owner kept
         // timing: his iPhone pane (no lens, settled start)
         // never reproduced it; the web/desktop pane did. The
-        // lens therefore stays for the session once presented,
-        // and the governor may not shed pixels, shadows or
-        // load radius under it either — web quality does not
-        // step down mid-session (owner, 2026-12-26), so the
-        // entry look is the settled look and streaming
-        // completion changes nothing visual. Only a hard
-        // failure (context loss) drops the lens, and crowd
-        // density — unseen-only, and it climbs back — remains
-        // the governor's one desktop lever. Compact paths
-        // below are exactly as shipped.
-        if (pixelRatio > pixelRatioStart + 0.001) {
+        // lens therefore stays for the session once presented:
+        // only a hard failure (context loss) drops it, and
+        // shadows and load radius still never shed under it.
+        // Pixels are the one exception the ground-up perf pass
+        // adds (owner prompt, 2026-12-29, superseding the
+        // 2026-12-26 no-step-down rule for resolution only):
+        // dynamic resolution under sustained slowness, floored
+        // and recovering, is how the governor holds 60 without
+        // touching the look's other terms. Compact paths below
+        // are exactly as shipped.
+        if (perfFlags?.dpr == null && pixelRatio > pixelRatioStart + 0.001) {
           // Earned pixels are the lean luxury, and they lose first:
           // back to the start ratio the gate was passed at, before
           // density or shadows give, and no re-earning this session
@@ -56660,7 +58404,21 @@ export function createGame(
           perf.quality++;
           gradeGovernorOff = true;
           refreshGradeOverlay();
-        } else if ((phone || lowPower) && pixelRatio > 0.9) {
+        } else if (perfFlags?.dpr == null && polish?.enabled &&
+            pixelRatio > governorPixelFloor(pixelRatioHome) + 0.001) {
+          // Desktop lens dynamic resolution: pixels first, in
+          // small steps, to the floor — never the lens itself,
+          // never shadows or radius under it. Recovery climbs
+          // back toward home on sustained refresh-rate frames,
+          // so a dense block costs sharpness for seconds, not
+          // the session.
+          perf.quality++;
+          pixelRatio = Math.max(
+            governorPixelFloor(pixelRatioHome),
+            pixelRatio - governorPixelStep(frameEma));
+          resize(); // pending: reallocs at next frame's start, never blanking this one
+        } else if (perfFlags?.dpr == null && (phone || lowPower) &&
+            pixelRatio > governorPhonePixelFloor()) {
           // Pixels are the phone GPU's bill; pay it first, city intact.
           // One step at a time: a phone starting at its settled 1.35
           // sheds to 1.2, then ~1.05, before 0.9, never off a cliff
@@ -56668,15 +58426,39 @@ export function createGame(
           // when frames recover, so one dense block does not stripe
           // the rest of the session.
           perf.quality++;
-          pixelRatio = Math.max(0.9, pixelRatio - 0.15);
+          pixelRatio = Math.max(governorPhonePixelFloor(),
+            pixelRatio - governorPixelStep(frameEma));
           resize(); // pending: reallocs at next frame's start, never blanking this one
-        } else if (!polish?.enabled && pixelRatio > 0.85) {
+        } else if (perfFlags?.dpr == null && !polish?.enabled &&
+            pixelRatio > governorPixelFloor(pixelRatioHome) + 0.001) {
+          // Same measured scaler floor with or without the lens:
+          // resolution trades to protect 60 on every path.
           perf.quality++;
-          pixelRatio = Math.max(0.85, pixelRatio - 0.15);
+          pixelRatio = Math.max(governorPixelFloor(pixelRatioHome),
+            pixelRatio - governorPixelStep(frameEma));
           resize(); // pending: reallocs at next frame's start, never blanking this one
+        } else if (desktopGloss && !detailGovernorOff &&
+            benchDetailOverride == null) {
+          // Scaler spent and still slow: the modelling detail
+          // layer is the next lever, before crowd/shadows/radius.
+          // Session-only; next load starts with it back.
+          perf.quality++;
+          detailGovernorOff = true;
+          applyDesktopDetail();
+        } else if (frameProfile.nonStreamingJsMs() > 9 &&
+            (pedQualityCap > 36 || trafficQualityCap > 9)) {
+          // JS-bound frame (the 150 ms phone drive): pixels are
+          // not the bill, simulation is. Shed crowd/traffic caps
+          // before shadows/radius; admission is unseen-only and
+          // recovery climbs both back.
+          perf.quality++;
+          pedQualityCap = Math.max(36, pedQualityCap - 8);
+          trafficQualityCap = Math.max(9, trafficQualityCap - 5);
+          densityTimer = 2.2;
         } else if (!polish?.enabled && sun.castShadow) {
           perf.quality++;
           sun.castShadow = false; // contact shadows stay
+          governorShedShadows = true;
         } else if (!polish?.enabled && LOAD_RADIUS > 300) {
           perf.quality++;
           LOAD_RADIUS -= 30;
@@ -56706,13 +58488,13 @@ export function createGame(
       // under streaming load, sped up, climbed back and slowed again
       // changed its own sharpness every few seconds, which reads as
       // flicker all by itself. Sustained slowness still degrades.
-      if (pixelRatio < pixelRatioHome && frameEma < 17.4 && !uiHold && teleportInFlight === 0 &&
+      if (pixelRatio < pixelRatioHome && frameEma < DYNAMIC_RECOVERY_EMA_MS && !uiHold && teleportInFlight === 0 &&
           !flightState && !parachuteState &&
           !(freeFlyState && !freeFlyState.grounded) && transitState?.kind !== "tram") {
-        recoveryTimer += dt;
-        if (recoveryTimer > 4) {
+        recoveryTimer += realDt;
+        if (recoveryTimer > DYNAMIC_RECOVERY_SECONDS) {
           recoveryTimer = 0;
-          pixelRatio = Math.min(pixelRatioHome, pixelRatio + 0.05);
+          pixelRatio = Math.min(pixelRatioHome, pixelRatio + DYNAMIC_RECOVERY_STEP);
           resize(); // pending: reallocs at next frame's start, never blanking this one
         }
       } else {
@@ -56725,7 +58507,7 @@ export function createGame(
       if ((pedQualityCap < PED_COUNT || trafficQualityCap < TRAFFIC_COUNT) &&
           frameEma < 17.4 && !uiHold && teleportInFlight === 0 &&
           streamingCount() === 0) {
-        crowdRecoveryTimer += dt;
+        crowdRecoveryTimer += realDt;
         if (crowdRecoveryTimer > 6) {
           crowdRecoveryTimer = 0;
           pedQualityCap = Math.min(PED_COUNT, pedQualityCap + 4);
@@ -56748,7 +58530,7 @@ export function createGame(
       // session waits (bookmark rows stay comparable at the start
       // ratio); the bench resolution experiment jumps to the
       // ceiling for the measured A/B instead.
-      if (started && earnedEligible && !earnedRevoked &&
+      if (started && perfFlags?.dpr == null && earnedEligible && !earnedRevoked &&
           // A presenting compact composite already pays a
           // full-frame copy; earned pixels wait until it is
           // off, so the opt-in never raises the memory bill
@@ -56761,7 +58543,7 @@ export function createGame(
           !flightState && !parachuteState &&
           !(freeFlyState && !freeFlyState.grounded) && transitState?.kind !== "tram" &&
           (!benchMode || benchResolutionOverride === true)) {
-        earnTimer += dt;
+        earnTimer += realDt;
         if (earnTimer > EARN_SECONDS) {
           earnTimer = 0;
           pixelRatio = nextEarnedPixelRatio(pixelRatio, pixelRatioCeiling);
@@ -56787,11 +58569,486 @@ export function createGame(
   };
   frame();
 
+  // --- Phase 1 perf report -----------------------------------------------------
+  // One JSON object the owner can paste back: machine, flags, frame
+  // distribution, per-stage CPU, per-pass GPU, renderer counts,
+  // governor state + every change it made, tile-pipeline stage
+  // durations, and every invisible-wall hit. Anything the browser
+  // does not expose is null with the reason beside it. The baseline
+  // this measures is the pushed GitHub head plus instrumentation
+  /** Resident scene-graph census for the budget report
+   * (renderBudget.ts), plus a visible-in-frustum submission
+   * estimate by category from the live camera — settled Times
+   * Square submitted 3,535 calls with no attribution (owner,
+   * 2026-12-29), and the next cut aims at a named category.
+   * Runs only when a report is copied. */
+  const sceneCensus = (): SceneCensus => {
+    const census: SceneCensus = {
+      meshes: 0, instancedMeshes: 0, instancedInstances: 0,
+      transparentMeshes: 0, sprites: 0, points: 0, lines: 0,
+      materials: 0, geometries: 0, residentTriangles: 0,
+      drawnEstimate: {
+        total: 0, tile: 0, aerial: 0, agents: 0, other: 0,
+        transparent: 0, instanced: 0, detail: 0, sprites: 0,
+        layers: { buildings: 0, roads: 0, props: 0 },
+        shadowCasters: 0, topMaterialKinds: {},
+      },
+    };
+    const materials = new Set<string>();
+    const geometries = new Set<string>();
+    const tileGroups = new Set<THREE.Object3D>(
+      [...tiles.values()].map((t) => t.group));
+    const aerialGroups = new Set<THREE.Object3D>(
+      [...aerialTiles.values()].map((a) => a.group));
+    const agentRoots = new Set<THREE.Object3D>([
+      trafficRender.group,
+      ...pedPartMeshes,
+      ...dynamicCars.map((c) => c.group),
+      ...cyclists.map((c) => c.g),
+      ...motoTraffic.map((m) => m.g),
+      ...buses.map((b) => b.group),
+    ]);
+    camera.updateMatrixWorld();
+    const frustum = new THREE.Frustum().setFromProjectionMatrix(
+      new THREE.Matrix4().multiplyMatrices(
+        camera.projectionMatrix, camera.matrixWorldInverse));
+    const drawn = census.drawnEstimate;
+    const walk = (object: THREE.Object3D, category: string,
+      ancestorVisible: boolean, ancestorDetail: boolean) => {
+      const own = tileGroups.has(object) ? "tile"
+        : aerialGroups.has(object) ? "aerial"
+        : agentRoots.has(object) ? "agents" : category;
+      const visible = ancestorVisible && object.visible;
+      const detail = ancestorDetail ||
+        object.userData.desktopDetail === true;
+      if (visible) {
+        const isSprite = !!(object as THREE.Sprite).isSprite;
+        const isPoints = !!(object as THREE.Points).isPoints;
+        const isLine = !!(object as THREE.Line).isLine;
+        const mesh = object as THREE.Mesh;
+        if (isSprite || isPoints || isLine || mesh.isMesh) {
+          const inFrustum = !object.frustumCulled ||
+            frustum.intersectsObject(object);
+          if (inFrustum) {
+            const mats = mesh.isMesh
+              ? (Array.isArray(mesh.material)
+                ? mesh.material : [mesh.material])
+              : [undefined];
+            const calls = mesh.isMesh && Array.isArray(mesh.material)
+              ? Math.max(1, mesh.geometry.groups.length) : 1;
+            drawn.total += calls;
+            if (own === "tile") drawn.tile += calls;
+            else if (own === "aerial") drawn.aerial += calls;
+            else if (own === "agents") drawn.agents += calls;
+            else drawn.other += calls;
+            if (mats.some((m) => m?.transparent)) {
+              drawn.transparent += calls;
+            }
+            if ((object as THREE.InstancedMesh).isInstancedMesh) {
+              drawn.instanced += calls;
+            }
+            if (detail) drawn.detail += calls;
+            if (isSprite) drawn.sprites += calls;
+            const layer = (object.userData.perfLayer as string | undefined) ??
+              mats.map((m) => m?.userData.perfLayer as string | undefined)
+                .find((v) => v != null) ?? "props";
+            if (layer === "buildings") drawn.layers.buildings += calls;
+            else if (layer === "roads") drawn.layers.roads += calls;
+            else drawn.layers.props += calls;
+            if (mesh.isMesh && mesh.castShadow) {
+              drawn.shadowCasters += calls;
+            }
+            for (const m of mats) {
+              if (!m) continue;
+              const kind = m.type +
+                ((m as THREE.MeshBasicMaterial).map ? "+map" : "") +
+                (m.transparent ? "+transparent" : "");
+              drawn.topMaterialKinds[kind] =
+                (drawn.topMaterialKinds[kind] ?? 0) + calls;
+            }
+          }
+        }
+      }
+      for (const child of object.children) {
+        walk(child, own, visible, detail);
+      }
+    };
+    walk(scene, "other", true, false);
+    drawn.topMaterialKinds = Object.fromEntries(
+      Object.entries(drawn.topMaterialKinds)
+        .sort((a, b) => b[1] - a[1]).slice(0, 12));
+    scene.traverse((object) => {
+      if ((object as THREE.Sprite).isSprite) { census.sprites++; return; }
+      if ((object as THREE.Points).isPoints) { census.points++; return; }
+      if ((object as THREE.Line).isLine) { census.lines++; return; }
+      const mesh = object as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      census.meshes++;
+      if ((object as THREE.InstancedMesh).isInstancedMesh) {
+        census.instancedMeshes++;
+        census.instancedInstances +=
+          (object as THREE.InstancedMesh).count;
+      }
+      const mats = Array.isArray(mesh.material)
+        ? mesh.material : [mesh.material];
+      for (const mat of mats) {
+        if (!mat) continue;
+        materials.add(mat.uuid);
+        if (mat.transparent) census.transparentMeshes++;
+      }
+      const geo = mesh.geometry;
+      if (geo && !geometries.has(geo.uuid)) {
+        geometries.add(geo.uuid);
+        const indexCount = geo.index?.count ??
+          geo.attributes.position?.count ?? 0;
+        census.residentTriangles += Math.floor(indexCount / 3);
+      }
+    });
+    census.materials = materials.size;
+    census.geometries = geometries.size;
+    return census;
+  };
+  const perfReport = (): Record<string, unknown> => {
+    if (!probe) return { enabled: false };
+    const nowMs = performance.now();
+    gpuTimer?.poll(nowMs);
+    const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+    const sections = probe.sectionStats(nowMs);
+    const interval = sections.frameInterval;
+    const heap = (performance as Performance & {
+      memory?: { usedJSHeapSize: number; jsHeapSizeLimit: number };
+    }).memory;
+    let sceneObjects = 0;
+    let sceneMeshes = 0;
+    scene.traverse((object) => {
+      sceneObjects++;
+      if ((object as THREE.Mesh).isMesh) sceneMeshes++;
+    });
+    const flagsApplied: string[] = [];
+    if (perfFlags?.aoOff) {
+      flagsApplied.push("ao=0 is a no-op: the lens has no AO pass (removed 2026-12-26)");
+    }
+    if (perfFlags?.msaa != null && !polish) {
+      flagsApplied.push("msaa flag had no lens target to apply to (lens off or lean tier); canvas MSAA is fixed at context creation");
+    }
+    if (perfFlags?.dpr != null) {
+      flagsApplied.push("dpr pinned; governor pixel lever and earning disabled");
+    }
+    if (perfFlags?.draw) {
+      flagsApplied.push("draw layer isolation re-applies at 2 Hz; its traversal cost is inside the measured frame");
+    }
+    return {
+      kind: "rwnyc-perf-report",
+      version: 1,
+      capturedAt: new Date().toISOString(),
+      sessionMs: Math.round(nowMs - probe.startedAt),
+      baseline: "pushed GitHub head (545beef) + FPS pill + Phase 1 instrumentation + ground-up perf pass (proxy ground, queue priority/preemption, frame-budgeted build slices, static matrix freeze, desktop governor; docs/perf/LOG.md)",
+      flags: probe.flags,
+      flagsApplied,
+      machine: {
+        userAgent: navigator.userAgent,
+        gpu: gpuName || null,
+        devicePixelRatio: window.devicePixelRatio || 1,
+        windowInner: { w: window.innerWidth, h: window.innerHeight },
+        screen: { w: window.screen?.width ?? null, h: window.screen?.height ?? null },
+        hardwareConcurrency: navigator.hardwareConcurrency ?? null,
+        deviceMemoryGB: (navigator as Navigator & {
+          deviceMemory?: number;
+        }).deviceMemory ?? null,
+        battery: probe.battery,
+        batterySupported: probe.batterySupported,
+        powerMode: null,
+        powerModeNote: "macOS Low Power Mode is not readable from a web page; confirm it by hand (docs/perf/FINDINGS.md checklist)",
+        refreshHzEstimate: interval
+          ? estimateRefreshHz(probe.ring("frameInterval").lastValues(600))
+          : null,
+        tier: { phone, coarse, lowPower, desktopGloss },
+      },
+      frame: {
+        intervalLast10s: interval?.last10s ?? null,
+        intervalSession: interval?.session ?? null,
+        fpsAtP50Last10s: interval && interval.last10s.p50Ms > 0
+          ? 1000 / interval.last10s.p50Ms : null,
+        fpsAtP95Last10s: interval && interval.last10s.p95Ms > 0
+          ? 1000 / interval.last10s.p95Ms : null,
+        frameEmaMs: Math.round(frameEma * 10) / 10,
+        jsFrameLast10s: sections.jsFrame?.last10s ?? null,
+        jsFrameSession: sections.jsFrame?.session ?? null,
+        longFrames25: frameProfile.snapshot().long25,
+        longFrames50: frameProfile.snapshot().long50,
+      },
+      cpuStagesMs: {
+        note: "streaming includes tile-build slices (also split out as tileBuildSlice); traffic includes player movement + transit + density; sim includes gameplay + physics + pose; people includes peds/dogs/props/reactions/effects; cameraHud includes camera, signs, sendHud and visibility loops; render is submit time, which can include GPU backpressure",
+        streaming: sections.streaming ?? null,
+        tileBuildSlice: sections.tileBuildSlice ?? null,
+        traffic: sections.traffic ?? null,
+        sim: sections.sim ?? null,
+        people: sections.people ?? null,
+        cameraHud: sections.cameraHud ?? null,
+        sendHud: sections.sendHud ?? null,
+        renderSubmit: sections.render ?? null,
+        webgpuPresentCpu: sections.webgpuPresentCpu ?? null,
+        uiReactDispatchToEffect: uiReactStats(nowMs),
+      },
+      gpu: {
+        timerAvailable: gpuTimer?.available ?? false,
+        timerReason: gpuTimer?.reason ?? "no probe",
+        disjointCount: gpuTimer?.disjointCount ?? 0,
+        passesMs: gpuTimer?.stats(nowMs) ?? {},
+        shadowDerived: gpuTimer?.shadowDerived(nowMs) ?? null,
+        shadowNote: "shadow pass renders inside the scene render; derivedP50DeltaMs is median scene GPU time on shadow-refresh frames minus median on other frames",
+      },
+      renderer: {
+        drawCallsLast10s: sections.drawCalls?.last10s ?? null,
+        trianglesLast10s: sections.triangles?.last10s ?? null,
+        drawCallsNow: renderer.info.render.calls,
+        trianglesNow: renderer.info.render.triangles,
+        pointsNow: renderer.info.render.points,
+        linesNow: renderer.info.render.lines,
+        geometries: renderer.info.memory.geometries,
+        textures: renderer.info.memory.textures,
+        programs: renderer.info.programs?.length ?? 0,
+        sceneObjects,
+        sceneMeshes,
+        canvasBacking: { w: Math.round(size.x), h: Math.round(size.y) },
+        canvasCss: {
+          w: container.clientWidth || 0, h: container.clientHeight || 0,
+        },
+        pixelRatio,
+        canvasAntialias: antialiasActual,
+        lens: {
+          allocated: !!polish,
+          enabled: polish?.enabled ?? false,
+          samples: polish?.samples ?? null,
+          bloom: polish?.bloom ?? null,
+          targetType: polish ? "half-float, blur at half size" : null,
+        },
+        webgpuComposite: {
+          requested: webgpuState.requested,
+          active: webgpuState.active,
+          status: webgpuState.status,
+          reason: webgpuState.reason,
+        },
+        shadows: {
+          enabled: renderer.shadowMap.enabled,
+          castShadow: sun.castShadow,
+          mapSize: sun.shadow.mapSize.x,
+          type: renderer.shadowMap.type,
+          refreshCount: probe.shadowRefreshCount,
+          refreshPerSecLast10s: probe.shadowRefreshPerSec(nowMs),
+          moveAtM: altitudeShadowBudget(0, phone || lowPower).moveAt,
+        },
+      },
+      governor: {
+        qualitySteps: perf.quality,
+        pixelRatio,
+        pixelRatioHome,
+        pixelRatioStart,
+        pixelRatioCeiling,
+        earnedSteps,
+        earnedRevoked,
+        loadRadius: LOAD_RADIUS,
+        maxTiles: MAX_TILES,
+        tileBudget: PHONE_TILE_BUDGET,
+        byteCeilingMB,
+        pedQualityCap,
+        trafficQualityCap,
+        gradeGovernorOff,
+        pixelFloor: Math.round(governorPixelFloor(pixelRatioHome) * 1000) / 1000,
+        events: probe.governorEvents,
+      },
+      entities: {
+        loadedTiles: tiles.size,
+        streaming: streamingCount(),
+        fetchQueue: fetchQueue.length,
+        fetching: fetching.size,
+        buildQueue: buildQueue.length,
+        building: building?.key ?? null,
+        parsedCache: tileCache.size,
+        peds: peds.length,
+        pedLimit,
+        trafficActive: trafficCars.filter((c) => c.route).length,
+        trafficPool: trafficCars.length,
+        trafficLimit,
+        dynamicCars: dynamicCars.length,
+        police: police.length,
+        cyclists: cyclists.length,
+        dogs: dogs.length,
+        interior: interiorState?.name ?? null,
+        heldMB: Math.round(heldBytesTotal() / 1_048_576),
+        builtTileCost: Math.round(builtCost()),
+      },
+      player: {
+        x: Math.round(pos.x), z: Math.round(pos.z),
+        driving: !!driving,
+        speedMps: Math.round(speedNow * 10) / 10,
+        speedMph: Math.round(speedNow * 2.236936),
+        started,
+      },
+      tiles: {
+        stageStatsMs: probe.tileStageStats(),
+        completed: probe.completedTiles.slice(-40),
+        inFlight: [...probe.tileRecords.values()]
+          .filter((r) => r.installedAt == null)
+          .slice(-40)
+          .map((r) => ({ ...r, stage: perfTileStage(r.key) })),
+        note: "fetchMs covers device-store lookup + network + server pull if stale + JSON parse (all inside the shell fetchTile); buildWallMs is sliced-build start to install, buildSliceTotalMs is main-thread time actually spent",
+      },
+      wallHits: probe.wallHits,
+      wallHitCount: probe.wallHits.length,
+      walkWallHits: probe.walkWallHits,
+      // Proxy crossings: tiles that were late enough for the car
+      // to cross onto proxy ground unslowed. Zero wall hits with
+      // nonzero crossings means the wall is gone but streaming
+      // still owes the car a tile — both numbers matter.
+      proxyCrossings,
+      streamingBudgetLastMs,
+      streamingSpentLastMs,
+      installsDeferred,
+      pendingInstalls: pendingInstalls.length,
+      aerialBuildsFinished,
+      staticMeshesMerged,
+      // Option 2 budget census (renderBudget.ts): resident scene
+      // graph by category plus the tier ceilings and which of
+      // them this frame is over. Copy report is the readout the
+      // owner pastes back; ordinary play never traverses.
+      sceneCensus: sceneCensus(),
+      renderBudget: (() => {
+        const budget = renderBudget({
+          phoneOrLowPower: phone || lowPower, desktopGloss,
+        });
+        return {
+          ...budget,
+          verdict: budgetVerdict(budget, {
+            drawCalls: renderer.info.render.calls,
+            triangles: renderer.info.render.triangles,
+            programs: renderer.info.programs?.length ?? null,
+            jsMs: frameProfile.nonStreamingJsMs() || null,
+            streamingMs: streamingSpentLastMs,
+            backingMpx: renderer.domElement.width *
+              renderer.domElement.height / 1_000_000,
+          }),
+        };
+      })(),
+      deferredRecounts,
+      buildPreemptions,
+      lastSliceBudgetMs: Math.round(lastSliceBudgetMs * 10) / 10,
+      longTasks: {
+        supported: probe.longTaskSupported,
+        countOver50ms: probe.longTaskCount,
+        totalMs: Math.round(probe.longTaskTotalMs),
+        maxMs: Math.round(probe.longTaskMaxMs),
+        gcNote: "GC pauses are not exposed to web pages; long tasks + heap movement are the honest proxy",
+      },
+      heap: {
+        supported: !!heap,
+        usedMB: heap ? Math.round(heap.usedJSHeapSize / 1_048_576) : null,
+        limitMB: heap ? Math.round(heap.jsHeapSizeLimit / 1_048_576) : null,
+        samplesMB: probe.heapSamplesMB.slice(-60),
+      },
+    };
+  };
+
+  /** Flip one Phase 1 experiment live (City Guide Controls Perf
+   * toggles; the pane and phone have no URL bar). Starts the probe
+   * on first use. noRender/noUpdate/peds/traffic/dof/draw/
+   * interiors read perfFlags every frame; lens and shadows apply
+   * here; bench enables the bench hooks and frame ring. WebGPU
+   * presentation itself stays the shell's setWebGpuComposite —
+   * this only records the experiment in the flags. */
+  const setPerfExperiment = (
+    partial: Partial<PerfFlags> & { bench?: boolean },
+  ): PerfFlags | null => {
+    const { bench, ...rest } = partial;
+    ensureProbe();
+    if (!perfFlags) return null;
+    Object.assign(perfFlags, rest);
+    if (rest.enabled == null && !perfFlags.enabled && !benchMode) {
+      // An experiment flipped without the profiler still records,
+      // so turning the overlay on later has evidence to copy.
+      perfFlags.enabled = true;
+    }
+    if (probe) {
+      probe.flags = perfFlags;
+      probe.recording = perfFlags.enabled || benchMode;
+    }
+    if (bench != null) {
+      benchMode = bench;
+      if (bench && !benchFrames) benchFrames = new Float32Array(1800);
+      if (probe) probe.recording = perfFlags.enabled || benchMode;
+    }
+    if (rest.lensOff != null) {
+      if (rest.lensOff) {
+        if (polish) polish.enabled = false;
+      } else if (polish) {
+        polish.enabled = true;
+      } else if (desktopGloss) {
+        polish = createPolishPass(renderer, {
+          samples: perfFlags.msaa ?? undefined,
+          bloom: perfFlags.bloomOff ? 0 : undefined,
+          onPass: gpuTimer
+            ? (label, fn) => { gpuTimer?.wrap(label, perfShadowThisFrame, fn); }
+            : undefined,
+        });
+      }
+    }
+    if (rest.shadowsOff != null) {
+      renderer.shadowMap.enabled = !lowPower && !rest.shadowsOff;
+      sun.castShadow = !rest.shadowsOff && !governorShedShadows;
+      if (!rest.shadowsOff) renderer.shadowMap.needsUpdate = true;
+      // Toggling the shadow map recompiles materials; that one
+      // hitch belongs to the toggle, so Reset samples after it.
+      scene.traverse((object) => {
+        const material = (object as THREE.Mesh).material as
+          THREE.Material | THREE.Material[] | undefined;
+        if (Array.isArray(material)) {
+          for (const m of material) m.needsUpdate = true;
+        } else if (material) material.needsUpdate = true;
+      });
+    }
+    if ("dpr" in rest) {
+      // Pin, or unpin back to the governor's home ratio.
+      pixelRatio = rest.dpr ?? pixelRatioHome;
+      resize();
+    }
+    if ("tiles" in rest) {
+      MAX_TILES = rest.tiles ?? plan.maxTiles;
+      streamTimer = 1; // streamer re-asks against the new cap
+    }
+    if ("msaa" in rest && desktopGloss) {
+      // Lens-target samples are an allocation, not a uniform:
+      // rebuild the pass at the experiment's sample count.
+      const wasEnabled = polish?.enabled ?? !perfFlags.lensOff;
+      polish?.dispose();
+      const rebuilt = createPolishPass(renderer, {
+        samples: rest.msaa ?? undefined,
+        bloom: perfFlags.bloomOff ? 0 : undefined,
+        onPass: gpuTimer
+          ? (label, fn) => { gpuTimer?.wrap(label, perfShadowThisFrame, fn); }
+          : undefined,
+      });
+      if (rebuilt) rebuilt.enabled = wasEnabled;
+      polish = rebuilt;
+    }
+    if ("draw" in rest) {
+      perfDrawAppliedAt = 0; // re-apply (or restore) next frame
+      if (rest.draw == null) {
+        scene.traverse((object) => {
+          const mesh = object as THREE.Mesh;
+          if (mesh.isMesh || (object as THREE.Sprite).isSprite ||
+              (object as THREE.Points).isPoints ||
+              (object as THREE.Line).isLine) object.visible = true;
+        });
+      }
+    }
+    return perfFlags;
+  };
+
   // --- Phase 0 bench hooks ---------------------------------------------------
   // Defined here, after every system they read exists. Inert outside a
   // bench session: reads report enabled:false, mutations refuse.
   const benchHooks: GameHandle["debug"]["bench"] = {
-    enabled: benchMode,
+    get enabled() { return benchMode; },
     frameSamples: () => {
       if (!benchFrames || benchFrameCount === 0) return [];
       const out: number[] = [];
@@ -57217,6 +59474,7 @@ export function createGame(
   return {
     dispose: () => {
       disposed = true;
+      probe?.dispose();
       // A rebuilt game in the same tab is not a death: the next
       // session must not come back lean-reduced for it.
       if (!benchMode) {
@@ -57724,6 +59982,15 @@ export function createGame(
       },
       resetCarToRoad: () => { const ok = resetCarToRoad(true); sendHud(); return ok; },
       bench: benchHooks,
+      perf: {
+        get enabled() { return !!probe; },
+        get flags() { return perfFlags; },
+        report: perfReport,
+        reset: () => { probe?.reset(); gpuTimer?.reset(); },
+        wallHitCount: () => probe?.wallHits.length ?? 0,
+        proxyCrossingCount: () => proxyCrossings,
+        setExperiment: setPerfExperiment,
+      },
     },
   };
 }

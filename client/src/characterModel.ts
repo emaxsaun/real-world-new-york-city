@@ -1786,7 +1786,10 @@ const CHARACTER_FRAGMENT_APPLY = /* glsl */ `
  * uniforms, baked shade from vertex colour. Fog, shadows, env light
  * and tone mapping all stay the renderer's — this only teaches the
  * material where its colours live. */
-export function createCharacterMaterial(atlas: THREE.Texture): CharacterMaterial {
+export function createCharacterMaterial(
+  atlas: THREE.Texture,
+  envMap?: THREE.Texture | null,
+): CharacterMaterial {
   const paletteUniform = {
     value: PALETTE_SLOTS.map(() => new THREE.Color(0x888888)),
   };
@@ -1800,6 +1803,12 @@ export function createCharacterMaterial(atlas: THREE.Texture): CharacterMaterial
     roughness: 0.88,
     metalness: 0,
     side: THREE.DoubleSide,
+    // Option 2 character realism: sky environment reflection at
+    // modest intensity so skin, hair, eyes and coat shoulders
+    // carry the same light as the street (glossy-material env
+    // sampling is the compact-lean rule; no scene-wide pass).
+    ...(envMap ? { envMap } : {}),
+    envMapIntensity: 0.5,
   });
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uCharacterPalette = paletteUniform;
@@ -1846,7 +1855,7 @@ export function createCharacterMaterial(atlas: THREE.Texture): CharacterMaterial
     cloneMaterial() {
       // Material.clone() drops the palette shader; rebuild it and
       // carry the colours across (the ghost's translucent copy).
-      const copy = createCharacterMaterial(atlas);
+      const copy = createCharacterMaterial(atlas, envMap);
       const colors = {} as CharacterPaletteColors;
       PALETTE_SLOTS.forEach((slot, i) => {
         colors[slot] = paletteUniform.value[i]!.clone();
@@ -1879,11 +1888,12 @@ export interface SkinnedCharacter {
  * shared and survive. */
 export function createSkinnedCharacter(
   atlas: THREE.Texture,
+  envMap?: THREE.Texture | null,
 ): SkinnedCharacter {
   const group = new THREE.Group();
   const { root, bones, skeleton } = createCharacterSkeleton();
   group.add(root);
-  const palette = createCharacterMaterial(atlas);
+  const palette = createCharacterMaterial(atlas, envMap);
   const body = new THREE.SkinnedMesh(characterNearBodyGeometry(), palette.material);
   const hair = new THREE.SkinnedMesh(
     characterNearHairGeometry(0)!, palette.material);
@@ -2114,6 +2124,7 @@ export function writeVatPalette(
  * attributes, unworn parts collapsed. One program for every batch. */
 export function createVatMaterial(
   atlas: THREE.Texture, vat: CharacterVat,
+  envMap?: THREE.Texture | null,
 ): THREE.MeshStandardMaterial {
   const material = new THREE.MeshStandardMaterial({
     map: atlas,
@@ -2123,6 +2134,10 @@ export function createVatMaterial(
     roughness: 0.88,
     metalness: 0,
     side: THREE.DoubleSide,
+    // Same sky reflection as the near material (Option 2), so
+    // the crowd ring and the main character share one light.
+    ...(envMap ? { envMap } : {}),
+    envMapIntensity: 0.5,
   });
   const paletteDeclarations = PALETTE_SLOTS
     .map((_, i) => `attribute vec3 aVatPalette${i};`).join("\n");

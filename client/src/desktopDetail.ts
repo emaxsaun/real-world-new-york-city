@@ -85,24 +85,33 @@ export interface DesktopDetailPlan {
 export function desktopDetailPlan(input: {
   desktopGloss: boolean;
   webgpuActive: boolean;
+  /** Governor shed the layer this session (pixels already at the
+   * scaler floor and frames still slow). Bench override outranks. */
+  governorOff?: boolean;
   /** Bench-only force: true shows the layer without the
    * composite, false hides it under the composite, null follows
    * presentation. Never allocates on a lean tier. */
   benchOverride: boolean | null;
 }): DesktopDetailPlan {
   const allocated = input.desktopGloss === true;
+  // Modelling realism is not a presentation reward: the layer
+  // draws on the gloss tier in Auto, WebGPU and WebGL alike
+  // (2026-12-29 measured-techniques pass), so a WebGPU fallback
+  // changes the grade, never the city's modelling. Only the
+  // governor (after the resolution scaler is spent) or the bench
+  // force hides it.
   const visible = allocated &&
-    (input.benchOverride ?? (input.webgpuActive === true));
+    (input.benchOverride ?? !input.governorOff);
   return {
     allocated,
     visible,
     carDetailMeshesPerGroup: allocated ? 1 : 0,
     npcAccessoryMeshes: allocated ? 3 : 0,
     extraLeafCards: allocated
-      ? { street: 46, park: 50, pine: 28, shrub: 24 }
+      ? { street: 54, park: 58, pine: 32, shrub: 28 }
       : { street: 0, park: 0, pine: 0, shrub: 0 },
-    clutterCapPerTile: allocated ? 1050 : 0,
-    facadeReliefCapPerTile: allocated ? 6800 : 0,
+    clutterCapPerTile: allocated ? 1250 : 0,
+    facadeReliefCapPerTile: allocated ? 8000 : 0,
     cloudDetail: allocated ? 2 : 0,
     bikeCockpitParts: allocated ? 14 : 0,
   };

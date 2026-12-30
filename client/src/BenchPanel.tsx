@@ -374,6 +374,270 @@ export function BenchPanel(props: {
     } finally { setBusy(null); }
   };
 
+  // --- Phase 1 scripted perf routes -----------------------------------------
+  // Fixed paths with the full ?perf=1 report captured per route. The
+  // driving routes' pass condition is zero invisible-wall hits; the
+  // result records actual distance/speed/nudges so a route that got
+  // stuck says so instead of posing as a clean run. Reports download
+  // as JSON named for docs/perf/ (a browser cannot write the repo).
+  interface PerfRouteResult {
+    routeId: string;
+    label: string;
+    capturedAt: string;
+    deviceLabel: string;
+    durationS: number;
+    distanceM: number;
+    maxSpeedMph: number;
+    avgSpeedMph: number;
+    nudges: number;
+    wallHits: number;
+    proxyCrossings: number;
+    pass: boolean | null;
+    note: string;
+    report: Record<string, unknown>;
+  }
+  const PERF_ROUTES_KEY = "rwnyc-perf-routes";
+  const [routeResults, setRouteResults] = useState<PerfRouteResult[]>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(PERF_ROUTES_KEY) ?? "[]") as unknown;
+      return Array.isArray(parsed) ? (parsed as PerfRouteResult[]) : [];
+    } catch { return []; }
+  });
+  const [routeDurationS, setRouteDurationS] = useState(60);
+  useEffect(() => {
+    try { localStorage.setItem(PERF_ROUTES_KEY, JSON.stringify(routeResults)); } catch { /* best effort */ }
+  }, [routeResults]);
+
+  const wrapAngle = (a: number) => {
+    while (a > Math.PI) a -= Math.PI * 2;
+    while (a < -Math.PI) a += Math.PI * 2;
+    return a;
+  };
+
+  const finishRoute = (
+    routeId: string, label: string, startedAt: number,
+    track: { distanceM: number; maxSpeedMps: number; nudges: number },
+    wallHitsBefore: number, drivingRoute: boolean, note: string,
+    proxyBefore = 0,
+  ) => {
+    const g = game();
+    if (!g) return;
+    g.setJoystick(0, 0);
+    g.setRun(false);
+    g.setPedals(false, false);
+    g.setSteer(0);
+    const durationS = Math.max(1, Math.round((performance.now() - startedAt) / 1000));
+    const wallHits = g.debug.perf.wallHitCount() - wallHitsBefore;
+    const result: PerfRouteResult = {
+      routeId, label,
+      capturedAt: new Date().toISOString(),
+      deviceLabel: deviceLabel.trim() || "unlabeled device",
+      durationS,
+      distanceM: Math.round(track.distanceM),
+      maxSpeedMph: Math.round(track.maxSpeedMps * 2.236936),
+      avgSpeedMph: Math.round((track.distanceM / durationS) * 2.236936),
+      nudges: track.nudges,
+      wallHits,
+      proxyCrossings: g.debug.perf.proxyCrossingCount() - proxyBefore,
+      pass: drivingRoute ? wallHits === 0 : null,
+      note,
+      report: g.debug.perf.report(),
+    };
+    setRouteResults((prev) => [...prev.filter((r) => r.routeId !== routeId), result]);
+    const blob = new Blob([JSON.stringify(result, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    download(`perf-route-${routeId}-${result.capturedAt.replace(/[:.]/g, "-")}.json`, url);
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    setStatus(
+      `${label}: ${result.distanceM} m in ${durationS}s, max ${result.maxSpeedMph} mph, ` +
+      `wall hits ${wallHits}, proxy crossings ${result.proxyCrossings}` +
+      `${drivingRoute ? (wallHits === 0 ? " — PASS" : " — FAIL (each hit is a bug)") : ""}. ` +
+      `JSON downloaded; file it under docs/perf/.`,
+    );
+  };
+
+  /** Sample position/speed while a route runs; returns the track. */
+  const trackRoute = async (
+    durationS: number,
+    onTick: (state: Record<string, unknown>, elapsedS: number) => void,
+  ) => {
+    const g = game();
+    const track = { distanceM: 0, maxSpeedMps: 0, nudges: 0 };
+    if (!g) return track;
+    let prev: { x: number; z: number } | null = null;
+    const t0 = performance.now();
+    while (!cancelRef.current && performance.now() - t0 < durationS * 1000) {
+      const state = g.debug.state();
+      const x = typeof state.x === "number" ? state.x : 0;
+      const z = typeof state.z === "number" ? state.z : 0;
+      const speed = Math.abs(typeof state.speed === "number" ? state.speed : 0);
+      if (prev) track.distanceM += Math.hypot(x - prev.x, z - prev.z);
+      prev = { x, z };
+      track.maxSpeedMps = Math.max(track.maxSpeedMps, speed);
+      onTick(state, (performance.now() - t0) / 1000);
+      await sleep(250);
+    }
+    return track;
+  };
+
+  const runStandingRoute = async (bookmarkId: string, routeId: string, label: string) => {
+    if (busy) return;
+    const bookmark = BENCH_BOOKMARKS.find((b) => b.id === bookmarkId);
+    const g = game();
+    if (!bookmark || !g) return;
+    cancelRef.current = false;
+    setBusy(routeId);
+    try {
+      if (!(await goTo(bookmark))) return;
+      setStatus(`${label}: settling…`);
+      await settle();
+      g.debug.perf.reset();
+      const wallBefore = g.debug.perf.wallHitCount();
+      const t0 = performance.now();
+      setStatus(`${label}: standing ${routeDurationS}s — hold still.`);
+      const track = await trackRoute(routeDurationS, () => {});
+      finishRoute(routeId, label, t0, track, wallBefore, false,
+        "Standing still after settle; flags in the report say which experiment this was.");
+    } finally { setBusy(null); }
+  };
+
+  const runWalkRoute = async () => {
+    if (busy) return;
+    const g = game();
+    if (!g) return;
+    cancelRef.current = false;
+    setBusy("broadway-walk");
+    try {
+      if (!props.started) props.onStart();
+      g.setMode("custom", 18.8, "2026-06-21");
+      const start = latLonToGame(40.7614, -73.9847); // Broadway at West 47th
+      if (!(await g.teleport(start.x, start.z, undefined, "Broadway"))) {
+        setStatus("Broadway walk: teleport refused.");
+        return;
+      }
+      const state = g.debug.state();
+      g.placePlayer(
+        typeof state.x === "number" ? state.x : start.x,
+        typeof state.z === "number" ? state.z : start.z,
+        headingToCamYaw(200));
+      await settle();
+      g.debug.perf.reset();
+      const wallBefore = g.debug.perf.wallHitCount();
+      const t0 = performance.now();
+      setStatus(`Walking Broadway south ${routeDurationS}s…`);
+      g.setRun(false);
+      g.setJoystick(0, -1);
+      const track = await trackRoute(routeDurationS, () => {
+        g.setJoystick(0, -1);
+      });
+      finishRoute("broadway-walk", "Walking Broadway", t0, track, wallBefore, false,
+        "Walk speed, joystick held forward; distance/speed in the result say how far it actually got.");
+    } finally { setBusy(null); }
+  };
+
+  const runDriveRoute = async (
+    routeId: string, label: string,
+    startLatLon: [number, number],
+    waypoints: [number, number][],
+    note: string,
+  ) => {
+    if (busy) return;
+    const g = game();
+    if (!g) return;
+    cancelRef.current = false;
+    trackNudges.nudges = 0;
+    setBusy(routeId);
+    try {
+      if (!props.started) props.onStart();
+      g.setMode("custom", 18.8, "2026-06-21");
+      const start = latLonToGame(startLatLon[0], startLatLon[1]);
+      if (!(await g.teleport(start.x, start.z, undefined, label))) {
+        setStatus(`${label}: teleport refused.`);
+        return;
+      }
+      await settle();
+      if (!g.debug.enterNearestCar()) {
+        setStatus(`${label}: no car to enter near the start — route not run.`);
+        return;
+      }
+      const street = g.streetPoint(start.x, start.z);
+      const first = latLonToGame(waypoints[0]?.[0] ?? startLatLon[0], waypoints[0]?.[1] ?? startLatLon[1]);
+      const rot = Math.atan2(first.x - street.x, first.z - street.z);
+      g.debug.placeCar(street.x, street.z, rot, 0);
+      await sleep(600);
+      g.debug.perf.reset();
+      const wallBefore = g.debug.perf.wallHitCount();
+      const proxyBefore = g.debug.perf.proxyCrossingCount();
+      const t0 = performance.now();
+      setStatus(`${label}: driving ${routeDurationS}s, full gas. Pass = zero wall hits.`);
+      g.setPedals(true, false);
+      let wpIndex = 0;
+      let stuckSince: number | null = null;
+      const track = await trackRoute(routeDurationS, (state, elapsedS) => {
+        const x = typeof state.x === "number" ? state.x : 0;
+        const z = typeof state.z === "number" ? state.z : 0;
+        const speed = Math.abs(typeof state.speed === "number" ? state.speed : 0);
+        const car = state.car as { rot?: number } | null;
+        const wp = waypoints[Math.min(wpIndex, waypoints.length - 1)];
+        if (wp) {
+          const target = latLonToGame(wp[0], wp[1]);
+          if (Math.hypot(target.x - x, target.z - z) < 60 && wpIndex < waypoints.length - 1) {
+            wpIndex++;
+          }
+          const desired = Math.atan2(target.x - x, target.z - z);
+          const diff = wrapAngle(desired - (car?.rot ?? 0));
+          // Right steer (+1) turns the car right; rot grows toward
+          // east, which is left when facing south, hence the sign.
+          g.setSteer(Math.max(-1, Math.min(1, -diff * 1.4)));
+        }
+        g.setPedals(true, false);
+        if (speed < 0.6 && elapsedS > 4) {
+          if (stuckSince == null) stuckSince = elapsedS;
+          else if (elapsedS - stuckSince > 3) {
+            // Blocked by traffic/geometry: count the nudge honestly
+            // instead of pretending the route flowed.
+            if (g.debug.resetCarToRoad()) trackNudges.nudges++;
+            stuckSince = null;
+          }
+        } else stuckSince = null;
+      });
+      track.nudges = trackNudges.nudges;
+      finishRoute(routeId, label, t0, track, wallBefore, true, note, proxyBefore);
+    } finally { setBusy(null); }
+  };
+  const trackNudges = { nudges: 0 };
+
+  const runInteriorRoute = async () => {
+    if (busy) return;
+    const bookmark = BENCH_BOOKMARKS.find((b) => b.id === "restaurant-interior");
+    const g = game();
+    if (!bookmark || !g) return;
+    cancelRef.current = false;
+    setBusy("interior");
+    try {
+      if (!(await goTo(bookmark))) return;
+      setStatus("Interior: walk inside by hand, then tap “Measure interior now”.");
+      setPendingInterior(true);
+    } finally { setBusy(null); }
+  };
+  const [pendingInterior, setPendingInterior] = useState(false);
+  const measureInteriorNow = async () => {
+    const g = game();
+    if (!g || busy) return;
+    cancelRef.current = false;
+    setBusy("interior-measure");
+    setPendingInterior(false);
+    try {
+      g.debug.perf.reset();
+      const wallBefore = g.debug.perf.wallHitCount();
+      const t0 = performance.now();
+      setStatus(`Interior: measuring ${routeDurationS}s — look around slowly.`);
+      const track = await trackRoute(routeDurationS, () => {});
+      finishRoute("interior", "Interior", t0, track, wallBefore, false,
+        "Manual entry; the report's entities.interior names the room (null means the measure ran outside).");
+    } finally { setBusy(null); }
+  };
+
   const runProbe = () => {
     const g = game();
     if (!g) return;
@@ -845,6 +1109,8 @@ export function BenchPanel(props: {
         (g?.debug.bench.snapshot().webgpu as WebGpuCompositeState | undefined) ?? null,
       webgpuAb,
       results,
+      perfRoutes: routeResults,
+      perfReport: g?.debug.perf.enabled ? g.debug.perf.report() : null,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -1015,6 +1281,83 @@ export function BenchPanel(props: {
             {probeText}
           </pre>
         )}
+        <div className="mt-3 border-t border-white/10 pt-2">
+          <p className="text-[11px] font-extrabold tracking-wide text-[#7ef0c9]">
+            PHASE 1 PERF ROUTES
+          </p>
+          <p className="mt-1 text-[11px] leading-snug text-[#aab4d4]">
+            Scripted paths; each downloads the full perf JSON for docs/perf/.
+            Driving pass = zero invisible-wall hits. Same kill-switch flags
+            work here (?bench=1&amp;noRender etc.).
+          </p>
+          <label className="mt-2 flex items-center gap-2 text-[11px] font-bold text-[#aab4d4]">
+            Route length
+            <select
+              aria-label="Perf route length in seconds"
+              value={routeDurationS}
+              onChange={(e) => setRouteDurationS(Number(e.target.value))}
+              className="rounded-lg border border-white/16 bg-white/8 px-2 py-1 text-[11px] text-[#eef1ff]"
+            >
+              <option value={15}>15 s (smoke)</option>
+              <option value={30}>30 s</option>
+              <option value={60}>60 s (spec)</option>
+            </select>
+          </label>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            <button type="button" className={buttonClass} disabled={busy != null}
+              onClick={() => void runStandingRoute("times-square-dusk", "times-square-standing", "Times Square standing")}>
+              Times Square standing
+            </button>
+            <button type="button" className={buttonClass} disabled={busy != null}
+              onClick={() => void runWalkRoute()}>
+              Walk Broadway
+            </button>
+            <button type="button" className={buttonClass} disabled={busy != null}
+              onClick={() => void runDriveRoute(
+                "seventh-avenue-drive", "Seventh Avenue drive (owner scenario)",
+                [40.7595, -73.9865],
+                [[40.7575, -73.9858], [40.7545, -73.9848], [40.7505, -73.9835], [40.7465, -73.9822], [40.7425, -73.9810]],
+                "Owner scenario: West 46th south on Seventh Avenue past 42nd at full gas. Cold cache first, then warm.",
+              )}>
+              Drive Seventh Ave past 42nd
+            </button>
+            <button type="button" className={buttonClass} disabled={busy != null}
+              onClick={() => void runDriveRoute(
+                "bqe-drive", "BQE drive",
+                [40.7050, -73.9900],
+                [[40.6950, -73.9900], [40.6850, -73.9930], [40.6750, -73.9970], [40.6650, -74.0000]],
+                "Highway streaming stress south on the BQE corridor.",
+              )}>
+              Drive BQE
+            </button>
+            <button type="button" className={buttonClass} disabled={busy != null}
+              onClick={() => void runStandingRoute("crowded-sidewalk", "crowded-sidewalk", "Crowded sidewalk close-up")}>
+              Crowded sidewalk
+            </button>
+            <button type="button" className={buttonClass} disabled={busy != null}
+              onClick={() => void runInteriorRoute()}>
+              Interior (manual entry)
+            </button>
+            {pendingInterior && busy == null && (
+              <button type="button" className={`${buttonClass} border-[#7ef0c9]/60 text-[#7ef0c9]`}
+                onClick={() => void measureInteriorNow()}>
+                Measure interior now
+              </button>
+            )}
+          </div>
+          {routeResults.length > 0 && (
+            <ul className="mt-2 space-y-1 text-[11px] text-[#c3cbe6]">
+              {routeResults.map((r) => (
+                <li key={r.routeId} className="border-t border-white/8 pt-1">
+                  {r.label}: {r.distanceM} m · max {r.maxSpeedMph} mph ·{" "}
+                  wall hits {r.wallHits}
+                  {r.pass != null ? (r.pass ? " · PASS" : " · FAIL") : ""}
+                  {r.nudges > 0 ? ` · ${r.nudges} nudge(s)` : ""}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
         {results.length > 0 && (
           <table className="mt-2 w-full text-left text-[10.5px] text-[#c3cbe6]">
             <thead>

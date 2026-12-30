@@ -787,3 +787,48 @@ before/after `worstBuildStepMs`, worst frame, heap/memory,
 loaded tiles, bench route/bookmark, and build identifier on the
 same route and device class; numbers are measured, never
 estimated.
+
+## Phase 1 perf instrumentation (2026-12-29)
+
+Measurement only; ordinary sessions must be untouched.
+
+- No flags: no PERF overlay, no probe allocation, game plays as
+  before (walk, drive, SAY HI, enter/exit Barclays / Arthur Ashe /
+  Madison Square Garden / Metropolitan Museum).
+- `?perf=1`: overlay updates ~1/s, Copy report puts JSON on the
+  clipboard (or downloads it), Reset samples clears the window,
+  Hide/Show works, phone width has no horizontal overflow.
+- Each kill switch alone (`noRender`, `noUpdate`, `dpr=1.25`,
+  `lens=0`, `dof=0`, `bloom=0`, `msaa=0`, `shadows=0`,
+  `shadowSize=1024`, `webgpu=0`, `peds=0`, `traffic=0`, `tiles=8`,
+  `weather=0`, `interiors=0`, `draw=buildings|roads|props`) starts
+  the city without errors and shows in the report's flags.
+- `?bench=1` routes run and download JSON; driving routes report
+  wall-hit count and PASS/FAIL; Stop cancels a route and releases
+  inputs (joystick/pedals/steer back to neutral).
+- Phone/tablet: perf overlay is opt-in only; compact-tier budgets,
+  gates and HUD unchanged with no flags.
+
+## Ground-up perf pass (2026-12-29)
+
+- Fast drive (Seventh Avenue past 42nd, BQE; cold and warm
+  cache): zero invisible-wall hits at top speed; loading never
+  stops or slows the car. Proxy crossings may occur and are
+  counted/logged with the missing tile's stage; the tile still
+  installs around the car without a shove into geometry.
+- Bridge/elevated deck with a late tile: deck barrier behaviour
+  unchanged (no driving off a deck edge into air); region edge
+  still clamps; walking into unbuilt ground still guarded.
+- GPS ride: route tiles prefetch ahead; cab never walls;
+  arrival, fare and exit unchanged.
+- Desktop sustained slow frames: governor sheds pixels in
+  steps to its floor and recovers when frames allow; lens,
+  shadows, load radius and look otherwise unchanged; pinned
+  ?dpr= disables the lever. Phone/tablet governor, budgets and
+  gates exactly as shipped.
+- Perf toggles (City Guide → Controls → Perf): profiler, bench,
+  noRender, noUpdate, lens, shadows, peds, traffic, WebGPU
+  force-off, pixel ratio, lens MSAA, held tiles, draw layer —
+  each flips live, none remembered, All/Auto restores.
+- FPS pill visible by default and toggleable; `bun run test`
+  and `bun run typecheck` green.

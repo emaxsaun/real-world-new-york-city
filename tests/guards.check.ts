@@ -2344,7 +2344,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   const st = await import("../client/src/stabilize");
   check("a pine is six tiers of cards, its dark heart inside every shell",
     fol.PINE_TIERS.length === 6 &&
-    fol.PINE_TIERS.length * fol.leafCardCount("pine", true) === 120 &&
+    fol.PINE_TIERS.length * fol.leafCardCount("pine", true) === 138 &&
     fol.PINE_TIERS.length * fol.leafCardCount("pine", false) === 24 &&
     fol.PINE_TIERS.every(([, , , r]) => [true, false].every((desk) =>
       fol.pineCoreRadius(r, desk) < r * 0.86 &&
@@ -4630,7 +4630,9 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     day.sunDiscStrength === 1 && night.sunDiscStrength === 0 &&
     night.starOpacity > 0.9 && rainyNight.starOpacity === 0 &&
     rainyNight.cloudCoverage > night.cloudCoverage &&
-    day.fogFar === 760 && dusk.fogFar <= 495);
+    // Option 2 live-look haze: clear anchors restored past the
+    // deep pass's tightened 760/495 (owner: considerably worse).
+    day.fogFar === 880 && day.fogNear === 240 && dusk.fogFar <= 600);
   check("atmosphere: weather caps the fog anchors, never the near street",
     atmosphereState({ elevationDeg: 20, azimuthRad: 3, weather: "fog", loadRadius: 540 }).fogFar === 360 &&
     atmosphereState({ elevationDeg: 20, azimuthRad: 3, weather: "wet", loadRadius: 540 }).fogFar === 560 &&
@@ -4922,13 +4924,14 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   check("phase C: lens retained for the session, no quality step-down under it",
     !game.includes("polish.disable()") &&
     !game.includes("lensPixelFloor") &&
-    game.includes("!polish?.enabled && pixelRatio > 0.85") &&
+    // Measured scaler floor with or without the lens.
+    game.includes("pixelRatio > governorPixelFloor(pixelRatioHome) + 0.001") &&
     game.includes("!polish?.enabled && sun.castShadow") &&
     game.includes("!polish?.enabled && LOAD_RADIUS > 300") &&
     game.indexOf("pixelRatio > pixelRatioStart + 0.001") <
       game.indexOf("gradeGovernorOff = true") &&
     game.indexOf("gradeGovernorOff = true") <
-      game.indexOf("(phone || lowPower) && pixelRatio > 0.9"));
+      game.indexOf("pixelRatio > governorPhonePixelFloor()"));
   {
     const polishSrc = readFileSync(
       new URL("../client/src/polishPass.ts", import.meta.url), "utf8");
@@ -4962,7 +4965,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     // Refresh-rate frames during streaming are the proof now.
     !game.includes("transitState?.kind !== \"tram\" &&\n          streamingCount() === 0 &&\n          (!benchMode") &&
     game.includes("compactStartPixelRatio({") &&
-    game.includes("webgpuOptIn: options.webgpu === true")); 
+    game.includes("webgpuOptIn: false")); // Auto default: settled phone start stands 
   check("phase C: AA is recorded MSAA, no FXAA pass was added",
     game.includes("antialiasActual = gl.getContextAttributes()?.antialias") &&
     !game.includes("FXAAShader") && !game.includes("SMAAPass") &&
@@ -5355,7 +5358,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   // for everybody, always — and no tier machinery may be wired
   // back into the runtime. Player/simplePerson stay skinned.
   check("characters wiring: single-path sculpt crowd, no tier assignment",
-    game.includes("const character = createSkinnedCharacter(characterAtlasTexture())") &&
+    game.includes("const character = createSkinnedCharacter(characterAtlasTexture(), cityEnvironment())") &&
     game.includes("markSeenPeds(dt)") &&
     game.includes("single-instanced-sculpt-parts") &&
     !game.includes("assignCharacterLods") &&
@@ -6029,8 +6032,9 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     leanPlan.tier === "lean" && leanPlan.maxTiles === 4 &&
     leanPlan.loadRadius === 275 && leanPlan.tileBudget === 2350 &&
     leanPlan.parsedCacheCap === 3 && leanPlan.signCap === 26 && leanPlan.heldCeilingMB === 205 &&
-    glossPlan.maxTiles === 9 && glossPlan.loadRadius === 540 &&
-    glossPlan.tileBudget === 6400 && glossPlan.parsedCacheCap === 12);
+    glossPlan.maxTiles === 12 && glossPlan.loadRadius === 620 &&
+    glossPlan.tileBudget === 7600 && glossPlan.parsedCacheCap === 20 &&
+    glossPlan.heldCeilingMB === 1250);
   check("phaseF plan: lean-reduced comes back lighter, corner ground kept",
     reducedPlan.tier === "lean-reduced" && reducedPlan.maxTiles === 4 &&
     reducedPlan.loadRadius < leanPlan.loadRadius &&
@@ -6414,7 +6418,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     // of windows and signs; night still blooms widest.
     compositeSrc.includes("params.nightness * 10.0") &&
     compositeSrc.includes("midR"));
-  check("webgpu look wiring: shader grades, game feeds atmosphere, default off",
+  check("webgpu look wiring: shader grades, game feeds atmosphere, auto default",
     compositeSrc.includes("params.clarity") &&
     compositeSrc.includes("params.bloom") &&
     compositeSrc.includes("skyMask") &&
@@ -6426,8 +6430,8 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     game.includes("webgpuCompositeLookFor({") &&
     game.includes("currentAtmosphere.sunDirection") &&
     game.includes("webgpuState.look = look.label") &&
-    app.includes('localStorage.getItem(WEBGPU_COMPOSITE_STORAGE_KEY) === "on"') &&
-    app.includes("Off by default like mouse capture") &&
+    app.includes("parseRendererMode(localStorage.getItem(WEBGPU_COMPOSITE_STORAGE_KEY))") &&
+    app.includes("Auto by default") &&
     panel.includes("look ${wg.look") &&
     ph.webgpuCompositeLines({
       ...ph.WEBGPU_COMPOSITE_OFF, requested: true, eligible: true,
@@ -6451,7 +6455,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     panel.includes("rainy-night") &&
     panel.includes("webgpuAb,") &&
     app.includes("WEBGPU_COMPOSITE_STORAGE_KEY") &&
-    app.includes("WebGPU composite"));
+    app.includes("Renderer"));
 }
 
 {
@@ -6467,23 +6471,23 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   const lean = dd.desktopDetailPlan({ desktopGloss: false, webgpuActive: true, benchOverride: true });
   const glossOff = dd.desktopDetailPlan({ desktopGloss: true, webgpuActive: false, benchOverride: null });
   const glossOn = dd.desktopDetailPlan({ desktopGloss: true, webgpuActive: true, benchOverride: null });
-  check("detail plan: lean allocates nothing, gloss hidden until opt-in presents",
+  check("detail plan: lean allocates nothing, gloss modelling draws in every renderer mode",
     !lean.allocated && !lean.visible &&
     lean.carDetailMeshesPerGroup === 0 && lean.npcAccessoryMeshes === 0 &&
     lean.clutterCapPerTile === 0 && lean.bikeCockpitParts === 0 &&
     lean.facadeReliefCapPerTile === 0 && lean.cloudDetail === 0 &&
     lean.extraLeafCards.street === 0 && lean.extraLeafCards.park === 0 &&
-    glossOff.allocated && !glossOff.visible &&
+    glossOff.allocated && glossOff.visible &&
     glossOn.allocated && glossOn.visible &&
     dd.desktopDetailPlan({ desktopGloss: true, webgpuActive: false, benchOverride: true }).visible &&
     !dd.desktopDetailPlan({ desktopGloss: true, webgpuActive: true, benchOverride: false }).visible);
   check("detail budgets: one car part, three accessory parts, bounded crowns/clutter",
     glossOn.carDetailMeshesPerGroup === 1 &&
     glossOn.npcAccessoryMeshes === 3 &&
-    glossOn.extraLeafCards.street > 14 && glossOn.extraLeafCards.street <= 46 &&
-    glossOn.extraLeafCards.park > 16 && glossOn.extraLeafCards.park <= 50 &&
+    glossOn.extraLeafCards.street > 14 && glossOn.extraLeafCards.street <= 60 &&
+    glossOn.extraLeafCards.park > 16 && glossOn.extraLeafCards.park <= 64 &&
     glossOn.extraLeafCards.pine > 0 && glossOn.extraLeafCards.shrub > 0 &&
-    glossOn.clutterCapPerTile > 0 && glossOn.clutterCapPerTile <= 1200 &&
+    glossOn.clutterCapPerTile > 0 && glossOn.clutterCapPerTile <= 1400 &&
     glossOn.facadeReliefCapPerTile > 0 &&
     glossOn.facadeReliefCapPerTile <= 8000 &&
     glossOn.cloudDetail === 2 &&
@@ -6625,7 +6629,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     panel.includes("detailExperiment") &&
     app.includes("detail layer") &&
     app.includes("first-person over the bars") &&
-    app.includes("Off by default like mouse capture"));
+    app.includes("Auto by default"));
   // Third gloss phase, owner screenshot: the bundle he clipped
   // through is solid while drawn, sized to its drawn top, and
   // its collision leaves with the layer. Produce crates too.
@@ -6813,11 +6817,11 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
       dayness: 0.8, golden: 0, nightness: 0, weather: "fog",
       interior: false, sunUv: [0.5, 0.3], sunStrength: 0.4, time: 1 });
     check("detail phase7 final: no new caps, sparse seeded garnish, halation bounded, wired",
-      glossOn.clutterCapPerTile === 1050 &&
-      glossOn.facadeReliefCapPerTile === 6800 &&
+      glossOn.clutterCapPerTile === 1250 &&
+      glossOn.facadeReliefCapPerTile === 8000 &&
       glossOn.carDetailMeshesPerGroup === 1 &&
       glossOn.npcAccessoryMeshes === 3 &&
-      dd.detailPieceCeilingPerTile(glossOn) === 7850 &&
+      dd.detailPieceCeilingPerTile(glossOn) === 9250 &&
       dd.detailPieceCeilingPerTile(lean) === 0 &&
       curtainCount > 30 && curtainCount < 130 &&
       !dd.windowCurtainWanted(3, -1) &&
@@ -6887,9 +6891,9 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   // Persisted opt-ins: WebGPU and mouse capture, same rule —
   // default off, saved "on" restores, only the toggle writes,
   // a WebGPU fallback never erases the preference.
-  check("persistence: webgpu opt-in remembered, fallback keeps it, toggle writes it",
-    app.includes('localStorage.getItem(WEBGPU_COMPOSITE_STORAGE_KEY) === "on"') &&
-    app.includes('localStorage.setItem(WEBGPU_COMPOSITE_STORAGE_KEY, on ? "on" : "off")') &&
+  check("persistence: renderer mode remembered, fallback keeps it, switch writes it",
+    app.includes("parseRendererMode(localStorage.getItem(WEBGPU_COMPOSITE_STORAGE_KEY))") &&
+    app.includes("localStorage.setItem(WEBGPU_COMPOSITE_STORAGE_KEY, mode)") &&
     !game.includes("WEBGPU_COMPOSITE_STORAGE_KEY") &&
     app.includes("your choice is remembered on this browser"));
   {
@@ -7403,9 +7407,9 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     !ph.webgpuAutoStartHeld({ phone: false, diedLastSession: true, pressureStamped: true }) &&
     game.includes("webgpuAutoStartHeld({ phone, diedLastSession, pressureStamped })") &&
     game.includes("!(phone && webgpuState.active)") &&
-    game.includes("desktopGloss ? createPolishPass(renderer) : null") &&
+    game.includes("desktopGloss && !perfFlags?.lensOff") &&
     app.includes("on a phone or tablet it is the grade only") &&
-    app.includes("Off by default like mouse capture, on desktop and mobile alike"));
+    app.includes("Auto by default"));
 }
 
 
@@ -8238,7 +8242,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     !app.includes("(at.streaming ?? 0) > 0") &&
     game.includes("recoverTileBudget(") &&
     game.includes("teleportArrivalAt = performance.now()") &&
-    game.includes("arrivalBoost() ? plan.aerialGroundCap : 1"));
+    game.includes("plan.aerialGroundCap + (speedMps > 14 ? 2 : 0)"));
   check("package scripts: bun run test and check exist and cover the suites",
     typeof pkg.scripts?.test === "string" &&
     pkg.scripts.test.includes("tests/guards.check.ts") &&
@@ -8347,7 +8351,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     !game.includes("performance.now() + 950") &&
     game.includes("streamingHoldUntil = performance.now() + ENCLOSED_EXIT_HOLD_MS;") &&
     (game.match(/teleportArrivalAt = performance\.now\(\);/g) ?? []).length >= 3 &&
-    (game.match(/updateAerialTiles\(\);/g) ?? []).length >= 3);
+    (game.match(/updateAerialTiles\(/g) ?? []).length >= 3);
 }
 
 {
@@ -8393,7 +8397,10 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     pf.tileFetchConcurrency({ phone: true, superFly: false, arrivalBoost: false }) === 1 &&
     pf.tileFetchConcurrency({ phone: true, superFly: false, arrivalBoost: true }) === 2 &&
     pf.tileFetchConcurrency({ phone: false, superFly: false, arrivalBoost: true }) === 3 &&
-    pf.tileFetchConcurrency({ phone: false, superFly: true, arrivalBoost: false }) === 4);
+    pf.tileFetchConcurrency({ phone: false, superFly: true, arrivalBoost: false }) === 4 &&
+    // Urgent ground waiting earns one extra lane on every tier.
+    pf.tileFetchConcurrency({ phone: true, superFly: false, arrivalBoost: false, urgentWaiting: true }) === 2 &&
+    pf.tileFetchConcurrency({ phone: false, superFly: false, arrivalBoost: false, urgentWaiting: true }) === 4);
   // Minimap retention: span tiles outrank a just-arrived
   // lookahead tile, so a four-tile phone memory keeps the whole
   // span; the lookahead tile is the one that drops.
@@ -8564,6 +8571,466 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     app.includes("minimapRetentionOrder(") &&
     app.includes("minimapEnsureRef.current?.()") &&
     app.includes("window.setInterval(ensure, 900)"));
+}
+
+// Retained instrumentation on the reverted baseline (2026-12-29):
+// FPS pill + frame profile + Phase 1 profiler/flags/bench + City
+// Guide Perf toggles, over the pushed GitHub head. Last night's
+// perf attempts are reverted unproven (docs/perf/LOG.md); the pins
+// below keep them from creeping back without evidence.
+{
+  const fp = await import("../client/src/frameProfile");
+  const prof = new fp.FrameProfile();
+  prof.add("people", 4); prof.add("traffic", 2); prof.add("render", 1);
+  prof.add("people", NaN);
+  prof.frame(16.7, 900, 1_200_000, true);
+  prof.frame(40, 950, 1_300_000, false);
+  prof.frame(80, 0, 0, false);
+  const snap = prof.snapshot();
+  check("frame profile: ranks measured sections, counts long frames",
+    snap.ranked[0] === "people" && snap.long25 === 2 &&
+    snap.long50 === 1 && snap.drawCalls === 950 &&
+    fp.frameProfileLine(snap).startsWith("people 4.0 ms") &&
+    fp.frameRateFromEma(16.7) === 60 &&
+    fp.frameRateFromEma(NaN) === 0);
+
+  const pp = await import("../client/src/perfProbe");
+  check("perf flags: plain session is not a perf session",
+    pp.parsePerfFlags("", "").enabled === false &&
+    pp.parsePerfFlags("?x=1", "").enabled === false);
+  check("perf flags: ?perf=1 and hash form both enable",
+    pp.parsePerfFlags("?perf=1", "").enabled === true &&
+    pp.parsePerfFlags("", "#perf=1&noRender").noRender === true);
+  check("perf flags: a kill switch alone enables recording",
+    pp.parsePerfFlags("?noRender", "").enabled === true &&
+    pp.parsePerfFlags("?lens=0", "").lensOff === true);
+  check("perf flags: numeric switches validate their values",
+    pp.parsePerfFlags("?dpr=1.25", "").dpr === 1.25 &&
+    pp.parsePerfFlags("?dpr=9", "").dpr === 3 &&
+    pp.parsePerfFlags("?msaa=0", "").msaa === 0 &&
+    pp.parsePerfFlags("?msaa=3", "").msaa === null &&
+    pp.parsePerfFlags("?shadowSize=2048", "").shadowSize === 2048 &&
+    pp.parsePerfFlags("?tiles=12", "").tiles === 12 &&
+    pp.parsePerfFlags("?tiles=0", "").tiles === null);
+  check("perf flags: draw layer and webgpu=0 parse",
+    pp.parsePerfFlags("?draw=roads", "").draw === "roads" &&
+    pp.parsePerfFlags("?draw=sky", "").draw === null &&
+    pp.parsePerfFlags("?webgpu=0", "").webgpuOff === true);
+  const stats = pp.statsOf([10, 20, 30, 40, 100]);
+  check("perf stats: p50/p95/max from real samples",
+    stats.p50Ms === 30 && stats.p95Ms === 100 && stats.maxMs === 100 &&
+    stats.count === 5);
+  check("perf stats: refresh estimate reads the fastest cluster",
+    pp.estimateRefreshHz(Array(40).fill(8.33)) === 120 &&
+    pp.estimateRefreshHz([...Array(35).fill(16.7), ...Array(5).fill(33.3)]) === 60 &&
+    pp.estimateRefreshHz([16.7, 16.6]) === null);
+  const ring = new pp.SampleRing();
+  for (let i = 0; i < 20; i++) ring.push(i * 1000, 10 + i);
+  check("perf ring: last-10s window excludes old samples",
+    ring.windowStats(19_000).count === 11 &&
+    ring.sessionStats().count === 20);
+  const queries: { result: number; disjoint: boolean }[] = [];
+  const fakeGl = {
+    getExtension: (name: string) =>
+      name === "EXT_disjoint_timer_query_webgl2" ? {
+        TIME_ELAPSED_EXT: 0x88bf, GPU_DISJOINT_EXT: 0x8fbb,
+      } : null,
+    createQuery: () => { const q = { result: 5_000_000, disjoint: false }; queries.push(q); return q; },
+    deleteQuery: () => {},
+    beginQuery: () => {},
+    endQuery: () => {},
+    getQueryParameter: (_q: unknown, pname: number) =>
+      pname === 0x8867 ? true : 5_000_000,
+    getParameter: () => queries.some((q) => q.disjoint),
+  };
+  const timer = new pp.GpuTimer(fakeGl as never);
+  timer.wrap("scene", false, () => {});
+  timer.wrap("scene", true, () => {});
+  timer.poll(1000);
+  const gpuStats = timer.stats(1000);
+  check("perf gpu timer: sequential queries resolve to ms stats",
+    timer.available === true &&
+    gpuStats.scene?.last10s.count === 2 &&
+    Math.abs((gpuStats.scene?.last10s.p50Ms ?? 0) - 5) < 0.01);
+  check("perf gpu timer: shadow split is derived, labeled as such",
+    timer.shadowDerived(1000).withShadow.count === 1 &&
+    timer.shadowDerived(1000).withoutShadow.count === 1 &&
+    timer.shadowDerived(1000).derivedP50DeltaMs === null);
+  const probe = new pp.PerfProbe(pp.parsePerfFlags("?perf=1", ""));
+  probe.record("frameInterval", 16.7, 100);
+  probe.wallHits.push({
+    atMs: 100, speedMps: 29, speedMph: 65, x: 0, z: 0,
+    attemptedX: 1, attemptedZ: 0, missingTile: "1,2",
+    missingStage: "building", penetrationM: 1, nearestBuiltDistM: 0,
+    frameEmaMs: 33, fps: 30, streamingCount: 2,
+  });
+  check("perf probe: wall hits and sections record",
+    probe.wallHits.length === 1 &&
+    probe.sectionStats(200).frameInterval?.last10s.count === 1);
+  probe.dispose();
+
+  const game = await Bun.file("client/src/game.ts").text();
+  const app = await Bun.file("client/src/App.tsx").text();
+  const overlay = await Bun.file("client/src/PerfOverlay.tsx").text();
+  const benchPanel = await Bun.file("client/src/BenchPanel.tsx").text();
+  const phaseF = await Bun.file("client/src/phaseF.ts").text();
+  const phaseH = await Bun.file("client/src/phaseH.ts").text();
+  const altitude = await Bun.file("client/src/altitudeView.ts").text();
+  const composite = await Bun.file("client/src/webgpuComposite.ts").text();
+  const foliage = await Bun.file("client/src/foliage.ts").text();
+
+  check("perf wiring: probe allocated only for perf/bench/toggle sessions",
+    game.includes("if (perfFlags || benchMode) ensureProbe();") &&
+    game.includes("if (perfFlags?.noRender) return;") &&
+    game.includes("if (perfFlags?.noUpdate) {") &&
+    game.includes("setExperiment: setPerfExperiment"));
+  check("perf wiring: wall hit logs loudly with stage and speed",
+    game.includes("INVISIBLE WALL HIT while driving") &&
+    game.includes("missingStage: perfTileStage("));
+  check("perf wiring: FPS pill shows fps/ms/js/calls, toggle remembered",
+    app.includes("hud.perf.jsMs") && app.includes("hud.perf.drawCalls") &&
+    app.includes('localStorage.getItem("rwnyc-show-fps")') &&
+    game.includes("fps: frameRateFromEma(frameEma)") &&
+    game.includes('profileMark("people")') &&
+    game.includes("frameProfile.frame(intervalMs"));
+  check("perf wiring: overlay copies JSON, app mounts it from the toggle",
+    overlay.includes("Copy report") &&
+    overlay.includes("navigator.clipboard.writeText") &&
+    app.includes("{perfUi.profiler && (") &&
+    app.includes("perf: perfFlags"));
+  check("perf wiring: City Guide Perf toggles flip experiments live",
+    app.includes("Perf — measure, one switch at a time") &&
+    app.includes("debug.perf.setExperiment(experiment)") &&
+    app.includes('"noRender", "noRender"') &&
+    app.includes('"bench", "Bench routes"') &&
+    app.includes('"webgpuOff", "WebGPU force off"'));
+  check("perf wiring: bench routes include owner Seventh Avenue scenario",
+    benchPanel.includes("seventh-avenue-drive") &&
+    benchPanel.includes("zero invisible-wall hits") &&
+    benchPanel.includes("perfRoutes: routeResults"));
+
+  // Baseline pins: the pushed GitHub head, not last night's attempts.
+  check("renderer: Auto default restored, switch persisted",
+    app.includes("Auto by default") &&
+    app.includes("parseRendererMode") &&
+    !phaseH.includes("rendererChoice") &&
+    !phaseH.includes("webgpuAutoDetected"));
+  check("revert: original radio tempo, resolution and look",
+    game.includes("this.radioAt = now + (mix.station === 1 ? 0.31 : 0.42)") &&
+    !phaseF.includes("radioSchedulePlan") &&
+    game.includes("desktopHomePixelRatio({") &&
+    !phaseF.includes("desktopInternalRatio") &&
+    composite.includes("for (var i = 0; i < 16; i++)") &&
+    altitude.includes("moveAt: compact ? 36 : 8 +"));
+  check("revert: no governor/streaming/planting attempts",
+    !phaseF.includes("driveStreamScore") &&
+    !phaseF.includes("corridorPrefetchDistancesM") &&
+    !phaseF.includes("governorMayShedUnderLens") &&
+    !foliage.includes("streetTreePlanting") &&
+    !game.includes("pedGrid") &&
+    !game.includes("corridorBehind") &&
+    game.includes("let lx = playerVel.x * 6;"));
+
+  const findings = await Bun.file("docs/perf/FINDINGS.md").text().catch(() => "");
+  const log = await Bun.file("docs/perf/LOG.md").text().catch(() => "");
+  check("perf docs: FINDINGS and LOG carry the revert and phone evidence",
+    findings.includes("GitHub head") && log.includes("reverted") &&
+    findings.includes("9 fps"));
+}
+
+{
+  // Ground-up perf pass (2026-12-29, streamPerf.ts): proxy
+  // ground, direction-aware queues, build preemption,
+  // frame-budgeted slices, desktop governor. Pure decisions
+  // here; owner-device p95 is the gate in docs/perf/LOG.md.
+  const sp = await import("../client/src/streamPerf");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  // Queue priority follows the desired score (lookahead/route),
+  // never radial distance alone; non-desired waits behind all.
+  check("streamPerf queue: desired score orders, stale waits",
+    sp.queueScore(120, 400) < sp.queueScore(300, 50) &&
+    sp.queueScore(undefined, 10) > sp.queueScore(900, 900));
+  // Lookahead: 12 s of travel, ceilinged; walker centre near.
+  check("streamPerf lookahead: highway warning, walker unchanged",
+    sp.lookaheadCapM({ speedMps: 29, phoneOrLowPower: false }) === 348 &&
+    sp.lookaheadCapM({ speedMps: 60, phoneOrLowPower: false }) === 620 &&
+    sp.lookaheadCapM({ speedMps: 29, phoneOrLowPower: true }) === 348 &&
+    sp.lookaheadCapM({ speedMps: 1.4, phoneOrLowPower: false }) < 20);
+  // Slice budget: never the old flat 18 ms inside a 16.7 ms
+  // frame; fast machine keeps the cap; arrival keeps its boost;
+  // urgent floor keeps tiles finishing.
+  check("streamPerf slice: frame-budgeted, capped, floored",
+    sp.buildSliceBudgetMs({ capMs: 18, frameEmaMs: 30, nonBuildJsMs: 10, urgent: true, arrivalBoost: false }) <= 6.7 &&
+    sp.buildSliceBudgetMs({ capMs: 18, frameEmaMs: 16, nonBuildJsMs: 2, urgent: true, arrivalBoost: false }) === 12.7 &&
+    sp.buildSliceBudgetMs({ capMs: 12, frameEmaMs: 40, nonBuildJsMs: 30, urgent: true, arrivalBoost: true }) === 12 &&
+    sp.buildSliceBudgetMs({ capMs: 7, frameEmaMs: 114, nonBuildJsMs: 60, urgent: true, arrivalBoost: false }) === 3 &&
+    sp.buildSliceBudgetMs({ capMs: 9, frameEmaMs: 40, nonBuildJsMs: 60, urgent: false, arrivalBoost: false }) === 1.5);
+  // Preemption: urgent near ground, scenery genuinely farther,
+  // closing fast; replacements and walkers never thrash.
+  check("streamPerf preempt: urgent yields scenery only",
+    sp.shouldPreemptBuild({ buildingDistM: 420, queuedDistM: 120, speedMps: 29, replacement: false }) &&
+    !sp.shouldPreemptBuild({ buildingDistM: 420, queuedDistM: 120, speedMps: 29, replacement: true }) &&
+    !sp.shouldPreemptBuild({ buildingDistM: 260, queuedDistM: 190, speedMps: 29, replacement: false }) &&
+    !sp.shouldPreemptBuild({ buildingDistM: 500, queuedDistM: 180, speedMps: 1.4, replacement: false }) &&
+    !sp.shouldPreemptBuild({ buildingDistM: 500, queuedDistM: 260, speedMps: 29, replacement: false }));
+  // Governor: both tiers accumulate through streaming past
+  // the line; teleport never counts. Option 2 restores the
+  // live-look floors/steps the deep pass spent past (phone
+  // 0.65, desktop 55% home, 0.2 bites — owner: considerably
+  // worse than live at the same 6 fps).
+  check("streamPerf governor: both tiers step, live floors restored",
+    sp.governorAccumulates({ phoneOrLowPower: false, frameEmaMs: 25, streaming: true, teleporting: false }) &&
+    !sp.governorAccumulates({ phoneOrLowPower: false, frameEmaMs: 18, streaming: false, teleporting: false }) &&
+    sp.governorAccumulates({ phoneOrLowPower: true, frameEmaMs: 25, streaming: true, teleporting: false }) &&
+    sp.governorAccumulates({ phoneOrLowPower: true, frameEmaMs: 25, streaming: false, teleporting: false }) &&
+    !sp.governorAccumulates({ phoneOrLowPower: false, frameEmaMs: 40, streaming: false, teleporting: true }) &&
+    Math.abs(sp.governorPixelFloor(1.5) - 0.93) < 1e-9 &&
+    sp.governorPixelFloor(1.1) === 0.68 &&
+    sp.governorPhonePixelFloor() === 0.72 &&
+    sp.governorSustainForEma(157) === 0.8 &&
+    sp.governorSustainForEma(30) === 1.0 &&
+    sp.governorSustainForEma(20) === 1.2 &&
+    sp.governorPixelStep(157) === 0.16);
+  // Deep pass hard cap: total deferrable streaming JS per
+  // frame is small, floored so tiles finish, ceilinged so the
+  // streamer never owns a drowning frame; arrival wider.
+  check("streamPerf deep: streaming budget capped and floored",
+    sp.streamingBudgetMs({ phoneOrLowPower: true, nonStreamingJsMs: 60, frameEmaMs: 157, arrivalBoost: false }) === 1.5 &&
+    sp.streamingBudgetMs({ phoneOrLowPower: true, nonStreamingJsMs: 4, frameEmaMs: 16, arrivalBoost: false }) === 4 &&
+    sp.streamingBudgetMs({ phoneOrLowPower: false, nonStreamingJsMs: 4, frameEmaMs: 16, arrivalBoost: false }) === 6 &&
+    sp.streamingBudgetMs({ phoneOrLowPower: true, nonStreamingJsMs: 60, frameEmaMs: 157, arrivalBoost: true }) === 10 &&
+    // Option 2 softened gates: live shadow/fade/sim behaviour
+    // at street speed, LOD only far/fast/strained.
+    sp.shadowRefreshWanted({ movedM: 20, speedMps: 31, frameEmaMs: 80, dirty: true }) === false &&
+    sp.shadowRefreshWanted({ movedM: 40, speedMps: 31, frameEmaMs: 80, dirty: false }) === true &&
+    sp.shadowRefreshWanted({ movedM: 9, speedMps: 1.4, frameEmaMs: 16, dirty: false }) === true &&
+    sp.shadowRefreshWanted({ movedM: 9, speedMps: 16, frameEmaMs: 35, dirty: true }) === true &&
+    sp.simRateTier({ distM: 260, frameEmaMs: 16 }) === 1 &&
+    sp.simRateTier({ distM: 260, frameEmaMs: 80 }) === 3 &&
+    sp.simRateTier({ distM: 160, frameEmaMs: 80 }) === 2 &&
+    sp.simRateTier({ distM: 100, frameEmaMs: 80 }) === 1 &&
+    sp.tileFadeAllowed({ speedMps: 31, frameEmaMs: 80 }) === false &&
+    sp.tileFadeAllowed({ speedMps: 16, frameEmaMs: 35 }) === true &&
+    sp.tileFadeAllowed({ speedMps: 1.4, frameEmaMs: 80 }) === true);
+  check("streamPerf deep wiring: budget, deferred install, aerial gen, merge, tiers",
+    game.includes("streamingBudgetMs({") &&
+    game.includes("merge: mergeStaticMeshes(step.value)") &&
+    game.includes("runDeferredStreamingWork(left())") &&
+    game.includes("function* buildAerialTile") &&
+    game.includes("function* mergeStaticMeshes") &&
+    game.includes("agentSimTier({") &&
+    game.includes("governorPhonePixelFloor()") &&
+    game.includes("updateStreaming(dt, realDt)"));
+  // Proxy ground: at grade in region only; decks keep guard.
+  check("streamPerf proxy: grade crosses, deck does not",
+    sp.proxyGroundApplies({ carYM: 0, inRegion: true }) &&
+    sp.proxyGroundApplies({ carYM: 3.2, inRegion: true }) &&
+    !sp.proxyGroundApplies({ carYM: 12, inRegion: true }) &&
+    !sp.proxyGroundApplies({ carYM: 0, inRegion: false }));
+  check("streamPerf wiring: proxy, priority, preempt, slice, freeze, governor, route prefetch",
+    game.includes("proxyGroundApplies({") &&
+    game.includes("proxy-ground crossing: tile late, car unslowed") &&
+    game.includes("fetchQueue.sort(byDesired)") &&
+    game.includes("shouldPreemptBuild({") &&
+    game.includes("buildSliceBudgetMs({") &&
+    game.includes("freezeStaticGroup(tile.group)") &&
+    game.includes("governorPixelFloor(pixelRatioHome)") &&
+    game.includes("rideSample(rideState, rideState.dist + ahead)"));
+  // Void/pop-in pass (2026-12-29, owner Mac video: Times
+  // Square section never populated even on return; void
+  // driving then a Citi Bike rack pops in and crashes).
+  // Urgent ground outranks scenery by true distance; ground
+  // behind a fast body is scenery again.
+  check("streamPerf void: urgent band orders near ground first",
+    sp.streamQueueScore({ desiredDist: 0, rectDistM: 0, aheadM: 100, speedMps: 29 }) <
+      sp.streamQueueScore({ desiredDist: -60, rectDistM: 500, aheadM: 500, speedMps: 29 }) &&
+    sp.streamQueueScore({ desiredDist: -60, rectDistM: 30, aheadM: 200, speedMps: 29 }) <
+      sp.streamQueueScore({ desiredDist: -60, rectDistM: 150, aheadM: 300, speedMps: 29 }) &&
+    sp.streamQueueScore({ desiredDist: 40, rectDistM: 150, aheadM: -400, speedMps: 29 }) ===
+      sp.queueScore(40, 150) &&
+    sp.streamQueueScore({ desiredDist: 40, rectDistM: 150, aheadM: -400, speedMps: 1.4 }) < 0);
+  // Void recovery widens the streaming budget like an
+  // arrival, narrower at highway speed, phone protected.
+  check("streamPerf void: recovery budget widens on unbuilt ground",
+    sp.voidRecovery({ underfootBuilt: false, inRegion: true }) &&
+    !sp.voidRecovery({ underfootBuilt: true, inRegion: true }) &&
+    !sp.voidRecovery({ underfootBuilt: false, inRegion: false }) &&
+    sp.streamingBudgetMs({ phoneOrLowPower: false, nonStreamingJsMs: 30, frameEmaMs: 40, arrivalBoost: false, voidRecovery: true, speedMps: 0 }) === 12 &&
+    sp.streamingBudgetMs({ phoneOrLowPower: false, nonStreamingJsMs: 30, frameEmaMs: 40, arrivalBoost: false, voidRecovery: true, speedMps: 29 }) === 8 &&
+    sp.streamingBudgetMs({ phoneOrLowPower: true, nonStreamingJsMs: 30, frameEmaMs: 40, arrivalBoost: false, voidRecovery: true, speedMps: 0 }) === 8 &&
+    sp.streamingBudgetMs({ phoneOrLowPower: true, nonStreamingJsMs: 30, frameEmaMs: 40, arrivalBoost: false, voidRecovery: true, speedMps: 29 }) === 5);
+  // Three build strikes rest a tile for a cooldown, not the
+  // session; returning near it earns one more try.
+  check("streamPerf void: bad tile retries after cooldown near ground",
+    sp.badTileMayRetry({ strikes: 2, lastStrikeAgoMs: 0, rectDistM: 900 }) &&
+    !sp.badTileMayRetry({ strikes: 3, lastStrikeAgoMs: 30_000, rectDistM: 0 }) &&
+    sp.badTileMayRetry({ strikes: 3, lastStrikeAgoMs: 61_000, rectDistM: 0 }) &&
+    !sp.badTileMayRetry({ strikes: 3, lastStrikeAgoMs: 61_000, rectDistM: 500 }));
+  // Pop-in grace: fresh furniture in front of a fast driven
+  // vehicle does not crash it; slow drivers get no grace.
+  check("streamPerf void: pop-in grace window and speed gate",
+    sp.popInGrace({ installedAgoMs: 200, speedMps: 29 }) &&
+    !sp.popInGrace({ installedAgoMs: 2_000, speedMps: 29 }) &&
+    !sp.popInGrace({ installedAgoMs: 200, speedMps: 5 }) &&
+    !sp.popInGrace({ installedAgoMs: -1, speedMps: 29 }));
+  check("streamPerf void wiring: urgent queues, recovery, retry, grace, dock gate",
+    game.includes("streamScoreFor(tileKey(a.tx, a.tz), tileBounds(a.tx, a.tz))") &&
+    game.includes("voidRecovery: voidNow") &&
+    game.includes("badTileMayRetry({") &&
+    game.includes("popInGraceAt(q.x, q.z") &&
+    game.includes("tiles.has(tileKey(tileAt(x, z).tx, tileAt(x, z).tz))") &&
+    game.includes("tryStartBuild(candidate)") &&
+    game.includes("urgentWaiting: urgentFetchWaiting") &&
+    game.includes("advanceDetailedBuild();"));
+  const rm = await import("../client/src/renderMode");
+  // Settled-frame pass (2026-12-29, owner Mac standing
+  // Broadway/Times Square dusk: settled ~40 fps, 42 fps ·
+  // 23.6 ms · js 23 · 3,535 calls; spikes 15/42/23/30/7 while
+  // settling). Far agents tier once the desktop frame is past
+  // budget; phone keeps the shipped tier exactly.
+  check("streamPerf settled: far agents tier, near and phone full rate",
+    sp.agentSimTier({ distM: 260, frameEmaMs: 23.6, phoneOrLowPower: false }) === 3 &&
+    sp.agentSimTier({ distM: 160, frameEmaMs: 23.6, phoneOrLowPower: false }) === 2 &&
+    sp.agentSimTier({ distM: 60, frameEmaMs: 23.6, phoneOrLowPower: false }) === 1 &&
+    sp.agentSimTier({ distM: 260, frameEmaMs: 16, phoneOrLowPower: false }) === 1 &&
+    sp.agentSimTier({ distM: 260, frameEmaMs: 23.6, phoneOrLowPower: true }) === 1 &&
+    sp.agentSimTier({ distM: 260, frameEmaMs: 80, phoneOrLowPower: true }) === 3);
+  // Dirty-only shadow refreshes coalesce while settling;
+  // a settled healthy frame refreshes immediately.
+  check("streamPerf settled: shadow dirty coalesces while streaming",
+    !sp.shadowDirtyDue({ sinceLastMs: 100, streamingBusy: true, frameEmaMs: 23.6 }) &&
+    sp.shadowDirtyDue({ sinceLastMs: 400, streamingBusy: true, frameEmaMs: 23.6 }) &&
+    sp.shadowDirtyDue({ sinceLastMs: 0, streamingBusy: false, frameEmaMs: 16 }) &&
+    !sp.shadowDirtyDue({ sinceLastMs: 100, streamingBusy: false, frameEmaMs: 40 }));
+  // Scenery installs pace on strained frames; urgent ground
+  // (underfoot/arrival/void/near) never waits.
+  check("streamPerf settled: scenery installs pace, urgent never waits",
+    !sp.sceneryInstallDue({ rectDistM: 420, underfoot: false, arrivalBoost: false, voidRecovery: false, frameEmaMs: 40, sinceLastInstallMs: 100 }) &&
+    sp.sceneryInstallDue({ rectDistM: 420, underfoot: false, arrivalBoost: false, voidRecovery: false, frameEmaMs: 40, sinceLastInstallMs: 400 }) &&
+    sp.sceneryInstallDue({ rectDistM: 420, underfoot: true, arrivalBoost: false, voidRecovery: false, frameEmaMs: 40, sinceLastInstallMs: 0 }) &&
+    sp.sceneryInstallDue({ rectDistM: 420, underfoot: false, arrivalBoost: false, voidRecovery: true, frameEmaMs: 40, sinceLastInstallMs: 0 }) &&
+    sp.sceneryInstallDue({ rectDistM: 120, underfoot: false, arrivalBoost: false, voidRecovery: false, frameEmaMs: 40, sinceLastInstallMs: 0 }) &&
+    sp.sceneryInstallDue({ rectDistM: 420, underfoot: false, arrivalBoost: false, voidRecovery: false, frameEmaMs: 16, sinceLastInstallMs: 0 }));
+  // Far-tile detail rests past 340 m with hysteresis; phone
+  // behaviour is the shipped one.
+  check("streamPerf settled: far detail LOD hysteresis, phone untouched",
+    sp.detailLodShown({ rectDistM: 200, wasShown: true, phoneOrLowPower: false }) &&
+    !sp.detailLodShown({ rectDistM: 420, wasShown: true, phoneOrLowPower: false }) &&
+    sp.detailLodShown({ rectDistM: 320, wasShown: true, phoneOrLowPower: false }) &&
+    !sp.detailLodShown({ rectDistM: 320, wasShown: false, phoneOrLowPower: false }) &&
+    sp.detailLodShown({ rectDistM: 280, wasShown: false, phoneOrLowPower: false }) &&
+    sp.detailLodShown({ rectDistM: 900, wasShown: false, phoneOrLowPower: true }));
+  check("streamPerf settled wiring: merge partition, LOD, pacing, census",
+    game.includes("detail ? 1 : 0].join") &&
+    game.includes("tagDesktopDetail(mesh)") &&
+    game.includes("detailLodShown({") &&
+    game.includes("sceneryInstallDue({") &&
+    game.includes("shadowDirtyDue({") &&
+    game.includes("drawnEstimate") &&
+    game.includes("tile.detailMeshes = detailMeshes"));
+  // Owner clue, same pass: small textured sign faces and
+  // steam sprites submitted alone. Marquee/screen/subway
+  // faces and street blades atlas per tile with caps; steam
+  // is one instanced billboard mesh per tile.
+  check("settled signs: atlas flushes, caps, instanced steam",
+    game.includes("yield* flushSignAtlas(screenQuads, true)") &&
+    game.includes("yield* flushSignAtlas(streetQuads, false)") &&
+    game.includes("screenQuads.length >= (phone || lowPower ? 34 : 52)") &&
+    game.includes("marquees >= (phone || lowPower ? 16 : 26)") &&
+    game.includes("const bladeCap = phone || lowPower ? 64 : 110") &&
+    game.includes("steam.puffs.push({") &&
+    game.includes("new THREE.InstancedMesh(\n          geo, shared.steam, steam.puffs.length)") &&
+    !game.includes("puff.sprite"));
+  // Owner draw-layer isolation: props 3,259 of 3,341 calls,
+  // noRender 120 fps js 5.3. Small instanced furniture rests
+  // far; census attributes by the same layers.
+  check("settled props: far furniture rests, census by layer",
+    game.includes("mesh.userData.farProp = true") &&
+    game.includes("object.userData.farProp") &&
+    game.includes("drawn.layers.props += calls") &&
+    game.includes("drawn.shadowCasters += calls") &&
+    game.includes("topMaterialKinds"));
+  check("renderMode: auto default, legacy migration, webgl never allocates",
+    rm.parseRendererMode(null) === "auto" &&
+    rm.parseRendererMode("on") === "webgpu" &&
+    rm.parseRendererMode("off") === "webgl" &&
+    rm.parseRendererMode("auto") === "auto" &&
+    rm.rendererAttemptsWebGpu({ mode: "auto", eligible: true, forceOff: false }) &&
+    !rm.rendererAttemptsWebGpu({ mode: "auto", eligible: false, forceOff: false }) &&
+    !rm.rendererAttemptsWebGpu({ mode: "webgl", eligible: true, forceOff: false }) &&
+    !rm.rendererAttemptsWebGpu({ mode: "webgpu", eligible: true, forceOff: true }));
+  check("renderMode: measured world-pixel ceiling and scaler range",
+    rm.desktopHomePixelRatio({ areaCssPx: 1728 * 1117, devicePixelRatio: 2 }) <= 1.1 &&
+    rm.desktopHomePixelRatio({ areaCssPx: 800 * 600, devicePixelRatio: 2 }) <= 1.36 &&
+    rm.dynamicPixelFloor({ homeRatio: 1.05, phoneOrLowPower: false }) === 0.65 &&
+    rm.dynamicPixelFloor({ homeRatio: 1.35, phoneOrLowPower: true }) === 0.72 &&
+    rm.dynamicPixelStep(60) > rm.dynamicPixelStep(20));
+  check("renderMode: location density sparse residential, crowded commercial",
+    rm.locationDensity({ residentialShare: 0.8, commercialShare: 0.05, places: 10 }).ped < 0.7 &&
+    rm.locationDensity({ residentialShare: 0.05, commercialShare: 0.6, places: 40 }).ped > 1 &&
+    game.includes("locationDensity({") &&
+    game.includes("detailGovernorOff = true"));
+}
+
+{
+  // Option 2 architecture budgets (renderBudget.ts;
+  // docs/perf/BIKE-NYC-MEASUREMENTS.md): ceilings derived from
+  // owner Bike NYC evidence + our profiler, judged on owner
+  // devices. Recursive static merge enforces the call ceiling;
+  // proxy realism rides merged batches.
+  const rb = await import("../client/src/renderBudget");
+  const game = readFileSync(new URL("../client/src/game.ts", import.meta.url), "utf8");
+  const phoneBudget = rb.renderBudget({ phoneOrLowPower: true, desktopGloss: false });
+  const deskBudget = rb.renderBudget({ phoneOrLowPower: false, desktopGloss: true });
+  check("renderBudget: tier ceilings ordered and bounded",
+    phoneBudget.drawCalls === 650 && deskBudget.drawCalls === 950 &&
+    phoneBudget.programs < deskBudget.programs &&
+    phoneBudget.streamingMs === 4 && deskBudget.streamingMs === 6 &&
+    phoneBudget.backingMpx < deskBudget.backingMpx);
+  check("renderBudget verdict: over named, missing never convicts",
+    rb.budgetVerdict(phoneBudget, { drawCalls: 3456, programs: 141 }).over.length === 2 &&
+    rb.budgetVerdict(phoneBudget, { drawCalls: 600 }).within &&
+    rb.budgetVerdict(phoneBudget, {}).within &&
+    rb.budgetVerdict(phoneBudget, { jsMs: null, streamingMs: 3 }).within);
+  const eligible = {
+    isMesh: true, isInstanced: false, isSpriteOrPointsOrLine: false,
+    referenced: false, transparent: false, multiMaterial: false,
+    sharedGeometry: false, hasUserData: false,
+    ancestorHasUserData: false, ancestorInvisible: false,
+    hasPositionAndNormal: true, geometryGroups: 0,
+  };
+  check("renderBudget merge eligibility: static opaque only",
+    rb.staticMergeEligible(eligible) &&
+    !rb.staticMergeEligible({ ...eligible, referenced: true }) &&
+    !rb.staticMergeEligible({ ...eligible, transparent: true }) &&
+    !rb.staticMergeEligible({ ...eligible, isInstanced: true }) &&
+    !rb.staticMergeEligible({ ...eligible, ancestorHasUserData: true }) &&
+    // Settled Times Square (3,535 calls): single-group
+    // primitives and shared geometry merge; multi-group does not.
+    rb.staticMergeEligible({ ...eligible, sharedGeometry: true }) &&
+    rb.staticMergeEligible({ ...eligible, geometryGroups: 1 }) &&
+    !rb.staticMergeEligible({ ...eligible, geometryGroups: 2 }));
+  check("renderBudget wiring: recursive merge, census, proxy realism",
+    game.includes("staticMergeEligible({") &&
+    game.includes("sceneCensus: sceneCensus()") &&
+    game.includes("budgetVerdict(budget, {") &&
+    game.includes("proxyTrees") &&
+    game.includes("Cornice shadow line") &&
+    game.includes("desktopHomePixelRatio({"));
+  const bike = await Bun.file("docs/perf/BIKE-NYC-MEASUREMENTS.md").text().catch(() => "");
+  check("perf docs: Bike NYC measurements honest about sandbox limits",
+    bike.includes("WebGL domain policy") &&
+    bike.includes("55 fps") && bike.includes("59 fps") &&
+    bike.includes("unverified until then") &&
+    bike.includes("Clean-base disposition"));
+  const characterSrc = readFileSync(
+    new URL("../client/src/characterModel.ts", import.meta.url), "utf8");
+  check("option2 realism: cars and characters, same instanced parts",
+    game.includes("segmented LED projectors") &&
+    game.includes("tread blocks around the circumference") &&
+    game.includes("gloss-black window frame") &&
+    game.includes("createSkinnedCharacter(characterAtlasTexture(), cityEnvironment())") &&
+    characterSrc.includes("envMapIntensity: 0.5"));
 }
 
 clearInterval(keepAlive);

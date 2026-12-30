@@ -45,7 +45,13 @@ import { escapeDecision } from "./pointerLock";
 import { activeStickySection, bottomHudSlot, guideSectionDoor, missionArrowDeg, noticeLeftBehind, panelCollapsesBottomMenu, stickySectionScrollTop, toggledPanel, topHudSlot, worldPaused, type NoticeAnchor } from "./hudLayers";
 import { benchEnabledFromUrl } from "./bench";
 import { WEBGPU_COMPOSITE_STORAGE_KEY, webgpuSpikeEnabledFromUrl } from "./phaseH";
+import { parseRendererMode, type RendererMode } from "./renderMode";
 import { BenchPanel } from "./BenchPanel";
+import { PerfOverlay } from "./PerfOverlay";
+import {
+  parsePerfFlags, recordUiReactMs, setUiReactRecording,
+  type DrawLayer, type PerfFlags,
+} from "./perfProbe";
 import { readStoredTile, writeStoredTile } from "./tileStore";
 import { minuteDataFreshness } from "./segment6Look";
 import {
@@ -211,8 +217,9 @@ function scoreSources(progress: PlayerProgress): string {
  * rows of four: Overview, Season and Sources joined the original
  * five (2026-12-21 — five pills left the header half empty, and the
  * season switch was the section people had to hunt for). About
- * closes Sources rather than standing alone: it is a short card at
- * the very end, too short to own a pill honestly. */
+ * closes Sources rather than standing alone: it is a short card
+ * too short to own a pill honestly, and Debugging follows it at
+ * the very end, likewise pill-less on purpose (2026-12-30). */
 const GUIDE_SECTIONS = [
   ["info-overview", "Overview"], ["info-season", "Season"],
   ["info-live", "Right now"], ["info-progress", "Your city"],
@@ -439,11 +446,57 @@ function GameScreen({
   const benchMode = useMemo(
     () => benchEnabledFromUrl(window.location.search, window.location.hash) ||
       webgpuFlag, [webgpuFlag]);
+  // Phase 1 profiler flags (?perf=1 + kill switches, perfProbe.ts).
+  // The pane and the phone have no URL bar, so the same experiments
+  // are toggles in City Guide → Debugging (below Sources and
+  // About, no pill of its own); URL flags
+  // only set the starting state. ?webgpu=0 forces the composite
+  // off for the session whatever the saved opt-in says — confirming
+  // it is off is itself one of the experiments.
+  const perfFlags = useMemo(
+    () => parsePerfFlags(window.location.search, window.location.hash), []);
+  interface PerfUi {
+    profiler: boolean; bench: boolean;
+    noRender: boolean; noUpdate: boolean;
+    lensOff: boolean; shadowsOff: boolean;
+    pedsOff: boolean; trafficOff: boolean; webgpuOff: boolean;
+    dpr: number | null; msaa: number | null;
+    tiles: number | null; draw: DrawLayer | null;
+  }
+  const [perfUi, setPerfUi] = useState<PerfUi>(() => ({
+    profiler: perfFlags.enabled,
+    bench: benchMode,
+    noRender: perfFlags.noRender,
+    noUpdate: perfFlags.noUpdate,
+    lensOff: perfFlags.lensOff,
+    shadowsOff: perfFlags.shadowsOff,
+    pedsOff: perfFlags.pedsOff,
+    trafficOff: perfFlags.trafficOff,
+    webgpuOff: perfFlags.webgpuOff,
+    dpr: perfFlags.dpr,
+    msaa: perfFlags.msaa,
+    tiles: perfFlags.tiles,
+    draw: perfFlags.draw,
+  }));
+  const perfUiRef = useRef(perfUi);
+  perfUiRef.current = perfUi;
+  useEffect(() => {
+    setUiReactRecording(perfUi.profiler || perfUi.bench);
+    return () => setUiReactRecording(false);
+  }, [perfUi.profiler, perfUi.bench]);
   const topHudRef = useRef<HTMLDivElement>(null);
   const [topHud, setTopHud] = useState({ bottom: 326, width: 0 });
   const gameRef = useRef<GameHandle | null>(null);
   const [nameDraft, setNameDraft] = useState<string | null>(null);
   const [hud, setHud] = useState<HudUpdate | null>(null);
+  // Phase 1 UI/React timing: dispatch (game sendHud) to effect.
+  const hudDispatchAtRef = useRef(0);
+  useEffect(() => {
+    if (hudDispatchAtRef.current > 0) {
+      recordUiReactMs(performance.now() - hudDispatchAtRef.current);
+      hudDispatchAtRef.current = 0;
+    }
+  }, [hud]);
   const hudRef = useRef<HudUpdate | null>(null);
   const [mapOpen, setMapOpen] = useState(false);
   // On-screen controls are for every player, not only touch: the stick,
@@ -528,6 +581,17 @@ function GameScreen({
   // enables it, for new and existing players alike; no saved value,
   // a saved "off", or no storage all mean off. The game reads the
   // same saved value when built.
+  // Visible FPS counter: honest measured fps from the
+  // frame-interval EMA, off by default (owner, 2026-12-30 — it
+  // was on by default for the playtest stretch), toggleable in
+  // City Guide → Debugging and remembered. Only an explicit
+  // saved "on" shows it; no saved value, a saved "off", or no
+  // storage all mean off, so existing players who never touched
+  // the switch get the new default too.
+  const [showFps, setShowFps] = useState(() => {
+    try { return localStorage.getItem("rwnyc-show-fps") === "on"; }
+    catch { return false; }
+  });
   const [mouseCapture, setMouseCapture] = useState(() => {
     try { return localStorage.getItem("rwnyc-mouse-capture") === "on"; }
     catch { return false; }
@@ -544,12 +608,48 @@ function GameScreen({
   // WebGL for the session but never erases the opt-in: the
   // switch stays where the player left it, the next load tries
   // again, and only the toggle below writes the preference.
-  const [webgpuComposite, setWebgpuComposite] = useState(() => {
+  // Renderer mode (renderMode.ts): Auto is the default again —
+  // WebGPU where the machine can (laptop, tablet, phone), WebGL
+  // where it cannot, the player's explicit switch persisted.
+  // Legacy on/off migrate to webgpu/webgl; ?webgpu=1 forces
+  // WebGPU for the session, ?webgpu=0 forces WebGL.
+  const [rendererMode, setRendererMode] = useState<RendererMode>(() => {
     try {
-      return localStorage.getItem(WEBGPU_COMPOSITE_STORAGE_KEY) === "on" ||
-        webgpuSpikeEnabledFromUrl(window.location.search, window.location.hash);
-    } catch { return false; }
+      if (webgpuSpikeEnabledFromUrl(window.location.search, window.location.hash)) return "webgpu";
+      if (new URLSearchParams(window.location.search).get("webgpu") === "0") return "webgl";
+      return parseRendererMode(localStorage.getItem(WEBGPU_COMPOSITE_STORAGE_KEY));
+    } catch { return "auto"; }
   });
+  const webgpuComposite = rendererMode !== "webgl";
+  // Flip one Perf experiment (City Guide → Debugging). The
+  // game applies it live; before the city exists the state above
+  // is the starting state createGame reads. WebGPU force-off also
+  // drives the composite itself, and turning it back off restores
+  // the saved opt-in above — the preference is never rewritten.
+  const applyPerf = (partial: Partial<typeof perfUi>) => {
+    setPerfUi((prev) => ({ ...prev, ...partial }));
+    const experiment: Partial<PerfFlags> & { bench?: boolean } = {};
+    if (partial.bench != null) experiment.bench = partial.bench;
+    if (partial.noRender != null) experiment.noRender = partial.noRender;
+    if (partial.noUpdate != null) experiment.noUpdate = partial.noUpdate;
+    if (partial.lensOff != null) experiment.lensOff = partial.lensOff;
+    if (partial.shadowsOff != null) experiment.shadowsOff = partial.shadowsOff;
+    if (partial.pedsOff != null) experiment.pedsOff = partial.pedsOff;
+    if (partial.trafficOff != null) experiment.trafficOff = partial.trafficOff;
+    if (partial.webgpuOff != null) experiment.webgpuOff = partial.webgpuOff;
+    if (partial.profiler != null) experiment.enabled = partial.profiler;
+    if ("dpr" in partial) experiment.dpr = partial.dpr ?? null;
+    if ("msaa" in partial) experiment.msaa = partial.msaa ?? null;
+    if ("tiles" in partial) experiment.tiles = partial.tiles ?? null;
+    if ("draw" in partial) experiment.draw = partial.draw ?? null;
+    if (Object.keys(experiment).length > 0) {
+      gameRef.current?.debug.perf.setExperiment(experiment);
+    }
+    if (partial.webgpuOff != null) {
+      gameRef.current?.setWebGpuComposite(
+        partial.webgpuOff ? false : webgpuComposite);
+    }
+  };
   const cursorReleasedAt = useRef(0);
   // The City Guide pill that is lit: the section actually on screen,
   // re-measured on scroll (once a frame at most), on opening, and
@@ -1131,17 +1231,19 @@ function GameScreen({
     try {
       game = createGame(containerRef.current, world, (next) => {
           hudRef.current = next;
+          hudDispatchAtRef.current = performance.now();
           setHud(next);
           // Where you are, in case the WebView reloads under memory
           // pressure: progress is already durable on the server, and a
           // reload should hand back the same sidewalk, not Times Square.
-          if (!benchMode && startedRef.current && next.restorable && Date.now() - placeSavedAt.current > 2000) {
+          if (!perfUiRef.current.bench && startedRef.current && next.restorable && Date.now() - placeSavedAt.current > 2000) {
             placeSavedAt.current = Date.now();
             try { sessionStorage.setItem("rwnyc-place", JSON.stringify({ x: next.x, z: next.z, y: next.y, at: Date.now() })); } catch { /* storage is best-effort */ }
           }
         }, {
-        bench: benchMode,
-        webgpu: webgpuComposite,
+        bench: perfUiRef.current.bench,
+        perf: perfFlags,
+        webgpu: perfFlags.webgpuOff ? false : webgpuComposite,
         fetchTile: (tx, tz, mode) => fetchTileRef.current(tx, tz, mode),
         fetchBuilding: async (x, z, hint) =>
           (await api.getBuilding({ x, z, name: hint?.name ?? null, address: hint?.address ?? null, height: hint?.height ?? null })).building,
@@ -1276,7 +1378,7 @@ function GameScreen({
   // found from its sidewalk, a park from anywhere inside it.
   useEffect(() => {
     // Bench teleports are measurement, not discovery.
-    if (!hud || !started || benchMode) return;
+    if (!hud || !started || perfUi.bench) return;
     // Free-fly above the rooftops finds nothing: a landmark is
     // discovered by arriving, not by passing over it.
     if (hud.freeFly && !hud.freeFly.grounded && hud.freeFly.aglFt > 65) return;
@@ -1912,8 +2014,12 @@ function GameScreen({
           </div>
         )}
 
-        {benchMode && (
+        {perfUi.bench && (
           <BenchPanel getGame={() => gameRef.current} started={started} onStart={start} />
+        )}
+
+        {perfUi.profiler && (
+          <PerfOverlay getGame={() => gameRef.current} />
         )}
 
         {topSlot === "gameError" && gameError && (
@@ -2112,6 +2218,12 @@ function GameScreen({
                 </button>
               </div>
             )}
+            {showFps && started && hud?.perf.fps ? (
+              <div aria-label={`Frame rate ${hud.perf.fps} frames per second`}
+                className="pointer-events-none rounded-full border border-white/14 bg-[#0b0e1a]/82 px-2.5 py-1 text-[11px] font-extrabold whitespace-nowrap text-[#eef1ff] backdrop-blur-md">
+                {hud.perf.fps} fps{hud.perf.frameMs ? ` · ${hud.perf.frameMs} ms` : ""}{hud.perf.jsMs ? ` · js ${hud.perf.jsMs}` : ""}{hud.perf.drawCalls ? ` · ${hud.perf.drawCalls.toLocaleString()} calls` : ""}
+              </div>
+            ) : null}
           </div>
         </div>
 
@@ -2467,16 +2579,6 @@ function GameScreen({
               Refresh covers your current neighborhood and the areas around it. Other saved
               areas update in the background, and new areas load as you reach them.
             </p>
-            {hud && (
-              <details className="mt-2.5 border-t border-white/7 pt-2">
-                <summary className="cursor-pointer text-[11px] font-extrabold text-[#8b95b8]">Performance details</summary>
-                <p className="mt-1.5 text-xs leading-relaxed text-[#aab4d4]">
-                This session: slowest frame {hud.perf.worstFrameMs ? `${Math.round(hud.perf.worstFrameMs)} ms` : "not measured yet"} · longest
-                map-loading step {hud.perf.worstBuildStepMs ? `${Math.round(hud.perf.worstBuildStepMs)} ms` : "—"} · {hud.loadedTiles}{" "}
-                map areas loaded{hud.perf.quality ? ` · graphics quality adjusted ${hud.perf.quality}× for smoother performance` : ""}
-                </p>
-              </details>
-            )}
             {started && (
               <div className="mt-3 grid grid-cols-2 gap-2">
                 <button
@@ -2870,25 +2972,24 @@ function GameScreen({
             )}
             {(
               <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                <span className="mr-1 text-xs font-extrabold text-[#c3cbe6]">WebGPU composite</span>
-                {([true, false] as boolean[]).map((on) => (
-                  <button key={String(on)} type="button" aria-pressed={webgpuComposite === on}
-                    aria-label={`WebGPU composite ${on ? "on" : "off"}`}
+                <span className="mr-1 text-xs font-extrabold text-[#c3cbe6]">Renderer</span>
+                {([["auto", "Auto"], ["webgpu", "WebGPU"], ["webgl", "WebGL"]] as const).map(([mode, label]) => (
+                  <button key={mode} type="button" aria-pressed={rendererMode === mode}
+                    aria-label={`Renderer ${label}`}
                     onClick={() => {
-                      // The toggle is the preference: it persists
-                      // either way, even if this session's start
-                      // is refused or falls back — the game
-                      // reports that in its own message, and the
-                      // next load retries an "on".
-                      gameRef.current?.setWebGpuComposite(on);
-                      setWebgpuComposite(on);
-                      try { localStorage.setItem(WEBGPU_COMPOSITE_STORAGE_KEY, on ? "on" : "off"); } catch { /* this session still honors it */ }
+                      // The switch is the preference: it persists
+                      // either way, even if this session's WebGPU
+                      // start is refused or falls back to WebGL —
+                      // the next load tries Auto/WebGPU again.
+                      gameRef.current?.setWebGpuComposite(mode !== "webgl");
+                      setRendererMode(mode);
+                      try { localStorage.setItem(WEBGPU_COMPOSITE_STORAGE_KEY, mode); } catch { /* this session still honors it */ }
                     }}
-                    className={`rounded-full border px-3 py-1.5 text-xs font-extrabold transition active:scale-95 ${webgpuComposite === on ? "border-[#ffd166] bg-[#ffd166]/20 text-[#ffd166]" : "border-white/20"}`}>
-                    {on ? "On" : "Off"}
+                    className={`rounded-full border px-3 py-1.5 text-xs font-extrabold transition active:scale-95 ${rendererMode === mode ? "border-[#ffd166] bg-[#ffd166]/20 text-[#ffd166]" : "border-white/20"}`}>
+                    {label}
                   </button>
                 ))}
-                <span className="text-[11px] text-[#8b95b8]">Off by default like mouse capture, on desktop and mobile alike · on adds bloom, warm halation, clarity, local tone and brighter, richer color with open shadows, plus a detail layer — facade piers, sills, lintels, window jambs, keystones and dentils, window air-conditioners and blinds, window mullions and curtains, water-table plinths, storefront ledges, transoms, mid rails and door pulls, awning valances and blade signs, brownstone door surrounds, fire-escape iron, tar seams and trench patches, sealed cracks and utility paint marks in the asphalt, chrome, brake discs, glass roofs, hood creases, mirror indicators, window rails and roof crossbars on cars, hats, headphones and quilted layers with pocket zips on the crowd, denser tree crowns with iron pit grates over dark soil and mulch rings, framed ceiling panels, vents, chair rails and wall reveals indoors, manholes and solid street clutter — bundles, crates and planters you walk around, not through — contact grounding, finer clouds, and a first-person view over the bars when you zoom right in on a bike · only a hard failure falls back to plain WebGL, briefly — your opt-in stays on and it retries itself · your choice is remembered on this browser · on a phone or tablet it is the grade only — the city keeps its lean budgets, the detail layer and lens stay desktop-only, and if the browser has no WebGPU it simply stays on WebGL with your choice remembered · after a memory-pressure reload a phone holds the auto-start for one session so it cannot reload-loop, and this toggle tries again on demand</span>
+                <span className="text-[11px] text-[#8b95b8]">Auto by default: WebGPU where this device can do it — laptop, tablet or phone — plain WebGL where it cannot, and your switch is remembered · WebGPU adds bloom, warm halation, clarity, local tone and brighter, richer color with open shadows · the desktop modelling detail layer shows in Auto, WebGPU and WebGL alike — facade piers, sills, lintels, window jambs, keystones and dentils, window air-conditioners and blinds, window mullions and curtains, water-table plinths, storefront ledges, transoms, mid rails and door pulls, awning valances and blade signs, brownstone door surrounds, fire-escape iron, tar seams and trench patches, sealed cracks and utility paint marks in the asphalt, chrome, brake discs, glass roofs, hood creases, mirror indicators, window rails and roof crossbars on cars, hats, headphones and quilted layers with pocket zips on the crowd, denser tree crowns with iron pit grates over dark soil and mulch rings, framed ceiling panels, vents, chair rails and wall reveals indoors, manholes and solid street clutter — bundles, crates and planters you walk around, not through — contact grounding, finer clouds, and a first-person view over the bars when you zoom right in on a bike · only a hard failure falls back to plain WebGL, briefly — your choice stays and it retries itself · your choice is remembered on this browser · on a phone or tablet it is the grade only — the city keeps its lean budgets, the detail layer and lens stay desktop-only, and if the browser has no WebGPU, Auto simply stays on WebGL with your choice remembered · after a memory-pressure reload a phone holds the auto-start for one session so it cannot reload-loop, and this toggle tries again on demand</span>
               </div>
             )}
             <GuideSub>Getting around</GuideSub>
@@ -3086,6 +3187,117 @@ function GameScreen({
               public data. Multiplayer is planned for a future update.
               </p>
             </GuideCard>
+            {/* Debugging closes the guide, below Sources and About,
+                with no pill of its own at the top (owner, 2026-12-30):
+                everything that used to sit in Controls and Overview
+                is still here for anyone interested, and nothing a
+                player needs is behind it. Sources stays the lit pill
+                while this is on screen, since GUIDE_SECTIONS — the
+                pill list — deliberately does not name it. */}
+            <GuideHeading id="info-debugging" title="Debugging" />
+            <p className="mt-2 text-[11px] leading-relaxed text-[#8b95b8]">
+              Frame rate, performance details and the measurement switches,
+              for anyone curious how the city is running. Nothing here is
+              needed to play.
+            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 text-xs font-extrabold text-[#c3cbe6]">FPS counter</span>
+              {([true, false] as boolean[]).map((on) => (
+                <button key={String(on)} type="button" aria-pressed={showFps === on}
+                  aria-label={`FPS counter ${on ? "on" : "off"}`}
+                  onClick={() => {
+                    setShowFps(on);
+                    try { localStorage.setItem("rwnyc-show-fps", on ? "on" : "off"); } catch { /* this session still honors it */ }
+                  }}
+                  className={`rounded-full border px-3 py-1.5 text-xs font-extrabold transition active:scale-95 ${showFps === on ? "border-[#ffd166] bg-[#ffd166]/20 text-[#ffd166]" : "border-white/20"}`}>
+                  {on ? "On" : "Off"}
+                </button>
+              ))}
+              <span className="text-[11px] text-[#8b95b8]">Off by default · measured frame rate under the minimap, updated as you play</span>
+            </div>
+            <GuideSub>Perf — measure, one switch at a time</GuideSub>
+            <p className="mt-1 text-[11px] leading-relaxed text-[#8b95b8]">
+              Phase 1 experiments on the pushed build plus instrumentation.
+              Each switch disables exactly one thing; none is a fix and none
+              is remembered. Same bookmark, Reset samples in the profiler,
+              wait 10 seconds, Copy report. On the direct site the same
+              switches exist as URL flags (?perf=1, ?noRender, ?lens=0…).
+            </p>
+            {([
+              ["profiler", "Profiler overlay", "p50/p95 frame, CPU stages, GPU passes, wall hits, Copy report"],
+              ["bench", "Bench routes", "Bookmarks plus scripted routes; driving routes pass only with zero wall hits"],
+              ["noRender", "noRender", "Update runs, draw skipped — the CPU ceiling. The picture freezes; toggle back here"],
+              ["noUpdate", "noUpdate", "Render only, simulation frozen — streaming still finishes loading"],
+              ["lensOff", "Lens off", "Desktop lens (half-float target, blur, composite) disabled"],
+              ["shadowsOff", "Shadows off", "Sun shadow map disabled; contact blobs stay. Reset samples after toggling"],
+              ["pedsOff", "Pedestrians off", "Pedestrian update skipped; the crowd stays drawn, frozen"],
+              ["trafficOff", "Traffic off", "Traffic update skipped; cars stay drawn, frozen"],
+              ["webgpuOff", "WebGPU force off", "Composite forced off whatever Renderer in Controls says; off restores it"],
+            ] as const).map(([key, label, note]) => (
+              <div key={key} className="mt-3 flex flex-wrap items-center gap-1.5">
+                <span className="mr-1 text-xs font-extrabold text-[#c3cbe6]">{label}</span>
+                {([true, false] as boolean[]).map((on) => (
+                  <button key={String(on)} type="button" aria-pressed={perfUi[key] === on}
+                    aria-label={`Perf ${label} ${on ? "on" : "off"}`}
+                    onClick={() => applyPerf({ [key]: on })}
+                    className={`rounded-full border px-3 py-1.5 text-xs font-extrabold transition active:scale-95 ${perfUi[key] === on ? "border-[#7ef0c9] bg-[#7ef0c9]/16 text-[#7ef0c9]" : "border-white/20"}`}>
+                    {on ? "On" : "Off"}
+                  </button>
+                ))}
+                <span className="text-[11px] text-[#8b95b8]">{note}</span>
+              </div>
+            ))}
+            {([
+              ["dpr", "Pixel ratio", "Pin internal resolution; Auto hands it back to the governor",
+                [[null, "Auto"], [1, "1"], [1.25, "1.25"], [1.5, "1.5"], [2, "2"]]],
+              ["msaa", "Lens MSAA", "Lens target samples (desktop); Auto is the shipped 4",
+                [[null, "Auto"], [0, "0"], [2, "2"], [4, "4"]]],
+              ["tiles", "Held tiles", "Built-tile cap; Auto is the tier plan",
+                [[null, "Auto"], [4, "4"], [6, "6"], [9, "9"]]],
+              ["draw", "Draw layer", "Render only one material layer; All restores the city",
+                [[null, "All"], ["buildings", "Buildings"], ["roads", "Roads"], ["props", "Props"]]],
+            ] as const).map(([key, label, note, choices]) => (
+              <div key={key} className="mt-3 flex flex-wrap items-center gap-1.5">
+                <span className="mr-1 text-xs font-extrabold text-[#c3cbe6]">{label}</span>
+                {choices.map(([value, text]) => (
+                  <button key={text} type="button" aria-pressed={perfUi[key] === value}
+                    aria-label={`Perf ${label} ${text}`}
+                    onClick={() => applyPerf({ [key]: value })}
+                    className={`rounded-full border px-3 py-1.5 text-xs font-extrabold transition active:scale-95 ${perfUi[key] === value ? "border-[#7ef0c9] bg-[#7ef0c9]/16 text-[#7ef0c9]" : "border-white/20"}`}>
+                    {text}
+                  </button>
+                ))}
+                <span className="text-[11px] text-[#8b95b8]">{note}</span>
+              </div>
+            ))}
+            {hud && (
+              <details className="mt-2.5 border-t border-white/7 pt-2">
+                <summary className="cursor-pointer text-[11px] font-extrabold text-[#8b95b8]">Performance details</summary>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#aab4d4]">
+                Runs on: {hud.perf.rendererLabel ?? "WebGL"} · world rendered{" "}
+                {hud.perf.renderW ?? "—"}×{hud.perf.renderH ?? "—"}, shown{" "}
+                {hud.perf.shownW ?? "—"}×{hud.perf.shownH ?? "—"} ·{" "}
+                {hud.perf.fps ? `${hud.perf.fps} fps` : "fps not measured yet"}
+                {hud.perf.heldMB ? ` · ${hud.perf.heldMB} MB of city held` : ""}
+                </p>
+                {hud.perf.profileLine && (
+                  <p className="mt-1.5 text-xs leading-relaxed text-[#aab4d4]">
+                  Frame cost: {hud.perf.profileLine}
+                  {hud.perf.jsMs ? ` · ${hud.perf.jsMs} ms of script a frame` : ""}
+                  {hud.perf.drawCalls ? ` · ${hud.perf.drawCalls.toLocaleString()} draw calls` : ""}
+                  {hud.perf.triangles ? ` · ${(hud.perf.triangles / 1_000_000).toFixed(2)}M triangles` : ""}
+                  {hud.perf.shadowPerSec != null ? ` · shadows redrawn ${hud.perf.shadowPerSec}×/s` : ""}
+                  {" · measured this session on this device; compare runs of the same route"}
+                  </p>
+                )}
+                <p className="mt-1.5 text-xs leading-relaxed text-[#aab4d4]">
+                This session: slowest frame {hud.perf.worstFrameMs ? `${Math.round(hud.perf.worstFrameMs)} ms` : "not measured yet"} · longest
+                map-loading step {hud.perf.worstBuildStepMs ? `${Math.round(hud.perf.worstBuildStepMs)} ms` : "—"} · {hud.loadedTiles}{" "}
+                map areas loaded{hud.perf.quality ? ` · graphics quality adjusted ${hud.perf.quality}× for smoother performance` : ""}
+                {hud.perf.long25 != null ? ` · ${hud.perf.long25.toLocaleString()} frames over 25 ms, ${(hud.perf.long50 ?? 0).toLocaleString()} over 50 ms` : ""}
+                </p>
+              </details>
+            )}
             <div className="h-2" />
           </div>
         )}

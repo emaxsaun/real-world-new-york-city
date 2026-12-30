@@ -131,17 +131,25 @@ export function memoryPlan(input: {
   }
   if (input.coarse) {
     return {
-      tier: "desktop", maxTiles: 7, loadRadius: 460, tileBudget: 4800,
-      heldCeilingMB: 650, fallbackBytesPerCost: 110_000,
-      parsedCacheCap: 12, signCap: 96, aerialGroundCap: 4,
+      // Resident corridor (2026-12-29 measured pass): a large
+      // held world with no per-block unload is the technique;
+      // coarse/tablet scales it down, phone numbers never move.
+      tier: "desktop", maxTiles: 9, loadRadius: 540, tileBudget: 5600,
+      heldCeilingMB: 850, fallbackBytesPerCost: 110_000,
+      parsedCacheCap: 16, signCap: 96, aerialGroundCap: 6,
     };
   }
   return {
+    // Resident world toward the measured ~1.6 GB total: held
+    // texture+geometry ceiling 1.25 GB on gloss (framebuffers,
+    // JS and the composite live outside this measure), twelve
+    // detailed tiles and a deeper parsed corridor so driving
+    // ahead meets built ground, not a loading edge.
     tier: input.desktopGloss ? "desktop-gloss" : "desktop",
-    maxTiles: 9, loadRadius: 540, tileBudget: 6400,
-    heldCeilingMB: input.desktopGloss ? 900 : 750,
+    maxTiles: 12, loadRadius: 620, tileBudget: 7600,
+    heldCeilingMB: input.desktopGloss ? 1250 : 1000,
     fallbackBytesPerCost: 110_000,
-    parsedCacheCap: 12, signCap: 96, aerialGroundCap: 4,
+    parsedCacheCap: 20, signCap: 96, aerialGroundCap: 6,
   };
 }
 
@@ -698,9 +706,23 @@ export function tileFetchConcurrency(input: {
   phone: boolean;
   superFly: boolean;
   arrivalBoost: boolean;
+  speedMps?: number;
+  /** The head of the fetch queue is ground the body is on or
+   * about to enter, and every lane is busy with scenery: one
+   * extra lane so urgent ground never waits behind a corridor
+   * prefetch it cannot preempt (2026-12-29 void pass). The
+   * extra lane closes as soon as the urgent tile is in
+   * flight; parses still land one promise at a time. */
+  urgentWaiting?: boolean;
 }): number {
-  if (!input.phone) return input.superFly ? 4 : 3;
-  return input.arrivalBoost ? 2 : 1;
+  const extra = input.urgentWaiting ? 1 : 0;
+  if (!input.phone) return (input.superFly ? 4 : 3) + extra;
+  // Deep pass: a phone driving fast gets the second lane too.
+  // One fetch at a time meant the tile ahead waited on the
+  // tile beside, at 69 mph, while proxy street stretched on.
+  // Parses still land one promise at a time; the lane overlaps
+  // network/server waits, which is where the time was.
+  return (input.arrivalBoost || (input.speedMps ?? 0) > 12 ? 2 : 1) + extra;
 }
 
 /** Minimap retention order for the shell's parsed-tile memory:
