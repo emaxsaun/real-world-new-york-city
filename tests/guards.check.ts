@@ -2344,7 +2344,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   const st = await import("../client/src/stabilize");
   check("a pine is six tiers of cards, its dark heart inside every shell",
     fol.PINE_TIERS.length === 6 &&
-    fol.PINE_TIERS.length * fol.leafCardCount("pine", true) === 138 &&
+    fol.PINE_TIERS.length * fol.leafCardCount("pine", true) === 168 && // 6 tiers x 28 desktop cards (canopy pass 2027-01-02)
     fol.PINE_TIERS.length * fol.leafCardCount("pine", false) === 24 &&
     fol.PINE_TIERS.every(([, , , r]) => [true, false].every((desk) =>
       fol.pineCoreRadius(r, desk) < r * 0.86 &&
@@ -2898,7 +2898,9 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     !game.includes("Fare waiting at") &&
     !game.includes("and step on it") &&
     game.includes("coplanarWallOffsets(") &&
-    game.includes("conflictPairs.push") &&
+    // Wall conflicts are computed in tileAnalysisWorker.ts now
+    // (2027-01-02 worker pass); game.ts consumes the result.
+    game.includes("analyzeTileWalls") && game.includes("analysis.conflictPairs") &&
     app.includes("missionBanner && hud?.fare"));
   // 2026-12-21: bail a fast car and it barrels on — people, riders,
   // buildings and furniture must answer, with witnessed heat, or

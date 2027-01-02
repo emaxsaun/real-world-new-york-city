@@ -59,7 +59,7 @@ export function leafCardCount(kind: "street" | "park" | "pine" | "shrub", deskto
   // Denser again after the reference screenshots: the crown edge is
   // where the budget shows, and a desktop GPU instancing one shared
   // geometry barely notices a fifth more cards. Phones above, exact.
-  return kind === "park" ? 34 : kind === "pine" ? 23 : kind === "street" ? 26 : 20;
+  return kind === "park" ? 44 : kind === "pine" ? 28 : kind === "street" ? 36 : 26;
 }
 
 /** One crown's leaf cards as a single geometry: bent cards (a crease

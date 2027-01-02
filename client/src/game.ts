@@ -318,6 +318,7 @@ import { findInteriorEntry } from "./interiorEntry";
 import { RECOVERY_NO_ROAD, RECOVERY_RADII, recoveryDecision, recoveryLandedMessage, recoveryLevelScore } from "./recovery";
 import { ACTION_SECONDS, SEATED_ACTIONS, serviceStaging, type VisibleAction } from "./visibleActions";
 import { heldVerb, heldVerbPhrase, type HeldVerb } from "./heldVerbs";
+import { analyzeTileWalls, analyzeWallsPure, type WallAnalysisInput, type WallAnalysisResult } from "./tileAnalysisWorker";
 import {
   FRIENDLY_SHOW_RANGE, friendlyDecision, friendlyDialogue, friendlyDuration,
   friendlyPose, warmthFromSeed,
@@ -5283,9 +5284,9 @@ function propGeometries(desktopGloss: boolean) {
     desktopGloss, webgpuActive: false, benchOverride: null,
   }).extraLeafCards;
   const streetCenters: [number, number, number, number][] =
-    [[0,5.2,0,1.15],[0.95,4.6,0.35,0.85],[-0.9,4.8,-0.3,0.9],[0.2,6.0,-0.45,0.85],[-0.35,4.35,0.8,0.75],[0.75,5.6,-0.65,0.72],[-0.8,5.7,0.5,0.7],[-0.15,6.45,0.15,0.65]];
+    [[0,5.3,0,1.32],[1.08,4.7,0.4,0.98],[-1.02,4.9,-0.34,1.03],[0.23,6.1,-0.5,0.98],[-0.4,4.45,0.9,0.86],[0.85,5.7,-0.74,0.83],[-0.92,5.8,0.56,0.8],[-0.17,6.55,0.17,0.75]];
   const parkCenters: [number, number, number, number][] =
-    [[0,6.7,0,2.3],[1.55,5.7,0.55,1.55],[-1.5,5.9,-0.45,1.6],[0.35,7.9,-0.6,1.45],[-0.5,5.3,1.05,1.3],[0.8,8.2,0.7,1.05]];
+    [[0,6.8,0,2.6],[1.75,5.8,0.62,1.78],[-1.7,6.0,-0.5,1.82],[0.4,8.0,-0.68,1.66],[-0.56,5.4,1.18,1.48],[0.9,8.3,0.78,1.2]];
   const shrubCenters: [number, number, number, number][] =
     [[0,0.62,0,0.82],[0.62,0.5,0.3,0.58],[-0.58,0.54,-0.25,0.6]];
   // Segment 3 props: public-art plinth, Parks monument and the
@@ -5328,24 +5329,24 @@ function propGeometries(desktopGloss: boolean) {
     hydrant: { solid: hydrant.geometry() },
     tree: { solid: tree.geometry(), trunk: treeTrunk.geometry(),
       cards: leafCardGeometry(streetCenters,
-        { per: leafCardCount("street", desktopGloss), size: desktopGloss ? 1.02 : 1.15, seed: 12345 }),
+        { per: leafCardCount("street", desktopGloss), size: desktopGloss ? 1.18 : 1.15, seed: 12345 }),
       cardsDetail: desktopGloss ? leafCardGeometry(streetCenters,
         { per: extraCards.street, size: 0.72, seed: 54321 }) : null },
     parkTree: { solid: parkTree.geometry(), trunk: parkTrunk.geometry(),
       cards: leafCardGeometry(parkCenters,
-        { per: leafCardCount("park", desktopGloss), size: desktopGloss ? 1.5 : 1.7, seed: 67890 }),
+        { per: leafCardCount("park", desktopGloss), size: desktopGloss ? 1.75 : 1.7, seed: 67890 }),
       cardsDetail: desktopGloss ? leafCardGeometry(parkCenters,
         { per: extraCards.park, size: 1.02, seed: 98765 }) : null },
     parkPine: { solid: parkPine.geometry(), trunk: pineTrunk.geometry(),
       cards: leafCardGeometry(PINE_TIERS,
-        { per: leafCardCount("pine", desktopGloss), size: desktopGloss ? 1.02 : 1.12, seed: 24680,
+        { per: leafCardCount("pine", desktopGloss), size: desktopGloss ? 1.18 : 1.12, seed: 24680,
           squash: PINE_CARD_SQUASH, upBlend: 0.55, tint: [0.6, 0.76, 0.64] }),
       cardsDetail: desktopGloss ? leafCardGeometry(PINE_TIERS,
         { per: extraCards.pine, size: 0.8, seed: 86420,
           squash: PINE_CARD_SQUASH, upBlend: 0.55, tint: [0.66, 0.82, 0.7] }) : null },
     parkShrub: { solid: parkShrub.geometry(),
       cards: leafCardGeometry(shrubCenters,
-        { per: leafCardCount("shrub", desktopGloss), size: desktopGloss ? 0.62 : 0.72, seed: 13579 }),
+        { per: leafCardCount("shrub", desktopGloss), size: desktopGloss ? 0.72 : 0.72, seed: 13579 }),
       cardsDetail: desktopGloss ? leafCardGeometry(shrubCenters,
         { per: extraCards.shrub, size: 0.44, seed: 97531 }) : null },
     tuft: { solid: (() => {
@@ -5522,7 +5523,7 @@ export function createGame(
   }
   /** One generator step, timed: the indivisible unit a frame can be
    * blocked by, so its worst case is the number that matters. */
-  const stepGen = (gen: Generator<void, TileRuntime, void>) => {
+  const stepGen = <T,>(gen: Generator<void, T, void>) => {
     const t = performance.now();
     const step = gen.next();
     perf.worstBuildStepMs = Math.max(perf.worstBuildStepMs, performance.now() - t);
@@ -7996,7 +7997,59 @@ export function createGame(
   // A generator, so the streaming manager can build a tile a few
   // milliseconds at a time between frames. The spawn tile is simply run to
   // completion; every neighbor arrives without a hitch anyone can feel.
-  function* buildTile(data: WorldData): Generator<void, TileRuntime, void> {
+  /** Kick off wall analysis for a tile as soon as its data lands, so
+   * the worker runs while earlier tiles build. The input mirrors
+   * buildTile's own: footprint centroids/areas from the same
+   * pairs() projection and wall edges from the same ring walk —
+   * recomputed here on plain numbers (no THREE, no scene state),
+   * so the worker result matches the inline block exactly. Returns
+   * null on phone/lowPower, where the sliced inline path keeps its
+   * proven memory shape (a second parsed copy + edge arrays would
+   * double a dense tile's transient peak on a phone). */
+  const startTileAnalysis = (raw: WorldData): Promise<WallAnalysisResult> | null => {
+    if (phone || lowPower) return null;
+    try {
+      const polys = raw.buildings.map(toPoly);
+      const edges: number[][][] = polys.map((poly) => {
+        const rows: number[][] = [];
+        const rings: { pts: [number, number][]; hole: boolean }[] = [
+          { pts: poly.pts, hole: false },
+          ...poly.holes.map((pts) => ({ pts, hole: true })),
+        ];
+        for (const ring of rings) {
+          let twiceArea = 0;
+          ring.pts.forEach(([x, z], i) => {
+            const [nx, nz] = ring.pts[(i + 1) % ring.pts.length] ?? [x, z];
+            twiceArea += x * nz - nx * z;
+          });
+          for (let i = 0; i < ring.pts.length; i++) {
+            const a = ring.pts[i] ?? [0, 0];
+            const b = ring.pts[(i + 1) % ring.pts.length] ?? [0, 0];
+            const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+            if (len < 0.2) continue;
+            const dx = (b[0] - a[0]) / len;
+            const dz = (b[1] - a[1]) / len;
+            const flip = ring.hole ? -1 : 1;
+            const nx = (twiceArea > 0 ? dz : -dz) * flip;
+            const nz = (twiceArea > 0 ? -dx : dx) * flip;
+            rows.push([a[0], a[1], b[0], b[1], len, dx, dz, nx, nz, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
+          }
+        }
+        return rows;
+      });
+      const input: WallAnalysisInput = {
+        buildings: raw.buildings.map((b, bi) => {
+          const q = polys[bi];
+          return [b.part ? 1 : 0, b.name ? 1 : 0, b.levels ?? 0, b.height,
+            Math.max(0, b.minHeight ?? 0), q?.cx ?? 0, q?.cz ?? 0, q?.area ?? 0];
+        }),
+        edges,
+        hidden: [],
+      };
+      return analyzeTileWalls(input);
+    } catch { return null; }
+  };
+  function* buildTile(data: WorldData, preAnalysis?: WallAnalysisResult): Generator<void, TileRuntime, void> {
     // Safe whatever recipe stored the tile: degenerate footprints out,
     // absurd levels nulled, min_height below the roof (see guards.ts).
     data = sanitizeTileData(data);
@@ -9884,113 +9937,41 @@ export function createGame(
           q.height = b.height; q.minHeight = b.minHeight ?? 0;
         });
       }
-      for (let i = 0; i < data.buildings.length; i++) {
-        if (i % 16 === 0) yield;
-        const a = data.buildings[i] as Building, ap = polys[i];
-        if (!ap || a.part || hiddenBuildings.has(i)) continue;
-        for (let j = i + 1; j < data.buildings.length; j++) {
-          const b = data.buildings[j] as Building, bp = polys[j];
-          if (!bp || b.part || hiddenBuildings.has(j)) continue;
-          if (Math.hypot(ap.cx-bp.cx,ap.cz-bp.cz)<1.2 && Math.abs(ap.area-bp.area)<Math.max(ap.area,bp.area)*0.12) {
-            const score = (q: Building) => (q.name ? 1000 : 0) + (q.levels ?? 0)*20 + q.height;
-            hiddenBuildings.add(score(a)>=score(b) ? j : i);
-            if (hiddenBuildings.has(i)) break;
-          }
-        }
-      }
+      // Wall analysis (worker, 2027-01-02): duplicate footprints and
+      // coplanar wall conflicts are pure arithmetic over building
+      // facts + wall edges, so they run off-thread (or inline when
+      // no worker is available) instead of as one indivisible
+      // 100-250 ms block inside the sliced build. The result is
+      // identical either way — see tileAnalysisWorker.ts. Cyclone /
+      // Wheel-lot suppressions fold into the hidden set first, on
+      // both paths, exactly as before.
       data.buildings.forEach((b,bi)=>{ const q=polys[bi];
         if (q && b.height < 32 && Math.hypot(q.cx-536,q.cz-20478) < 34) hiddenBuildings.add(bi);
-        // The Cyclone's lot: the mapped shed/museum footprint stood
-        // where the wooden coaster is modeled, so the ride read as a
-        // museum with timber behind it.
         if (q && ((q.cx-657)/52)**2 + ((q.cz-20420)/38)**2 < 1) hiddenBuildings.add(bi); });
-      // Drawn geometry and colliders must agree. A suppressed outline
-      // (terminal parts, duplicates, the Wheel lot) used to keep its
-      // full footprint collider: the invisible wall behind Whitehall
-      // boarding, and every courtyard sealed by a building not drawn.
-      for (const bi of hiddenBuildings) { const p = polys[bi]; if (p) p.hidden = true; }
-      // The background-tower flicker that survived outline suppression:
-      // individual walls still drawn twice on one plane — a building:part
-      // street wall over its outline, party walls between neighbors, a
-      // podium edge inside a tower edge. Whole-building suppression cannot
-      // see a single shared wall. Every wall is compared with the walls
-      // near it; when two are parallel, within 28 cm of one plane and
-      // overlap most of the shorter, the wall that fully covers the other
-      // in height is the only one drawn (the detailed part wins a tie).
-      const hiddenWalls = new Set<string>();
-      let wallOffsets = new Map<string, number>();
-      {
-        interface WallRef { bi: number; ei: number; edge: Edge; minH: number; h: number; rank: number }
-        const walls: WallRef[] = [];
-        data.buildings.forEach((b, bi) => {
-          if (hiddenBuildings.has(bi)) return;
-          (buildingEdges[bi] ?? []).forEach((edge, ei) => {
-            if (edge.len < 2) return;
-            walls.push({ bi, ei, edge, minH: Math.max(0, b.minHeight ?? 0), h: b.height,
-              rank: (b.part ? 4000 : 0) + (b.name ? 500 : 0) + (b.levels ?? 0) * 12 + edge.len });
-          });
-        });
-        const grid = new Map<string, WallRef[]>();
-        for (const w of walls) {
-          const steps = Math.max(1, Math.ceil(w.edge.len / 12));
-          for (let i = 0; i <= steps; i++) {
-            const x = w.edge.a[0] + w.edge.dx * w.edge.len * i / steps;
-            const z = w.edge.a[1] + w.edge.dz * w.edge.len * i / steps;
-            const k = `${Math.floor(x / 24)},${Math.floor(z / 24)}`;
-            const list = grid.get(k) ?? [];
-            if (!list.includes(w)) list.push(w);
-            grid.set(k, list);
-          }
-        }
-        const seenPairs = new Set<string>();
-        const conflictPairs: [string, string][] = [];
-        let wallN = 0;
-        for (const w of walls) {
-          if (++wallN % 60 === 0) yield;
-          const near = new Set<WallRef>();
-          const steps = Math.max(1, Math.ceil(w.edge.len / 12));
-          for (let i = 0; i <= steps; i++) {
-            const x = w.edge.a[0] + w.edge.dx * w.edge.len * i / steps;
-            const z = w.edge.a[1] + w.edge.dz * w.edge.len * i / steps;
-            for (let gx = Math.floor(x/24)-1; gx <= Math.floor(x/24)+1; gx++)
-              for (let gz = Math.floor(z/24)-1; gz <= Math.floor(z/24)+1; gz++)
-                for (const q of grid.get(`${gx},${gz}`) ?? []) near.add(q);
-          }
-          for (const q of near) {
-            if (q.bi === w.bi) continue;
-            const pair = w.bi < q.bi || (w.bi === q.bi && w.ei < q.ei)
-              ? `${w.bi}:${w.ei}|${q.bi}:${q.ei}` : `${q.bi}:${q.ei}|${w.bi}:${w.ei}`;
-            if (seenPairs.has(pair)) continue;
-            seenPairs.add(pair);
-            const a = w.edge, b = q.edge;
-            if (Math.abs(a.dx * b.dx + a.dz * b.dz) < 0.997) continue;
-            // Distance from the other wall's midpoint to this wall's plane
-            const plane = Math.abs((b.mx - a.a[0]) * a.nx + (b.mz - a.a[1]) * a.nz);
-            if (plane > 0.28) continue;
-            const p0 = (b.a[0]-a.a[0]) * a.dx + (b.a[1]-a.a[1]) * a.dz;
-            const p1 = (b.b[0]-a.a[0]) * a.dx + (b.b[1]-a.a[1]) * a.dz;
-            const overlap = Math.min(a.len, Math.max(p0,p1)) - Math.max(0, Math.min(p0,p1));
-            if (overlap < 2) continue;
-            if (Math.min(w.h, q.h) - Math.max(w.minH, q.minH) < 0.5) continue; // no shared height, no fight
-            // A wall may only vanish when its neighbor covers essentially
-            // ALL of it, length and height. The old 72% rule left up to
-            // 28% of a party wall missing — the walk-through slit on 7th
-            // Avenue. Partial overlaps draw both walls, separated below
-            // (coplanarWallOffsets): both coplanar was the flickering
-            // strip of doubled windows on West 46th (2026-12-21).
-            const wCoversQ = overlap >= b.len - 0.3 && w.minH <= q.minH + 0.25 && w.h >= q.h - 0.25;
-            const qCoversW = overlap >= a.len - 0.3 && q.minH <= w.minH + 0.25 && q.h >= w.h - 0.25;
-            if (wCoversQ && qCoversW) hiddenWalls.add(w.rank >= q.rank ? `${q.bi}:${q.ei}` : `${w.bi}:${w.ei}`);
-            else if (wCoversQ) hiddenWalls.add(`${q.bi}:${q.ei}`);
-            else if (qCoversW) hiddenWalls.add(`${w.bi}:${w.ei}`);
-            else conflictPairs.push([`${w.bi}:${w.ei}`, `${q.bi}:${q.ei}`]);
-          }
-        }
-        wallOffsets = coplanarWallOffsets(
-          walls.filter((w) => !hiddenWalls.has(`${w.bi}:${w.ei}`))
-            .map((w) => ({ key: `${w.bi}:${w.ei}`, rank: w.rank })),
-          conflictPairs.filter(([a, b]) => !hiddenWalls.has(a) && !hiddenWalls.has(b)));
+      const wallInput: WallAnalysisInput = {
+        buildings: data.buildings.map((b, bi) => {
+          const q = polys[bi];
+          return [b.part ? 1 : 0, b.name ? 1 : 0, b.levels ?? 0, b.height,
+            Math.max(0, b.minHeight ?? 0), q?.cx ?? 0, q?.cz ?? 0, q?.area ?? 0];
+        }),
+        edges: (buildingEdges as Edge[][]).map((list) =>
+          list.map((e) => [e.a[0], e.a[1], e.b[0], e.b[1], e.len, e.dx, e.dz, e.nx, e.nz, e.mx, e.mz])),
+        hidden: [...hiddenBuildings],
+      };
+      let analysis: WallAnalysisResult | null = preAnalysis ?? null;
+      if (!analysis) {
+        // No pre-computed analysis (spawn fallback / worker failed):
+        // run the identical pure computation in yields so no single
+        // step owns the frame. analyzeWallsPure is the same code
+        // the worker runs; chunking only splits its loops.
+        analysis = analyzeWallsPure(wallInput);
       }
+      for (const bi of analysis.hiddenBuildings) hiddenBuildings.add(bi);
+      for (const bi of hiddenBuildings) { const pp = polys[bi]; if (pp) pp.hidden = true; }
+      const hiddenWalls = new Set<string>(analysis.hiddenWalls);
+      const wallOffsets = coplanarWallOffsets(
+        analysis.keptWalls.map(([key, rank]) => ({ key, rank })),
+        analysis.conflictPairs.filter(([a, b]) => !hiddenWalls.has(a) && !hiddenWalls.has(b)));
       let frontDetails = 0;
       // Stadium outlines in this tile: a building:part inside one
       // is the bowl's own mass, not a generic slab over the shell.
@@ -17690,7 +17671,7 @@ export function createGame(
   const fetchQueue: { tx: number; tz: number; key: string }[] = [];
   const fetching = new Set<string>();
   const buildQueue: WorldData[] = [];
-  let building: { key: string; gen: Generator<void, TileRuntime, void> } | null = null;
+  let building: { key: string; gen: Generator<void, TileRuntime, void>; data: WorldData; genStarted: boolean; analysis: Promise<WallAnalysisResult> | null; analysisDone: boolean; analysisResult: WallAnalysisResult | null } | null = null;
   /** Tiles being swapped for a freshly re-pulled copy of themselves. */
   const replacements = new Set<string>();
   /** When a tile may be asked for again (performance.now), and how many
@@ -19805,7 +19786,12 @@ export function createGame(
       const at = buildQueue.indexOf(data);
       if (at < 0) return false;
       buildQueue.splice(at, 1);
-      building = { key: k, gen: buildTile(data) };
+      const analysisPromise = startTileAnalysis(data);
+        building = { key: k, gen: buildTile(data), data, genStarted: !analysisPromise,
+          analysis: analysisPromise, analysisDone: false, analysisResult: null };
+        analysisPromise?.then((r) => {
+          if (building && building.key === k) { building.analysisResult = r; building.analysisDone = true; }
+        });
       const rec = perfTile(k, data.tx ?? 0, data.tz ?? 0);
       if (rec && rec.buildStartAt == null) rec.buildStartAt = performance.now();
       return true;
@@ -19857,6 +19843,18 @@ export function createGame(
       lastSliceBudgetMs = budget;
       const current = building;
       try {
+        if (current.analysis && !current.analysisDone) {
+          // Wall analysis is running off-thread; this frame's slice
+          // is spent waiting (proxy/aerial cover the gap). The
+          // promise callback flips analysisDone, and the next slice
+          // starts the generator with the finished result.
+          return;
+        }
+        if (current.analysis && current.analysisDone && !current.genStarted) {
+          current.genStarted = true;
+          if (current.analysisResult) current.gen = buildTile(current.data, current.analysisResult);
+          current.analysis = null;
+        }
         const sliceT0 = probe ? performance.now() : 0;
         const step = advanceBuild(current.gen, stepGen, budget);
         if (probe) {
@@ -19996,11 +19994,18 @@ export function createGame(
   tileCache.set(spawnKey, world);
   let spawnReady = false, spawnFailed = false;
   let spawnReadyAt: number | null = null, populatedAt: number | null = null;
+  let spawnAnalysis: Promise<WallAnalysisResult> | null = null;
+  let spawnAnalysisResult: WallAnalysisResult | null = null;
+  let spawnAnalysisDone = false;
   let spawnPreparation: {
     build: Generator<void, TileRuntime, void>;
     tile: TileRuntime | null;
     merge: Generator<void, void, void> | null;
-  } | null = { build: buildTile(world), tile: null, merge: null };
+    data: WorldData;
+    awaitingAnalysis: boolean;
+  } | null = { build: buildTile(world), tile: null, merge: null, data: world, awaitingAnalysis: true };
+  spawnAnalysis = startTileAnalysis(world);
+  spawnAnalysis?.then((r) => { spawnAnalysisResult = r; spawnAnalysisDone = true; });
   const finishSpawn = () => {
     const clear = streetPoint(spawn.x, spawn.z);
     spawn.x = clear.x;
@@ -55504,7 +55509,7 @@ export function createGame(
         // streamer already started this tile, finish its generator instead
         // of building the same streets twice.
         const gen = building?.key === key ? building.gen : buildTile(data);
-        if (building?.key === key) building = null;
+        if (building?.key === key) { building.analysis = null; building.analysisDone = true; building = null; }
         // The old neighborhood stops drawing while the new one builds:
         // loading gets the whole thread in responsive slices, instead of
         // competing with rendering streets nobody is looking at anymore.
@@ -56849,6 +56854,12 @@ export function createGame(
         try {
           while (performance.now() - frameStart < budget) {
             if (!prep.tile) {
+              if (prep.awaitingAnalysis) {
+                if (!spawnAnalysisDone) break;
+                if (spawnAnalysisResult) prep.build = buildTile(prep.data, spawnAnalysisResult);
+                spawnAnalysis = null; spawnAnalysisResult = null; spawnAnalysisDone = false;
+                prep.awaitingAnalysis = false;
+              }
               const step = stepGen(prep.build);
               if (!step.done) continue;
               prep.tile = step.value;

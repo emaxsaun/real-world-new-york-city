@@ -1679,6 +1679,30 @@ export function asphaltTexture(): THREE.CanvasTexture {
     g.fillStyle = oil;
     g.beginPath(); g.ellipse(x, y, r, r * 0.62, rand() * 3, 0, Math.PI * 2); g.fill();
   }
+  // Desktop near-field (Pass 5): traffic polishes two darker wheel
+  // tracks into every lane, patch edges fade instead of ending in a
+  // hard line, and a second, finer aggregate pass gives the 1024px
+  // canvas something to resolve at walking distance. Compact devices
+  // keep the painting above byte for byte.
+  if (!COMPACT_DEVICE) {
+    for (const trackY of [128, 384]) {
+      const grad = g.createLinearGradient(0, trackY - 46, 0, trackY + 46);
+      grad.addColorStop(0, "rgba(30,32,38,0)");
+      grad.addColorStop(0.5, "rgba(30,32,38,0.16)");
+      grad.addColorStop(1, "rgba(30,32,38,0)");
+      g.fillStyle = grad;
+      g.fillRect(0, trackY - 46, 512, 92);
+    }
+    for (const [px, py, pw, ph] of [[318, 44, 150, 92], [40, 402, 196, 58], [392, 330, 86, 130]] as [number, number, number, number][]) {
+      const grad = g.createLinearGradient(px, py, px + pw, py + ph);
+      grad.addColorStop(0, "rgba(196,200,208,0)");
+      grad.addColorStop(0.5, "rgba(196,200,208,0.10)");
+      grad.addColorStop(1, "rgba(196,200,208,0)");
+      g.fillStyle = grad;
+      g.fillRect(px - 6, py - 6, pw + 12, ph + 12);
+    }
+    speckle(g, rand, 512, 512, 14000, 0.12, 0.7);
+  }
   // Tar seams and cracks
   g.strokeStyle = "rgba(16,17,20,0.26)";
   for (let i = 0; i < 5; i++) {
@@ -1831,6 +1855,33 @@ export function sidewalkTexture(): THREE.CanvasTexture {
     g.beginPath();
     g.ellipse(rand() * 512, rand() * 512, 20 + rand() * 70, 12 + rand() * 40, rand() * 3, 0, Math.PI * 2);
     g.fill();
+  }
+  // Desktop near-field (Pass 5): spalled slab corners and damp
+  // staining creeping from the joints — the wear a 1024px canvas can
+  // finally show. Compact keeps the slab field above untouched.
+  if (!COMPACT_DEVICE) {
+    for (let i = 0; i < 4; i++) {
+      for (let j = 0; j < 4; j++) {
+        if (rand() < 0.45) continue;
+        const cx = i * slab + (rand() < 0.5 ? 4 : slab - 4);
+        const cy = j * slab + (rand() < 0.5 ? 4 : slab - 4);
+        const r = 5 + rand() * 9;
+        const grad = g.createRadialGradient(cx, cy, 1, cx, cy, r);
+        grad.addColorStop(0, "rgba(52,53,58,0.30)");
+        grad.addColorStop(1, "rgba(52,53,58,0)");
+        g.fillStyle = grad;
+        g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fill();
+      }
+    }
+    for (let i = 0; i < 10; i++) {
+      const vertical = rand() < 0.5;
+      const x = rand() * 512, y = rand() * 512, w = 40 + rand() * 90, h = 14 + rand() * 30;
+      g.fillStyle = `rgba(70,74,72,${0.05 + rand() * 0.06})`;
+      g.beginPath();
+      g.ellipse(x, y, vertical ? h : w, vertical ? w : h, rand() * 3, 0, Math.PI * 2);
+      g.fill();
+    }
+    speckle(g, rand, 512, 512, 9000, 0.1, 0.7);
   }
   g.fillStyle = "rgba(58,59,64,0.32)";
   g.fillRect(330, 60, 130, 84);
@@ -2006,6 +2057,30 @@ export function grassTexture(): THREE.CanvasTexture {
     g.beginPath();
     g.ellipse(rand() * 512, rand() * 512, 1 + rand() * 2.2, 0.7 + rand() * 1.2, rand() * 3, 0, Math.PI * 2);
     g.fill();
+  }
+  // Desktop near-field (Pass 5): a finer, shorter blade pass and
+  // dry thatch drifts so the 1024px canvas resolves as turf at
+  // walking distance instead of soft green. Still albedo only —
+  // grass deliberately wears no detail normal map (Phase E).
+  if (!COMPACT_DEVICE) {
+    for (let i = 0; i < 9000; i++) {
+      const x = rand() * 512;
+      const y = rand() * 512;
+      g.strokeStyle = `rgba(${rand() < 0.4 ? "150,178,104" : rand() < 0.7 ? "62,84,48" : "126,110,74"},${0.18 + rand() * 0.3})`;
+      g.lineWidth = 0.8;
+      g.beginPath();
+      g.moveTo(x, y);
+      g.lineTo(x + (rand() - 0.5) * 2.4, y - 1.5 - rand() * 3);
+      g.stroke();
+    }
+    for (let i = 0; i < 14; i++) {
+      const x = rand() * 512, y = rand() * 512, r = 14 + rand() * 40;
+      const grad = g.createRadialGradient(x, y, 1, x, y, r);
+      grad.addColorStop(0, `rgba(150,128,82,${0.08 + rand() * 0.08})`);
+      grad.addColorStop(1, "rgba(150,128,82,0)");
+      g.fillStyle = grad;
+      g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+    }
   }
   return toTexture(c);
 }
