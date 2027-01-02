@@ -4532,6 +4532,10 @@ export interface GameHandle {
      * confirmed by measurement before any phase ships a look. */
     bench: {
       enabled: boolean;
+      testSetback: (destination?: string) => boolean;
+      testJump: () => boolean;
+      testCarJump: () => boolean;
+      cameraPose: () => { x: number; y: number; z: number; rotation: number[]; playerX: number; playerZ: number; yaw: number } | null;
       /** Raw frame intervals (ms) since the last reset, oldest first. */
       frameSamples: () => number[];
       motion: () => { x: number; z: number; speed: number; streaming: number; peds: number; spawnReady: boolean; spawnReadyAt: number | null; populatedAt: number | null; car: { rot: number } | null };
@@ -24031,6 +24035,7 @@ export function createGame(
   let setbackT = 0;
   let setbackDetail: string | null = null;
   let downState: { title: string; detail: string; t: number; kind: "down" | "busted" | "drowned"; respawning?: boolean; impact?: boolean } | null = null;
+  let benchSetbackTarget: string | null = null;
   let fallImpactT = 0;
   let swimming = false;
   let swimEnergy = 100;
@@ -24094,11 +24099,12 @@ export function createGame(
   let evasionT = 0;
   let bustT = 0;
   let fallGraceUntil = 0;
+  let fallOriginY: number | null = null;
   /** Scripted arrivals are not falls: ferry gangways, ride platforms,
    * train/bus/tram doors, interior exits and teleports all land the
    * player safely and reset the fall baseline. Genuine drops in free
    * movement still hurt. */
-  const safeLanding = () => { fallGraceUntil = gameplayTime + 1.5; };
+  const safeLanding = () => { fallGraceUntil = gameplayTime + 1.5; fallOriginY = null; };
   let attackAnim: { kind: "punch" | "kick"; t: number } | null = null;
   let eatT = 0;
   let mealT = 0;
@@ -25023,6 +25029,7 @@ export function createGame(
   };
   const squareOne = (title: string, impact = false) => {
     if (downState) return;
+    teleportGeneration++; // Retire travel started before the setback.
     const kind = /busted/i.test(title) ? "busted" as const : /harbor|drown/i.test(title) ? "drowned" as const : "down" as const;
     const detail = `Score ${progress.score.toLocaleString()} and $${progress.cash} gone · items, achievements and landmarks reset · back with $80`;
     downState = { title, detail, t: 0, kind, impact };
@@ -25072,24 +25079,41 @@ export function createGame(
       player.root.visible = true; blob.visible = true;
       player.root.rotation.set(0, facing, 0);
     };
-    const pool = KNOWN_PLACES.filter((p) => !/bridge|liberty|cyclone/i.test(p.name));
-    const place = pool[Math.floor(Math.random() * pool.length)] ?? KNOWN_PLACES[0];
-    if (!place) { release(); return; }
-    const trip = teleport(place.x, place.z);
-    const generation = teleportGeneration;
-    void trip.then((ok) => {
-      if (disposed) return;
-      if (generation !== teleportGeneration) {
-        // Superseded or invalidated: another trip (or the city) owns
-        // the player now. Release the lock so nobody stays down
-        // forever, but move nobody ourselves.
-        if (downState?.respawning) release();
+    const owner = downState;
+    const candidates = KNOWN_PLACES.filter((p) => {
+      const t = tileAt(p.x, p.z);
+      return !/bridge|liberty|cyclone/i.test(p.name) && inRegion(t.tx, t.tz) &&
+        Math.hypot(p.x - pos.x, p.z - pos.z) > 350;
+    }).map((place) => {
+      const t = tileAt(place.x, place.z), key = tileKey(t.tx, t.tz);
+      return { place, rank: (tiles.has(key) ? 0 : tileCache.has(key) ? 1 : 2) + Math.random() * 0.9 };
+    }).sort((a, b) => a.rank - b.rank);
+    if (benchMode && benchSetbackTarget) {
+      const index = candidates.findIndex(({ place }) => place.name === benchSetbackTarget);
+      if (index > 0) candidates.unshift(...candidates.splice(index, 1));
+      benchSetbackTarget = null;
+    }
+    void (async () => {
+      for (const { place } of candidates) {
+        if (disposed || downState !== owner) return;
+        // Setback travel owns its arrival, even if heat or a car changed.
+        const trip = teleport(place.x, place.z, undefined, place.name, true);
+        const generation = teleportGeneration;
+        const ok = await trip.catch(() => false);
+        if (disposed || downState !== owner) return;
+        if (generation !== teleportGeneration) { release(); return; }
+        if (!ok) continue;
+        release();
+        say(`Back to square one in ${place.name} — score 0 and $80.`, 5);
         return;
       }
-      if (!ok) placePlayer(spawn.x, spawn.z, 0);
+      if (disposed || downState !== owner) return;
+      // If every destination failed, use loaded ground and report it.
+      const local = arrivalPoint(pos.x, pos.z);
+      placePlayer(local.x, local.z, local.camYaw, local.y);
       release();
-      say(`Back to square one in ${place.name} — score 0 and the same $80 starting stake as a reset.`, 5);
-    });
+      say("Back to square one nearby — other neighborhoods could not load. Score 0 and $80.", 5);
+    })();
   };
   const damagePlayer = (amount: number, cause: string, force = false): boolean => {
     if (downState || (!force && playerHurtCooldown > 0)) return false;
@@ -50448,6 +50472,7 @@ export function createGame(
   const leaveRoof = () => {
     if (!roofRide) return;
     const absolute = groundY + pos.y;
+    fallOriginY ??= groundY;
     roofRide = null;
     groundY = validSurface(pos.x, pos.z, absolute)?.y ?? surfaceAt(pos.x, pos.z, absolute)?.y ?? 0;
     pos.y = Math.max(0, absolute - groundY);
@@ -50457,7 +50482,7 @@ export function createGame(
     const world = roofWorld(c.vehicle, c.lx, c.lz);
     pos.x = world.x; pos.z = world.z;
     roofRide = { vehicle: c.vehicle, kind: c.kind, lx: c.lx, lz: c.lz };
-    groundY = c.top; pos.y = 0; vy = 0;
+    groundY = c.top; pos.y = 0; vy = 0; fallOriginY = null;
     audio.thud(0.45);
     if (c.kind === "traffic") {
       c.vehicle.speed = Math.min(c.vehicle.speed ?? 0, 2.4);
@@ -50507,6 +50532,9 @@ export function createGame(
     }
   };
   const collide = () => {
+    // Interior coordinates occupy the same world space as the exterior
+    // footprint. Street collision would push a landing through the wall.
+    if (interiorState) return;
     if (roofRide) return; // the vehicle top is the ground until its edge
     if (seatState?.kind === "bench") return; // seated on it, not pushed off it
     const radius = 0.45;
@@ -50711,6 +50739,7 @@ export function createGame(
     if (press === "buffer") { jumpBufferedUntil = performance.now() + JUMP_BUFFER_MS; return; }
     if (press !== "jump") return;
     fallGraceUntil = 0;
+    fallOriginY = groundY;
     jumpBufferedUntil = 0;
     friendlyAnim = null; // airborne is not a greeting
     if (roofRide) leaveRoof(); // absolute height kept, street becomes the floor
@@ -57166,6 +57195,7 @@ export function createGame(
           });
           if (edge.kind === "fall") {
             const wasAirborne = isAirborne(pos.y);
+            fallOriginY ??= groundY;
             fallGraceUntil = 0; // A new fall after a safe arrival is still a fall.
             pos.y = edge.posY; groundY = edge.groundY; vy = edge.vy;
             surface = { y: groundY, seg: landing?.seg ?? null, dist: 0 };
@@ -57312,7 +57342,9 @@ export function createGame(
         }
         if (!roofRide && pos.y <= 0) {
           const impact = -vy; pos.y = 0; vy = 0;
-          const damage = fallDamage(impact, gameplayTime <= fallGraceUntil);
+          const damage = fallDamage(impact, gameplayTime <= fallGraceUntil,
+            fallOriginY == null ? undefined : fallOriginY - groundY);
+          fallOriginY = null;
           if (!interiorState && !transitState && !swimming && damage > 0)
             damagePlayer(damage, "a hard fall", damage >= 100);
           // A fall that ends in the river ends swimming, not
@@ -59351,6 +59383,35 @@ export function createGame(
   // bench session: reads report enabled:false, mutations refuse.
   const benchHooks: GameHandle["debug"]["bench"] = {
     get enabled() { return benchMode; },
+    cameraPose: () => benchMode ? {
+      x: camera.position.x, y: camera.position.y, z: camera.position.z,
+      rotation: camera.quaternion.toArray(),
+      playerX: pos.x, playerZ: pos.z, yaw: camYaw,
+    } : null,
+    testSetback: (destination) => {
+      if (!benchMode || downState) return false;
+      benchSetbackTarget = destination ?? null;
+      return damagePlayer(100, "a hard fall", true);
+    },
+    testJump: () => {
+      if (!benchMode) return false;
+      doJump();
+      return true;
+    },
+    testCarJump: () => {
+      if (!benchMode || downState || driving) return false;
+      const spots = [...tiles.values()].flatMap((tile) => tile.parked)
+        .filter((car) => !car.extracted)
+        .sort((a, b) => Math.hypot(a.x - pos.x, a.z - pos.z) - Math.hypot(b.x - pos.x, b.z - pos.z));
+      const car = spots[0];
+      if (!car) return false;
+      const top = vehicleTopCandidate("parked", car, car.x, car.z);
+      if (!top) return false;
+      placePlayer(car.x, car.z);
+      landOnRoof(top);
+      doJump();
+      return true;
+    },
     crowdShot: () => {
       if (!benchMode) return null;
       let best: { x: number; z: number; yaw: number; people: number } | null = null;

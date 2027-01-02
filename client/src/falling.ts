@@ -100,10 +100,13 @@ export function stepFall(
   return { body: { groundY: body.groundY, posY, vy }, landed: false, impact: 0 };
 }
 
-/** Building-height impacts empty the health meter. Controlled arrivals
- * can still suppress impact damage with grace. */
-export function fallDamage(impact: number, inGrace: boolean): number {
-  if (inGrace || !Number.isFinite(impact) || impact <= FALL_DAMAGE_MIN_IMPACT) return 0;
+/** A storey of downward travel is lethal. Measure from the takeoff
+ * surface so the upward part of a jump from a car does not count as
+ * additional building height. Unknown launches use impact as a fallback. */
+export function fallDamage(impact: number, inGrace: boolean, dropM?: number): number {
+  if (inGrace || !Number.isFinite(impact)) return 0;
+  if (dropM != null && Number.isFinite(dropM)) return dropM >= 3 ? 100 : 0;
+  if (impact <= FALL_DAMAGE_MIN_IMPACT) return 0;
   return 100;
 }
 

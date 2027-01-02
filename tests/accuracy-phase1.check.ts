@@ -289,6 +289,10 @@ function simulateEdge(
     simulateEdge(1.5, 0).damage === 0 && simulateEdge(3.1, 0).damage === 100);
   check("building falls are lethal at every height above a storey",
     [3.1, 6, 15, 40].every((h) => simulateEdge(h, 0).damage === 100));
+  check("car roof jumps stay safe even at high impact speed",
+    fallDamage(12, false, 1.8) === 0 && fallDamage(12, false, 2.6) === 0);
+  check("jumping from a building still kills on a storey drop",
+    fallDamage(8, false, 3.1) === 100 && fallDamage(30, false, 20) === 100);
   check("mid/high roofs take fall damage exactly once",
     simulateEdge(6, 0).damage > 0 && simulateEdge(6, 0).damageEvents === 1 &&
     simulateEdge(15, 0).damage > 40 && simulateEdge(15, 0).damageEvents === 1 &&
