@@ -240,11 +240,15 @@ export function governorAccumulates(input: {
  * of the look-worse tuning. A pinned ?dpr= experiment never
  * reaches here (the lever is disabled). */
 export function governorPixelFloor(homeRatio: number): number {
-  // Measured scaler range (renderMode.ts): the comparison world
-  // renders at 0.50-0.60 of shown pixels and trades down to
-  // protect 60; the old max(0.9, 70% home) floor stopped the
-  // scaler before it could help. 62% of home, floored at 0.62.
-  return Math.round(Math.max(0.62, homeRatio * 0.62) * 100) / 100;
+  // Bike Around NYC pass (2027-01-02): the 62% floor measured on
+  // the bench pane (631x747 backing at home 1.36) spends the
+  // sharpness that makes streets read real — the governor sheds
+  // to 0.84 and stays there while JS-bound frames hover near
+  // 24 ms, because pixel cuts cannot buy back main-thread time.
+  // Floor at 78% of home, never below 0.9: the frame budget is
+  // held by architecture (merged batches, far cull, streaming
+  // slices), and dynamic resolution stays an emergency lever.
+  return Math.round(Math.max(0.9, homeRatio * 0.78) * 100) / 100;
 }
 
 /** Whether a driven car may cross onto ground whose tile has

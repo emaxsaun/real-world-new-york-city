@@ -9515,7 +9515,7 @@ export function createGame(
           const flush = () => {
             if (run.length >= 2) {
               const tone = 0.9 + seeded(seed * 17 + 3) * 0.16;
-              ribbon(sidewalkBatch, run, runYs, road.width / 2 + 3.8, surfaces.sidewalk, 7.6, new THREE.Color(tone, tone, tone * 1.02));
+              ribbon(sidewalkBatch, run, runYs, road.width / 2 + 3.8, surfaces.sidewalk, desktopGloss ? 5 : 7.6, new THREE.Color(tone, tone, tone * 1.02));
             }
             run = [];
             runYs = [];
@@ -9529,7 +9529,7 @@ export function createGame(
           flush();
         }
         const tone = 0.82 + seeded(seed * 23 + 5) * 0.3;
-        ribbon(asphaltBatch, line, ys, road.width / 2, yOff, 9, new THREE.Color(tone, tone, tone * 1.03));
+        ribbon(asphaltBatch, line, ys, road.width / 2, yOff, desktopGloss ? 6 : 9, new THREE.Color(tone, tone, tone * 1.03));
         deckStructure(road, line, ys);
         if (road.cls === "service" || road.cls === "taxiway") continue;
         // Lane paint: highway dividers and edge lines, white dashes on the

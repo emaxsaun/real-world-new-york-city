@@ -8782,8 +8782,8 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     sp.governorAccumulates({ phoneOrLowPower: true, frameEmaMs: 25, streaming: true, teleporting: false }) &&
     sp.governorAccumulates({ phoneOrLowPower: true, frameEmaMs: 25, streaming: false, teleporting: false }) &&
     !sp.governorAccumulates({ phoneOrLowPower: false, frameEmaMs: 40, streaming: false, teleporting: true }) &&
-    Math.abs(sp.governorPixelFloor(1.5) - 0.93) < 1e-9 &&
-    sp.governorPixelFloor(1.1) === 0.68 &&
+    Math.abs(sp.governorPixelFloor(1.5) - 1.17) < 1e-9 &&
+    sp.governorPixelFloor(1.1) === 0.9 &&
     sp.governorPhonePixelFloor() === 0.72 &&
     sp.governorSustainForEma(157) === 0.8 &&
     sp.governorSustainForEma(30) === 1.0 &&
