@@ -56336,6 +56336,7 @@ export function createGame(
   let heldPressureAt = 0;
   let recoveryTimer = 0;
   let crowdRecoveryTimer = 0;
+  let detailRecoveryTimer = 0;
   refreshSigns(pos.x, pos.z);
 
   const forwardSpeed = (car: CarBody) => car.vx * Math.sin(car.rot) + car.vz * Math.cos(car.rot);
@@ -58819,6 +58820,26 @@ export function createGame(
         }
       } else {
         crowdRecoveryTimer = 0;
+      }
+      // The modelling detail layer recovers like the crowd: the
+      // degrade ladder spent it during the streaming hitch at
+      // load (step 4, frameEma 35-80 ms), and nothing ever
+      // restored it, so a settled 60 fps city kept flat facades,
+      // bare cars and thin trees for the whole session. Six
+      // seconds of healthy frames with the streamer done bring
+      // it back; under renewed pressure the ladder spends it
+      // again. A bench force (benchDetailOverride) still wins.
+      if (detailGovernorOff && benchDetailOverride == null &&
+          frameEma < 17.4 && !uiHold && teleportInFlight === 0 &&
+          streamingCount() === 0) {
+        detailRecoveryTimer += realDt;
+        if (detailRecoveryTimer > 6) {
+          detailRecoveryTimer = 0;
+          detailGovernorOff = false;
+          applyDesktopDetail();
+        }
+      } else {
+        detailRecoveryTimer = 0;
       }
       // And earn — only the starts below the ceiling (budget
       // Android, a compact WebGPU fallback, a pane that shrank):

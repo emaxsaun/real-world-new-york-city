@@ -947,8 +947,15 @@ function drawPunchedWindow(
 function facadeCanvases(s: Style, mode: LightMode): [HTMLCanvasElement, HTMLCanvasElement | null] {
   const tileW = s.bays * s.bayW;
   const tileH = s.floors * s.floorH;
-  const w = 1024;
-  const h = Math.round((1024 * tileH) / tileW);
+  // Desktop facade pass (2027-01-02): 1280 logical px on the
+  // gloss tier (compact keeps 1024, halved again by TEXTURE_SCALE).
+  // All drawing below is canvas-relative, so courses, panes and
+  // piers simply gain texels; mipmaps keep the far field cheap.
+  // 1536 measured +333 MB of held textures at Times Square and
+  // pushed the held world over its 1250 MB ceiling, so 1280 is
+  // the sharpness the byte budget can actually hold.
+  const w = COMPACT_DEVICE ? 1024 : 1280;
+  const h = Math.round((w * tileH) / tileW);
   const [c, g] = canvas(w, h);
   let e: CanvasRenderingContext2D | null = null;
   let ec: HTMLCanvasElement | null = null;
