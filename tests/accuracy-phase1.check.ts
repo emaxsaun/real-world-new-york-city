@@ -285,8 +285,10 @@ function simulateEdge(
       Math.abs(r.fallSeconds - expectedT) < 0.06 &&
       r.landingGroundY === 0);
   }
-  check("low roofs land unhurt (damage gate above their impact)",
-    simulateEdge(1.5, 0).damage === 0 && simulateEdge(3.1, 0).damage === 0);
+  check("small drops remain safe and a storey empties health",
+    simulateEdge(1.5, 0).damage === 0 && simulateEdge(3.1, 0).damage === 100);
+  check("building falls are lethal at every height above a storey",
+    [3.1, 6, 15, 40].every((h) => simulateEdge(h, 0).damage === 100));
   check("mid/high roofs take fall damage exactly once",
     simulateEdge(6, 0).damage > 0 && simulateEdge(6, 0).damageEvents === 1 &&
     simulateEdge(15, 0).damage > 40 && simulateEdge(15, 0).damageEvents === 1 &&

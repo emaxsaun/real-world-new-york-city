@@ -255,24 +255,16 @@ const WGSL = /* wgsl */ `
       (1.0 - params.interior * 0.45);
     c = mix(c, blur, softness);
 
-    // Bloom: three rings of sixteen highlight taps. Two rings of
-    // eight stamped discrete copies of every bright window and
-    // name tag at night — repeated elements, not a halo
-    // (West 92nd, 2026-12-25). Sixteen directions with a mid
-    // ring between inner and outer smears the same energy into
-    // a continuous glow; the weights fall with radius so the
-    // wide ring whispers instead of echoing. Wet weather
-    // weights the vertical taps, so neon streaks down wet
-    // pavement the way it does on the street.
-    var dirs = array<vec2<f32>, 16>(
+    // Two rings share samples with the wide local-tone filter.
+    // Twelve directions keep highlights round with half the samples
+    // of the previous three-ring filter.
+    var dirs = array<vec2<f32>, 12>(
       vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0),
       vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0),
-      vec2<f32>(0.7071, 0.7071), vec2<f32>(-0.7071, 0.7071),
-      vec2<f32>(0.7071, -0.7071), vec2<f32>(-0.7071, -0.7071),
-      vec2<f32>(0.9239, 0.3827), vec2<f32>(-0.9239, 0.3827),
-      vec2<f32>(0.9239, -0.3827), vec2<f32>(-0.9239, -0.3827),
-      vec2<f32>(0.3827, 0.9239), vec2<f32>(-0.3827, 0.9239),
-      vec2<f32>(0.3827, -0.9239), vec2<f32>(-0.3827, -0.9239));
+      vec2<f32>(0.866, 0.5), vec2<f32>(-0.866, 0.5),
+      vec2<f32>(0.866, -0.5), vec2<f32>(-0.866, -0.5),
+      vec2<f32>(0.5, 0.866), vec2<f32>(-0.5, 0.866),
+      vec2<f32>(0.5, -0.866), vec2<f32>(-0.5, -0.866));
     var bloomColor = vec3<f32>(0.0);
     var bloomWeight = 0.0;
     // Sixth gloss phase: the outer ring doubles as the wide
@@ -285,18 +277,13 @@ const WGSL = /* wgsl */ `
     // glows as a field instead of speckling.
     let innerR = 6.5 + params.nightness * 4.5 + params.golden * 1.5;
     let outerR = 19.0 + params.nightness * 10.0 + params.golden * 3.5;
-    let midR = (innerR + outerR) * 0.52;
-    for (var i = 0; i < 16; i++) {
+    for (var i = 0; i < 12; i++) {
       let dir = dirs[i];
       let vertical = abs(dir.y);
       let innerW = 1.0 + params.wet * vertical * 0.35;
       bloomColor += highlight(sampleFrame(
         in.uv + dir * params.texel * innerR)) * innerW;
       bloomWeight += innerW;
-      let midW = 0.55 + params.wet * vertical * 0.3;
-      bloomColor += highlight(sampleFrame(
-        in.uv + dir * params.texel * midR)) * midW;
-      bloomWeight += midW;
       let outerW = 0.34 + params.nightness * 0.22 +
         params.wet * vertical * 0.4;
       let outerSample = sampleFrame(in.uv + dir * params.texel * outerR);
@@ -311,15 +298,19 @@ const WGSL = /* wgsl */ `
     // same bloom taps, so it costs arithmetic, not samples.
     // Signs and lamps fringe; a bright facade, already masked
     // out of bloomColor, does not.
-    c += bloomAvg * vec3<f32>(1.0, 0.52, 0.24) * params.halation * 0.7;
+    let redDominance = smoothstep(0.08, 0.35, bloomAvg.r - bloomAvg.g);
+    c += bloomAvg * vec3<f32>(1.0, 0.72, 0.46) * params.halation *
+      (0.35 - redDominance * 0.28);
     // Local tone: clamped separation from the wide surround,
     // gentler than clarity and at a larger scale — a shaded
     // facade steps back from the sunlit street, a lit sign
     // steps forward from its wall, and neither halos because
     // the detail term is clamped like clarity's.
-    let wideDetail = clamp(base - ringAverage * 0.0625,
+    let wideDetail = clamp(base - ringAverage * (1.0 / 12.0),
       vec3<f32>(-0.16), vec3<f32>(0.16));
-    c += wideDetail * params.localTone;
+    // Separate architectural detail mostly in luminance to avoid colored
+    // fringes on window frames and signage.
+    c += mix(vec3<f32>(lumaOf(wideDetail)), wideDetail, 0.35) * params.localTone * 1.6;
 
     // Sky richness: deepen blue sky, enrich a warm one, only
     // where the frame actually reads as sky (upper frame,
@@ -369,6 +360,13 @@ const WGSL = /* wgsl */ `
     // instead of clipping to white.
     let satLuma = lumaOf(c);
     c = mix(vec3<f32>(satLuma), c, params.saturation);
+    // Separate warm practicals and cool reflected light in the midtones.
+    // Preserve luminance so switching renderers keeps the same exposure.
+    let chroma = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+    let mid = smoothstep(0.08, 0.30, satLuma) * (1.0 - smoothstep(0.68, 0.95, satLuma));
+    let warmCool = clamp((c.r - c.b) * 2.5, -1.0, 1.0) * mid *
+      smoothstep(0.02, 0.18, chroma) * (1.0 - params.interior * 0.5);
+    c += vec3<f32>(0.035, -0.0043, -0.06) * warmCool;
     c = (c - 0.5) * params.contrast + 0.5;
     c *= params.exposure;
     // Highlight shoulder, earlier and firmer by day so sky

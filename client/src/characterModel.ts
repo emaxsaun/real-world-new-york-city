@@ -1717,6 +1717,8 @@ export const characterPaletteColors = (
 
 export interface CharacterMaterial {
   material: THREE.MeshStandardMaterial;
+  /** Linear colors used by the renderer, in PALETTE_SLOTS order. */
+  paletteColors(): readonly THREE.Color[];
   setPalette(colors: CharacterPaletteColors): void;
   setSkinExposure(bareArms: boolean, shorts: boolean): void;
   cloneMaterial(): CharacterMaterial;
@@ -1845,6 +1847,7 @@ export function createCharacterMaterial(
   material.customProgramCacheKey = () => "character-palette-v3";
   const api: CharacterMaterial = {
     material,
+    paletteColors: () => paletteUniform.value,
     setPalette(colors) {
       PALETTE_SLOTS.forEach((slot, i) => paletteUniform.value[i]!.copy(colors[slot]));
     },

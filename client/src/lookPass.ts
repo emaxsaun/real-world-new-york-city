@@ -71,7 +71,7 @@ export const STOREFRONT_EMISSIVE_SCALE = storefrontDepthPlan().emissiveScale;
  * dark (owner, 2026-12-24). */
 export function lampPoolOpacityFor(glow: number, wet: number): number {
   const g = clamp01(glow);
-  return Math.min(0.74, 0.16 + g * 0.46 + clamp01(wet) * g * 0.12);
+  return Math.min(0.46, g * (0.32 + clamp01(wet) * 0.14));
 }
 
 /** Seasonal wreath draw calls. The old build hung a group of ~13

@@ -1,0 +1,1220 @@
+{
+  "profile": "desktop",
+  "seed": "12345",
+  "initializedMs": 5142,
+  "spawnReadyAt": 4199.800000000745,
+  "populatedAt": 5140.10000000149,
+  "errors": [],
+  "rows": [
+    {
+      "name": "seventh",
+      "elapsedMs": 6043.199999999255,
+      "distanceM": 57.528059746626006,
+      "maxSpeedMps": 17.269227881641164,
+      "peakQueue": 3,
+      "minPeds": 224,
+      "wallHits": 0,
+      "frame": {
+        "count": 227,
+        "p50": 19.700000762939453,
+        "p95": 54.29999923706055,
+        "p99": 163.3000030517578,
+        "max": 201.6999969482422,
+        "longFrames": 27
+      },
+      "snapshot": {
+        "enabled": true,
+        "drawCalls": 972,
+        "triangles": 5168684,
+        "points": 3863,
+        "lines": 42,
+        "geometries": 1081,
+        "textures": 339,
+        "programs": 103,
+        "pixelRatio": 0.62,
+        "pixelRatioHome": 0.85,
+        "canvasWidth": 892,
+        "canvasHeight": 504,
+        "phone": false,
+        "coarse": false,
+        "lowPower": false,
+        "desktopGloss": true,
+        "lensEnabled": true,
+        "maxTiles": 12,
+        "loadRadius": 620,
+        "tileBudget": 7600,
+        "builtTileCost": 3460.4,
+        "loadedTiles": 3,
+        "streaming": 2,
+        "peds": 224,
+        "spawnReady": true,
+        "spawnFailed": false,
+        "shadowMapSize": 2048,
+        "shadowsOn": true,
+        "worstFrameMs": 823.6999999992549,
+        "worstBuildStepMs": 216.39999999850988,
+        "qualitySteps": 11,
+        "heapMB": 1352,
+        "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)",
+        "timeMode": "custom",
+        "benchRain": false,
+        "envExperimentOn": true,
+        "atmosphere": {
+          "bucket": "night:0:cloudy",
+          "elevationDeg": -20.25686383468279,
+          "weather": "cloudy",
+          "fogNear": 105,
+          "fogFar": 560,
+          "exposure": 1.24,
+          "cloudCoverage": 0.78,
+          "starOpacity": 0.15,
+          "environmentIntensity": 0.15,
+          "envRebuilds": 2,
+          "envBuildMs": 0.3999999985098839,
+          "envPending": false,
+          "atmosphereTextureMB": 1.833333969116211
+        },
+        "surfaces": {
+          "detailPairs": 10,
+          "detailTextureMB": 6.666679382324219,
+          "groundWet": 0,
+          "groundSnow": 0,
+          "spillOpacity": 0.52
+        },
+        "perceptual": {
+          "antialias": true,
+          "gradeOn": false,
+          "gradeGovernorOff": false,
+          "vignette": 0.225,
+          "warm": 0.052,
+          "cool": 0.078,
+          "pixelRatioStart": 0.85,
+          "pixelRatioCeiling": 0.85,
+          "earnedSteps": 0,
+          "earnedRevoked": false,
+          "earnedEligible": false,
+          "leanReduced": false,
+          "backingPixels": 449568
+        },
+        "characters": {
+          "counts": {
+            "near": 0,
+            "mid": 0,
+            "far": 224
+          },
+          "crowdPath": "single-instanced-sculpt-parts",
+          "nearWorstTriangles": 5670
+        },
+        "phaseE": {
+          "compact": false,
+          "trafficArchetypes": {
+            "sedan": 43,
+            "suv": 3,
+            "crossover": 8
+          },
+          "trafficMeshes": 32,
+          "parkedArchetypes": {
+            "sedan": 254,
+            "suv": 115,
+            "pickup": 37,
+            "wagon": 47,
+            "hatchback": 49,
+            "crossover": 121
+          },
+          "parkedMeshes": 99,
+          "parkedGroupMeshes": 6,
+          "movingGroupMeshes": 10,
+          "paint": {
+            "clearcoat": 1,
+            "clearcoatRoughness": 0.035,
+            "roughness": 0.2,
+            "metalness": 0.12,
+            "envMapIntensity": 1.72
+          },
+          "glass": {
+            "clearcoat": 1,
+            "clearcoatRoughness": 0.02,
+            "roughness": 0.035,
+            "metalness": 0.12,
+            "envMapIntensity": 2.42
+          },
+          "lampGlow": 1,
+          "lampMoving": {
+            "lens": 3.75,
+            "halo": 0.88
+          },
+          "lampParked": {
+            "lens": 0.96,
+            "halo": 0
+          },
+          "water": {
+            "octaves": 4,
+            "chop": 0.2,
+            "fresnel": 0.52,
+            "sparkle": 0.18
+          },
+          "windAmp": 0.18,
+          "leafCardsCompact": {
+            "street": 6,
+            "park": 6,
+            "pine": 4,
+            "shrub": 4
+          },
+          "experimentOff": false
+        },
+        "phaseF": {
+          "tier": "desktop-gloss",
+          "leanReduced": false,
+          "pressureStamped": false,
+          "diedLastSession": false,
+          "maxTiles": 12,
+          "loadRadius": 620,
+          "tileBudget": 7600,
+          "builtTileCost": 3460.4,
+          "heldTextureMB": 854.176028251648,
+          "heldGeometryMB": 179.17464447021484,
+          "heldMB": 1033.3506727218628,
+          "aerialMB": 36.16511154174805,
+          "aerialTiles": 5,
+          "ceilingMB": 1250,
+          "ceilingOff": false,
+          "parsedCache": 11,
+          "parsedCacheCap": 20,
+          "signCap": 96,
+          "tileMB": {
+            "0,0": 626.8207168579102,
+            "0,-1": 204.83717727661133,
+            "-1,0": 165.52766704559326
+          }
+        },
+        "phaseG": {
+          "experimentOff": false,
+          "fadesRun": 2,
+          "fadesActive": 0,
+          "fadeClonesPeak": 110,
+          "fadeProgramsPrecompiled": 23,
+          "interior": null,
+          "interiorAmbientNow": 0,
+          "interiorFillNow": 0
+        },
+        "webgpu": {
+          "requested": true,
+          "eligible": true,
+          "eligibilityReason": "desktop-class device: WebGPU composite may be opted into",
+          "status": "active",
+          "active": true,
+          "reason": "",
+          "look": "night neon",
+          "adapterInfo": "apple / metal-3",
+          "format": "bgra8unorm",
+          "width": 892,
+          "height": 504,
+          "textureMB": 1.7149658203125,
+          "framesPresented": 317,
+          "fallbacks": 0,
+          "lastFallbackReason": "",
+          "retryAttempts": 0,
+          "retryScheduled": false,
+          "initMs": 120.19999999925494,
+          "firstFrameMs": 4291.89999999851,
+          "submitMsAvg": 0.0963944567825015
+        },
+        "desktopDetail": {
+          "allocated": true,
+          "visible": false,
+          "benchOverride": null,
+          "webgpuActive": true,
+          "budgets": {
+            "carDetailMeshesPerGroup": 1,
+            "npcAccessoryMeshes": 3,
+            "extraLeafCards": {
+              "street": 18,
+              "park": 20,
+              "pine": 12,
+              "shrub": 10
+            },
+            "clutterCapPerTile": 1250,
+            "facadeReliefCapPerTile": 8000,
+            "pieceCeilingPerTile": 9250,
+            "cloudDetail": 2,
+            "bikeCockpitParts": 14
+          },
+          "taggedMeshes": 838,
+          "streetBoxes": 771,
+          "streetBoxesSolid": 0,
+          "shadowIntensity": 0.66,
+          "bikeFirstPerson": false
+        }
+      },
+      "report": {
+        "kind": "rwnyc-perf-report",
+        "version": 1,
+        "capturedAt": "2027-01-02T18:27:23.112Z",
+        "sessionMs": 14807,
+        "baseline": "pushed GitHub head (545beef) + FPS pill + Phase 1 instrumentation + ground-up perf pass (proxy ground, queue priority/preemption, frame-budgeted build slices, static matrix freeze, desktop governor; docs/perf/LOG.md)",
+        "flags": {
+          "enabled": true,
+          "noRender": false,
+          "noUpdate": false,
+          "dpr": null,
+          "lensOff": false,
+          "aoOff": false,
+          "dofOff": false,
+          "bloomOff": false,
+          "msaa": null,
+          "shadowsOff": false,
+          "shadowSize": null,
+          "webgpuOff": false,
+          "pedsOff": false,
+          "trafficOff": false,
+          "tiles": null,
+          "weatherOff": false,
+          "interiorsOff": false,
+          "draw": null,
+          "raw": {
+            "perf": "1"
+          }
+        },
+        "flagsApplied": [],
+        "machine": {
+          "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+          "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)",
+          "devicePixelRatio": 1,
+          "windowInner": {
+            "w": 1440,
+            "h": 813
+          },
+          "screen": {
+            "w": 800,
+            "h": 600
+          },
+          "hardwareConcurrency": 14,
+          "deviceMemoryGB": 16,
+          "battery": {
+            "charging": true,
+            "level": 1
+          },
+          "batterySupported": true,
+          "powerMode": null,
+          "powerModeNote": "macOS Low Power Mode is not readable from a web page; confirm it by hand (docs/perf/FINDINGS.md checklist)",
+          "refreshHzEstimate": 60,
+          "tier": {
+            "phone": false,
+            "coarse": false,
+            "lowPower": false,
+            "desktopGloss": true
+          }
+        },
+        "frame": {
+          "intervalLast10s": {
+            "count": 227,
+            "meanMs": 26.636123348027468,
+            "p50Ms": 19.699999999254942,
+            "p95Ms": 54.30000000074506,
+            "p99Ms": 163.30000000074506,
+            "maxMs": 201.69999999925494
+          },
+          "intervalSession": {
+            "count": 227,
+            "meanMs": 26.636123348027468,
+            "p50Ms": 19.699999999254942,
+            "p95Ms": 54.30000000074506,
+            "p99Ms": 163.30000000074506,
+            "maxMs": 201.69999999925494
+          },
+          "fpsAtP50Last10s": 50.76142132171676,
+          "fpsAtP95Last10s": 18.416206261257436,
+          "frameEmaMs": 20,
+          "jsFrameLast10s": {
+            "count": 227,
+            "meanMs": 23.40572687223685,
+            "p50Ms": 18.599999997764826,
+            "p95Ms": 37.70000000298023,
+            "p99Ms": 126,
+            "maxMs": 162.60000000149012
+          },
+          "jsFrameSession": {
+            "count": 227,
+            "meanMs": 23.40572687223685,
+            "p50Ms": 18.599999997764826,
+            "p95Ms": 37.70000000298023,
+            "p99Ms": 126,
+            "maxMs": 162.60000000149012
+          },
+          "longFrames25": 150,
+          "longFrames50": 28
+        },
+        "cpuStagesMs": {
+          "note": "streaming includes tile-build slices (also split out as tileBuildSlice); traffic includes player movement + transit + density; sim includes gameplay + physics + pose; people includes peds/dogs/props/reactions/effects; cameraHud includes camera, signs, sendHud and visibility loops; render is submit time, which can include GPU backpressure",
+          "streaming": {
+            "last10s": {
+              "count": 227,
+              "meanMs": 6.239207048461432,
+              "p50Ms": 3,
+              "p95Ms": 15.100000001490116,
+              "p99Ms": 46,
+              "maxMs": 111
+            },
+            "session": {
+              "count": 227,
+              "meanMs": 6.239207048461432,
+              "p50Ms": 3,
+              "p95Ms": 15.100000001490116,
+              "p99Ms": 46,
+              "maxMs": 111
+            }
+          },
+          "tileBuildSlice": {
+            "last10s": {
+              "count": 226,
+              "meanMs": 5.7880530972857915,
+              "p50Ms": 2.900000002235174,
+              "p95Ms": 11.300000000745058,
+              "p99Ms": 31.599999997764826,
+              "maxMs": 111
+            },
+            "session": {
+              "count": 226,
+              "meanMs": 5.7880530972857915,
+              "p50Ms": 2.900000002235174,
+              "p95Ms": 11.300000000745058,
+              "p99Ms": 31.599999997764826,
+              "maxMs": 111
+            }
+          },
+          "traffic": {
+            "last10s": {
+              "count": 227,
+              "meanMs": 1.4907488986062059,
+              "p50Ms": 1.0999999977648258,
+              "p95Ms": 2.300000000745058,
+              "p99Ms": 7.199999999254942,
+              "maxMs": 30.899999998509884
+            },
+            "session": {
+              "count": 227,
+              "meanMs": 1.4907488986062059,
+              "p50Ms": 1.0999999977648258,
+              "p95Ms": 2.300000000745058,
+              "p99Ms": 7.199999999254942,
+              "maxMs": 30.899999998509884
+            }
+          },
+          "sim": {
+            "last10s": {
+              "count": 227,
+              "meanMs": 4.505726872381266,
+              "p50Ms": 3.100000001490116,
+              "p95Ms": 5.100000001490116,
+              "p99Ms": 23.200000002980232,
+              "maxMs": 134.39999999850988
+            },
+            "session": {
+              "count": 227,
+              "meanMs": 4.505726872381266,
+              "p50Ms": 3.100000001490116,
+              "p95Ms": 5.100000001490116,
+              "p99Ms": 23.200000002980232,
+              "maxMs": 134.39999999850988
+            }
+          },
+          "people": {
+            "last10s": {
+              "count": 227,
+              "meanMs": 2.627312775258188,
+              "p50Ms": 2.199999999254942,
+              "p95Ms": 4.199999999254942,
+              "p99Ms": 7.899999998509884,
+              "maxMs": 37.100000001490116
+            },
+            "session": {
+              "count": 227,
+              "meanMs": 2.627312775258188,
+              "p50Ms": 2.199999999254942,
+              "p95Ms": 4.199999999254942,
+              "p99Ms": 7.899999998509884,
+              "maxMs": 37.100000001490116
+            }
+          },
+          "cameraHud": {
+            "last10s": {
+              "count": 227,
+              "meanMs": 0.30176211457026686,
+              "p50Ms": 0.10000000149011612,
+              "p95Ms": 2.399999998509884,
+              "p99Ms": 2.900000002235174,
+              "maxMs": 3.199999999254942
+            },
+            "session": {
+              "count": 227,
+              "meanMs": 0.30176211457026686,
+              "p50Ms": 0.10000000149011612,
+              "p95Ms": 2.399999998509884,
+              "p99Ms": 2.900000002235174,
+              "maxMs": 3.199999999254942
+            }
+          },
+          "sendHud": {
+            "last10s": {
+              "count": 44,
+              "meanMs": 0.21363636377182874,
+              "p50Ms": 0.19999999925494194,
+              "p95Ms": 0.30000000074505806,
+              "p99Ms": 0.3999999985098839,
+              "maxMs": 0.3999999985098839
+            },
+            "session": {
+              "count": 44,
+              "meanMs": 0.21363636377182874,
+              "p50Ms": 0.19999999925494194,
+              "p95Ms": 0.30000000074505806,
+              "p99Ms": 0.3999999985098839,
+              "maxMs": 0.3999999985098839
+            }
+          },
+          "renderSubmit": {
+            "last10s": {
+              "count": 227,
+              "meanMs": 8.23920704844502,
+              "p50Ms": 8,
+              "p95Ms": 9.800000000745058,
+              "p99Ms": 15.699999999254942,
+              "maxMs": 18.900000002235174
+            },
+            "session": {
+              "count": 227,
+              "meanMs": 8.23920704844502,
+              "p50Ms": 8,
+              "p95Ms": 9.800000000745058,
+              "p99Ms": 15.699999999254942,
+              "maxMs": 18.900000002235174
+            }
+          },
+          "webgpuPresentCpu": {
+            "last10s": {
+              "count": 227,
+              "meanMs": 0.10925110140692294,
+              "p50Ms": 0.10000000149011612,
+              "p95Ms": 0.19999999925494194,
+              "p99Ms": 0.20000000298023224,
+              "maxMs": 0.6999999992549419
+            },
+            "session": {
+              "count": 227,
+              "meanMs": 0.10925110140692294,
+              "p50Ms": 0.10000000149011612,
+              "p95Ms": 0.19999999925494194,
+              "p99Ms": 0.20000000298023224,
+              "maxMs": 0.6999999992549419
+            }
+          },
+          "uiReactDispatchToEffect": {
+            "last10s": {
+              "count": 43,
+              "meanMs": 37.13720930211766,
+              "p50Ms": 30.399999998509884,
+              "p95Ms": 72.59999999776483,
+              "p99Ms": 135.89999999850988,
+              "maxMs": 135.89999999850988
+            },
+            "session": {
+              "count": 43,
+              "meanMs": 37.13720930211766,
+              "p50Ms": 30.399999998509884,
+              "p95Ms": 72.59999999776483,
+              "p99Ms": 135.89999999850988,
+              "maxMs": 135.89999999850988
+            }
+          }
+        },
+        "gpu": {
+          "timerAvailable": true,
+          "timerReason": "EXT_disjoint_timer_query_webgl2",
+          "disjointCount": 0,
+          "passesMs": {
+            "scene": {
+              "last10s": {
+                "count": 227,
+                "meanMs": 5.546080070484584,
+                "p50Ms": 4.549375,
+                "p95Ms": 9.361,
+                "p99Ms": 11.799416,
+                "maxMs": 21.474625
+              },
+              "session": {
+                "count": 227,
+                "meanMs": 5.546080070484584,
+                "p50Ms": 4.549375,
+                "p95Ms": 9.361,
+                "p99Ms": 11.799416,
+                "maxMs": 21.474625
+              }
+            },
+            "lensBlur": {
+              "last10s": {
+                "count": 227,
+                "meanMs": 0.8760551189427314,
+                "p50Ms": 0.927625,
+                "p95Ms": 1.877333,
+                "p99Ms": 2.615416,
+                "maxMs": 3.175041
+              },
+              "session": {
+                "count": 227,
+                "meanMs": 0.8760551189427314,
+                "p50Ms": 0.927625,
+                "p95Ms": 1.877333,
+                "p99Ms": 2.615416,
+                "maxMs": 3.175041
+              }
+            },
+            "lensComposite": {
+              "last10s": {
+                "count": 227,
+                "meanMs": 0.9383636387665196,
+                "p50Ms": 0.95625,
+                "p95Ms": 2.155708,
+                "p99Ms": 2.963958,
+                "maxMs": 3.479874
+              },
+              "session": {
+                "count": 227,
+                "meanMs": 0.9383636387665196,
+                "p50Ms": 0.95625,
+                "p95Ms": 2.155708,
+                "p99Ms": 2.963958,
+                "maxMs": 3.479874
+              }
+            }
+          },
+          "shadowDerived": {
+            "withShadow": {
+              "count": 5,
+              "meanMs": 6.4850246,
+              "p50Ms": 6.7755,
+              "p95Ms": 7.780458,
+              "p99Ms": 7.780458,
+              "maxMs": 7.780458
+            },
+            "withoutShadow": {
+              "count": 222,
+              "meanMs": 5.5249326711711735,
+              "p50Ms": 4.500499,
+              "p95Ms": 9.361,
+              "p99Ms": 11.799416,
+              "maxMs": 21.474625
+            },
+            "derivedP50DeltaMs": 2.2750010000000005
+          },
+          "shadowNote": "shadow pass renders inside the scene render; derivedP50DeltaMs is median scene GPU time on shadow-refresh frames minus median on other frames"
+        },
+        "renderer": {
+          "drawCallsLast10s": {
+            "count": 227,
+            "meanMs": 1056.784140969163,
+            "p50Ms": 1034,
+            "p95Ms": 1187,
+            "p99Ms": 1202,
+            "maxMs": 1202
+          },
+          "trianglesLast10s": {
+            "count": 227,
+            "meanMs": 5181256.154185022,
+            "p50Ms": 5158468,
+            "p95Ms": 5229894,
+            "p99Ms": 6010764,
+            "maxMs": 6052296
+          },
+          "drawCallsNow": 972,
+          "trianglesNow": 5168684,
+          "pointsNow": 3863,
+          "linesNow": 42,
+          "geometries": 1081,
+          "textures": 339,
+          "programs": 103,
+          "sceneObjects": 19967,
+          "sceneMeshes": 9219,
+          "canvasBacking": {
+            "w": 892,
+            "h": 504
+          },
+          "canvasCss": {
+            "w": 1440,
+            "h": 813
+          },
+          "pixelRatio": 0.62,
+          "canvasAntialias": true,
+          "lens": {
+            "allocated": true,
+            "enabled": true,
+            "samples": 2,
+            "bloom": 0.72,
+            "targetType": "half-float, blur at half size"
+          },
+          "webgpuComposite": {
+            "requested": true,
+            "active": true,
+            "status": "active",
+            "reason": ""
+          },
+          "shadows": {
+            "enabled": true,
+            "castShadow": true,
+            "mapSize": 2048,
+            "type": 2,
+            "refreshCount": 5,
+            "refreshPerSecLast10s": 0.5,
+            "moveAtM": 8
+          }
+        },
+        "governor": {
+          "qualitySteps": 11,
+          "pixelRatio": 0.62,
+          "pixelRatioHome": 0.85,
+          "pixelRatioStart": 0.85,
+          "pixelRatioCeiling": 0.85,
+          "earnedSteps": 0,
+          "earnedRevoked": false,
+          "loadRadius": 620,
+          "maxTiles": 12,
+          "tileBudget": 7600,
+          "byteCeilingMB": 1250,
+          "pedQualityCap": 160,
+          "trafficQualityCap": 14,
+          "gradeGovernorOff": false,
+          "pixelFloor": 0.62,
+          "events": [
+            {
+              "atMs": 10022,
+              "frameEmaMs": 48.29689057935214,
+              "changes": {
+                "pedQualityCap": {
+                  "from": 216,
+                  "to": 208
+                },
+                "trafficQualityCap": {
+                  "from": 49,
+                  "to": 44
+                },
+                "qualitySteps": {
+                  "from": 4,
+                  "to": 5
+                }
+              }
+            },
+            {
+              "atMs": 10542.900000002235,
+              "frameEmaMs": 38.65262256774021,
+              "changes": {
+                "pedQualityCap": {
+                  "from": 208,
+                  "to": 200
+                },
+                "trafficQualityCap": {
+                  "from": 44,
+                  "to": 39
+                },
+                "qualitySteps": {
+                  "from": 5,
+                  "to": 6
+                }
+              }
+            },
+            {
+              "atMs": 11706.699999999255,
+              "frameEmaMs": 67.66263119761634,
+              "changes": {
+                "pedQualityCap": {
+                  "from": 200,
+                  "to": 192
+                },
+                "trafficQualityCap": {
+                  "from": 39,
+                  "to": 34
+                },
+                "qualitySteps": {
+                  "from": 6,
+                  "to": 7
+                }
+              }
+            },
+            {
+              "atMs": 12724.699999999255,
+              "frameEmaMs": 26.768339008334745,
+              "changes": {
+                "pedQualityCap": {
+                  "from": 192,
+                  "to": 184
+                },
+                "trafficQualityCap": {
+                  "from": 34,
+                  "to": 29
+                },
+                "qualitySteps": {
+                  "from": 7,
+                  "to": 8
+                }
+              }
+            },
+            {
+              "atMs": 13240.10000000149,
+              "frameEmaMs": 75.64863689290235,
+              "changes": {
+                "pedQualityCap": {
+                  "from": 184,
+                  "to": 176
+                },
+                "trafficQualityCap": {
+                  "from": 29,
+                  "to": 24
+                },
+                "qualitySteps": {
+                  "from": 8,
+                  "to": 9
+                }
+              }
+            },
+            {
+              "atMs": 14243.199999999255,
+              "frameEmaMs": 36.99960510433247,
+              "changes": {
+                "pedQualityCap": {
+                  "from": 176,
+                  "to": 168
+                },
+                "trafficQualityCap": {
+                  "from": 24,
+                  "to": 19
+                },
+                "qualitySteps": {
+                  "from": 9,
+                  "to": 10
+                }
+              }
+            }
+          ]
+        },
+        "entities": {
+          "loadedTiles": 3,
+          "streaming": 2,
+          "fetchQueue": 0,
+          "fetching": 0,
+          "buildQueue": 4,
+          "building": "1,-1",
+          "parsedCache": 11,
+          "peds": 224,
+          "pedLimit": 224,
+          "trafficActive": 19,
+          "trafficPool": 54,
+          "trafficLimit": 19,
+          "dynamicCars": 26,
+          "police": 0,
+          "cyclists": 16,
+          "dogs": 16,
+          "interior": null,
+          "heldMB": 1033,
+          "builtTileCost": 3460
+        },
+        "player": {
+          "x": 79,
+          "z": -146,
+          "driving": true,
+          "speedMps": 12.8,
+          "speedMph": 29,
+          "started": true
+        },
+        "tiles": {
+          "stageStatsMs": {
+            "desiredToFetchStartMs": {
+              "count": 1,
+              "meanMs": 0.30000000074505806,
+              "p50Ms": 0.30000000074505806,
+              "p95Ms": 0.30000000074505806,
+              "p99Ms": 0.30000000074505806,
+              "maxMs": 0.30000000074505806
+            },
+            "fetchMs": {
+              "count": 1,
+              "meanMs": 14.5,
+              "p50Ms": 14.5,
+              "p95Ms": 14.5,
+              "p99Ms": 14.5,
+              "maxMs": 14.5
+            },
+            "fetchEndToBuildStartMs": {
+              "count": 1,
+              "meanMs": 2278.699999999255,
+              "p50Ms": 2278.699999999255,
+              "p95Ms": 2278.699999999255,
+              "p99Ms": 2278.699999999255,
+              "maxMs": 2278.699999999255
+            },
+            "buildQueueWaitMs": {
+              "count": 1,
+              "meanMs": 2278.699999999255,
+              "p50Ms": 2278.699999999255,
+              "p95Ms": 2278.699999999255,
+              "p99Ms": 2278.699999999255,
+              "maxMs": 2278.699999999255
+            },
+            "buildWallMs": {
+              "count": 1,
+              "meanMs": 3670.10000000149,
+              "p50Ms": 3670.10000000149,
+              "p95Ms": 3670.10000000149,
+              "p99Ms": 3670.10000000149,
+              "maxMs": 3670.10000000149
+            },
+            "buildSliceTotalMs": {
+              "count": 1,
+              "meanMs": 918.0999999828637,
+              "p50Ms": 918.0999999828637,
+              "p95Ms": 918.0999999828637,
+              "p99Ms": 918.0999999828637,
+              "maxMs": 918.0999999828637
+            },
+            "desiredToInstalledMs": {
+              "count": 1,
+              "meanMs": 5963.60000000149,
+              "p50Ms": 5963.60000000149,
+              "p95Ms": 5963.60000000149,
+              "p99Ms": 5963.60000000149,
+              "maxMs": 5963.60000000149
+            }
+          },
+          "completed": [
+            {
+              "key": "-1,0",
+              "tx": -1,
+              "tz": 0,
+              "desiredAt": 5082.800000000745,
+              "fetchQueuedAt": 5082.800000000745,
+              "fetchStartAt": 5083.10000000149,
+              "fetchEndAt": 5097.60000000149,
+              "fetchMode": "stale-ok",
+              "fetchError": false,
+              "fromParsedCache": true,
+              "buildQueuedAt": 5097.60000000149,
+              "buildStartAt": 7376.300000000745,
+              "installedAt": 11046.400000002235,
+              "buildSlices": 75,
+              "buildSliceTotalMs": 918.0999999828637,
+              "buildSliceMaxMs": 111,
+              "lastBudgetMs": 9,
+              "lastUrgent": false
+            }
+          ],
+          "inFlight": [
+            {
+              "key": "1,0",
+              "tx": 1,
+              "tz": 0,
+              "desiredAt": 5082.800000000745,
+              "fetchQueuedAt": 5082.800000000745,
+              "fetchStartAt": 5083.10000000149,
+              "fetchEndAt": 5097.60000000149,
+              "fetchMode": "stale-ok",
+              "fetchError": false,
+              "fromParsedCache": true,
+              "buildQueuedAt": 5097.60000000149,
+              "buildStartAt": null,
+              "installedAt": null,
+              "buildSlices": 0,
+              "buildSliceTotalMs": 0,
+              "buildSliceMaxMs": 0,
+              "lastBudgetMs": null,
+              "lastUrgent": null,
+              "stage": "build-queue"
+            },
+            {
+              "key": "1,-1",
+              "tx": 1,
+              "tz": -1,
+              "desiredAt": 5082.800000000745,
+              "fetchQueuedAt": 5082.800000000745,
+              "fetchStartAt": 5101.400000002235,
+              "fetchEndAt": 5116.900000002235,
+              "fetchMode": "stale-ok",
+              "fetchError": false,
+              "fromParsedCache": true,
+              "buildQueuedAt": 5116.900000002235,
+              "buildStartAt": 10933.199999999255,
+              "installedAt": null,
+              "buildSlices": 175,
+              "buildSliceTotalMs": 599.2000000029802,
+              "buildSliceMaxMs": 23.600000001490116,
+              "lastBudgetMs": 1.5,
+              "lastUrgent": false,
+              "stage": "building"
+            },
+            {
+              "key": "0,1",
+              "tx": 0,
+              "tz": 1,
+              "desiredAt": 5082.800000000745,
+              "fetchQueuedAt": 5082.800000000745,
+              "fetchStartAt": 5101.400000002235,
+              "fetchEndAt": 5116.900000002235,
+              "fetchMode": "stale-ok",
+              "fetchError": false,
+              "fromParsedCache": true,
+              "buildQueuedAt": 5116.900000002235,
+              "buildStartAt": null,
+              "installedAt": null,
+              "buildSlices": 0,
+              "buildSliceTotalMs": 0,
+              "buildSliceMaxMs": 0,
+              "lastBudgetMs": null,
+              "lastUrgent": null,
+              "stage": "build-queue"
+            },
+            {
+              "key": "-1,-1",
+              "tx": -1,
+              "tz": -1,
+              "desiredAt": 5082.800000000745,
+              "fetchQueuedAt": 5082.800000000745,
+              "fetchStartAt": 5101.400000002235,
+              "fetchEndAt": 5116.900000002235,
+              "fetchMode": "stale-ok",
+              "fetchError": false,
+              "fromParsedCache": true,
+              "buildQueuedAt": 5116.900000002235,
+              "buildStartAt": null,
+              "installedAt": null,
+              "buildSlices": 0,
+              "buildSliceTotalMs": 0,
+              "buildSliceMaxMs": 0,
+              "lastBudgetMs": null,
+              "lastUrgent": null,
+              "stage": "build-queue"
+            },
+            {
+              "key": "1,1",
+              "tx": 1,
+              "tz": 1,
+              "desiredAt": 5082.800000000745,
+              "fetchQueuedAt": 5082.800000000745,
+              "fetchStartAt": 5117.10000000149,
+              "fetchEndAt": 5138.400000002235,
+              "fetchMode": "stale-ok",
+              "fetchError": false,
+              "fromParsedCache": true,
+              "buildQueuedAt": 5138.400000002235,
+              "buildStartAt": null,
+              "installedAt": null,
+              "buildSlices": 0,
+              "buildSliceTotalMs": 0,
+              "buildSliceMaxMs": 0,
+              "lastBudgetMs": null,
+              "lastUrgent": null,
+              "stage": "build-queue"
+            },
+            {
+              "key": "-1,1",
+              "tx": -1,
+              "tz": 1,
+              "desiredAt": 5082.800000000745,
+              "fetchQueuedAt": 5082.800000000745,
+              "fetchStartAt": 5117.10000000149,
+              "fetchEndAt": 5138.400000002235,
+              "fetchMode": "stale-ok",
+              "fetchError": false,
+              "fromParsedCache": true,
+              "buildQueuedAt": 5138.400000002235,
+              "buildStartAt": null,
+              "installedAt": null,
+              "buildSlices": 0,
+              "buildSliceTotalMs": 0,
+              "buildSliceMaxMs": 0,
+              "lastBudgetMs": null,
+              "lastUrgent": null,
+              "stage": "parsed-cache"
+            },
+            {
+              "key": "0,-2",
+              "tx": 0,
+              "tz": -2,
+              "desiredAt": 12792.800000000745,
+              "fetchQueuedAt": 12792.800000000745,
+              "fetchStartAt": 12792.800000000745,
+              "fetchEndAt": 12882.300000000745,
+              "fetchMode": "stale-ok",
+              "fetchError": false,
+              "fromParsedCache": false,
+              "buildQueuedAt": 12882.300000000745,
+              "buildStartAt": null,
+              "installedAt": null,
+              "buildSlices": 0,
+              "buildSliceTotalMs": 0,
+              "buildSliceMaxMs": 0,
+              "lastBudgetMs": null,
+              "lastUrgent": null,
+              "stage": "parsed-cache"
+            },
+            {
+              "key": "1,-2",
+              "tx": 1,
+              "tz": -2,
+              "desiredAt": 13401.900000002235,
+              "fetchQueuedAt": 13401.900000002235,
+              "fetchStartAt": 13401.900000002235,
+              "fetchEndAt": 13474.900000002235,
+              "fetchMode": "stale-ok",
+              "fetchError": false,
+              "fromParsedCache": false,
+              "buildQueuedAt": 13475,
+              "buildStartAt": null,
+              "installedAt": null,
+              "buildSlices": 0,
+              "buildSliceTotalMs": 0,
+              "buildSliceMaxMs": 0,
+              "lastBudgetMs": null,
+              "lastUrgent": null,
+              "stage": "parsed-cache"
+            }
+          ],
+          "note": "fetchMs covers device-store lookup + network + server pull if stale + JSON parse (all inside the shell fetchTile); buildWallMs is sliced-build start to install, buildSliceTotalMs is main-thread time actually spent"
+        },
+        "wallHits": [],
+        "wallHitCount": 0,
+        "walkWallHits": 0,
+        "proxyCrossings": 0,
+        "streamingBudgetLastMs": 2,
+        "streamingSpentLastMs": 1.7999999970197678,
+        "installsDeferred": 2,
+        "pendingInstalls": 0,
+        "aerialBuildsFinished": 7,
+        "staticMeshesMerged": 304,
+        "sceneCensus": {
+          "meshes": 9219,
+          "instancedMeshes": 311,
+          "instancedInstances": 18501,
+          "transparentMeshes": 480,
+          "sprites": 206,
+          "points": 10,
+          "lines": 16,
+          "materials": 1298,
+          "geometries": 3462,
+          "residentTriangles": 2778609,
+          "drawnEstimate": {
+            "total": 959,
+            "tile": 260,
+            "aerial": 22,
+            "agents": 248,
+            "other": 429,
+            "transparent": 51,
+            "instanced": 210,
+            "detail": 3,
+            "sprites": 41,
+            "layers": {
+              "buildings": 73,
+              "roads": 25,
+              "props": 861
+            },
+            "shadowCasters": 90,
+            "topMaterialKinds": {
+              "MeshStandardMaterial+map": 664,
+              "MeshBasicMaterial+map": 94,
+              "MeshBasicMaterial": 44,
+              "MeshBasicMaterial+map+transparent": 38,
+              "MeshPhysicalMaterial+map": 32,
+              "MeshStandardMaterial": 18,
+              "MeshStandardMaterial+transparent": 7,
+              "MeshBasicMaterial+transparent": 4,
+              "ShaderMaterial+transparent": 2,
+              "ShaderMaterial": 1
+            },
+            "subCategories": {
+              "tile": 260,
+              "buses": 161,
+              "vendors": 122,
+              "shutters": 90,
+              "neighbors": 42,
+              "liveProps": 40,
+              "trash": 38,
+              "effects": 36,
+              "peds": 36,
+              "traffic": 27,
+              "dynCars": 24,
+              "aerial": 22,
+              "busStops": 16,
+              "worklife": 10,
+              "shore": 3,
+              "season": 3,
+              "scene:Group:251": 2,
+              "scene:Group:255": 2,
+              "scene:Mesh:0": 1,
+              "scene:Points:1": 1,
+              "scene:Mesh:6": 1,
+              "scene:Mesh:7": 1,
+              "scene:Group:10": 1,
+              "scene:Line:60": 1,
+              "scene:Line:62": 1,
+              "scene:Line:70": 1,
+              "scene:Line:78": 1,
+              "scene:Line:80": 1,
+              "scene:Line:84": 1,
+              "scene:Line:86": 1,
+              "streetLife": 1,
+              "bikeLanes": 1,
+              "docks": 1,
+              "scene:Mesh:176": 1,
+              "scene:Mesh:177": 1,
+              "scene:Mesh:178": 1,
+              "scene:Mesh:183": 1,
+              "scene:Mesh:184": 1,
+              "scene:Sprite:248": 1,
+              "scene:Sprite:249": 1
+            }
+          }
+        },
+        "renderBudget": {
+          "drawCalls": 950,
+          "triangles": 2600000,
+          "programs": 64,
+          "jsMs": 10,
+          "streamingMs": 6,
+          "backingMpx": 5.2,
+          "verdict": {
+            "over": [
+              "drawCalls 972 > 950",
+              "triangles 5168684 > 2600000",
+              "programs 103 > 64",
+              "jsMs 14 > 10"
+            ],
+            "within": false
+          }
+        },
+        "deferredRecounts": 3,
+        "buildPreemptions": 0,
+        "lastSliceBudgetMs": 1.5,
+        "longTasks": {
+          "supported": true,
+          "countOver50ms": 11,
+          "totalMs": 1211,
+          "maxMs": 181,
+          "gcNote": "GC pauses are not exposed to web pages; long tasks + heap movement are the honest proxy"
+        },
+        "heap": {
+          "supported": true,
+          "usedMB": 1352,
+          "limitMB": 4192,
+          "samplesMB": [
+            840.3,
+            980.6,
+            1093.6,
+            1194.5,
+            1187.3,
+            1188.2,
+            1220.4,
+            1250.3,
+            1242.4,
+            1263.3,
+            1313.7
+          ]
+        }
+      }
+    }
+  ]
+}

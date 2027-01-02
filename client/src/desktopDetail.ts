@@ -108,7 +108,7 @@ export function desktopDetailPlan(input: {
     carDetailMeshesPerGroup: allocated ? 1 : 0,
     npcAccessoryMeshes: allocated ? 3 : 0,
     extraLeafCards: allocated
-      ? { street: 54, park: 58, pine: 32, shrub: 28 }
+      ? { street: 18, park: 20, pine: 12, shrub: 10 }
       : { street: 0, park: 0, pine: 0, shrub: 0 },
     clutterCapPerTile: allocated ? 1250 : 0,
     facadeReliefCapPerTile: allocated ? 8000 : 0,

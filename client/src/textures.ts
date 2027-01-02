@@ -62,7 +62,7 @@ function paintEmissiveBloom(
   const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
   const reach = Math.max(6, Math.min(24, Math.min(w, h) * 0.2));
   const steps: readonly (readonly [number, number])[] = [
-    [1, 0.035], [0.72, 0.05], [0.48, 0.07], [0.28, 0.09], [0.13, 0.11],
+    [1, 0.018], [0.72, 0.026], [0.48, 0.036], [0.28, 0.048], [0.13, 0.06],
   ];
   for (const [fraction, alpha] of steps) {
     const pad = reach * fraction;
@@ -469,13 +469,11 @@ export function surfaceDetailStats(): { pairs: number; bytes: number } {
 // Windows: the detail you actually stand in front of
 // ---------------------------------------------------------------------------
 
-// Lit interiors read warm amber, never paper-white: the near-white
-// stops the old palette carried blew out under the emissive scale
-// and the WebGPU grade into the white checkerboard the owner
-// photographed on 875 Third Avenue at dusk (2026-12-23). Cool
-// office light stays, dimmer and bluer, as the minority it is.
-const LIT_WARM = ["#ffc978", "#ffb35c", "#ffd9a0", "#ffab4a", "#ffcf8a", "#ffb86b"];
-const LIT_COOL = ["#9fc0dd", "#b7cfe6", "#8fb0d0", "#a8c4de"];
+// Lit interiors read as soft incandescent 2700K rooms, never clipped
+// white rectangles: restrained amber/cream stops and muted cool office
+// tones keep the skyline cohesive under ACES tone mapping and bloom.
+const LIT_WARM = ["#e6be84", "#d9aa6e", "#eccda0", "#d4a368", "#e2ba86", "#d8ab74"];
+const LIT_COOL = ["#8ea6bc", "#a0b5c7", "#859cb2", "#95abbf"];
 
 /** One pane of glass: a lit interior with blinds and furniture silhouettes,
  * or a reflective dark pane with a sky sheen. Lit panes also land on the
@@ -558,12 +556,16 @@ function drawGlass(
       }
     }
     if (e) {
-      // Halo first, core over it: the spill survives the pixel
-      // ratio earning its way sharp (paintEmissiveBloom). A
-      // curtain pane's core is painted down so the shared
-      // emissive scale lands warm amber, not blown white.
+      // Photographic window glow: soft vertical falloff inside the room
+      // (warmer near the lower-middle, shaded under the ceiling/blinds)
+      // so the shared emissive scale yields natural lit interiors rather
+      // than stark pure-white rectangles against pitch-black walls.
       paintEmissiveBloom(e, color, lx, ly, lw, lh);
-      e.fillStyle = curtain ? shade(color, 0.76) : color;
+      const emGrad = e.createLinearGradient(lx, ly, lx, ly + lh);
+      emGrad.addColorStop(0, shade(color, curtain ? 0.34 : 0.42));
+      emGrad.addColorStop(0.55, shade(color, curtain ? 0.50 : 0.62));
+      emGrad.addColorStop(1, shade(color, curtain ? 0.30 : 0.38));
+      e.fillStyle = emGrad;
       e.fillRect(lx, ly, lw, lh);
     }
     return;
@@ -578,35 +580,32 @@ function drawGlass(
     ? (0.3 * ((tn >> 16) & 255) + 0.55 * ((tn >> 8) & 255) +
       0.15 * (tn & 255)) / 255
     : 0.2;
-  const vary = curtain ? 0.9 + rand() * 0.26 : 0.78 + rand() * 0.55;
+  const vary = curtain ? 0.94 + rand() * 0.16 : 0.86 + rand() * 0.30;
   const grad = g.createLinearGradient(x, y, x + w * 0.7, y + h);
   if (mode === "dusk") {
-    // Unlit curtain glass after dark is a near-black slab; only
-    // the sparse lit panes carry the floor.
-    grad.addColorStop(0, shade(tint, (curtain ? 1.22 : 1.5) * vary));
-    grad.addColorStop(0.45, shade(tint, (curtain ? 0.84 : 1) * vary));
-    grad.addColorStop(1, shade(tint, (curtain ? 0.54 : 0.62) * vary));
+    // Unlit curtain glass after dark reflects muted slate sky, not flat black.
+    grad.addColorStop(0, shade(tint, (curtain ? 1.32 : 1.55) * vary));
+    grad.addColorStop(0.45, shade(tint, (curtain ? 0.92 : 1.08) * vary));
+    grad.addColorStop(1, shade(tint, (curtain ? 0.62 : 0.72) * vary));
   } else if (curtain) {
-    // Reflective blue-black by day: sky-bright at the top of the
-    // pane, deepening to the tint's own dark at the sill, with a
-    // blue sky wash over dark glass (bronze keeps its warmth —
-    // the wash fades as the tint lightens or warms).
-    grad.addColorStop(0, shade(tint, 2.5 * vary));
-    grad.addColorStop(0.5, shade(tint, 1.62 * vary));
-    grad.addColorStop(1, shade(tint, 0.98 * vary));
+    // Cohesive reflective glass by day: smooth sky-to-horizon gradient
+    // without harsh white-vs-black checkerboard contrast between panes.
+    grad.addColorStop(0, shade(tint, 1.75 * vary));
+    grad.addColorStop(0.5, shade(tint, 1.32 * vary));
+    grad.addColorStop(1, shade(tint, 0.92 * vary));
   } else {
-    grad.addColorStop(0, shade(tint, 2.6 * vary));
-    grad.addColorStop(0.5, shade(tint, 1.7 * vary));
-    grad.addColorStop(1, shade(tint, 1.05 * vary));
+    grad.addColorStop(0, shade(tint, 1.85 * vary));
+    grad.addColorStop(0.5, shade(tint, 1.38 * vary));
+    grad.addColorStop(1, shade(tint, 0.98 * vary));
   }
   g.fillStyle = grad;
   g.fillRect(x, y, w, h);
   if (curtain && mode === "day") {
-    const wash = Math.min(0.34, Math.max(0.07, 0.4 - tintLum * 0.55));
+    const wash = Math.min(0.18, Math.max(0.04, 0.24 - tintLum * 0.34));
     const sky = g.createLinearGradient(x, y, x, y + h);
     sky.addColorStop(0, `rgba(74,128,190,${wash})`);
-    sky.addColorStop(0.55, `rgba(52,92,148,${wash * 0.45})`);
-    sky.addColorStop(1, "rgba(30,52,92,0.04)");
+    sky.addColorStop(0.55, `rgba(92,126,162,${wash * 0.45})`);
+    sky.addColorStop(1, "rgba(62,78,96,0.04)");
     g.fillStyle = sky;
     g.fillRect(x, y, w, h);
   }
@@ -626,11 +625,11 @@ function drawGlass(
       g.fillRect(bx + rand() * bw * 0.92, top + rand() * (y + h - top) * 0.92, Math.max(1.5, w * 0.035), Math.max(2, h * 0.045));
     }
   }
-  if (rand() < (curtain ? 0.07 : 0.18)) {
-    // One pane catching the sun outright
+  if (rand() < (curtain ? 0.05 : 0.12)) {
+    // Subtle grazing sky highlight instead of a blown white pane
     g.fillStyle = mode === "dusk"
-      ? `rgba(255,190,140,${curtain ? 0.16 : 0.28})`
-      : `rgba(235,245,255,${curtain ? 0.32 : 0.5})`;
+      ? `rgba(235,192,152,${curtain ? 0.10 : 0.18})`
+      : `rgba(220,232,242,${curtain ? 0.18 : 0.28})`;
     g.fillRect(x, y, w, h);
   }
   // A diagonal sky sheen, stronger on some panes than others
@@ -733,18 +732,18 @@ const STYLES: Style[] = [
   // that era, not the era itself — the same years built black
   // glass in quantity (glass-black above), and a mapped or filed
   // colour outranks any era table (2026-12-23 correction).
-  { id: "glass-light", bays: 8, floors: 4, bayW: 1.9, floorH: 3.6, base: "#6d9ec2", masonry: false, wall: "glass", windows: "curtain", frame: "#1c2733", glass: "#6f9fc4", winW: 0.88, winH: 0.75, lit: 0.11, warm: 0.68, ac: 0, mullion: 9, spandrelGlass: true, seed: 24242 },
-  { id: "glass-teal", bays: 7, floors: 4, bayW: 1.8, floorH: 3.4, base: "#276b74", masonry: false, wall: "glass", windows: "curtain", frame: "#12262a", glass: "#2f6a72", winW: 0.89, winH: 0.72, lit: 0.12, warm: 0.66, ac: 0, mullion: 10, spandrelGlass: true, seed: 2202 },
-  { id: "glass-bronze", bays: 7, floors: 4, bayW: 2.0, floorH: 3.5, base: "#332a24", masonry: false, wall: "glass", windows: "curtain", frame: "#120d09", glass: "#2e2620", winW: 0.87, winH: 0.68, lit: 0.1, warm: 0.85, ac: 0, mullion: 13, seed: 3303 },
-  { id: "limestone", bays: 6, floors: 4, bayW: 2.2, floorH: 3.4, base: "#cda888", masonry: true, wall: "stone", windows: "punched", frame: "#3d3830", glass: "#232c3e", winW: 0.46, winH: 0.62, lit: 0.46, warm: 0.65, ac: 0.12, seed: 4404 },
-  { id: "deco", bays: 7, floors: 4, bayW: 1.9, floorH: 3.3, base: "#a99a84", masonry: true, wall: "stone", windows: "punched", frame: "#2e2a24", glass: "#1f2739", winW: 0.5, winH: 0.66, lit: 0.5, warm: 0.6, ac: 0.08, piers: true, seed: 5505 },
-  { id: "brick-red", bays: 6, floors: 4, bayW: 2.1, floorH: 3.1, base: "#9e4a30", masonry: true, wall: "brick", windows: "punched", frame: "#33261e", glass: "#222a3c", winW: 0.44, winH: 0.6, lit: 0.52, warm: 0.85, ac: 0.3, seed: 6606 },
-  { id: "brick-brown", bays: 7, floors: 4, bayW: 1.8, floorH: 3.0, base: "#63463a", masonry: true, wall: "brick", windows: "punched", frame: "#2a1f19", glass: "#202839", winW: 0.46, winH: 0.6, lit: 0.56, warm: 0.9, ac: 0.38, seed: 7707 },
-  { id: "brick-buff", bays: 6, floors: 4, bayW: 2.3, floorH: 3.3, base: "#c08a4e", masonry: true, wall: "brick", windows: "punched", frame: "#3a2f22", glass: "#242e40", winW: 0.46, winH: 0.62, lit: 0.5, warm: 0.75, ac: 0.22, seed: 8808 },
-  { id: "concrete", bays: 6, floors: 4, bayW: 2.4, floorH: 3.5, base: "#9a978f", masonry: true, wall: "concrete", windows: "ribbon", frame: "#33322e", glass: "#222d40", winW: 0.96, winH: 0.46, lit: 0.2, warm: 0.65, ac: 0, seed: 9909 },
-  { id: "panel", bays: 6, floors: 4, bayW: 2.3, floorH: 3.4, base: "#c9cbc6", masonry: true, wall: "panel", windows: "punched", frame: "#3a3d42", glass: "#263248", winW: 0.62, winH: 0.58, lit: 0.46, warm: 0.45, ac: 0.05, seed: 10101 },
-  { id: "hotel", bays: 8, floors: 4, bayW: 1.7, floorH: 3.0, base: "#a08b74", masonry: true, wall: "stone", windows: "punched", frame: "#38302a", glass: "#252d3e", winW: 0.52, winH: 0.58, lit: 0.66, warm: 0.95, ac: 0.5, seed: 11111 },
-  { id: "glass-silver", bays: 8, floors: 4, bayW: 1.9, floorH: 3.6, base: "#71869e", masonry: false, wall: "glass", windows: "curtain", frame: "#1e2836", glass: "#5d748e", winW: 0.88, winH: 0.73, lit: 0.11, warm: 0.65, ac: 0, mullion: 10, spandrelGlass: true, seed: 13131 },
+  { id: "glass-light", bays: 8, floors: 4, bayW: 1.9, floorH: 3.6, base: "#5d7e99", masonry: false, wall: "glass", windows: "curtain", frame: "#202a35", glass: "#5d7e99", winW: 0.88, winH: 0.75, lit: 0.11, warm: 0.68, ac: 0, mullion: 9, spandrelGlass: true, seed: 24242 },
+  { id: "glass-teal", bays: 7, floors: 4, bayW: 1.8, floorH: 3.4, base: "#32646c", masonry: false, wall: "glass", windows: "curtain", frame: "#16262a", glass: "#39666d", winW: 0.89, winH: 0.72, lit: 0.12, warm: 0.66, ac: 0, mullion: 10, spandrelGlass: true, seed: 2202 },
+  { id: "glass-bronze", bays: 7, floors: 4, bayW: 2.0, floorH: 3.5, base: "#362e29", masonry: false, wall: "glass", windows: "curtain", frame: "#17120e", glass: "#312924", winW: 0.87, winH: 0.68, lit: 0.1, warm: 0.85, ac: 0, mullion: 13, seed: 3303 },
+  { id: "limestone", bays: 6, floors: 4, bayW: 2.2, floorH: 3.4, base: "#c5b6a0", masonry: true, wall: "stone", windows: "punched", frame: "#3d3830", glass: "#2b3340", winW: 0.46, winH: 0.62, lit: 0.46, warm: 0.65, ac: 0.12, seed: 4404 },
+  { id: "deco", bays: 7, floors: 4, bayW: 1.9, floorH: 3.3, base: "#aba08e", masonry: true, wall: "stone", windows: "punched", frame: "#2e2a24", glass: "#272f3d", winW: 0.5, winH: 0.66, lit: 0.5, warm: 0.6, ac: 0.08, piers: true, seed: 5505 },
+  { id: "brick-red", bays: 6, floors: 4, bayW: 2.1, floorH: 3.1, base: "#8b5240", masonry: true, wall: "brick", windows: "punched", frame: "#33261e", glass: "#28303e", winW: 0.44, winH: 0.6, lit: 0.52, warm: 0.85, ac: 0.3, seed: 6606 },
+  { id: "brick-brown", bays: 7, floors: 4, bayW: 1.8, floorH: 3.0, base: "#654f44", masonry: true, wall: "brick", windows: "punched", frame: "#2a1f19", glass: "#262d3a", winW: 0.46, winH: 0.6, lit: 0.56, warm: 0.9, ac: 0.38, seed: 7707 },
+  { id: "brick-buff", bays: 6, floors: 4, bayW: 2.3, floorH: 3.3, base: "#b79972", masonry: true, wall: "brick", windows: "punched", frame: "#3a2f22", glass: "#2a323f", winW: 0.46, winH: 0.62, lit: 0.5, warm: 0.75, ac: 0.22, seed: 8808 },
+  { id: "concrete", bays: 6, floors: 4, bayW: 2.4, floorH: 3.5, base: "#9a978f", masonry: true, wall: "concrete", windows: "ribbon", frame: "#33322e", glass: "#273140", winW: 0.96, winH: 0.46, lit: 0.2, warm: 0.65, ac: 0, seed: 9909 },
+  { id: "panel", bays: 6, floors: 4, bayW: 2.3, floorH: 3.4, base: "#c4c5c0", masonry: true, wall: "panel", windows: "punched", frame: "#3a3d42", glass: "#2c3645", winW: 0.62, winH: 0.58, lit: 0.46, warm: 0.45, ac: 0.05, seed: 10101 },
+  { id: "hotel", bays: 8, floors: 4, bayW: 1.7, floorH: 3.0, base: "#a0907e", masonry: true, wall: "stone", windows: "punched", frame: "#38302a", glass: "#29313f", winW: 0.52, winH: 0.58, lit: 0.66, warm: 0.95, ac: 0.5, seed: 11111 },
+  { id: "glass-silver", bays: 8, floors: 4, bayW: 1.9, floorH: 3.6, base: "#6f8091", masonry: false, wall: "glass", windows: "curtain", frame: "#222b36", glass: "#5d6f82", winW: 0.88, winH: 0.73, lit: 0.11, warm: 0.65, ac: 0, mullion: 10, spandrelGlass: true, seed: 13131 },
   { id: "brick-ironspot", bays: 7, floors: 4, bayW: 1.9, floorH: 3.1, base: "#4c3a34", masonry: true, wall: "brick", windows: "punched", frame: "#241b17", glass: "#1f2739", winW: 0.44, winH: 0.62, lit: 0.54, warm: 0.9, ac: 0.34, seed: 14141 },
   { id: "terracotta", bays: 6, floors: 4, bayW: 2.1, floorH: 3.4, base: "#c98a5e", masonry: true, wall: "stone", windows: "punched", frame: "#3d2f24", glass: "#232c3e", winW: 0.5, winH: 0.66, lit: 0.48, warm: 0.7, ac: 0.14, piers: true, seed: 15151 },
   { id: "granite", bays: 6, floors: 4, bayW: 2.5, floorH: 3.7, base: "#6d6a72", masonry: true, wall: "panel", windows: "punched", frame: "#26242c", glass: "#212b42", winW: 0.58, winH: 0.62, lit: 0.44, warm: 0.4, ac: 0, seed: 16161 },
@@ -1631,10 +1630,10 @@ export function storefrontMaterial(id: string, mode: LightMode): THREE.MeshStand
 export function asphaltTexture(): THREE.CanvasTexture {
   const [c, g] = hiCanvas(512, 512);
   const rand = rng(4242);
-  g.fillStyle = "#353a44";
+  g.fillStyle = "#555961";
   g.fillRect(0, 0, 512, 512);
   for (let i = 0; i < 40; i++) {
-    g.fillStyle = `rgba(${rand() < 0.5 ? "34,36,42" : "104,108,118"},${0.06 + rand() * 0.1})`;
+    g.fillStyle = `rgba(${rand() < 0.5 ? "58,61,68" : "132,136,144"},${0.07 + rand() * 0.1})`;
     g.beginPath();
     g.ellipse(rand() * 512, rand() * 512, 30 + rand() * 110, 18 + rand() * 60, rand() * 3, 0, Math.PI * 2);
     g.fill();
@@ -1648,13 +1647,20 @@ export function asphaltTexture(): THREE.CanvasTexture {
   // Utility patches and a repaved trench, darker and smoother than the
   // street around them, with tar at the seams
   for (const [px, py, pw, ph] of [[318, 44, 150, 92], [40, 402, 196, 58], [392, 330, 86, 130]] as [number, number, number, number][]) {
-    g.fillStyle = "rgba(30,32,38,0.3)";
-    g.fillRect(px, py, pw, ph);
-    g.strokeStyle = "rgba(12,12,16,0.75)";
-    g.lineWidth = 3.5;
-    g.strokeRect(px, py, pw, ph);
-    g.fillStyle = "rgba(150,154,162,0.1)";
-    g.fillRect(px + 2, py + 2, pw - 4, 2);
+    g.beginPath();
+    g.moveTo(px + 2, py + 1);
+    g.lineTo(px + pw * 0.52, py + 2);
+    g.lineTo(px + pw - 1, py);
+    g.lineTo(px + pw + 1, py + ph * 0.54);
+    g.lineTo(px + pw - 2, py + ph);
+    g.lineTo(px + pw * 0.42, py + ph - 1);
+    g.lineTo(px, py + ph + 1);
+    g.closePath();
+    g.fillStyle = "rgba(39,41,47,0.22)";
+    g.fill();
+    g.strokeStyle = "rgba(20,22,27,0.4)";
+    g.lineWidth = 1.8;
+    g.stroke();
   }
   // Oil where cars actually stop, with a faint sheen rim
   for (let i = 0; i < 12; i++) {
@@ -1830,19 +1836,18 @@ export function sidewalkTexture(): THREE.CanvasTexture {
 export function plazaTexture(): THREE.CanvasTexture {
   const [c, g] = hiCanvas(512, 512);
   const rand = rng(6161);
-  g.fillStyle = "#45322e";
+  g.fillStyle = "#64514b";
   g.fillRect(0, 0, 512, 512);
-  const paver = 512 / 8;
-  for (let i = 0; i < 8; i++) {
-    for (let j = 0; j < 8; j++) {
-      g.fillStyle = shade((i + j) % 2 ? "#96695a" : "#7d554b", 0.82 + rand() * 0.34);
-      g.fillRect(i * paver + 2, j * paver + 2, paver - 4, paver - 4);
-      g.fillStyle = "rgba(255,238,220,0.16)";
-      g.fillRect(i * paver + 2, j * paver + 2, paver - 4, 2.5);
-      g.fillRect(i * paver + 2, j * paver + 2, 2.5, paver - 4);
-      g.fillStyle = "rgba(26,18,16,0.26)";
-      g.fillRect(i * paver + 2, j * paver + paver - 5, paver - 4, 3);
-      g.fillRect(i * paver + paver - 5, j * paver + 2, 3, paver - 4);
+  const width = 64, height = 32;
+  for (let row = 0; row < 16; row++) {
+    for (let col = -1; col < 8; col++) {
+      const x = col * width + (row % 2) * width / 2, y = row * height;
+      g.fillStyle = shade("#967567", 0.92 + rand() * 0.15);
+      g.fillRect(x + 0.8, y + 0.8, width - 1.6, height - 1.6);
+      g.fillStyle = "rgba(255,238,220,0.09)";
+      g.fillRect(x + 1, y + 1, width - 2, 1);
+      g.fillStyle = "rgba(26,18,16,0.12)";
+      g.fillRect(x + 1, y + height - 2, width - 2, 1);
     }
   }
   speckle(g, rand, 512, 512, 11000, 0.32, 1.8);
@@ -2306,6 +2311,93 @@ export function softCircleTexture(): THREE.CanvasTexture {
   g.fillStyle = grad;
   g.fillRect(0, 0, 128, 128);
   return toTexture(c, false);
+}
+
+/** Soft optics for a cobra-head fixture. The bright lens is narrow and
+ * horizontal, with a much weaker, compact halo around its housing. */
+function effectCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  return [c, c.getContext("2d")!];
+}
+
+export function streetLampHaloTexture(): THREE.CanvasTexture {
+  const [c, g] = effectCanvas(128, 128);
+  const pixels = g.createImageData(128, 128);
+  for (let y = 0; y < 128; y++) for (let x = 0; x < 128; x++) {
+    const dx = (x - 63.5) / 63.5, dy = (y - 63.5) / 63.5;
+    const core = Math.exp(-dx * dx * 8 - dy * dy * 95);
+    const halo = Math.exp(-dx * dx * 10 - dy * dy * 10) * 0.22;
+    const edge = Math.max(0, 1 - Math.max(Math.abs(dx), Math.abs(dy)));
+    const i = (y * 128 + x) * 4;
+    pixels.data.set([255, 255, 255, Math.round(255 * Math.min(1, (core + halo) * Math.min(1, edge * 8)))], i);
+  }
+  g.putImageData(pixels, 0, 0);
+  return toTexture(c, false);
+}
+
+/** A headlamp beam on pavement. Canvas top is the bumper, bottom is the
+ * distant cutoff. Two overlapping lobes leave a soft central seam. */
+export function headlightBeamTexture(): THREE.CanvasTexture {
+  const [c, g] = effectCanvas(128, 256);
+  const pixels = g.createImageData(128, 256);
+  for (let y = 0; y < 256; y++) for (let x = 0; x < 128; x++) {
+    const t = y / 255, u = (x - 63.5) / 63.5;
+    const width = 0.16 + 0.78 * t;
+    const spread = 0.10 + 0.25 * t;
+    const lobe = Math.exp(-Math.pow((u - width * 0.38) / spread, 2)) +
+      Math.exp(-Math.pow((u + width * 0.38) / spread, 2));
+    const side = Math.max(0, Math.min(1, (width - Math.abs(u)) / (width * 0.35)));
+    const fade = Math.min(1, t * 18) * Math.pow(1 - t, 1.7);
+    const i = (y * 128 + x) * 4;
+    pixels.data.set([255, 255, 255, Math.round(255 * Math.min(1, lobe) * side * fade)], i);
+  }
+  g.putImageData(pixels, 0, 0);
+  return toTexture(c, false);
+}
+
+export function streetLightPoolTexture(): THREE.CanvasTexture {
+  const [c, g] = effectCanvas(128, 128);
+  const pixels = g.createImageData(128, 128);
+  for (let y = 0; y < 128; y++) for (let x = 0; x < 128; x++) {
+    const u = (x - 63.5) / 63.5, v = (y - 63.5) / 63.5;
+    const edge = Math.min(1, Math.max(0, (1 - Math.max(Math.abs(u), Math.abs(v))) * 6));
+    const light = Math.exp(-u * u * 3.5 - (v + 0.15) ** 2 * 6) * edge;
+    const i = (y * 128 + x) * 4;
+    pixels.data.set([255, 255, 255, Math.round(255 * light)], i);
+  }
+  g.putImageData(pixels, 0, 0);
+  return toTexture(c, false);
+}
+
+let smokePuffTexture: THREE.CanvasTexture | null = null;
+/** Irregular, translucent smoke with several scales of billowing detail. */
+export function smokeTexture(): THREE.CanvasTexture {
+  if (smokePuffTexture) return smokePuffTexture;
+  const [c, g] = effectCanvas(128, 128);
+  const pixels = g.createImageData(128, 128);
+  const hash = (x: number, y: number) => {
+    const n = Math.sin(x * 127.1 + y * 311.7 + 17.3) * 43758.5453;
+    return n - Math.floor(n);
+  };
+  const noise = (x: number, y: number) => {
+    const ix = Math.floor(x), iy = Math.floor(y);
+    const sx = (x - ix) ** 2 * (3 - 2 * (x - ix));
+    const sy = (y - iy) ** 2 * (3 - 2 * (y - iy));
+    const a = hash(ix, iy) * (1 - sx) + hash(ix + 1, iy) * sx;
+    const b = hash(ix, iy + 1) * (1 - sx) + hash(ix + 1, iy + 1) * sx;
+    return a * (1 - sy) + b * sy;
+  };
+  for (let y = 0; y < 128; y++) for (let x = 0; x < 128; x++) {
+    const u = (x - 63.5) / 63.5, v = (y - 63.5) / 63.5;
+    const n = noise(x / 28, y / 28) * 0.58 + noise(x / 12, y / 12) * 0.28 + noise(x / 5, y / 5) * 0.14;
+    const r = Math.hypot(u, v);
+    const alpha = Math.max(0, 1 - r) ** 1.15 * Math.max(0, Math.min(1, (n - 0.18) * 2.4));
+    const shade = Math.round(185 + 65 * n - v * 9);
+    pixels.data.set([shade, shade, shade, Math.round(255 * alpha)], (y * 128 + x) * 4);
+  }
+  g.putImageData(pixels, 0, 0);
+  return smokePuffTexture = toTexture(c, false);
 }
 
 /** The player's feet ring as light, not geometry: a radial band
@@ -3671,36 +3763,17 @@ export function furTexture(tabby = false): THREE.CanvasTexture {
   const tex = toTexture(c); furCache.set(key, tex); return tex;
 }
 
-/** Metallic paint: flake, a clearcoat sheen and road film low down, near
- * white so the car's own colour tints it. */
+/** Fine, neutral metallic flakes. The clearcoat supplies the reflections. */
 let paintTex: THREE.CanvasTexture | null = null;
 export function carPaintTexture(): THREE.CanvasTexture {
   if (paintTex) return paintTex;
   const [c, g] = canvas(256, 256);
   const rand = rng(4242);
-  const base = g.createLinearGradient(0, 0, 0, 256);
-  base.addColorStop(0, "#ffffff");
-  base.addColorStop(0.42, "#e9ebee");
-  base.addColorStop(0.72, "#c9ccd2");
-  base.addColorStop(1, "#8f939c");
-  g.fillStyle = base;
+  g.fillStyle = "#f5f5f5";
   g.fillRect(0, 0, 256, 256);
   for (let i = 0; i < 900; i++) {
-    g.fillStyle = rand() < 0.5 ? "rgba(255,255,255,0.22)" : "rgba(70,76,88,0.1)";
-    g.fillRect(rand() * 256, rand() * 256, 1.3, 1.3);
-  }
-  // The long reflection a city street lays along a flank
-  const sheen = g.createLinearGradient(0, 58, 0, 118);
-  sheen.addColorStop(0, "rgba(255,255,255,0)");
-  sheen.addColorStop(0.5, "rgba(255,255,255,0.5)");
-  sheen.addColorStop(1, "rgba(255,255,255,0)");
-  g.fillStyle = sheen;
-  g.fillRect(0, 58, 256, 60);
-  for (let i = 0; i < 130; i++) {
-    g.fillStyle = `rgba(52,48,42,${0.08 + rand() * 0.2})`;
-    g.beginPath();
-    g.ellipse(rand() * 256, 218 + rand() * 38, 2 + rand() * 9, 1 + rand() * 3, 0, 0, Math.PI * 2);
-    g.fill();
+    g.fillStyle = rand() < 0.5 ? "rgba(255,255,255,0.35)" : "rgba(160,160,160,0.10)";
+    g.fillRect(rand() * 256, rand() * 256, 1, 1);
   }
   paintTex = toTexture(c);
   return paintTex;

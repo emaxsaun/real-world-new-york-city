@@ -53,6 +53,7 @@ import {
   type DrawLayer, type PerfFlags,
 } from "./perfProbe";
 import { readStoredTile, writeStoredTile } from "./tileStore";
+import { decodeTile } from "./tileDecode";
 import { minuteDataFreshness } from "./segment6Look";
 import {
   minimapFetchAllowed, minimapRetentionOrder, tileNeedsRevalidation,
@@ -729,6 +730,7 @@ function GameScreen({
   const minimapEnsureRef = useRef<(() => void) | null>(null);
   const [gameNonce, setGameNonce] = useState(0);
   const startedRef = useRef(false);
+  const [startupRestore, setStartupRestore] = useState<{ x: number; z: number; y?: number } | null>(null);
   const modeRef = useRef<TimeMode>(mode);
   const targetRef = useRef<Landmark | null>(null);
   const refreshWasPending = useRef(false);
@@ -1060,7 +1062,7 @@ function GameScreen({
           if (stored) {
             // A corrupt stored copy is a cache miss, never a
             // failed tile: the network answer below replaces it.
-            try { parsed = JSON.parse(stored.payload) as WorldData; }
+            try { parsed = await decodeTile(stored.payload); }
             catch { parsed = null; }
             // Arrival ground never stands on the older recipe:
             // a stale device copy is scenery only.
@@ -1078,7 +1080,8 @@ function GameScreen({
           // current copy, and writeStoredTile's prefix fence
           // already refuses it — this keeps the intent legible.
           void writeStoredTile(tx, tz, world.v, tile.payload).catch(() => undefined);
-          parsed = JSON.parse(tile.payload) as WorldData;
+          parsed = await decodeTile(tile.payload);
+          if (!parsed) throw new Error("Invalid tile payload");
         }
         // Stale scenery revalidates: the server is already
         // re-pulling behind its answer (or the device copy is
@@ -1253,6 +1256,7 @@ function GameScreen({
           return option ? { points: option.points, steps: option.steps, distanceM: option.distanceM, durationS: option.durationS } : null;
         },
         onProgress: (progress) => {
+          if (benchMode) return;
           // Never persist a default save over one the server has not
           // delivered yet, and never queue the old game during a reset.
           if (!hydrated.current || staleTabRef.current) return; // the queue itself holds callbacks during a reset
@@ -1283,11 +1287,12 @@ function GameScreen({
       return;
     }
     gameRef.current = game;
+    if (benchMode) (window as Window & { __cityBench?: GameHandle }).__cityBench = game;
     // A rebuilt city inherits the session, never strands it: same light,
     // same beacon, and if you were playing, you are still playing. This is
     // the re-pull dead end, closed at the root.
     game.setMode(modeRef.current, customMinutesRef.current / 60, customDateRef.current);
-    if (progressRef.current) game.setProgress(progressRef.current);
+    if (!benchMode && progressRef.current) game.setProgress(progressRef.current);
     if (targetRef.current) game.setBeacon({ x: targetRef.current.x, z: targetRef.current.z });
     if (startedRef.current) game.start();
     else if (benchMode) {
@@ -1299,9 +1304,10 @@ function GameScreen({
         const saved = JSON.parse(sessionStorage.getItem("rwnyc-place") ?? "null") as { x: number; z: number; y?: number; at: number } | null;
         if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.z) && Date.now() - saved.at < 2 * 3600_000 &&
             Math.hypot(saved.x - world.spawn.x, saved.z - world.spawn.z) > 80) {
-          startedRef.current = true; setStarted(true); game.start();
-          travelingRef.current = true;
-          void game.restorePlace(saved.x, saved.z, Number.isFinite(saved.y) ? saved.y : undefined).finally(() => { travelingRef.current = false; });
+          // Keep the title artwork up while the first street and the saved
+          // destination are built. Starting here exposes an empty canvas
+          // while the renderer is suspended for the destination build.
+          setStartupRestore({ x: saved.x, z: saved.z, y: Number.isFinite(saved.y) ? saved.y : undefined });
         }
       } catch { /* a bad saved place never blocks the city */ }
     }
@@ -1316,6 +1322,26 @@ function GameScreen({
     // snapshot was a long synchronous block and a memory spike.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gameNonce]);
+
+  useEffect(() => {
+    const game = gameRef.current;
+    if (!startupRestore || !hud?.spawnReady || !game) return;
+    let cancelled = false;
+    void game.restorePlace(startupRestore.x, startupRestore.z, startupRestore.y)
+      .then(async (restored) => {
+        // Let the game draw the restored camera before exposing the HUD.
+        if (restored) await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        if (cancelled || gameRef.current !== game) return;
+        if (restored) {
+          startedRef.current = true;
+          setStarted(true);
+          game.start();
+        }
+      })
+      .catch(() => { /* Leave the title available for a normal start. */ })
+      .finally(() => { if (!cancelled) setStartupRestore(null); });
+    return () => { cancelled = true; };
+  }, [startupRestore, hud?.spawnReady, gameNonce]);
 
   // The landmark hunt grows with the streamed city, and never shrinks
   // when a neighborhood unloads behind you.
@@ -2989,7 +3015,7 @@ function GameScreen({
                     {label}
                   </button>
                 ))}
-                <span className="text-[11px] text-[#8b95b8]">Auto by default: WebGPU where this device can do it — laptop, tablet or phone — plain WebGL where it cannot, and your switch is remembered · WebGPU adds bloom, warm halation, clarity, local tone and brighter, richer color with open shadows · the desktop modelling detail layer shows in Auto, WebGPU and WebGL alike — facade piers, sills, lintels, window jambs, keystones and dentils, window air-conditioners and blinds, window mullions and curtains, water-table plinths, storefront ledges, transoms, mid rails and door pulls, awning valances and blade signs, brownstone door surrounds, fire-escape iron, tar seams and trench patches, sealed cracks and utility paint marks in the asphalt, chrome, brake discs, glass roofs, hood creases, mirror indicators, window rails and roof crossbars on cars, hats, headphones and quilted layers with pocket zips on the crowd, denser tree crowns with iron pit grates over dark soil and mulch rings, framed ceiling panels, vents, chair rails and wall reveals indoors, manholes and solid street clutter — bundles, crates and planters you walk around, not through — contact grounding, finer clouds, and a first-person view over the bars when you zoom right in on a bike · only a hard failure falls back to plain WebGL, briefly — your choice stays and it retries itself · your choice is remembered on this browser · on a phone or tablet it is the grade only — the city keeps its lean budgets, the detail layer and lens stay desktop-only, and if the browser has no WebGPU, Auto simply stays on WebGL with your choice remembered · after a memory-pressure reload a phone holds the auto-start for one session so it cannot reload-loop, and this toggle tries again on demand</span>
+                <span className="text-[11px] text-[#8b95b8]">Auto by default: WebGPU where this device can do it — laptop, tablet or phone — plain WebGL where it cannot, and your switch is remembered · WebGPU applies a cinematic grade to the WebGL scene, with bloom, warm halation, local contrast and warm/cool color separation · the desktop modelling detail layer shows in Auto, WebGPU and WebGL alike — facade piers, sills, lintels, window jambs, keystones and dentils, window air-conditioners and blinds, window mullions and curtains, water-table plinths, storefront ledges, transoms, mid rails and door pulls, awning valances and blade signs, brownstone door surrounds, fire-escape iron, tar seams and trench patches, sealed cracks and utility paint marks in the asphalt, chrome, brake discs, glass roofs, hood creases, and mirror indicators on cars, hats, headphones and quilted layers with pocket zips on the crowd, denser tree crowns with iron pit grates over dark soil and mulch rings, framed ceiling panels, vents, chair rails and wall reveals indoors, manholes and solid street clutter — bundles, crates and planters you walk around, not through — contact grounding, finer clouds, and a first-person view over the bars when you zoom right in on a bike · only a hard failure falls back to plain WebGL, briefly — your choice stays and it retries itself · your choice is remembered on this browser · on a phone or tablet it is the grade only — the city keeps its lean budgets, the detail layer and lens stay desktop-only, and if the browser has no WebGPU, Auto simply stays on WebGL with your choice remembered · after a memory-pressure reload a phone holds the auto-start for one session so it cannot reload-loop, and this toggle tries again on demand</span>
               </div>
             )}
             <GuideSub>Getting around</GuideSub>
@@ -4077,12 +4103,14 @@ function GameScreen({
               <button
                 type="button"
                 autoFocus
-                onClick={start}
+                disabled={!!startupRestore || (!hud?.spawnReady && !hud?.spawnFailed)}
+                onClick={hud?.spawnFailed ? () => window.location.reload() : start}
                 aria-hidden={titleGuideOpen || undefined}
                 tabIndex={titleGuideOpen ? -1 : undefined}
                 className={`w-full rounded-full bg-[#ff2e88] py-4 text-[16px] font-extrabold tracking-wide text-white shadow-[0_12px_40px_rgba(255,46,136,0.5)] transition active:scale-[0.98] ${titleGuideOpen ? "invisible" : ""}`}
               >
-                Step into the city
+                {startupRestore ? "Restoring your location…" : hud?.spawnFailed ? "Retry city loading" : hud?.spawnReady
+                  ? "Step into the city" : "Preparing the city…"}
               </button>
               <div aria-hidden={titleGuideOpen || undefined} className={`mt-2.5 grid w-full grid-cols-2 gap-2.5 ${titleGuideOpen ? "invisible pointer-events-none" : ""}`}>
                 {([["info-overview", "City Guide"], ["info-controls", "Controls"]] as [string, string][]).map(([section, label]) => {

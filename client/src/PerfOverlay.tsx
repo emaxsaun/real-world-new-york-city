@@ -195,6 +195,13 @@ export function PerfOverlay(props: { getGame: () => GameHandle | null }) {
               programs {fmt(num(renderer.programs), 0)} · meshes{" "}
               {fmt(num(renderer.sceneMeshes), 0)}
             </p>
+            {(() => {
+              const sc = (report.sceneCensus as { drawnEstimate?: { subCategories?: Record<string, number> } } | undefined)
+                ?.drawnEstimate?.subCategories;
+              if (!sc) return null;
+              const top = Object.entries(sc).slice(0, 7).map(([k, v]) => `${k} ${v}`).join(" · ");
+              return top ? <p className="text-[#cbd5e1]">draws: {top}</p> : null;
+            })()}
             <p>
               governor steps {fmt(num(governor.qualitySteps), 0)} · ratio{" "}
               {fmt(num(governor.pixelRatio), 2)}/{fmt(num(governor.pixelRatioHome), 2)} ·{" "}

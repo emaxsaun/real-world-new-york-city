@@ -312,9 +312,9 @@ function serveStatic(request: Request, pathname: string): Response {
   };
   const compressible = [".html", ".js", ".css", ".json", ".webmanifest", ".svg", ".map", ".txt"].includes(ext);
   if (compressible && (request.headers.get("accept-encoding") ?? "").includes("gzip")) {
-    const held = gzipCache.get(target);
+    const held = isHtml ? undefined : gzipCache.get(target);
     const gz = held ?? Bun.gzipSync(readFileSync(target));
-    if (!held) gzipCache.set(target, gz);
+    if (!isHtml && !held) gzipCache.set(target, gz);
     return new Response(gz, { headers: { ...headers, "content-encoding": "gzip" } });
   }
   return new Response(readFileSync(target), { headers });

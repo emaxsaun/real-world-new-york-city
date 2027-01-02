@@ -93,6 +93,9 @@ export interface SceneCensus {
     shadowCasters: number;
     /** Most-submitted material kinds, "Type+map" → calls. */
     topMaterialKinds: Record<string, number>;
+    /** Exact visible submission breakdown by pool (peds, cyclists,
+     * motos, dynamicCars, buses, docks, vendors, dogs, busStops, …). */
+    subCategories?: Record<string, number>;
   };
 }
 

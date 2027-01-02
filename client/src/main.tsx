@@ -4,6 +4,16 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import "./theme.css";
 
+// Repeatable city variation for the driving recorder only.
+const benchParams = new URLSearchParams(window.location.search);
+if (benchParams.has("bench")) {
+  let state = (Number(benchParams.get("seed") ?? 12345) >>> 0) || 12345;
+  Math.random = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+}
+
 // Home Screen launches on iOS start one status bar short in
 // portrait: on the owner's iPhone 15 Pro Max the viewport is
 // 873 of the 932pt screen (59 = the top safe-area inset), the

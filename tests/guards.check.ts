@@ -5746,7 +5746,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   check("cars sleeker: raked glass, tumblehome, stalk mirrors, swept lamps",
     game.includes("Sleeker silhouettes inside the same envelopes") &&
     game.includes("extrudedProfile(profile.glass, W - 0.3, 0.09)") &&
-    game.includes("extrudedProfile(profile.roof, W - 0.4, 0.07)") &&
+    game.includes("extrudedProfile(profile.roof, W - 0.4, 0.07, true)") &&
     game.includes("Mirror on a stalk with a slim housing") &&
     game.includes("Swept-back lamp clusters"));
   check("crowd stability: density shrink rationed, plaza floor, small governor bites",
@@ -6413,11 +6413,9 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     compositeSrc.includes("skyLike") &&
     compositeSrc.includes("params.dayness") &&
     compositeSrc.includes("softness") &&
-    // 2026-12-25: the outer ring pulled in and a mid ring added
-    // so night bloom smears instead of stamping repeated copies
-    // of windows and signs; night still blooms widest.
+    // Night bloom still widens the two-ring filter.
     compositeSrc.includes("params.nightness * 10.0") &&
-    compositeSrc.includes("midR"));
+    compositeSrc.includes("i < 12") && compositeSrc.includes("outerR"));
   check("webgpu look wiring: shader grades, game feeds atmosphere, auto default",
     compositeSrc.includes("params.clarity") &&
     compositeSrc.includes("params.bloom") &&
@@ -7310,7 +7308,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   check("segment6: lean car detail inside existing instanced parts",
     game.includes("Segment 6 lean brightwork, inside the trim part") &&
     game.includes("Segment 6 promotes it to every tier") &&
-    game.includes("Door lettering bars and a rate-card block") &&
+    !game.includes("taxiTrim.box(x,") && !game.includes("profile.pillars") &&
     game.includes("envMapIntensity: 0.72"));
   const phoneRoom = seg6.interiorWarmthPlan(true, 20, 5);
   const deskRoom = seg6.interiorWarmthPlan(false, 20, 5);
@@ -7600,7 +7598,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
       game.includes("Math.min(1, sp / WALK_SPEED)") &&
       game.includes("driving ? 5.5 : 14"));
     check("WebGPU bloom smears instead of stamping echoes",
-      composite.includes("midR") && composite.includes("0.0625") &&
+      composite.includes("outerR") && composite.includes("1.0 / 12.0") &&
       composite.includes("mix(0.56, 0.38, dusk)"));
     check("knocked-off riders and reacting bodies keep their legs",
       game.includes("animatePersonWalk(e.g, e.t * 11.5, 1)") &&
@@ -8720,7 +8718,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
     !phaseF.includes("radioSchedulePlan") &&
     game.includes("desktopHomePixelRatio({") &&
     !phaseF.includes("desktopInternalRatio") &&
-    composite.includes("for (var i = 0; i < 16; i++)") &&
+    composite.includes("for (var i = 0; i < 12; i++)") &&
     altitude.includes("moveAt: compact ? 36 : 8 +"));
   check("revert: no governor/streaming/planting attempts",
     !phaseF.includes("driveStreamScore") &&
@@ -9028,7 +9026,7 @@ check("cone spacing is honored", cones.every((a, i) => cones.slice(i + 1).every(
   check("option2 realism: cars and characters, same instanced parts",
     game.includes("segmented LED projectors") &&
     game.includes("tread blocks around the circumference") &&
-    game.includes("gloss-black window frame") &&
+    game.includes("const glass = extrudedProfile(profile.glass") &&
     game.includes("createSkinnedCharacter(characterAtlasTexture(), cityEnvironment())") &&
     characterSrc.includes("envMapIntensity: 0.5"));
 }

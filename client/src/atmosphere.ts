@@ -111,24 +111,26 @@ interface PaletteStop {
   cloudShade: number;
 }
 
-// Authored keyframes from deep night to midday. The horizon carries
-// the sunset; the fog colour is its muted average, because fog is
-// what every direction fades into, not only the sunward one.
+// Authored keyframes from deep night to midday. Desaturated,
+// photographic tones modeled after natural sky scattering: neutral
+// slate-navy nights, steel-blue twilight into soft warm taupe haze,
+// and pale airy blue days melting into cool light-grey horizons —
+// no electric indigo or magenta casts.
 const PALETTE: readonly PaletteStop[] = [
-  { elevation: -18, zenith: 0x030612, upper: 0x071022, horizon: 0x17203a, fog: 0x1b233c,
-    ground: 0x0d0f16, sun: 0x8fa5d8, glow: 0x33415f, cloudLit: 0x2a3550, cloudShade: 0x0a0f1e },
-  { elevation: -8, zenith: 0x07122c, upper: 0x12244a, horizon: 0x3a3f63, fog: 0x343a58,
-    ground: 0x171722, sun: 0xb08a9a, glow: 0x8a5a68, cloudLit: 0x4a5578, cloudShade: 0x141a30 },
-  { elevation: -2, zenith: 0x142452, upper: 0x33406e, horizon: 0xc46a4e, fog: 0x5d4c62,
-    ground: 0x2a2530, sun: 0xff8a4e, glow: 0xff8a4e, cloudLit: 0xd98a72, cloudShade: 0x3a3558 },
-  { elevation: 2, zenith: 0x274a7d, upper: 0x5d76a0, horizon: 0xe8a06a, fog: 0x9a7d78,
-    ground: 0x3d3833, sun: 0xffa04e, glow: 0xffb066, cloudLit: 0xf2b183, cloudShade: 0x5d5a72 },
-  { elevation: 7, zenith: 0x2f639f, upper: 0x6f96bd, horizon: 0xd9bd96, fog: 0xb3a58f,
-    ground: 0x4a463e, sun: 0xffc07a, glow: 0xffd08a, cloudLit: 0xffe0bd, cloudShade: 0x7d8698 },
-  { elevation: 15, zenith: 0x1c5cae, upper: 0x4d8cc4, horizon: 0xa8c4da, fog: 0x9db4c8,
-    ground: 0x55534b, sun: 0xffe8bd, glow: 0xfff0c0, cloudLit: 0xffffff, cloudShade: 0x7d96b2 },
-  { elevation: 35, zenith: 0x1555a4, upper: 0x3f84c2, horizon: 0x9fc0da, fog: 0x93aec6,
-    ground: 0x5c594f, sun: 0xfff1d8, glow: 0xfff6d8, cloudLit: 0xffffff, cloudShade: 0x86a2bc },
+  { elevation: -18, zenith: 0x0a0f18, upper: 0x141b26, horizon: 0x222833, fog: 0x1e242e,
+    ground: 0x16171a, sun: 0x8ea0ba, glow: 0x2d384b, cloudLit: 0x2b3342, cloudShade: 0x0d111a },
+  { elevation: -8, zenith: 0x141e2e, upper: 0x263245, horizon: 0x464e5e, fog: 0x363d4a,
+    ground: 0x222226, sun: 0xb39a8e, glow: 0x6f5e5c, cloudLit: 0x4f5666, cloudShade: 0x1b212d },
+  { elevation: -2, zenith: 0x243348, upper: 0x455367, horizon: 0xa68976, fog: 0x635d5e,
+    ground: 0x302d2b, sun: 0xe69f70, glow: 0xdfa072, cloudLit: 0xc2a28e, cloudShade: 0x3d404c },
+  { elevation: 2, zenith: 0x355070, upper: 0x627892, horizon: 0xc9a98b, fog: 0x8e8680,
+    ground: 0x423e39, sun: 0xf2ba85, glow: 0xefc08e, cloudLit: 0xdcc5ae, cloudShade: 0x5c626e },
+  { elevation: 7, zenith: 0x42688f, upper: 0x7693b0, horizon: 0xccc2b3, fog: 0xb0aba2,
+    ground: 0x524e47, sun: 0xf7cfa0, glow: 0xf6d8b0, cloudLit: 0xf0e4d4, cloudShade: 0x7c848f },
+  { elevation: 15, zenith: 0x467ca8, upper: 0x7ca2c2, horizon: 0xc6d2dc, fog: 0xbfc9d3,
+    ground: 0x62605a, sun: 0xfff0d9, glow: 0xfdf3e2, cloudLit: 0xf5f6f7, cloudShade: 0x9aa4b0 },
+  { elevation: 35, zenith: 0x4379a6, upper: 0x799fc0, horizon: 0xd1dae2, fog: 0xc6ced6,
+    ground: 0x69665f, sun: 0xfff4e4, glow: 0xfff8ec, cloudLit: 0xf7f8f9, cloudShade: 0x9fa9b5 },
 ];
 
 function paletteAt(elevation: number): PaletteStop {
@@ -162,7 +164,7 @@ function paletteAt(elevation: number): PaletteStop {
  * leaves; midday sits where the Day preset was tuned. */
 export function exposureFor(elevationDeg: number, weather: WeatherKind): number {
   const stops: readonly (readonly [number, number])[] = [
-    [-18, 1.3], [-2, 1.28], [2, 1.24], [7, 1.2], [15, 1.15], [35, 1.12],
+    [-18, 1.22], [-2, 1.18], [2, 1.15], [7, 1.12], [15, 1.08], [35, 1.06],
   ];
   const e = clamp(elevationDeg, -18, 60);
   let base = 1.12;
@@ -224,8 +226,8 @@ export function atmosphereState(input: AtmosphereInput): AtmosphereState {
     : weather === "cloudy" ? 0.18 : 1;
   const cloudCoverage = weather === "fog" ? 0.97 : weather === "wet" ? 0.9
     : weather === "cloudy" ? 0.78
-    : 0.15 + dayness * 0.1 + golden * 0.04;
-  const cloudOpacity = weather === "clear" ? 0.52 + dayness * 0.14 : 0.94;
+    : 0.19 + dayness * 0.08 + golden * 0.03;
+  const cloudOpacity = weather === "clear" ? 0.42 + dayness * 0.14 : 0.92;
   const starOpacity = smoothstep(-1, -8, elevationDeg) *
     (weather === "clear" ? 1 : weather === "cloudy" ? 0.15 : 0);
 
@@ -268,7 +270,7 @@ export function atmosphereState(input: AtmosphereInput): AtmosphereState {
     sunDiscStrength: sunVisible * weatherSun,
     sunGlowStrength: (0.08 + golden * 0.92 + dayness * 0.35) * sunVisible *
       (weather === "clear" ? 1 : weatherSun + 0.12),
-    hazeStrength: weather === "fog" ? 0.9 : weather === "clear" ? 0.2 : 0.55,
+    hazeStrength: weather === "fog" ? 0.9 : weather === "clear" ? 0.28 : 0.6,
     fogNear, fogFar,
     exposure: exposureFor(elevationDeg, weather),
     environmentIntensity: weather === "clear"

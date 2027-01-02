@@ -23,8 +23,8 @@ export const GRAVITY = 21;
  * treads and ramp lips live under this; a one-storey roof, an
  * awning, a fire-escape platform and a vehicle roof do not. */
 export const STEP_DOWN_MAX = 0.55;
-/** Impact speed above which a landing hurts (the shipped gate). */
-export const FALL_DAMAGE_MIN_IMPACT = 13;
+/** Roughly a three-metre drop under gravity, above an ordinary jump. */
+export const FALL_DAMAGE_MIN_IMPACT = 10.8;
 /** Street captures (shop doors, subway entrances, stuck recovery)
  * may only fire with the feet this close to their surface. A player
  * falling past a doorway is falling, not entering. */
@@ -100,13 +100,11 @@ export function stepFall(
   return { body: { groundY: body.groundY, posY, vy }, landed: false, impact: 0 };
 }
 
-/** The shipped fall-damage curve, named once: no damage at or under
- * the gate (about a 4 m drop), capped so a tower fall is grave, not
- * an instant reset. Grace (teleport, parachute, free-fly touchdown,
- * climb dismount) suppresses it entirely. */
+/** Building-height impacts empty the health meter. Controlled arrivals
+ * can still suppress impact damage with grace. */
 export function fallDamage(impact: number, inGrace: boolean): number {
   if (inGrace || !Number.isFinite(impact) || impact <= FALL_DAMAGE_MIN_IMPACT) return 0;
-  return Math.min(92, (impact - 11) * 4.2);
+  return 100;
 }
 
 export function isAirborne(posY: number): boolean {

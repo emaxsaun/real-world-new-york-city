@@ -8,3 +8,4 @@ data/
 .tsbuildinfo*
 **/.tsbuildinfo*
 .DS_Store
+docs/perf/captures/**/*.png

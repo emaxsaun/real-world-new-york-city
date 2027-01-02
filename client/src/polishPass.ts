@@ -130,14 +130,14 @@ const BLUR_FRAG = /* glsl */ `
     float centre = viewDistance(vUv);
     vec3 sum = texture2D(tColor, vUv).rgb * 0.22;
     float total = 0.22;
-    // Two rings of eight, turned against each other so the kernel has
-    // no spokes. The outer ring is the bloom's reach as well.
+    // Two staggered rings of four (9 taps total vs 17): nearly half
+    // the half-res bandwidth with smooth circular bloom and depth blur.
     for (int ring = 0; ring < 2; ring++) {
       float radius = ring == 0 ? 2.4 : 5.2;
-      float weight = ring == 0 ? 0.075 : 0.045;
-      float turn = ring == 0 ? 0.0 : 0.3927;
-      for (int i = 0; i < 8; i++) {
-        float a = turn + float(i) * 0.785398;
+      float weight = ring == 0 ? 0.14 : 0.085;
+      float turn = ring == 0 ? 0.0 : 0.785398;
+      for (int i = 0; i < 4; i++) {
+        float a = turn + float(i) * 1.570796;
         vec2 uv = vUv + vec2(cos(a), sin(a)) * texel * radius;
         float d = viewDistance(uv);
         float keep = d < centre * 0.72 ? 0.08 : 1.0;
@@ -219,7 +219,7 @@ const COMPOSITE_FRAG = /* glsl */ `
     // The corners of a lens, barely: enough to seat the subject,
     // never enough to darken a street sign the player is reading.
     vec2 centred = (vUv - 0.5) * vec2(aspect, 1.0);
-    color *= 1.0 - 0.1 * smoothstep(0.55, 1.08, length(centred));
+    color *= 1.0 - 0.07 * smoothstep(0.55, 1.08, length(centred));
     // Triangular dither, one least-significant bit peak to peak in
     // 8-bit output, after the sRGB encode where the quantisation
     // actually happens: ceiling, wall and sky gradients dissolve
@@ -239,8 +239,8 @@ export function createPolishPass(
   options: PolishOptions = {},
 ): PolishPass | null {
   try {
-    const samples = options.samples ?? 4;
-    const bloom = options.bloom ?? 1;
+    const samples = options.samples ?? 2;
+    const bloom = options.bloom ?? 0.72;
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
     let width = Math.max(2, size.x);
     let height = Math.max(2, size.y);
